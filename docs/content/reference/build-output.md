@@ -76,6 +76,8 @@ Path dependencies and vendored packages are built directly in `build/<profile>/`
 
 Each of `registry/`, `src/` and `git/` holds a file `.fracht-cache`, written when fracht created the directory. [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes only directories that have it or that it recognizes as made by fracht 0.1.
 
+An archive is unpacked into a directory `<name>.partial-<process id>` next to its place and then renamed, one process at a time; the file `<name>.lock` next to it is the lock. A failed unpack removes its partial directory, and one that a killed process left behind is removed the next time the same archive is unpacked.
+
 Every unpacked directory is named after the archive, checksum or commit it came from, so a registry that serves a different archive under a version it served before gets unpacked anew, and the build uses what `Fracht.lock` records. Directories that fracht 0.1 unpacked from a registry, named without the checksum, are not used any more; `fracht cache clean` removes them.
 
 The home directory holds no build output. A build reads the unpacked sources and never changes them: objects, libraries and the build trees of CMake are written to the package's `build/`.
