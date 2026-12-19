@@ -184,6 +184,8 @@ fn unix_only(dir: &Path, target: &Path) -> Result<(), Failure> {
     let link = dir.join("symlink");
     symlink(target, &link).during("create symbolic link")?;
     ensure(fs::read_link(&link).during("read symbolic link")? == target, "symlink target changed")?;
+    let link_itself = fs::symlink_metadata(&link).during("inspect symbolic link")?;
+    ensure(link_itself.is_symlink(), "a symbolic link was taken for its target")?;
 
     fs::set_permissions(target, fs::Permissions::from_mode(0o750)).during("set permissions")?;
     let mode = fs::metadata(target).during("read permissions")?.permissions().mode();

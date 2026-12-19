@@ -43,6 +43,6 @@ This page lists what fracht does not do.
 ## Commands
 
 - **No JSON output.** Messages are for people. `build/compile_commands.json` and `fracht package --index-line` are the machine-readable outputs.
-- **No cache cleanup command.** `~/.fracht` holds downloaded archives, index copies, unpacked sources and git clones, and it grows. It holds no build output. Delete what you do not need; see [Build output and caches]({{< relref "reference/build-output.md" >}}).
+- **The cache is cleaned all at once.** `~/.fracht` holds downloaded archives, index copies, unpacked sources and git clones, and it grows. It holds no build output. [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes all of them; no command removes only what is old or unused.
 - **No `search`, `login` or `install`.** Edit `config.toml` and `credentials.toml`, or set an environment variable.
 - **`description`, `license` and `upstream-version`** in `[package]` are read, and no command uses them yet.

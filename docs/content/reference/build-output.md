@@ -80,6 +80,6 @@ The home directory holds no build output. A build reads the unpacked sources and
 
 `fracht clean` removes `build/` and with it all build output of the package. The next build compiles the package and its dependencies again.
 
-No command cleans the home directory. To reclaim space, delete `src/`, `git/` or `registry/`, or all of `~/.fracht` except `config.toml`, `credentials.toml` and `templates/`. fracht downloads and unpacks again what it needs.
+[`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes `registry/`, `src/` and `git/` from the home directory and keeps `config.toml`, `credentials.toml` and `templates/`. You can also delete any of the three directories by hand. fracht downloads and unpacks again what it needs. After that, a build usually compiles the dependencies again, because the unpacked sources are new files.
 
-Older versions of fracht built dependencies in `~/.fracht/built/`. Nothing reads or writes that directory any more, and fracht leaves it alone. It is safe to delete.
+Older versions of fracht built dependencies in `~/.fracht/built/`. Nothing reads or writes that directory any more. It is safe to delete, and `fracht cache clean` removes it too.

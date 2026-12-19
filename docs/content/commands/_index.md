@@ -5,7 +5,7 @@ summary: One page for every fracht command.
 compact: true
 nolist: true
 ---
-`fracht [OPTIONS] <COMMAND>` runs a command. Commands that need a package look for `Fracht.toml` in the current directory and its parents. `new`, `init` and `doctor` also work without one.
+`fracht [OPTIONS] <COMMAND>` runs a command. Commands that need a package look for `Fracht.toml` in the current directory and its parents. `new`, `init`, `doctor` and `cache` also work without one.
 
 ## Global options
 
@@ -63,5 +63,6 @@ Every command accepts these options. `-V` belongs to `fracht` itself.
 | [`fracht fmt`]({{< relref "commands/fracht-fmt.md" >}}) | Format the package's sources with clang-format |
 | [`fracht tidy`]({{< relref "commands/fracht-tidy.md" >}}) | Check the package's sources with clang-tidy |
 | [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) | Show the compiler and tools found on this machine and what is wrong with them |
+| [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) | Remove the downloads and unpacked sources in the home directory |
 
 `fracht help [COMMAND]` prints the help of a command.

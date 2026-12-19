@@ -1,4 +1,5 @@
 pub mod build;
+pub mod cache;
 pub mod deps;
 pub mod doctor;
 pub mod fmt;

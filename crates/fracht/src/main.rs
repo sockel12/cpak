@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use fracht_core::brand;
 
-use crate::commands::{build, deps, doctor, fmt, new, publish, self_test, tidy};
+use crate::commands::{build, cache, deps, doctor, fmt, new, publish, self_test, tidy};
 use crate::shell::Shell;
 
 pub type Error = Box<dyn std::error::Error>;
@@ -73,6 +73,8 @@ enum Command {
     Tidy(tidy::TidyArgs),
     /// Show the compiler and tools found on this machine and what is wrong with them
     Doctor,
+    /// Manage the downloads kept in the home directory
+    Cache(cache::CacheArgs),
     #[command(hide = true)]
     SelfTest(self_test::Args),
 }
@@ -122,6 +124,7 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
         Command::Fmt(args) => fmt::fmt(&context, &args)?,
         Command::Tidy(args) => tidy::tidy(&context, &args)?,
         Command::Doctor => return Ok(doctor::doctor(&context)),
+        Command::Cache(args) => cache::cache(&context, &args)?,
         Command::SelfTest(args) => return Ok(self_test::run(&args)),
     }
     Ok(ExitCode::SUCCESS)

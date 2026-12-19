@@ -34,6 +34,7 @@ Run `cargo test -p fracht`, not a single `--test`. Only the former rebuilds the 
 | `package(name)` | `project()` with a ready-made application. |
 | `.fracht("build --release")` | Runs a fracht command in the project. |
 | `.command(program)`, `.write`, `.read`, `.write_home`, `.root()` | Run any program, and read and write files. |
+| `.home_files()` | Every file in fracht's home directory with the checksum of its contents, to compare the directory before and after a command. |
 | `fakecc::gcc(version)`, `fakecc::clang(version)` | A fake compiler that answers version queries, records every call and writes a placeholder output file. It can simulate any version, including GCC 4.4.7 with only draft standards. `p.install(...)` installs it, and `.toolchain(&gcc)` on a command passes it as `CXX` and `CC`. |
 | `fakecc::clang_tools(version)` | Fake clang-format, clang-tidy and clang-apply-replacements. They react to marker words such as `UNFORMATTED` and `TIDY_WARNING` in the files they get. Install with `p.install_tools(...)`, pass with `.clang_tools(&tools)`. |
 | `fakecc::cmake(version)` | A fake CMake that follows comment lines in a `CMakeLists.txt`: `# installs: <path>`, `# requires: <package>`, `# fails: <message>`. Install with `p.install_cmake(...)`, pass with `.cmake(&cmake)`. |

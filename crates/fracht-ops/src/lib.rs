@@ -1,4 +1,5 @@
 pub mod builtin;
+pub mod cache;
 pub mod detect;
 pub mod doctor;
 pub mod execute;
