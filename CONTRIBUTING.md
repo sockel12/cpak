@@ -35,6 +35,24 @@ officially support kernels below 3.2. A container shares the host's kernel, so
 Run both after changing anything that touches the operating system, and add a
 check to `cpak self-test` when cpak starts using a new OS facility.
 
+## CI and releases
+
+The workflows in `.github/workflows/` call the same commands as above.
+
+| Workflow | When | What |
+|---|---|---|
+| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Linux and macOS, `cargo xtask dist`, the documentation build. For pull requests to `main` also `centos6` and `kernel-smoke` |
+| `docs.yml` | push to `main` that changes `docs/` | Publishes the documentation to GitHub Pages |
+| `audit.yml` | weekly | `cargo deny check advisories` |
+| `release.yml` | a tag `v<version>` | All checks, then archives for Linux (i686, x86_64) and macOS (Apple silicon, Intel) with checksums, as a draft release |
+
+To release: set the version in `Cargo.toml`, merge, then tag that commit
+`v<version>` and push the tag. The workflow refuses a tag that does not match
+the version. Publish the draft by hand once it looks right.
+
+Dependabot proposes updates of crates and actions every week. After a crate
+update, run `cargo xtask third-party` on its branch.
+
 ## Rules
 
 - **Logic in `cpak-core`, effects in `cpak-ops`.** If a function can take data

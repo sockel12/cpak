@@ -1,0 +1,18 @@
+version: 2
+updates:
+  # After a crate update, `cargo xtask third-party` has to be run on the
+  # branch: the checks fail until LICENSE_THIRD_PARTY.txt matches again.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      crates:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
