@@ -1,0 +1,62 @@
+name: Windows
+
+on:
+  push:
+    branches: ['windows/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build and core tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the Rust toolchain that rust-toolchain.toml names
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --workspace --locked
+      # Known to fail until the core tests stop comparing paths as strings.
+      - name: Core tests
+        id: core-tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          cargo test -p fracht-core --locked --no-fail-fast 2>&1 | tee core-tests.log
+          exit "${PIPESTATUS[0]}"
+      - name: List failing core tests
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### fracht-core tests on Windows: ${{ steps.core-tests.outcome }}"
+            echo '```'
+            grep -E '^test .+ FAILED$' core-tests.log || echo 'no failing tests'
+            grep -E '^test result:' core-tests.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  lab:
+    name: Lab
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run the experiments
+        shell: pwsh
+        run: ./.github/scripts/windows-lab.ps1 -OutDir "$env:RUNNER_TEMP\lab-report" -WorkDir "$env:RUNNER_TEMP\lab work"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-lab
+          path: ${{ runner.temp }}/lab-report
+          retention-days: 30
