@@ -63,3 +63,21 @@ fn dash_c_with_a_directory_that_does_not_exist_is_an_error_for_every_command() {
     assert!(!p.root().join("nowhere").exists());
     p.fracht("-C Fracht.toml build").assert().failure().stderr_has("is not a directory");
 }
+
+#[test]
+fn relative_home_is_taken_from_the_directory_fracht_was_started_in() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("test")
+        .dir(p.root().join("src"))
+        .env("FRACHT_HOME", "rel-home")
+        .toolchain(&gcc)
+        .assert()
+        .success();
+    assert!(p.root().join("src/rel-home/src").is_dir());
+    p.fracht("-C src doctor")
+        .env("FRACHT_HOME", "rel-home")
+        .toolchain(&gcc)
+        .assert()
+        .stdout_has(&format!("{}", p.root().join("src/rel-home").display()));
+}

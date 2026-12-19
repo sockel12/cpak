@@ -9,7 +9,7 @@ This page lists the environment variables fracht reads. An empty value counts as
 
 | Variable | Meaning |
 |---|---|
-| `FRACHT_HOME` | The home directory for settings, caches and templates. Default: `$HOME/.fracht`. If neither is set, fracht stops. |
+| `FRACHT_HOME` | The home directory for settings, caches and templates. Default: `$HOME/.fracht`. If neither is set, fracht stops. A relative path is taken from the directory fracht was started in, after `-C`. |
 | `HOME` | Used for the default of `FRACHT_HOME`. |
 | `FRACHT_OFFLINE` | Any non-empty value acts like `--offline` on every command that has it. |
 | `CXX` | The C++ compiler: a name searched in `PATH`, or a path. Must exist. Default: the first of `c++`, `g++`, `clang++` in `PATH`. |
