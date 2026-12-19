@@ -434,21 +434,85 @@ pub struct AngleInclude {
 
 /// Finds `#include <header>` lines that name one of the package's own headers.
 /// The compiler would reject them too, but only with "file not found".
+/// Lines in comments and in `#if 0` blocks are not compiled and do not count.
 pub fn angle_includes_of_own_headers(
     text: &str,
     own_headers: &BTreeSet<String>,
 ) -> Vec<AngleInclude> {
-    text.lines()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            let directive = line.trim_start().strip_prefix('#')?.trim_start();
-            let target = directive.strip_prefix("include")?.trim_start();
-            let header = target.strip_prefix('<')?.split('>').next()?;
-            own_headers
-                .contains(header)
-                .then(|| AngleInclude { line: index + 1, header: header.to_owned() })
-        })
-        .collect()
+    let mut found = Vec::new();
+    let mut in_comment = false;
+    // How many conditionals are open, and at which depth an `#if 0` began.
+    let mut depth = 0usize;
+    let mut disabled_at = None;
+    for (index, line) in text.lines().enumerate() {
+        let code = without_comments(line, &mut in_comment);
+        let Some(directive) = code.trim_start().strip_prefix('#').map(str::trim_start) else {
+            continue;
+        };
+        let end = directive.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(directive.len());
+        let (word, rest) = directive.split_at(end);
+        match word {
+            "if" | "ifdef" | "ifndef" => {
+                depth += 1;
+                if disabled_at.is_none() && word == "if" && rest.trim() == "0" {
+                    disabled_at = Some(depth);
+                }
+            }
+            "elif" | "else" | "elifdef" | "elifndef" if disabled_at == Some(depth) => {
+                disabled_at = None;
+            }
+            "endif" => {
+                if disabled_at == Some(depth) {
+                    disabled_at = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            "include" if disabled_at.is_none() => {
+                let header = rest.trim_start().strip_prefix('<').and_then(|t| t.split('>').next());
+                if let Some(header) = header.filter(|header| own_headers.contains(*header)) {
+                    found.push(AngleInclude { line: index + 1, header: header.to_owned() });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The line without its comments. `in_comment` says whether a block comment
+/// is open at the start of the line, and is updated for the next one.
+fn without_comments(line: &str, in_comment: &mut bool) -> String {
+    let mut code = String::new();
+    let mut chars = line.chars().peekable();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        if *in_comment {
+            if c == '*' && chars.next_if_eq(&'/').is_some() {
+                *in_comment = false;
+                code.push(' ');
+            }
+            continue;
+        }
+        if let Some(open) = quote {
+            code.push(c);
+            if c == '\\' {
+                code.extend(chars.next());
+            } else if c == open {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '/' if chars.next_if_eq(&'/').is_some() => break,
+            '/' if chars.next_if_eq(&'*').is_some() => *in_comment = true,
+            '"' | '\'' => {
+                quote = Some(c);
+                code.push(c);
+            }
+            _ => code.push(c),
+        }
+    }
+    code
 }
 
 #[cfg(test)]
@@ -806,5 +870,37 @@ mod tests {
         let text = "#include <vector>\n  #  include <app/app.hpp>\n#include \"app/app.hpp\"\n// #include <app/app.hpp>\n";
         let found = angle_includes_of_own_headers(text, &own);
         assert_eq!(found, [AngleInclude { line: 2, header: "app/app.hpp".to_owned() }]);
+    }
+
+    #[test]
+    fn includes_in_comments_and_disabled_code_do_not_count() {
+        let own: BTreeSet<String> = ["app/app.hpp".to_owned()].into();
+        let text = "\
+/*
+#include <app/app.hpp>
+*/ #include <app/app.hpp>
+/* one */ #include <app/app.hpp> // two
+const char* s = \"/*\"; #include <app/app.hpp>
+#if 0
+#include <app/app.hpp>
+#  ifdef X
+#include <app/app.hpp>
+#  endif
+#include <app/app.hpp>
+#else
+#include <app/app.hpp>
+#endif
+#if 1
+#if 0 /* off */
+#include <app/app.hpp>
+#elif defined(Y)
+#include <app/app.hpp>
+#endif
+#endif
+#include_next <app/app.hpp>
+";
+        let lines: Vec<usize> =
+            angle_includes_of_own_headers(text, &own).iter().map(|found| found.line).collect();
+        assert_eq!(lines, [3, 4, 13, 19]);
     }
 }

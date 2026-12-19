@@ -106,6 +106,10 @@ error: headers of the package itself must be included with quotes
   src/main.cpp:1: write #include "hello/hello.hpp" instead of <hello/hello.hpp>
 ```
 
+The check skips comments and `#if 0` blocks, but does no other preprocessing: an include under `#ifdef` counts whether or not the macro is defined.
+
+Name an own header after a path no system or dependency header has, which `include/<package>/` makes sure of. A header such as `include/string.h` takes the name of the system's `<string.h>`, and `include/config.h` may take that of a dependency's. `#include <string.h>` then counts as an own header in angle brackets, and the package cannot reach the other header at all.
+
 The headers in `include/`, the sources in `src/` and the sources of every `[[bin]]` are checked by every command that builds the package. The sources in `tests/` are checked by the commands that compile them: `fracht test` and `fracht tidy`. `fracht package` and `fracht publish` check them as well.
 
 ## Warnings

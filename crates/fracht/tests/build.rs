@@ -172,6 +172,15 @@ fn own_header_in_angle_brackets_is_rejected_before_compiling() {
 }
 
 #[test]
+fn own_header_in_angle_brackets_in_a_comment_or_disabled_code_is_no_error() {
+    let main = "#include \"app/app.hpp\"\n/*\n#include <app/app.hpp>\n*/\n\
+                #if 0\n#include <app/app.hpp>\n#endif\nint main() {}\n";
+    let p = package("app").file("src/main.cpp", main).build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+}
+
+#[test]
 fn own_header_in_angle_brackets_in_a_test_concerns_only_the_commands_that_compile_tests() {
     let p = package("app").file("tests/app_test.cpp", "#include <app/app.hpp>\n").build();
     let gcc = p.install(fakecc::gcc("13.2.0"));
