@@ -19,8 +19,10 @@ const HEADER: &str = "# Written by fracht. Changes are overwritten.\n";
 pub struct ToolchainFile<'a> {
     pub toolchain: &'a Toolchain,
     pub cxx_std: CxxStd,
-    /// Optimization and debug flags of the profile.
+    /// Optimization and debug flags of the profile, its defines as `-D` and its flags.
     pub flags: &'a [String],
+    /// `link-flags` of the profile.
+    pub link_flags: &'a [String],
     /// `exports.flags` of the package and everything it depends on.
     pub exported_flags: &'a [String],
     /// `exports.link-flags` of the package and everything it depends on.
@@ -65,6 +67,14 @@ impl ToolchainFile<'_> {
         // from it (`libfmtd.a`). What the profile asks for is in these flags.
         set("CMAKE_C_FLAGS_RELEASE", &flags, "STRING");
         set("CMAKE_CXX_FLAGS_RELEASE", &flags, "STRING");
+        // For what the project links itself, so that a sanitizer in the
+        // profile's flags does not leave its programs unresolved.
+        if !self.link_flags.is_empty() {
+            let link_flags = quoted(&self.link_flags.join(" "));
+            for kind in ["EXE", "SHARED", "MODULE"] {
+                set(&format!("CMAKE_{kind}_LINKER_FLAGS_RELEASE"), &link_flags, "STRING");
+            }
+        }
         set("CMAKE_INSTALL_LIBDIR", "lib", "STRING");
         set("BUILD_SHARED_LIBS", "OFF", "BOOL");
         set("BUILD_TESTING", "OFF", "BOOL");
@@ -183,6 +193,7 @@ mod tests {
             toolchain: &toolchain,
             cxx_std: CxxStd::Cxx17,
             flags: &["-O2".to_owned(), "-DNDEBUG".to_owned()],
+            link_flags: &[],
             exported_flags: &[],
             exported_link_flags: &[],
             prefix_path: &["/a/deps".into(), "/b/prefix".into()],
@@ -200,13 +211,15 @@ mod tests {
             assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
         }
         assert!(!text.contains("CMAKE_C_FLAGS ") && !text.contains("STANDARD_LIBRARIES"), "{text}");
+        assert!(!text.contains("LINKER_FLAGS"), "{text}");
 
         let exported = ["-include", "/a/cfg.h", "-include", "/b/x.h"].map(str::to_owned);
         let link_flags = ["-framework", "Cocoa"].map(str::to_owned);
         let text = ToolchainFile {
             toolchain: &toolchain,
             cxx_std: CxxStd::Cxx17,
-            flags: &[],
+            flags: &["-O0", "-DCHECKED", "-fsanitize=address"].map(str::to_owned),
+            link_flags: &["-fsanitize=address".to_owned()],
             exported_flags: &exported,
             exported_link_flags: &link_flags,
             prefix_path: &[],
@@ -217,6 +230,10 @@ mod tests {
             "set(CMAKE_C_FLAGS \"-include /a/cfg.h -include /b/x.h\" CACHE STRING \"\")",
             "set(CMAKE_C_STANDARD_LIBRARIES \"-framework Cocoa\" CACHE STRING \"\")",
             "set(CMAKE_CXX_STANDARD_LIBRARIES \"-framework Cocoa\" CACHE STRING \"\")",
+            "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -DCHECKED -fsanitize=address\" CACHE STRING \"\")",
+            "set(CMAKE_EXE_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\")",
+            "set(CMAKE_SHARED_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\")",
+            "set(CMAKE_MODULE_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\")",
         ] {
             assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
         }
