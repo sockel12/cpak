@@ -16,7 +16,7 @@ Every command accepts these options. `-V` belongs to `fracht` itself.
 | `-C, --directory <DIR>` | Run as if started in this directory. |
 | `-v, --verbose` | Show the commands that are run. |
 | `-h, --help` | Print help. |
-| `-V, --version` | Print the version. |
+| `-V, --version` | Print the version and, when known, the commit and its date, as in `fracht 0.1.1 (667d087fc 2026-12-19)`. |
 
 `fracht` without arguments prints the help. The exit code is 0 on success and 1 on an error. `run` and `test` return the exit code of the program they start. Errors are printed to standard error as `error: ...`, with hints on indented lines. Messages use color only on a terminal; `NO_COLOR` and `TERM=dumb` switch it off.
 
