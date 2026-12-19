@@ -541,3 +541,20 @@ fn clean_and_compdb_wait_for_a_build_that_uses_the_directory() {
     }
     assert!(!p.root().join("build").exists());
 }
+
+#[test]
+fn upper_case_and_plus_extensions_are_compiled_as_cpp() {
+    let p = package("app")
+        .file("src/Upper.C", "int up() { return 1; }\n")
+        .file("src/plus.c++", "int pp() { return 1; }\n")
+        .file("src/LOUD.CPP", "int loud() { return 1; }\n")
+        .file("src/plain.c", "int plain(void) { return 1; }\n")
+        .build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_has("Compiling app src/Upper.C");
+    for source in ["src/Upper.C", "src/plus.c++", "src/LOUD.CPP"] {
+        let compile = gcc.compilation_of(source);
+        assert!(compile.program.ends_with("g++") && compile.has("-std=c++17"), "{source}");
+    }
+    assert!(gcc.compilation_of("src/plain.c").program.ends_with("gcc"));
+}

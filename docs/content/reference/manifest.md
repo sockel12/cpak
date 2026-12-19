@@ -254,7 +254,7 @@ Both need the fixed layout: in a recipe, in a package with `sources` under `[bui
 
 A `[[bin]]`:
 
-- builds `build/<profile>/bin/<name>` from the `.c`, `.cc`, `.cpp` and `.cxx` files that its patterns match. They may lie anywhere in the package, such as in `tools/`, except in `tests/`.
+- builds `build/<profile>/bin/<name>` from the `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` and `.CPP` files that its patterns match. They may lie anywhere in the package, such as in `tools/`, except in `tests/`.
 - takes the files it names out of the library, if they are in `src/`.
 - compiles its files like those of `src/`: with `-Wall -Wextra`, with `include/` and `src/` on the include path for quoted includes, and under the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}).
 - links the package's library and its `[dependencies]`.

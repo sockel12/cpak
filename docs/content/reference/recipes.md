@@ -51,7 +51,7 @@ system-libs = ["m"]
 `sources` lists files relative to the unpacked code:
 
 - An entry without `*` is a path and is used as written.
-- An entry with `*` is a pattern. `*` matches part of one file or directory name, and `**` matches any number of directories. A pattern selects only files ending in `.c`, `.cc`, `.cpp` or `.cxx`. Examples: `src/*.cc`, `src/**/*.cc`, `src/**/u*.cc`.
+- An entry with `*` is a pattern. `*` matches part of one file or directory name, and `**` matches any number of directories. A pattern selects only files ending in `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` or `.CPP`. Examples: `src/*.cc`, `src/**/*.cc`, `src/**/u*.cc`.
 - `.c` files are compiled with the C compiler and without `-std=`. The others are compiled with the C++ compiler and the recipe's `cxx-std`.
 - Everything is compiled with `-w`.
 

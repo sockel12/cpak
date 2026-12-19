@@ -22,7 +22,7 @@ This page lists what fracht does not do.
 - **No generated headers.** There is no `configure_file`: a package learns its name, version and directory only through the [placeholders]({{< relref "reference/manifest.md#placeholders" >}}) in its defines and flags.
 - **The tests of a test program share one process.** fracht runs each test program once; googletest runs its tests one after the other in that process.
 - **Tests cannot find a built program.** fracht tells a test program nothing about where the package's programs are. A test that runs one has to know the path `build/<profile>/bin/<name>` itself.
-- **No C++20 modules.** Only `.c`, `.cc`, `.cpp` and `.cxx` files are compiled.
+- **No C++20 modules.** Only `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` and `.CPP` files are compiled.
 - **Conditions know four systems and four processors.** `os` is Linux, macOS, Windows or FreeBSD, `arch` is x86, x86_64, ARM or AArch64. On any other target only negations such as `not(windows)` hold.
 - **Flags are not translated.** `flags` and `link-flags` reach the compiler as written. fracht does not check whether the compiler accepts them.
 - **No `[patch]` or override** for the requirements of a dependency. If a dependency asks for a version that does not fit, use another version of it, a path dependency of your own, or a recipe.

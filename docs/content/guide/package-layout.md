@@ -15,7 +15,7 @@ A package has a fixed layout. There is no list of source files in `Fracht.toml`;
 
 All three directories must exist. `fracht new` and `fracht init` create them.
 
-Sources end in `.cpp`, `.cc`, `.cxx` or `.c`. New files are found on the next build, and the manifest does not change when you add, rename or remove one. Names that start with `.` are skipped, and so are symbolic links that lead nowhere or back into a directory they are in.
+Sources end in `.cpp`, `.cc`, `.cxx`, `.c++`, `.C` or `.CPP`, which are compiled as C++, or in `.c`, which is compiled as C. The case counts, as for GCC: `.C` is C++, `.c` is C, and `.Cpp` is no source. New files are found on the next build, and the manifest does not change when you add, rename or remove one. Names that start with `.` are skipped, and so are symbolic links that lead nowhere or back into a directory they are in.
 
 ## What is built
 

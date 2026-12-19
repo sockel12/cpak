@@ -27,7 +27,8 @@ pub const BUILD_OUTPUTS: [&str; 5] = [
 ];
 pub const REQUIRED_DIRS: [&str; 3] = [INCLUDE_DIR, SOURCE_DIR, TEST_DIR];
 
-const CXX_EXTENSIONS: [&str; 3] = ["cpp", "cc", "cxx"];
+/// Compared exactly, as GCC does: `.C` is C++ and `.c` is C.
+const CXX_EXTENSIONS: [&str; 6] = ["cpp", "cc", "cxx", "c++", "C", "CPP"];
 const C_EXTENSION: &str = "c";
 
 /// A package's files by role. Paths are relative to the package root with `/` separators.
@@ -562,6 +563,28 @@ mod tests {
         let manifest = crate::manifest::Manifest::parse(text).unwrap();
         let dirs: Vec<String> = program_dirs(&manifest.programs).into_iter().collect();
         assert_eq!(dirs, ["", "gen", "tools/a", "tools/x"]);
+    }
+
+    #[test]
+    fn extensions_are_compared_exactly() {
+        let sources = classify(&[
+            "src/a.cpp",
+            "src/b.cc",
+            "src/c.cxx",
+            "src/d.c++",
+            "src/e.C",
+            "src/f.CPP",
+            "src/g.c",
+            "src/h.Cpp",
+            "src/i.CC",
+            "src/j.h",
+        ]);
+        let library: Vec<&str> = sources.library.iter().map(String::as_str).collect();
+        assert_eq!(
+            library,
+            ["src/a.cpp", "src/b.cc", "src/c.cxx", "src/d.c++", "src/e.C", "src/f.CPP", "src/g.c"]
+        );
+        assert!(is_c_source("src/g.c") && !is_c_source("src/e.C"));
     }
 
     fn classify(paths: &[&str]) -> Sources {
