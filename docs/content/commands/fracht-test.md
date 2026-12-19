@@ -29,13 +29,18 @@ error: 1 of 2 test programs failed
 
 Before compiling, it checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/` as well as in `include/`, `src/` and the sources of `[[bin]]`.
 
-`FILTER` is a plain word, which runs the tests whose name contains it, or a googletest filter. A filter containing `*`, `?`, `:` or `-` is passed as given. The filter and the arguments after `--` go to every test program that runs.
+What `FILTER` becomes depends on the package's test framework:
+
+- If `googletest` is one of the package's `[dependencies]` or `[dev-dependencies]`, the filter becomes `--gtest_filter`. A plain word runs the tests whose name contains it (`--gtest_filter=*Greeting*`). A filter containing `*`, `?`, `:` or `-` is passed as given.
+- Otherwise the filter is passed unchanged as the first argument. Catch2 and doctest, for example, take a test spec there: `fracht test '[parse]'` runs `<name>-tests [parse]`.
+
+The filter and the arguments after `--` go to every test program that runs.
 
 ## Options
 
 | Option | Description |
 |---|---|
-| `[FILTER]` | Run only the tests whose name contains this, or matches it as a googletest filter |
+| `[FILTER]` | Run only the matching tests: a googletest filter, or for other frameworks their test spec |
 | `[ARGS]...` | Arguments for every test program that runs, such as --gtest_repeat=10 |
 | `--test <NAME>` | Run only this test program; the default one has the package's name. |
 | `-C, --directory <DIR>` | Run as if started in this directory. |

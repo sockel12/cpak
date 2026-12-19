@@ -50,6 +50,8 @@ Include the package's own headers with quotes and `<gtest/gtest.h>` with angle b
 | `'Greeting.*'` | A googletest filter. A filter containing `*`, `?`, `:` or `-` is passed as given. |
 | `-- <args>` | Everything after `--` goes to every test program that runs. |
 
+The filter becomes `--gtest_filter` only when `googletest` is one of the package's `[dependencies]` or `[dev-dependencies]`. With another test framework, such as Catch2 from a registry, fracht passes the filter unchanged as the first argument of the test program, so it works as that framework's test spec: `fracht test '[parse]'` runs the Catch2 tests tagged `[parse]`.
+
 `--release` builds and runs the tests with the release profile. If `tests/` contains no source file, `fracht test` says so.
 
 ## Versions of googletest
