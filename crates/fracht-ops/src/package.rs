@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::layout::{self, AngleInclude, LayoutError, Rules, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError};
+use fracht_core::placeholder::{Expandable, Facts};
 use fracht_core::plan::{CMakeBuild, Unit};
 use fracht_core::target::{CompilerKind, Target};
 use fracht_core::{brand, cmake};
@@ -83,7 +84,8 @@ fn describe(found: &[OwnHeaderInAngles]) -> String {
 pub fn locate(start: &Path) -> Result<PathBuf, PackageError> {
     start
         .ancestors()
-        .find(|dir| dir.join(brand::MANIFEST_FILE).is_file())
+        // A manifest that is not a file is reported when it cannot be read.
+        .find(|dir| dir.join(brand::MANIFEST_FILE).exists())
         .map(Path::to_owned)
         .ok_or_else(|| PackageError::NotFound { start: start.to_owned() })
 }
@@ -293,7 +295,8 @@ impl Package {
         if found.is_empty() { Ok(()) } else { Err(PackageError::AngleIncludes(found)) }
     }
 
-    /// The package as the build planner sees it, without its dependencies.
+    /// The package as the build planner sees it, without its dependencies,
+    /// with the placeholders of its lists replaced by its own facts.
     pub fn unit(&self) -> Unit {
         let build = &self.manifest.build;
         // Collecting the components drops the `.` of an entry that names the root itself.
@@ -319,6 +322,14 @@ impl Package {
             let public = build.include_dirs.clone().unwrap_or_else(default_include);
             (dirs(&public), dirs(&build.private_include_dirs))
         };
+        let package_dir = self.root.to_string_lossy();
+        let version = self.manifest.package.version.to_string();
+        let facts = Facts {
+            name: self.manifest.package.name.as_str(),
+            version: &version,
+            package_dir: &package_dir,
+        };
+        let expand = |list: &[Expandable]| list.iter().map(|entry| entry.expand(&facts)).collect();
         Unit {
             name: Some(self.manifest.package.name.clone()),
             root: self.source_root.clone(),
@@ -327,15 +338,17 @@ impl Package {
             programs: self.sources.programs.clone(),
             test_sources: self.sources.tests.clone(),
             test_programs: self.sources.test_programs.clone(),
+            test_defines: expand(&build.test.defines),
+            test_flags: expand(&build.test.flags),
             include_dirs,
             private_include_dirs,
             quote_own_includes: fixed,
-            defines: build.defines.clone(),
-            exported_defines: exports.defines.clone(),
-            flags: build.flags.clone(),
-            exported_flags: exports.flags.clone(),
-            link_flags: build.link_flags.clone(),
-            exported_link_flags: exports.link_flags.clone(),
+            defines: expand(&build.defines),
+            exported_defines: expand(&exports.defines),
+            flags: expand(&build.flags),
+            exported_flags: expand(&exports.flags),
+            link_flags: expand(&build.link_flags),
+            exported_link_flags: expand(&exports.link_flags),
             system_libs: exports.system_libs.iter().map(|lib| lib.as_str().to_owned()).collect(),
             cmake,
             out_dir: None,

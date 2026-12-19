@@ -20,6 +20,8 @@ pub struct Home {
 pub struct NoHome;
 
 impl Home {
+    /// A relative path is taken from the current directory, which `-C` has
+    /// already changed: the compiler and other tools run elsewhere.
     pub fn from_env() -> Result<Self, NoHome> {
         let explicit = std::env::var_os(brand::HOME_ENV).map(PathBuf::from);
         let default = || {
@@ -29,6 +31,7 @@ impl Home {
         explicit
             .filter(|path| !path.as_os_str().is_empty())
             .or_else(default)
+            .map(|path| std::path::absolute(&path).unwrap_or(path))
             .map(Self::at)
             .ok_or(NoHome)
     }

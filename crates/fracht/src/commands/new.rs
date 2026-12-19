@@ -2,9 +2,12 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::cxx_std::CxxStd;
 use fracht_core::license::{self, License};
+use fracht_core::manifest::Manifest;
 use fracht_core::name::PackageName;
-use fracht_core::{brand, template};
+use fracht_core::template::TemplateFile;
+use fracht_core::{brand, layout, template};
 use fracht_ops::detect::{self, Env};
+use fracht_ops::fsx;
 use fracht_ops::home::Home;
 use fracht_ops::scaffold::{self, Mode};
 use fracht_ops::vcs::{self, Repository};
@@ -12,6 +15,7 @@ use fracht_ops::vcs::{self, Repository};
 use crate::{Context, templates};
 
 const DEFAULT_STANDARD: CxxStd = CxxStd::Cxx17;
+const GITIGNORE: &str = ".gitignore";
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Vcs {
@@ -82,34 +86,144 @@ pub fn init(context: &Context, args: &InitArgs) -> crate::Result<()> {
 
 fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crate::Result<()> {
     let dir = context.cwd.join(path);
-    let name = package_name(&dir, options.name.as_deref())?;
-    let cxx_std = options.cxx_std.unwrap_or_else(|| default_standard(context));
+    let existing = match mode {
+        Mode::Create => None,
+        Mode::AddMissing => existing_manifest(&dir)?,
+    };
+    let name = match &existing {
+        Some(manifest) => manifest_name(manifest, options.name.as_deref())?,
+        None => package_name(&dir, options.name.as_deref())?,
+    };
+    let known_std = options.cxx_std.or(existing.as_ref().map(|manifest| manifest.package.cxx_std));
+    let cxx_std = known_std.unwrap_or_else(|| default_standard(context));
+    let code = match mode {
+        Mode::Create => Code::default(),
+        Mode::AddMissing => Code::find(&dir)?,
+    };
+    let lib = if code.in_src { code.main.is_none() } else { options.lib };
     let home = Home::from_env().ok();
-    let files = templates::load(home.as_ref(), options.template.as_deref(), !options.lib)?;
+    let files = templates::load(home.as_ref(), options.template.as_deref(), !lib)?;
 
     let values = template::Values { name: &name, cxx_std, license: &options.license };
-    let written = scaffold::write(&dir, &template::render(&files, &values), mode)?;
+    let rendered = template::render(&files, &values)?;
+    let gitignore = rendered
+        .iter()
+        .find(|file| file.path == GITIGNORE && dir.join(GITIGNORE).is_file())
+        .map(|file| file.contents.clone());
+    let (to_write, left_out): (Vec<TemplateFile>, Vec<TemplateFile>) = rendered
+        .into_iter()
+        .filter(|file| !dir.join(&file.path).exists())
+        .partition(|file| !code.keeps_out(&file.path));
+    check_name(&name, &to_write)?;
+    let written = scaffold::write(&dir, &to_write, mode)?;
     scaffold::ensure_layout(&dir)?;
     let mut added = written;
+    if let Some(wanted) = gitignore
+        && let Some(entries) = extend_gitignore(&dir, &wanted)?
+    {
+        added.push(format!("{GITIGNORE} entries {entries}"));
+    }
     if options.vcs == Vcs::Git && repository_created(context, &dir) {
         added.push("a git repository".to_owned());
     }
 
-    let kind = if options.lib { "library" } else { "application" };
+    let kind = if lib { "library" } else { "application" };
     match mode {
         Mode::Create => {
             context.shell.status("Created", format!("{kind} `{name}` in {}", dir.display()))
         }
-        Mode::AddMissing if added.is_empty() => {
+        Mode::AddMissing if added.is_empty() && left_out.is_empty() => {
             context.shell.note(format!(
                 "`{name}` already has every file of the template; nothing was changed"
+            ));
+        }
+        Mode::AddMissing if added.is_empty() => {
+            context.shell.note(format!(
+                "`{name}` already has every file of the template that fits it; nothing was changed"
             ));
         }
         Mode::AddMissing => {
             context.shell.status("Created", format!("{kind} `{name}`; added {}", added.join(", ")));
         }
     }
+    if !left_out.is_empty() {
+        let paths: Vec<&str> = left_out.iter().map(|file| file.path.as_str()).collect();
+        context.shell.note(code.explain(&paths));
+    }
     Ok(())
+}
+
+/// Appends what the template's `.gitignore` has and the user's lacks, such
+/// as `/build`, which would otherwise end up in the repository. Returns the
+/// lines added.
+fn extend_gitignore(dir: &Path, wanted: &[u8]) -> crate::Result<Option<String>> {
+    let path = dir.join(GITIGNORE);
+    let existing = fsx::read_to_string(&path)?;
+    let missing =
+        template::missing_lines(&existing, std::str::from_utf8(wanted).unwrap_or_default());
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let mut extended = existing.clone();
+    if !extended.is_empty() && !extended.ends_with('\n') {
+        extended.push('\n');
+    }
+    for line in &missing {
+        extended.push_str(line);
+        extended.push('\n');
+    }
+    fsx::write(&path, extended)?;
+    Ok(Some(missing.join(", ")))
+}
+
+/// The C and C++ files a directory has before `init`. The template's code
+/// is not added next to them: a second `main`, or the template's sample
+/// library compiled into the user's, is not what anyone wants.
+#[derive(Default)]
+struct Code {
+    in_src: bool,
+    in_tests: bool,
+    /// Relative to `src/`.
+    main: Option<String>,
+}
+
+impl Code {
+    fn find(dir: &Path) -> crate::Result<Self> {
+        let code_below = |sub: &str| -> crate::Result<Vec<String>> {
+            let files = fsx::files_below(&dir.join(sub))?;
+            Ok(files.into_iter().filter(|file| template::is_code(file)).collect())
+        };
+        let src = code_below(layout::SOURCE_DIR)?;
+        let main = src.iter().find(|file| template::is_main(file)).cloned();
+        let in_tests = !code_below(layout::TEST_DIR)?.is_empty();
+        Ok(Self { in_src: !src.is_empty(), in_tests, main })
+    }
+
+    fn keeps_out(&self, path: &str) -> bool {
+        let top = path.split('/').next().unwrap_or_default();
+        let sample = [layout::SOURCE_DIR, layout::INCLUDE_DIR, layout::TEST_DIR];
+        // The template's tests test the template's sources, so they stay out with them.
+        (self.in_src && sample.contains(&top)) || (self.in_tests && top == layout::TEST_DIR)
+    }
+
+    fn explain(&self, left_out: &[&str]) -> String {
+        if !self.in_src {
+            return format!(
+                "tests/ already has sources, so the template's tests were left out: {}",
+                left_out.join(", ")
+            );
+        }
+        let kind = match &self.main {
+            Some(main) => format!("src/{main} makes the package an application"),
+            None => "without src/main.cpp the package is a library; \
+                     a program's source goes in src/main.cpp or src/bin/<name>.cpp"
+                .to_owned(),
+        };
+        format!(
+            "src/ already has sources, so the template's sources, headers and tests were left out: {}\n  {kind}",
+            left_out.join(", ")
+        )
+    }
 }
 
 /// A package without a repository is still a package: failing to create one only warns.
@@ -125,15 +239,80 @@ fn repository_created(context: &Context, dir: &Path) -> bool {
 
 fn package_name(dir: &Path, explicit: Option<&str>) -> crate::Result<PackageName> {
     if let Some(name) = explicit {
-        return Ok(name.parse()?);
+        return name.parse::<PackageName>().map_err(|error| {
+            let lower = name.to_ascii_lowercase();
+            match lower.parse::<PackageName>() {
+                Ok(_) => format!("{error}\n  `--name {lower}` would be valid").into(),
+                Err(_) => error.into(),
+            }
+        });
     }
     // `.` has no name of its own; the directory it stands for has.
     let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
     let from_dir = resolved.file_name().unwrap_or_default().to_string_lossy();
     from_dir.parse().map_err(|error| {
-        format!("{error}\n  use `--name` to give the package another name than its directory")
-            .into()
+        let lower = from_dir.to_ascii_lowercase();
+        let hint = match lower.parse::<PackageName>() {
+            Ok(_) => format!(
+                "`--name {lower}` keeps the directory `{from_dir}` and names the package `{lower}`"
+            ),
+            Err(_) => "use `--name` to give the package another name than its directory".to_owned(),
+        };
+        format!("{error}\n  {hint}").into()
     })
+}
+
+fn existing_manifest(dir: &Path) -> crate::Result<Option<Manifest>> {
+    let path = dir.join(brand::MANIFEST_FILE);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let manifest = Manifest::parse(&fsx::read_to_string(&path)?)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some(manifest))
+}
+
+/// The manifest that exists is what names the package.
+fn manifest_name(manifest: &Manifest, explicit: Option<&str>) -> crate::Result<PackageName> {
+    let name = &manifest.package.name;
+    match explicit {
+        Some(explicit) if explicit != name.as_str() => Err(format!(
+            "{} names the package `{name}`, but `--name {explicit}` was given\n  \
+             leave out `--name`, or change `name` in {} first",
+            brand::MANIFEST_FILE,
+            brand::MANIFEST_FILE
+        )
+        .into()),
+        _ => Ok(name.clone()),
+    }
+}
+
+/// Refuses a name with which the files about to be written would not build.
+fn check_name(name: &PackageName, files: &[TemplateFile]) -> crate::Result<()> {
+    let code = [layout::SOURCE_DIR, layout::INCLUDE_DIR, layout::TEST_DIR];
+    let writes_code =
+        files.iter().any(|file| code.contains(&file.path.split('/').next().unwrap_or_default()));
+    let mut reason = template::unusable_name(name).filter(|_| writes_code);
+    let manifest = files.iter().find(|file| file.path == brand::MANIFEST_FILE);
+    let text = manifest.and_then(|file| std::str::from_utf8(&file.contents).ok());
+    let manifest = text.and_then(|text| Manifest::parse(text).ok());
+    if let Some(manifest) = manifest
+        && (manifest.dependencies.contains_key(name)
+            || manifest.dev_dependencies.contains_key(name))
+    {
+        reason = Some(format!(
+            "the package name `{name}` cannot be used: the template makes `{name}` a dependency, \
+             and a package cannot depend on itself"
+        ));
+    }
+    match reason {
+        Some(reason) => Err(format!(
+            "{reason}\n  `--name` gives the package another name, such as `my-{name}`, \
+             whatever its directory is called"
+        )
+        .into()),
+        None => Ok(()),
+    }
 }
 
 /// C++17, or less if the compiler on this machine cannot do it, so that a
@@ -148,7 +327,7 @@ fn default_standard(context: &Context) -> CxxStd {
     context.shell.note(format!(
         "{} supports {newest} at most, so the package is set to that instead of {DEFAULT_STANDARD}\n  \
          `--cxx-std` or `cxx-std` in {} overrides it",
-        cxx.display(),
+        cxx,
         brand::MANIFEST_FILE
     ));
     newest

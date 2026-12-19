@@ -26,10 +26,11 @@ Rules:
 - A table needs `version`, `path`, `git` or `url`. `path`, `git` and `url` exclude each other.
 - `registry` combines only with `version`.
 - `path` combines only with `version`. A relative path starts at the directory of the manifest that names it.
-- `git` needs exactly one of `tag`, `rev` or `branch`, and combines only with `version`. `Fracht.lock` records the commit. A branch moves only on `fracht update`. fracht runs the `git` program and does not fetch submodules.
+- `git` needs exactly one of `tag`, `rev` or `branch`, and combines only with `version`. `Fracht.lock` records the commit together with the reference, as in `git+https://example.com/mylib.git?tag=v1.2.0#<commit>`. A branch moves only on `fracht update`. A changed `tag`, `rev` or `branch` takes effect on the next build, and `--locked` refuses it and names both references. fracht runs the `git` program and does not fetch submodules.
 - `url` needs `sha256` and nothing else. The archive is a `.tar.gz` that contains a fracht package: a `Fracht.toml` at its top level or in a single top-level directory. Upstream source archives belong in a [recipe]({{< relref "reference/recipes.md" >}}).
 - A `version` next to `path` or `git` is checked against the package found there. Without one, any version is accepted.
 - A published package may depend only on registry packages.
+- No package may depend on itself, directly or through others. fracht names the cycle, such as `cy1 → cy2 → cy1`. Unlike Cargo, this includes a development dependency that depends on your package: the libraries of a test program are linked in one order, so such a library would come before the one it needs.
 
 ## Requirements
 
@@ -89,5 +90,15 @@ To resolve a conflict, change a requirement, use another version of a dependency
 2. A dependency without it uses `default`.
 3. A dependency listed by a package in a registry, with no `registry` of its own, comes from the registry of that package.
 4. A package pinned to `path`, `git` or `url` never asks a registry.
+
+A build takes each package name from one registry. If two packages want a name from different registries, fracht stops and names both:
+
+```text
+error: `secretlib` is wanted from two registries: from `company` by internal 1.0.0, and from `default` by aaa-pub 1.0.0
+  a build takes each name from one registry only, and fracht does not guess which one is meant
+  to choose, give `secretlib` a registry in Fracht.toml: secretlib = { version = "...", registry = "company" }
+```
+
+A `registry` on the dependency in your own `Fracht.toml` decides for every package that only implies a registry. A registry that another package names explicitly, in its manifest or its index line, is never overridden; if it disagrees with yours, the build stops.
 
 Naming a registry that `config.toml` does not define is an error. The built-in googletest is offered under `default` only.

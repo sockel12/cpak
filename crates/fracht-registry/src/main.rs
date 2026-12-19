@@ -1,5 +1,5 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -62,7 +62,7 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {error}");
+            let _ = writeln!(io::stderr(), "error: {error}");
             ExitCode::FAILURE
         }
     }
@@ -77,14 +77,15 @@ fn run(cli: Cli) -> Result<(), Error> {
         .map_err(|source| Error::Listen { addr: cli.listen.clone(), source })?;
     let server = serve(listener, &config)?;
 
-    eprintln!(
+    let _ = writeln!(
+        io::stderr(),
         "serving `{}` on {} as {}",
         config.data_dir.display(),
         server.local_addr(),
         config.base_url
     );
     if config.tokens.is_empty() {
-        eprintln!("no token is configured: publishing is disabled");
+        let _ = writeln!(io::stderr(), "no token is configured: publishing is disabled");
     }
     server.wait();
     Ok(())

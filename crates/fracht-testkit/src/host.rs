@@ -18,6 +18,15 @@ use std::sync::{Arc, Mutex};
 pub struct FileHost {
     url: String,
     dir: PathBuf,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+/// What the host saw of one request.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub authorization: Option<String>,
 }
 
 #[derive(Default)]
@@ -72,14 +81,25 @@ impl FileHost {
     pub fn start(dir: &Path, rules: HostRules) -> FileHost {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind file host");
         let url = format!("http://{}", listener.local_addr().expect("file host address"));
-        let served = Arc::new(Served { dir: dir.to_owned(), rules, requests: Mutex::default() });
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let served = Arc::new(Served {
+            dir: dir.to_owned(),
+            rules,
+            requests: Arc::clone(&requests),
+            counts: Mutex::default(),
+        });
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let served = Arc::clone(&served);
                 std::thread::spawn(move || served.answer(stream));
             }
         });
-        FileHost { url, dir: dir.to_owned() }
+        FileHost { url, dir: dir.to_owned(), requests }
+    }
+
+    /// Every request answered so far, in order.
+    pub fn requests(&self) -> Vec<Request> {
+        self.requests.lock().expect("request log").clone()
     }
 
     pub fn url(&self) -> &str {
@@ -101,8 +121,9 @@ impl FileHost {
 struct Served {
     dir: PathBuf,
     rules: HostRules,
+    requests: Arc<Mutex<Vec<Request>>>,
     /// Requests for the file of the interference so far, by method.
-    requests: Mutex<HashMap<String, usize>>,
+    counts: Mutex<HashMap<String, usize>>,
 }
 
 fn etag(content: &[u8]) -> String {
@@ -143,6 +164,11 @@ impl Served {
             return;
         }
 
+        self.requests.lock().expect("request log").push(Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            authorization: authorization.clone(),
+        });
         let allowed = self
             .rules
             .private_token
@@ -156,7 +182,7 @@ impl Served {
             .map_or_else(String::new, |(_, origin)| format!("Location: {origin}{path}\r\n"));
         let interfering = self.rules.interference.as_ref().filter(|rule| rule.path == path);
         let count = interfering.map_or(0, |_| {
-            let mut requests = self.requests.lock().expect("request counts");
+            let mut requests = self.counts.lock().expect("request counts");
             let count = requests.entry(method.to_owned()).or_default();
             *count += 1;
             *count
