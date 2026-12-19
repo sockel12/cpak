@@ -30,7 +30,7 @@ pub enum HttpError {
     #[error("{url}: {message}")]
     Transport { url: String, message: String },
     #[error("{url}: the server answered {status}{}", if detail.is_empty() { String::new() } else { format!(": {detail}") })]
-    Status { url: String, status: u16, detail: String },
+    Status { url: String, status: u16, detail: String, authenticated: bool },
     #[error("{url}: more than {MAX_REDIRECTS} redirects")]
     TooManyRedirects { url: String },
     #[error("cannot read {}: {source}", path.display())]
@@ -44,6 +44,10 @@ pub enum HttpError {
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The URL that answered, after any redirects.
+    pub url: String,
+    /// Whether the request to that URL carried the credentials.
+    pub authenticated: bool,
 }
 
 impl Http {
@@ -99,7 +103,8 @@ impl Http {
             status => {
                 let detail =
                     server_message(&response.body).unwrap_or_else(|| first_line(&response.body));
-                Err(HttpError::Status { url, status, detail })
+                let Response { url, authenticated, .. } = response;
+                Err(HttpError::Status { url, status, detail, authenticated })
             }
         }
     }
@@ -133,7 +138,8 @@ impl Http {
         for _ in 0..=MAX_REDIRECTS {
             let mut request = ureq::http::Request::builder().method(method).uri(&current);
             // Credentials belong to the host they were issued for and never follow a redirect elsewhere.
-            if let Some((name, value)) = auth.filter(|_| origin(&current) == origin(url)) {
+            let credentials = auth.filter(|_| origin(&current) == origin(url));
+            if let Some((name, value)) = credentials {
                 request = request.header(name, value);
             }
             let request = request.body(body.unwrap_or_default()).map_err(|error| {
@@ -153,7 +159,12 @@ impl Http {
                 .limit(MAX_BODY_BYTES)
                 .read_to_vec()
                 .map_err(transport(&current))?;
-            return Ok(Response { status, body });
+            return Ok(Response {
+                status,
+                body,
+                url: current,
+                authenticated: credentials.is_some(),
+            });
         }
         Err(HttpError::TooManyRedirects { url: url.to_owned() })
     }

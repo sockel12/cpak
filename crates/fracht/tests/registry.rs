@@ -619,3 +619,54 @@ fn registry_in_an_artifactory_repository_is_published_with_fracht_and_names_refu
         .success()
         .stderr_has("Fetched 1 package;");
 }
+
+/// Artifactory redirects to its custom base URL, which can be another origin
+/// than the one in `index`; the token does not go along, and the refusal
+/// that follows is no reason to doubt the token.
+#[test]
+fn refusal_after_a_redirect_to_another_origin_names_where_it_came_from() {
+    let lib = package("mylib").build();
+    let hosted = lib.root().with_file_name("host");
+    let private = || HostRules {
+        private_token: Some("s3cret".to_owned()),
+        flavor: Flavor::Artifactory,
+        ..HostRules::default()
+    };
+    let base = FileHost::start(&hosted, private());
+    let entry = FileHost::start(
+        &hosted,
+        HostRules { redirect: Some(("/moved/".to_owned(), base.url().to_owned())), ..private() },
+    );
+    let url = entry.url();
+    entry.write(
+        "index/config.json",
+        &format!(r#"{{"dl": "{url}/moved/{{name}}-{{version}}.fracht"}}"#),
+    );
+    lib.write_home("config.toml", &bearer_registry(url));
+    lib.fracht("publish")
+        .env(TOKEN_VARIABLE, "s3cret")
+        .assert()
+        .failure()
+        .stderr_has(
+            "error: registry `default` refused mylib 0.1.0 (401): Authentication is required",
+        )
+        .stderr_has(&format!(
+            "  the credentials of registry `default` are sent only to {url}, where its index is"
+        ));
+
+    let line = lib.fracht("package --index-line").assert().success().stdout().to_owned();
+    entry.write("index/my/li/mylib", &line);
+    let user = app("mylib = \"0.1\"\n").build();
+    user.write_home("config.toml", &bearer_registry(url));
+    user.fracht("fetch")
+        .env(TOKEN_VARIABLE, "s3cret")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: registry `default`: {}/moved/mylib-0.1.0.fracht: the server answered 401: Authentication is required",
+            base.url()
+        ))
+        .stderr_has(&format!(
+            "  the credentials of registry `default` are sent only to {url}, where its index is"
+        ));
+}
