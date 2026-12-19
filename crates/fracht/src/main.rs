@@ -3,7 +3,7 @@ mod shell;
 mod templates;
 mod workspace;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -98,11 +98,11 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<ExitCode> {
-    let mut cwd = std::env::current_dir()
-        .map_err(|error| format!("cannot find the current directory: {error}"))?;
     if let Some(directory) = directory {
-        cwd.push(directory);
+        enter(&directory)?;
     }
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("cannot find the current directory: {error}"))?;
     let context = Context { cwd, shell };
     match command {
         Command::New(args) => new::new(&context, &args)?,
@@ -128,4 +128,14 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
         Command::SelfTest(args) => return Ok(self_test::run(&args)),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `-C`: the programs and tests that fracht starts run there as well.
+fn enter(directory: &Path) -> Result<()> {
+    if !directory.is_dir() {
+        let what = if directory.exists() { "is not a directory" } else { "does not exist" };
+        return Err(format!("`-C {}` {what}", directory.display()).into());
+    }
+    std::env::set_current_dir(directory)
+        .map_err(|error| format!("cannot change to `-C {}`: {error}", directory.display()).into())
 }

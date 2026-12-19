@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::fs::{self, File, TryLockError};
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -219,7 +220,7 @@ pub fn execute(
                     queue = wake.wait(queue).unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let outcome = perform(&actions[index], forced, options, progress);
+            let outcome = perform_guarded(&actions[index], forced, options, progress);
 
             let mut queue = lock(&queue);
             queue.unfinished -= 1;
@@ -276,6 +277,30 @@ impl From<IoError> for Stop {
     fn from(error: IoError) -> Self {
         Self::Io(error)
     }
+}
+
+/// A panic is a failure of its action, like any other: the remaining
+/// workers must learn that it ended, or they would wait for it forever.
+fn perform_guarded(
+    action: &Action,
+    forced: bool,
+    options: &Options<'_>,
+    progress: &dyn Progress,
+) -> Result<bool, Stop> {
+    panic::catch_unwind(AssertUnwindSafe(|| perform(action, forced, options, progress)))
+        .unwrap_or_else(|payload| {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            Err(Stop::Failure(Box::new(Failure {
+                title: action.title(),
+                command: action.command.clone(),
+                output: String::new(),
+                reason: format!("fracht failed internally: {message}"),
+            })))
+        })
 }
 
 /// Returns whether the action had to be executed.
@@ -388,4 +413,55 @@ fn inputs_used(action: &Action) -> Vec<PathBuf> {
         }
     }
     inputs
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    struct Panicking;
+
+    impl Progress for Panicking {
+        fn started(&self, action: &Action) {
+            panic!("injected into {}", action.subject);
+        }
+
+        fn diagnostics(&self, _: &Action, _: &str) {}
+    }
+
+    fn plan(actions: usize) -> BuildPlan {
+        let dir = std::env::temp_dir().join("fracht-execute-test-that-does-not-exist");
+        let action = |index: usize| Action {
+            step: Step::Archive,
+            subject: format!("action {index}"),
+            command: CommandSpec { program: dir.join("tool"), args: Vec::new(), cwd: dir.clone() },
+            inputs: Vec::new(),
+            output: dir.join(format!("{index}.out")),
+            depfile: None,
+            fingerprint: dir.join(format!("{index}.fingerprint")),
+            needs: Vec::new(),
+            after: Vec::new(),
+        };
+        BuildPlan { actions: (0..actions).map(action).collect(), ..BuildPlan::default() }
+    }
+
+    #[test]
+    fn a_panicking_step_fails_the_build_instead_of_hanging_it() {
+        for jobs in [1, 4] {
+            let (sender, receiver) = mpsc::channel();
+            thread::spawn(move || {
+                let options = Options { jobs, salt: "" };
+                let _ = sender.send(execute(&plan(6), &options, &Panicking));
+            });
+            let result = receiver.recv_timeout(Duration::from_secs(30)).unwrap();
+            let Err(ExecuteError::Failed(failures)) = result else {
+                panic!("with {jobs} jobs: {result:?}");
+            };
+            assert!(!failures.is_empty());
+            assert!(failures[0].reason.contains("injected into action"), "{}", failures[0].reason);
+        }
+    }
 }

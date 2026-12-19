@@ -1,5 +1,6 @@
 use fracht_core::brand;
 use fracht_core::layout;
+use fracht_core::manifest::Dependency;
 use fracht_core::name::PackageName;
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
@@ -8,8 +9,8 @@ use fracht_ops::package;
 use fracht_ops::publish::{self, Packed};
 use fracht_ops::registry::RegistryError;
 
-use crate::Context;
 use crate::workspace::{self, NetworkOptions};
+use crate::{Context, shell};
 
 #[derive(clap::Args)]
 pub struct PackageArgs {
@@ -55,7 +56,11 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
     root.check_tests()?;
     let packed = publish::pack(&root)?;
     if args.list {
-        packed.files.iter().for_each(|file| println!("{file}"));
+        for file in &packed.files {
+            if !shell::stdout(&format!("{file}\n")) {
+                break;
+            }
+        }
         return Ok(());
     }
     let Packed { archive, entry, files } = &packed;
@@ -74,7 +79,7 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
         ),
     );
     if args.index_line {
-        println!("{}", entry.to_line());
+        let _ = shell::stdout(&format!("{}\n", entry.to_line()));
     }
     Ok(())
 }
@@ -83,6 +88,7 @@ pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
     root.check_tests()?;
     let Packed { archive, entry, .. } = publish::pack(&root)?;
+    let entry = entry.published_to(&args.registry);
     let session = workspace::open_session(Some(&root.root), &args.network)?;
     let registry =
         session.registry(&args.registry).ok_or_else(|| RegistryError::NotConfigured {
@@ -90,18 +96,21 @@ pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
             package: entry.name.clone(),
         })?;
 
-    // In an index, a dependency without a registry belongs to the registry of its dependent.
-    let unnamed: Vec<&str> = entry
-        .deps
+    // A registry with a publish API writes the index line from the manifest in the archive.
+    let unnamed: Vec<&str> = root
+        .manifest
+        .dependencies
         .iter()
-        .filter(|dep| dep.registry.is_none())
-        .map(|dep| dep.name.as_str())
+        .filter(|(_, dependency)| matches!(dependency, Dependency::Registry { registry: None, .. }))
+        .map(|(name, _)| name.as_str())
         .collect();
     if args.registry != DEFAULT_REGISTRY && !unnamed.is_empty() {
         context.shell.note(format!(
-            "users of this package will look for {} in registry `{}` as well; \
-             name another registry in {} if that is wrong",
+            "the index line names registry `{DEFAULT_REGISTRY}` for {}; if registry `{}` writes \
+             its index lines itself, as fracht-registry does, its users look for them in `{}` \
+             instead: write registry = \"{DEFAULT_REGISTRY}\" for them in {} to prevent that",
             unnamed.join(", "),
+            args.registry,
             args.registry,
             brand::MANIFEST_FILE
         ));

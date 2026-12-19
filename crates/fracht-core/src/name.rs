@@ -43,12 +43,12 @@ impl FromStr for PackageName {
         } else if name.len() > MAX_LENGTH {
             Some("it is longer than 64 characters")
         } else if !name.starts_with(|first: char| first.is_ascii_lowercase()) {
-            Some("it must start with a lowercase letter")
+            Some("it must start with a lowercase letter from `a` to `z`")
         } else if !name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c))
         {
-            Some("only lowercase letters, digits, `-` and `_` are allowed")
+            Some("only lowercase ASCII letters, digits, `-` and `_` are allowed")
         } else {
             None
         };

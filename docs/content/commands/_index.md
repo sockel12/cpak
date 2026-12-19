@@ -18,7 +18,21 @@ Every command accepts these options. `-V` belongs to `fracht` itself.
 | `-h, --help` | Print help. |
 | `-V, --version` | Print the version and, when known, the commit and its date, as in `fracht 0.1.1 (667d087fc 2026-12-19)`. |
 
-`fracht` without arguments prints the help. The exit code is 0 on success and 1 on an error. `run` and `test` return the exit code of the program they start. Errors are printed to standard error as `error: ...`, with hints on indented lines. Messages use color only on a terminal; `NO_COLOR` and `TERM=dumb` switch it off.
+`-C <DIR>` changes to `DIR` before anything else, as `git -C` and `make -C` do: the package is looked for from there, relative paths on the command line are taken from there, and the programs and tests that `run` and `test` start run there. A `DIR` that does not exist is an error for every command.
+
+`fracht` without arguments prints the help. Errors are printed to standard error as `error: ...`, with hints on indented lines. Messages use color only on a terminal; `NO_COLOR` and `TERM=dumb` switch it off.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success. |
+| 1 | An error, which fracht has printed. |
+| 2 | A usage error: an unknown command or option, or a missing or invalid argument. |
+
+`fracht run`, and `fracht test` when it runs one test program, end with the exit code of that program instead. A program ended by a signal gives 128 plus the signal's number, as in a shell: 134 for `SIGABRT` (6), 139 for `SIGSEGV` (11); fracht prints which signal it was. `fracht test` running several test programs ends with 1 if any of them failed, however it failed.
+
+A closed standard output or standard error, as in `fracht build 2>&1 | head`, does not change the exit code: the command goes on and only its messages are lost. `fracht tree`, `fracht build --dry-run` and `fracht package --list`, whose purpose is that output, stop early with 0.
 
 ## Package
 

@@ -23,7 +23,7 @@ The index root is the `index` URL or directory of the registry. fracht adds a tr
 | `dl` | Required. Download URL template. fracht replaces `{name}`, `{version}` and `{sha256}`, the last with the 64 hexadecimal digits from the index. It may point to another origin; requests there carry no credentials. |
 | `api` | Base URL of the publish API, without a trailing slash. Leave it out for a static registry. |
 
-A `dl` without `://` that does not start with `/` is relative and joined to the index root. Any other `dl` is used as it is: a full URL or an absolute file path. For an HTTP registry, use a full URL. fracht keeps a copy of `config.json` and of every package file it read for offline use, including the answer that a package does not exist. Unknown keys are ignored.
+A `dl` without `://` that does not start with `/` is relative and joined to the index root; for an HTTP registry, fracht resolves `.` and `..` in the result itself, since not every server does. Any other `dl` is used as it is: a full URL or an absolute file path. fracht keeps a copy of `config.json` and of every package file it read for offline use, including the answer that a package does not exist. Unknown keys are ignored.
 
 ### Package files
 
@@ -51,7 +51,7 @@ The file holds one JSON object per line, one line per version, in any order. Bla
 | `sha256` | SHA-256 of the archive, 64 lowercase hexadecimal digits. |
 | `yanked` | Optional, default `false`. `true` hides the version from new resolutions. Lockfiles that name it keep working. |
 
-Clients ignore unknown keys. A dependency without `registry` is looked up in the registry where the entry was found.
+Clients ignore unknown keys. A dependency without `registry` is looked up in the registry where the entry was found. A `registry` is a name, not an address: a client looks it up in its own `config.toml`, so publisher and users must use the same name for the same registry. A client that does not know the name stops and says which index line asks for it. `fracht publish` writes `registry` for every dependency that does not come from the registry it publishes to.
 
 ## Archives
 
@@ -120,4 +120,4 @@ fracht sends one header, chosen by the registry's `auth` setting:
 | `basic` | `Authorization: Basic <base64 of username:password>`. The password may come from `token`. |
 | `header:<Name>` | `<Name>: <token>`, such as `X-JFrog-Art-Api` |
 
-The header goes with every request to the origin of the `index` URL, and not after a redirect to another origin. When a request is answered with 401 or 403, the error says whether credentials were sent: none because `auth` is not set or no token is known, none because the request went to another origin, or sent but not accepted. See [Configuration]({{< relref "reference/configuration.md" >}}).
+The header goes with every request to the origin of the `index` URL, and not to a mirror or after a redirect to another origin. It goes only if the user named that origin for the registry's credentials. When a request is answered with 401 or 403, the error says whether credentials were sent: none because `auth` is not set or no token is known, none because the credentials are bound to another origin, none because the request went to another origin (through `dl`, a mirror or a redirect), or sent but not accepted. See [Configuration]({{< relref "reference/configuration.md" >}}).

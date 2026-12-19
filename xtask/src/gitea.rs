@@ -6,15 +6,18 @@
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::Instant;
 
-use fracht_core::brand;
 use fracht_core::index::index_path;
 use fracht_core::name::PackageName;
 
 use crate::docker;
-use crate::shell::{self, Result, cargo, root};
+use crate::scenario::{
+    APP_MAIN, Fracht, GREETER_CPP, GREETER_TEST, build_fracht, expect_status, has, output,
+    remove_container, stdout_of, write,
+};
+use crate::shell::{self, Result};
 
 const IMAGE: &str = "gitea/gitea:28.5.0";
 const USER: &str = "tester";
@@ -29,10 +32,7 @@ pub fn run() -> Result<()> {
             return Err(format!("`{tool}` is not on PATH; the Gitea scenario needs it").into());
         }
     }
-    shell::run(cargo().args(["build", "--package", "fracht", "--bin", "fracht"]))?;
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root().join("target"), PathBuf::from);
-    let program = target.join("debug").join("fracht");
+    let program = build_fracht()?;
 
     let started = Instant::now();
     let scratch = std::env::temp_dir().join(format!("fracht-gitea-{}", std::process::id()));
@@ -117,7 +117,12 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     )?;
     let line = fracht.ok(&greeter, &["package", "--index-line"])?.stdout;
     let archive = greeter.join("build/package/greeter-0.1.0.fracht");
-    expect_status(gitea.upload(&archive, &archive_url)?, 409, "replacing an existing archive")?;
+    expect_status(
+        "Gitea",
+        gitea.upload(&archive, &archive_url)?,
+        409,
+        "replacing an existing archive",
+    )?;
     index.append(&index_path(&"greeter".parse::<PackageName>()?), &line)?;
     index.commit("greeter 0.1.0")?;
 
@@ -194,11 +199,13 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     private.commit("registry configuration")?;
     publish_by_hand(&fracht, gitea, &private, &base, ORG, "base", "0.1.1")?;
     expect_status(
+        "Gitea",
         gitea.anonymous_status(&format!("{}config.json", gitea.index_url(ORG, "fracht-index")))?,
         404,
         "an anonymous raw file",
     )?;
     expect_status(
+        "Gitea",
         gitea.anonymous_status(&gitea.archive_url(ORG, "base", "0.1.1"))?,
         401,
         "an anonymous package download",
@@ -257,6 +264,7 @@ fn publish_by_hand(
     let line = fracht.ok(dir, &["package", "--index-line"])?.stdout;
     let archive = dir.join(format!("build/package/{name}-{version}.fracht"));
     expect_status(
+        "Gitea",
         gitea.upload(&archive, &gitea.archive_url(owner, name, version))?,
         201,
         "an upload",
@@ -271,50 +279,6 @@ fn repository_json(name: &str, private: bool) -> String {
 
 fn registry_toml(index: &str) -> String {
     format!("[registries.default]\nindex = \"{index}\"\nauth = \"bearer\"\n")
-}
-
-fn write(path: &Path, contents: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    Ok(fs::write(path, contents)?)
-}
-
-fn has(text: &str, needle: &str) -> Result<()> {
-    if text.contains(needle) {
-        Ok(())
-    } else {
-        Err(format!("expected `{needle}` in:\n{text}").into())
-    }
-}
-
-fn expect_status(actual: u16, expected: u16, what: &str) -> Result<()> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(format!("Gitea answered {actual} to {what}, expected {expected}").into())
-    }
-}
-
-fn output(command: &mut Command) -> Result<Output> {
-    command
-        .output()
-        .map_err(|error| format!("cannot start {}: {error}", shell::describe(command)).into())
-}
-
-fn stdout_of(command: &mut Command) -> Result<String> {
-    let result = output(command)?;
-    if !result.status.success() {
-        return Err(format!(
-            "{} failed with {}\n{}{}",
-            shell::describe(command),
-            result.status,
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        )
-        .into());
-    }
-    Ok(String::from_utf8_lossy(&result.stdout).into_owned())
 }
 
 /// A Gitea container that is removed when this value goes away, on failure too.
@@ -481,15 +445,13 @@ impl Gitea {
 
 impl Drop for Gitea {
     fn drop(&mut self) {
-        let removed = output(Command::new("docker").args(["rm", "--force", &self.container]));
-        match removed {
-            Ok(result) if result.status.success() => {
-                step(&format!("removed container {}", self.container))
-            }
-            _ => eprintln!(
-                "gitea: could not remove container {}; run `docker rm -f {0}`",
+        if remove_container(&self.container) {
+            step(&format!("removed container {}", self.container));
+        } else {
+            eprintln!(
+                "gitea: could not remove container {}; run `docker rm -f -v {0}`",
                 self.container
-            ),
+            );
         }
     }
 }
@@ -542,116 +504,3 @@ impl Checkout<'_> {
         git(&["push", "--quiet", "origin", "main"])
     }
 }
-
-struct Fracht {
-    program: PathBuf,
-    home: PathBuf,
-    token: Option<String>,
-}
-
-struct Ran {
-    stdout: String,
-    stderr: String,
-}
-
-impl Ran {
-    fn stdout_has(&self, needle: &str) -> Result<&Self> {
-        has(&self.stdout, needle).map(|()| self)
-    }
-
-    fn stderr_has(&self, needle: &str) -> Result<&Self> {
-        has(&self.stderr, needle).map(|()| self)
-    }
-}
-
-impl Fracht {
-    fn new(program: &Path, home: &Path) -> Fracht {
-        Fracht { program: program.to_owned(), home: home.to_owned(), token: None }
-    }
-
-    fn with_token(&self, token: &str) -> Fracht {
-        Fracht {
-            program: self.program.clone(),
-            home: self.home.clone(),
-            token: Some(token.to_owned()),
-        }
-    }
-
-    fn run(&self, dir: &Path, args: &[&str]) -> Result<(bool, Ran, String)> {
-        let mut command = Command::new(&self.program);
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("FRACHT_") {
-                command.env_remove(name);
-            }
-        }
-        command.current_dir(dir).env(brand::HOME_ENV, &self.home).args(args);
-        if let Some(token) = &self.token {
-            command.env("FRACHT_REGISTRY_DEFAULT_TOKEN", token);
-        }
-        let result = output(&mut command)?;
-        let ran = Ran {
-            stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
-        };
-        Ok((
-            result.status.success(),
-            ran,
-            format!("`fracht {}` in {}", args.join(" "), dir.display()),
-        ))
-    }
-
-    fn ok(&self, dir: &Path, args: &[&str]) -> Result<Ran> {
-        let (success, ran, what) = self.run(dir, args)?;
-        if success {
-            Ok(ran)
-        } else {
-            Err(format!("{what} failed:\n{}{}", ran.stdout, ran.stderr).into())
-        }
-    }
-
-    fn fails(&self, dir: &Path, args: &[&str], needles: &[&str]) -> Result<Ran> {
-        let (success, ran, what) = self.run(dir, args)?;
-        if success {
-            return Err(format!(
-                "{what} succeeded but should have failed:\n{}{}",
-                ran.stdout, ran.stderr
-            )
-            .into());
-        }
-        for needle in needles {
-            ran.stderr_has(needle).map_err(|error| format!("{what}: {error}"))?;
-        }
-        Ok(ran)
-    }
-}
-
-const GREETER_CPP: &str = r#"#include "greeter/greeter.hpp"
-
-#include "base/base.hpp"
-
-namespace greeter {
-
-std::string greeting() {
-    return base::greeting() + " via greeter";
-}
-
-}
-"#;
-
-const GREETER_TEST: &str = r#"#include "greeter/greeter.hpp"
-
-#include <gtest/gtest.h>
-
-TEST(Greeting, WrapsBase) {
-    EXPECT_EQ(0u, greeter::greeting().find("Hello from base"));
-}
-"#;
-
-const APP_MAIN: &str = r#"#include <iostream>
-
-#include "greeter/greeter.hpp"
-
-int main() {
-    std::cout << greeter::greeting() << "\n";
-}
-"#;

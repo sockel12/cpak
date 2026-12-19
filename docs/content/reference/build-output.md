@@ -81,7 +81,7 @@ The home directory holds no build output. A build reads the unpacked sources and
 
 ## Cleaning up
 
-`fracht clean` removes the build output of the package: `build/dev/`, `build/release/`, `build/package/`, `build/compile_commands.json` and `build/.lock`. It removes `build/` itself only if nothing else is left in it, so a CMake project or any other file of yours below `build/` stays. If a build is running, `clean` waits until it has finished. If `build` is a file, or a symbolic link that leads out of the package, `clean` leaves it alone and says so. The next build compiles the package and its dependencies again.
+`fracht clean` removes the build output of the package: `build/dev/`, `build/release/`, `build/package/`, `build/compile_commands.json` and `build/.lock`. It removes `build/` itself only if nothing else is left in it, so a CMake project or any other file of yours below `build/` stays. If a build is running, `clean` waits until it has finished. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and says so; if it is a file, `clean` stops with an error, as a build does. The next build compiles the package and its dependencies again.
 
 [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes `registry/`, `src/` and `git/` from the home directory and keeps `config.toml`, `credentials.toml` and `templates/`. You can also delete any of the three directories by hand. fracht downloads and unpacks again what it needs. After that, a build usually compiles the dependencies again, because the unpacked sources are new files.
 

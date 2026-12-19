@@ -22,6 +22,8 @@ $ fracht build --release
 
 `-j <N>` sets the number of parallel jobs. The default is the number of CPUs.
 
+To cache compilations with ccache, put it in front of the compiler: `CXX="ccache g++" fracht build`. See [Compiler and standard]({{< relref "reference/compiler-and-standard.md#finding-the-compiler" >}}).
+
 ## Profiles
 
 | Profile | Selected by | Flags | Output |

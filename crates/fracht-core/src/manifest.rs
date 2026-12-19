@@ -31,7 +31,7 @@ pub struct Manifest {
     #[serde(default)]
     pub profile: Profiles,
     /// Required versions of external tools such as clang-format, by program name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::tools::requirements")]
     pub tools: BTreeMap<String, VersionReq>,
     /// Programs besides `src/main.cpp` and `src/bin/`, from `[[bin]]`.
     #[serde(default, rename = "bin")]

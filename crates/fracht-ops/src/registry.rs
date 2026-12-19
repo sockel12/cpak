@@ -102,18 +102,33 @@ impl<'a> RegistryClient<'a> {
     /// the registry's config names elsewhere does not get to see them.
     fn auth_for(&self, url: &str) -> Option<&AuthHeader> {
         let auth = self.auth.as_ref().ok()?.as_ref()?;
-        (http::origin(url) == http::origin(&self.index)).then_some(auth)
+        http::same_origin(url, &self.index).then_some(auth)
     }
 
-    /// What went with a request to `url` that was answered with 401 or 403.
-    fn denied_reason(&self, url: &str) -> String {
+    /// `url`, and the URL it stands for if `[mirrors]` rewrote it.
+    fn shown(&self, url: &str) -> String {
+        match self.session.settings.mirrored(url) {
+            mirrored if mirrored == url => mirrored,
+            mirrored => format!("{mirrored} (the mirror of {url})"),
+        }
+    }
+
+    /// What went with a request that was answered with 401 or 403.
+    fn denied_reason(&self, authenticated: bool, mirrored: bool) -> String {
         match &self.auth {
             Err(missing) => missing.to_string(),
             Ok(None) => format!(
                 "no credentials were sent: registry `{}` has no `auth` in config.toml",
                 self.name
             ),
-            Ok(Some(_)) if self.auth_for(url).is_none() => format!(
+            Ok(Some(_)) if !authenticated && mirrored => format!(
+                "the credentials of registry `{}` are sent only to {}, where its index is, \
+                 and not to mirrors on other hosts\n  \
+                 to use a mirror of a private registry, configure the mirror as the registry's `index`",
+                self.name,
+                http::origin(&self.index)
+            ),
+            Ok(Some(_)) if !authenticated => format!(
                 "the credentials of registry `{}` are sent only to {}, where its index is",
                 self.name,
                 http::origin(&self.index)
@@ -126,19 +141,21 @@ impl<'a> RegistryClient<'a> {
         }
     }
 
-    fn http_error<'u>(&'u self, url: &'u str) -> impl Fn(HttpError) -> RegistryError + 'u {
+    fn http_error(&self) -> impl Fn(HttpError) -> RegistryError + '_ {
         move |source| {
             let registry = self.name.clone();
-            if matches!(source, HttpError::Status { status: 401 | 403, .. }) {
-                RegistryError::Denied { registry, source, reason: self.denied_reason(url) }
-            } else {
-                RegistryError::Http { registry, source }
+            match source {
+                HttpError::Status { status: 401 | 403, authenticated, mirrored, .. } => {
+                    let reason = self.denied_reason(authenticated, mirrored);
+                    RegistryError::Denied { registry, source, reason }
+                }
+                source => RegistryError::Http { registry, source },
             }
         }
     }
 
     fn get(&self, url: &str) -> Result<Option<Vec<u8>>, RegistryError> {
-        self.session.http.get(url, self.auth_for(url)).map_err(self.http_error(url))
+        self.session.http.get(url, self.auth_for(url)).map_err(self.http_error())
     }
 
     /// Every published version of a package; empty if the registry does not
@@ -193,12 +210,12 @@ impl<'a> RegistryClient<'a> {
             Ok(None) => {
                 return Err(RegistryError::NoConfig {
                     registry: self.name.clone(),
-                    index: self.index.clone(),
+                    index: self.shown(&self.index),
                     hint: self.no_config_hint(),
                 });
             }
             Err(HttpError::Offline { .. }) if cache_file.is_file() => fsx::read(&cache_file)?,
-            Err(error) => return Err(self.http_error(&url)(error)),
+            Err(error) => return Err(self.http_error()(error)),
         };
         let config: RegistryConfig = serde_json::from_slice(&body).map_err(|error| {
             RegistryError::InvalidConfig { registry: self.name.clone(), message: error.to_string() }
@@ -218,6 +235,17 @@ impl<'a> RegistryClient<'a> {
             Ok(None) => format!(
                 "{check}; if the registry is private, also set `auth` there and give it a token"
             ),
+            Ok(Some(_))
+                if !http::same_origin(
+                    &self.session.settings.mirrored(&self.index),
+                    &self.index,
+                ) =>
+            {
+                format!(
+                    "{check}; [mirrors] sends it to another host, and credentials are not sent to mirrors on other hosts\n  \
+                     to use a mirror of a private registry, configure the mirror as the registry's `index`"
+                )
+            }
             Ok(Some(_)) => format!("{check}, and that its token may read the index"),
         }
     }
@@ -237,7 +265,7 @@ impl<'a> RegistryClient<'a> {
             registry: self.name.clone(),
             package: entry.name.clone(),
             version: entry.vers.clone(),
-            url,
+            url: self.shown(&url),
         })?;
         let actual = Sha256::of(&bytes);
         if actual != entry.sha256 {
@@ -365,21 +393,24 @@ impl<'a> RegistryClient<'a> {
         }
         let auth = self.auth_for(url);
         let response =
-            self.session.http.send(method, url, auth, body).map_err(self.http_error(url))?;
+            self.session.http.send(method, url, auth, body).map_err(self.http_error())?;
         match response.status {
             200 | 201 | 204 => Ok(()),
             status => {
-                let mut detail = String::from_utf8_lossy(&response.body).trim().to_owned();
+                let mut detail = http::server_message(&response.body)
+                    .unwrap_or_else(|| String::from_utf8_lossy(&response.body).trim().to_owned());
                 if status == 405 {
                     detail = format!(
-                        "{url} does not accept {method}, so fracht cannot write this registry itself\n  \
-                         change the index by hand, as described under \"Registry hosting\" in the documentation"
+                        "{} does not accept {method}, so fracht cannot write this registry itself\n  \
+                         change the index by hand, as described under \"Registry hosting\" in the documentation",
+                        response.url
                     );
                 } else if detail.is_empty() {
-                    detail = format!("{method} {url} was refused without a reason");
+                    detail = format!("{method} {} was refused without a reason", response.url);
                 }
                 if matches!(status, 401 | 403) {
-                    detail = format!("{detail}\n  {}", self.denied_reason(url));
+                    let reason = self.denied_reason(response.authenticated, response.mirrored);
+                    detail = format!("{detail}\n  {reason}");
                 }
                 Err(self.refused(name, version, status, detail))
             }

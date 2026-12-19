@@ -4,6 +4,7 @@ pub mod checksum;
 pub mod cmake;
 pub mod compdb;
 pub mod cxx_std;
+pub mod cycle;
 pub mod depfile;
 pub mod doctor;
 pub mod index;

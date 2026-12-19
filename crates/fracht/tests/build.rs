@@ -427,15 +427,17 @@ fn clean_does_not_follow_build_out_of_the_package() {
     let p = package("app").build();
     p.write("../elsewhere/dev/keep.txt", "kept\n");
     std::os::unix::fs::symlink(p.root().join("../elsewhere"), p.root().join("build")).unwrap();
-    p.fracht("clean")
-        .assert()
-        .success()
-        .stderr_has("warning: [..]build is not a directory of this package, so fracht did not write it; left it alone");
+    p.fracht("clean").assert().success().stderr_has(
+        "warning: [..]build leads out of the package, so fracht did not write it; left it alone",
+    );
     assert_eq!(p.read("../elsewhere/dev/keep.txt"), "kept\n");
 
     std::fs::remove_file(p.root().join("build")).unwrap();
     p.write("build", "a file\n");
-    p.fracht("clean").assert().success().stderr_has("left it alone");
+    p.fracht("clean")
+        .assert()
+        .failure()
+        .stderr_has("[..]build is not a directory, but fracht keeps");
     assert_eq!(p.read("build"), "a file\n");
 
     std::fs::remove_file(p.root().join("build")).unwrap();
@@ -596,16 +598,27 @@ fn llvm_ar_next_to_a_clang_is_its_archiver() {
     let clang = p.install(fakecc::clang("18.1.8"));
     let llvm_ar = clang.cxx().with_file_name("llvm-ar");
     std::fs::rename(clang.ar(), &llvm_ar).unwrap();
-    let doctor = |cxx: &std::path::Path| {
-        p.fracht("doctor").env("CXX", cxx).assert().success().stdout().to_owned()
+    let doctor = |cxx: &str, path: &str| {
+        let doctor = p.fracht("doctor").env("CXX", cxx).env("PATH", path);
+        doctor.assert().success().stdout().to_owned()
     };
-    let shown = doctor(&clang.cxx());
-    assert!(shown.contains(&format!("  ar         {}\n", llvm_ar.display())), "{shown}");
+    let expected = format!("  ar         {}\n", llvm_ar.display());
+    let (cxx, path) = (clang.cxx().display().to_string(), "/usr/bin:/bin");
+    let shown = doctor(&cxx, path);
+    assert!(shown.contains(&expected), "{shown}");
+
+    // `env` stands in for a launcher such as ccache: the archiver is that of the
+    // compiler it launches, also when that is named without its directory.
+    let shown = doctor(&format!("/usr/bin/env {cxx}"), path);
+    assert!(shown.contains(&expected), "{shown}");
+    let dir = clang.cxx().parent().unwrap().display().to_string();
+    let shown = doctor("/usr/bin/env clang++", &format!("{dir}:/usr/bin:/bin"));
+    assert!(shown.contains(&expected), "{shown}");
 
     let gcc = p.install(fakecc::gcc("13.2.0"));
     std::fs::remove_file(gcc.ar()).unwrap();
     std::fs::write(gcc.cxx().with_file_name("gcc-ar"), "").unwrap();
-    let shown = doctor(&gcc.cxx());
+    let shown = doctor(&gcc.cxx().display().to_string(), "/usr/bin:/bin");
     let ar_line = shown.lines().find(|line| line.starts_with("  ar ")).unwrap_or_default();
     assert!(!ar_line.contains("gcc-ar"), "a GCC without a prefix keeps `ar`: {shown}");
 }

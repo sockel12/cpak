@@ -55,7 +55,9 @@ pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
     let plan = workspace.plan(false);
     if args.dry_run {
         for action in &plan.actions {
-            shell::stdout(&format!("{}\n", shell::display(&action.command)));
+            if !shell::stdout(&format!("{}\n", shell::display(&action.command))) {
+                break;
+            }
         }
         return Ok(());
     }
@@ -84,7 +86,7 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
         }
     };
     workspace.build(context, &plan)?;
-    exit_code(shown(context, &program.path), execute(context, &program.path, &args.args)?)
+    Ok(exit_code(context, &program.path, execute(context, &program.path, &args.args)?))
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
@@ -107,7 +109,7 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     }
     test_args.extend(args.args.iter().cloned());
     if let [only] = selected {
-        return exit_code(shown(context, &only.path), execute(context, &only.path, &test_args)?);
+        return Ok(exit_code(context, &only.path, execute(context, &only.path, &test_args)?));
     }
     let mut failed = Vec::new();
     for test in selected {
@@ -170,23 +172,36 @@ fn execute(context: &Context, executable: &Path, args: &[String]) -> crate::Resu
         .map_err(|error| format!("cannot run {}: {error}", executable.display()))?)
 }
 
-/// The exit code of a program that was run, as that of the command.
-fn exit_code(shown: &Path, status: ExitStatus) -> crate::Result<ExitCode> {
-    match status.code() {
-        Some(code) => Ok(ExitCode::from(u8::try_from(code).unwrap_or(1))),
-        None => Err(format!("{} was stopped: {status}", shown.display()).into()),
+/// The exit code of a program that was run, as that of the command. A
+/// program ended by a signal gives 128 plus its number, as in a shell.
+fn exit_code(context: &Context, executable: &Path, status: ExitStatus) -> ExitCode {
+    if let Some(code) = status.code() {
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
+    context.shell.error(format!("{} was stopped: {status}", shown(context, executable).display()));
+    ExitCode::from(signal(status).and_then(|signal| u8::try_from(128 + signal).ok()).unwrap_or(1))
+}
+
+#[cfg(unix)]
+fn signal(status: ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(&status)
+}
+
+#[cfg(not(unix))]
+fn signal(_: ExitStatus) -> Option<i32> {
+    None
 }
 
 pub fn clean(context: &Context) -> crate::Result<()> {
     let root = package::locate(&context.cwd)?;
     let build_dir = root.join(layout::BUILD_DIR);
+    workspace::check_build_dir(&build_dir)?;
     let shell = &context.shell;
     match execute::clean_build_dir(&root, || workspace::waiting(context))? {
         Cleaned::NoBuildDir => {}
         Cleaned::LeftAlone => shell.warn(format!(
-            "{} is not a directory of this package, so {tool} did not write it; left it alone\n  \
-             a file or a link that leads out of the package is the user's to remove",
+            "{} leads out of the package, so {tool} did not write it; left it alone\n  \
+             a link that leads out of the package is the user's to clean",
             build_dir.display(),
             tool = brand::TOOL_NAME
         )),

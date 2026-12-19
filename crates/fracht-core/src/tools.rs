@@ -1,13 +1,15 @@
 //! The external tools fracht drives besides the compiler: what they are called,
 //! how their versions read and which command lines they get.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::de::{self, Deserialize, Deserializer};
+
 use crate::brand;
 use crate::plan::{BuildPlan, CommandSpec, Step};
-use crate::version::Version;
+use crate::version::{Version, VersionReq};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tool {
@@ -60,6 +62,25 @@ pub const GIT: Tool =
 
 /// Every tool, in the order `doctor` lists them.
 pub const ALL: [Tool; 5] = [CLANG_FORMAT, CLANG_TIDY, CLANG_APPLY_REPLACEMENTS, CMAKE, GIT];
+
+const PROGRAMS: [&str; 5] = [
+    CLANG_FORMAT.program,
+    CLANG_TIDY.program,
+    CLANG_APPLY_REPLACEMENTS.program,
+    CMAKE.program,
+    GIT.program,
+];
+
+/// The manifest's `[tools]` table, whose keys must name a tool.
+pub fn requirements<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, VersionReq>, D::Error> {
+    let table = BTreeMap::<String, VersionReq>::deserialize(deserializer)?;
+    match table.keys().find(|key| !PROGRAMS.contains(&key.as_str())) {
+        Some(key) => Err(de::Error::unknown_field(key, &PROGRAMS)),
+        None => Ok(table),
+    }
+}
 
 /// Reads the version out of what a tool prints for `--version`. Distributions
 /// put their name in front and their package revision behind, so only the
@@ -196,7 +217,26 @@ fn path_arg(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::Manifest;
     use crate::plan::Action;
+
+    #[test]
+    fn tools_table_accepts_known_tools_and_lists_them_for_an_unknown_key() {
+        let manifest = |tools: &str| {
+            Manifest::parse(&format!(
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n[tools]\n{tools}"
+            ))
+        };
+        let parsed = manifest("clang-format = \"18\"\ngit = \"2\"\n").unwrap();
+        assert_eq!(parsed.tools.len(), 2);
+        let error = manifest("clang_format = \"18\"\n").unwrap_err().to_string();
+        assert!(error.contains("unknown field `clang_format`"), "{error}");
+        assert!(
+            error.contains("`clang-format`, `clang-tidy`") && error.contains("`git`"),
+            "{error}"
+        );
+        assert!(error.contains("line "), "{error}");
+    }
 
     #[test]
     fn version_is_read_from_banners_of_distributions() {

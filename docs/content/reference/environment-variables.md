@@ -9,11 +9,11 @@ This page lists the environment variables fracht reads. An empty value counts as
 
 | Variable | Meaning |
 |---|---|
-| `FRACHT_HOME` | The home directory for settings, caches and templates. Default: `$HOME/.fracht`. If neither is set, fracht stops. |
+| `FRACHT_HOME` | The home directory for settings, caches and templates. Default: `$HOME/.fracht`. If neither is set, fracht stops. A relative path is taken from the directory fracht was started in, after `-C`. |
 | `HOME` | Used for the default of `FRACHT_HOME`. |
 | `FRACHT_OFFLINE` | Any non-empty value acts like `--offline` on every command that has it. |
-| `CXX` | The C++ compiler: a name searched in `PATH`, or a path. Must exist. Default: the first of `c++`, `g++`, `clang++` in `PATH`. |
-| `CC` | The C compiler, for `.c` files and CMake. Default: the sibling of the C++ driver, else `cc`, `gcc`, `clang`. |
+| `CXX` | The C++ compiler: a name searched in `PATH`, or a path. Must exist. May be followed by arguments, as in `ccache g++` or `clang++ -stdlib=libc++`; see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#finding-the-compiler" >}}). Default: the first of `c++`, `g++`, `clang++` in `PATH`. |
+| `CC` | The C compiler, for `.c` files and CMake. May be followed by arguments, as `CXX`. Default: the sibling of the C++ driver, else `cc`, `gcc`, `clang`. |
 | `AR` | The archiver. Default: the one that belongs to the compiler, else `ar` in `PATH`; see [Compiler and standard]({{< relref "reference/compiler-and-standard.md" >}}). |
 | `CMAKE` | The `cmake` program, for packages built with CMake. |
 | `CLANG_FORMAT` | The `clang-format` program. |
@@ -21,9 +21,10 @@ This page lists the environment variables fracht reads. An empty value counts as
 | `CLANG_APPLY_REPLACEMENTS` | The `clang-apply-replacements` program. |
 | `PATH` | Where fracht looks for programs. |
 | `FRACHT_REGISTRY_<NAME>_TOKEN` | The token of registry `<NAME>`, instead of `credentials.toml`. `<NAME>` is upper case, and every character that is not a letter or digit becomes `_`. |
+| `FRACHT_REGISTRY_<NAME>_INDEX` | The index that the credentials of registry `<NAME>` may go to; only its origin counts. Like `index` in `credentials.toml`, which wins if both are set. Needed when only a package's `.fracht/config.toml` defines the registry. |
 | `SSL_CERT_FILE` | PEM bundle of trusted certificate authorities, if `ca-bundle` is not set. Replaces the built-in roots. |
 | `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | Proxy settings, also in lower case, used when `proxy` is not set in `config.toml`. |
-| `NO_COLOR` | If set, messages use no color. Color is used only when standard error is a terminal and `TERM` is not `dumb`. |
+| `NO_COLOR` | If set to a value that is not empty, messages use no color. Color is used only when standard error is a terminal and `TERM` is not `dumb`. |
 | `TERM` | `dumb` switches color off. |
 
 ## Read by fracht-registry

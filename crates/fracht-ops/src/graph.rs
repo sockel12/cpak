@@ -8,9 +8,10 @@ use std::rc::Rc;
 
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
+use fracht_core::cycle;
 use fracht_core::index::IndexEntry;
-use fracht_core::lockfile::{LockedPackage, Lockfile, LockfileError};
-use fracht_core::manifest::{Dependency, Manifest};
+use fracht_core::lockfile::{self, GitSource, LockedPackage, Lockfile, LockfileError};
+use fracht_core::manifest::{Dependency, GitReference, Manifest};
 use fracht_core::name::PackageName;
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError, SourceError};
@@ -54,6 +55,7 @@ pub enum Origin {
     Url(String),
     Git {
         url: String,
+        reference: GitReference,
         commit: String,
     },
     /// Taken from the project's vendor directory; holds what the lockfile says it came from.
@@ -62,12 +64,19 @@ pub enum Origin {
 
 impl Origin {
     /// As recorded in the lockfile.
-    fn source(&self) -> Option<String> {
+    pub fn source(&self) -> Option<String> {
         match self {
             Self::Root | Self::Path => None,
             Self::Registry(registry) => Some(registry.clone()),
             Self::Url(url) => Some(format!("url+{url}")),
-            Self::Git { url, commit } => Some(format!("git+{url}#{commit}")),
+            Self::Git { url, reference, commit } => Some(
+                GitSource {
+                    url: url.clone(),
+                    reference: Some(reference.clone()),
+                    commit: commit.clone(),
+                }
+                .render(),
+            ),
             Self::Vendored(source) => source.clone(),
         }
     }
@@ -105,6 +114,24 @@ pub enum GraphError {
     WrongPackage { dependent: PackageName, name: PackageName, path: PathBuf, found: PackageName },
     #[error("`{name}` is taken from two places: {} and {}", first.display(), second.display())]
     TwoPlaces { name: PackageName, first: PathBuf, second: PathBuf },
+    #[error("{}", two_registries(name, first, second))]
+    TwoRegistries { name: PackageName, first: Want, second: Want },
+    #[error(
+        "`{name}` is to come from registry `{registry}`, which is not configured\n  \
+         the index line of {by} names it; registry names there are those of the publisher's config.toml\n  \
+         add [registries.{registry}] with the index the publisher means to config.toml",
+        registry = want.registry,
+        by = want.by
+    )]
+    IndexNamesUnknownRegistry { name: PackageName, want: Want },
+    #[error(
+        "the dependencies form a cycle: {}\n  \
+         a package cannot depend on itself, not even through others; remove one of these dependencies",
+        .0.join(" → ")
+    )]
+    Cycle(Vec<String>),
+    #[error("`{0}` depends on itself\n  remove `{0}` from the dependencies in its {file}", file = brand::MANIFEST_FILE)]
+    DependsOnItself(PackageName),
     #[error(transparent)]
     Resolve(#[from] ResolveError),
     #[error(
@@ -112,12 +139,21 @@ pub enum GraphError {
         brand::LOCK_FILE
     )]
     LockOutOfDate,
+    #[error(
+        "the git dependency `{name}` asks for {wanted}, but {} records {recorded}, and `--locked` forbids changing it\n  \
+         run without `--locked` to check out {wanted} and record it",
+        brand::LOCK_FILE
+    )]
+    GitReferenceChanged { name: PackageName, wanted: String, recorded: String },
     #[error("there is no package `{0}` among the dependencies")]
     NotADependency(PackageName),
     #[error(
-        "{name} {version} in registry `{registry}` has the checksum {found}, but {} recorded {recorded}\n  \
-         the registry now serves different contents under the same version",
-        brand::LOCK_FILE
+        "{name} {version} from registry `{registry}` has the checksum {found}, but {lock} records {recorded}\n  \
+         either {lock} was edited or merged by hand: `{tool} update {name}` takes the registry's archive\n  \
+         or the registry now serves different contents under the same version: ask its operators why, \
+         and keep {lock} until you trust the new contents",
+        lock = brand::LOCK_FILE,
+        tool = brand::TOOL_NAME
     )]
     ChecksumChanged {
         name: PackageName,
@@ -140,6 +176,68 @@ pub enum GraphError {
     Io(#[from] IoError),
 }
 
+/// One request for a package from a registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Want {
+    pub registry: String,
+    /// The package that asks, with its version unless it is the root.
+    pub by: String,
+    pub root: bool,
+    /// The registry is spelled out rather than implied.
+    pub named: bool,
+    /// The request is part of a registry's index line, not of a manifest.
+    pub in_index: bool,
+}
+
+impl Want {
+    fn of(dependency: &Dependency, dependent: &Package, root: bool) -> Option<Self> {
+        let Dependency::Registry { registry, .. } = dependency else { return None };
+        let package = &dependent.manifest.package;
+        Some(Self {
+            registry: registry.clone().unwrap_or_else(|| DEFAULT_REGISTRY.to_owned()),
+            by: if root {
+                package.name.to_string()
+            } else {
+                format!("{} {}", package.name, package.version)
+            },
+            root,
+            named: registry.is_some(),
+            in_index: false,
+        })
+    }
+}
+
+/// The one request that decides, or two that disagree. A registry the
+/// root's manifest names overrules every request that only implies one.
+fn chosen_registry(mut wants: Vec<Want>) -> Result<Option<Want>, (Want, Want)> {
+    if wants.iter().any(|want| want.root && want.named) {
+        wants.retain(|want| want.named);
+    }
+    wants.sort_by_key(|want| (!want.root, !want.named, want.registry.clone(), want.by.clone()));
+    let Some(first) = wants.first() else { return Ok(None) };
+    match wants.iter().find(|want| want.registry != first.registry) {
+        Some(second) => Err((first.clone(), second.clone())),
+        None => Ok(Some(first.clone())),
+    }
+}
+
+fn two_registries(name: &PackageName, first: &Want, second: &Want) -> String {
+    let advice = if first.named && second.named {
+        "both name their registry, so neither gives way; depend on versions of them that agree, or on only one of them".to_owned()
+    } else {
+        format!(
+            "to choose, give `{name}` a registry in {}: {name} = {{ version = \"...\", registry = \"{}\" }}",
+            brand::MANIFEST_FILE,
+            first.registry
+        )
+    };
+    format!(
+        "`{name}` is wanted from two registries: from `{}` by {}, and from `{}` by {}\n  \
+         a build takes each name from one registry only, and fracht does not guess which one is meant\n  {advice}",
+        first.registry, first.by, second.registry, second.by
+    )
+}
+
 pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph, GraphError> {
     let lock_path = root.root.join(brand::LOCK_FILE);
     let recorded = read_lockfile(&lock_path)?;
@@ -160,7 +258,10 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
         vendor_dir: root.root.join(VENDOR_DIR),
         recorded: recorded_packages,
         placed: BTreeMap::new(),
+        pinned: BTreeMap::new(),
         registry_of: RefCell::new(BTreeMap::new()),
+        listed_from: RefCell::new(BTreeMap::new()),
+        moved: BTreeMap::new(),
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
     };
@@ -182,7 +283,18 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
         dependencies: &direct,
         locked: &locked,
     };
-    let resolution = resolve::resolve(&request, &loader)?;
+    let resolution = loop {
+        let resolution = resolve::resolve(&request, &loader)?;
+        let moved = loader.settle(&root, &resolution)?;
+        if moved.is_empty() {
+            break resolution;
+        }
+        // A version that was not chosen named the registry the listing came from.
+        for (name, want) in moved {
+            loader.registry_of.get_mut().insert(name.clone(), want.clone());
+            loader.moved.insert(name, want);
+        }
+    };
 
     let mut nodes = vec![Node {
         package: root,
@@ -225,15 +337,33 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
         node.dependencies = dependencies;
         node.dev_dependencies = dev_dependencies;
     }
+    refuse_cycles(&nodes)?;
 
     let lockfile = Lockfile::new(lock_entries);
     if recorded.as_ref() != Some(&lockfile) {
-        if *locking == Locking::Frozen {
+        if *locking != Locking::Frozen {
+            fsx::write(&lock_path, lockfile.render())?;
+        } else if !recorded.as_ref().is_some_and(|recorded| lockfile.agrees_with(recorded)) {
             return Err(GraphError::LockOutOfDate);
         }
-        fsx::write(&lock_path, lockfile.render())?;
     }
     Ok(Graph { nodes })
+}
+
+/// Development dependencies count too: a static library that the root's
+/// tests link cannot itself need the root, whose library comes first.
+fn refuse_cycles(nodes: &[Node]) -> Result<(), GraphError> {
+    let successors: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|node| node.dependencies.iter().chain(&node.dev_dependencies).copied().collect())
+        .collect();
+    let Some(cycle) = cycle::find(&successors) else { return Ok(()) };
+    let names: Vec<&PackageName> =
+        cycle.iter().map(|&index| &nodes[index].package.manifest.package.name).collect();
+    match names.as_slice() {
+        [name, _] => Err(GraphError::DependsOnItself((*name).clone())),
+        _ => Err(GraphError::Cycle(names.iter().map(ToString::to_string).collect())),
+    }
 }
 
 impl Graph {
@@ -303,16 +433,29 @@ pub fn offered(
         vendor_dir: PathBuf::new(),
         recorded: BTreeMap::new(),
         placed: BTreeMap::new(),
-        registry_of: RefCell::new(
-            registry.map(|registry| (name.clone(), registry.to_owned())).into_iter().collect(),
-        ),
+        pinned: registry
+            .map(|registry| {
+                let want = Want {
+                    registry: registry.to_owned(),
+                    by: String::new(),
+                    root: true,
+                    named: true,
+                    in_index: false,
+                };
+                (name.clone(), want)
+            })
+            .into_iter()
+            .collect(),
+        registry_of: RefCell::new(BTreeMap::new()),
+        listed_from: RefCell::new(BTreeMap::new()),
+        moved: BTreeMap::new(),
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
     };
     loader.list(name)
 }
 
-fn read_lockfile(path: &Path) -> Result<Option<Lockfile>, GraphError> {
+pub fn read_lockfile(path: &Path) -> Result<Option<Lockfile>, GraphError> {
     if !path.is_file() {
         return Ok(None);
     }
@@ -357,7 +500,13 @@ struct Loader<'a> {
     recorded: BTreeMap<PackageName, LockedPackage>,
     /// Packages that a manifest pins to a place: `path`, `url` and `git` dependencies.
     placed: BTreeMap<PackageName, Placed>,
-    registry_of: RefCell<BTreeMap<PackageName, String>>,
+    /// Registries the root's manifest names. They overrule what others imply.
+    pinned: BTreeMap<PackageName, Want>,
+    /// The registry to list a package from, as the first request for it said.
+    registry_of: RefCell<BTreeMap<PackageName, Want>>,
+    listed_from: RefCell<BTreeMap<PackageName, String>>,
+    /// Packages listed again from another registry after a resolution.
+    moved: BTreeMap<PackageName, Want>,
     clients: RefCell<BTreeMap<String, Option<Rc<RegistryClient<'a>>>>>,
     listings: RefCell<BTreeMap<PackageName, Vec<(Version, Listed)>>>,
 }
@@ -389,16 +538,30 @@ impl<'a> Loader<'a> {
         dir.join(brand::MANIFEST_FILE).is_file().then_some((dir, locked))
     }
 
-    fn collect_placed(&mut self, dependent: &Package, with_dev: bool) -> Result<(), GraphError> {
+    fn collect_placed(&mut self, dependent: &Package, is_root: bool) -> Result<(), GraphError> {
         let manifest = &dependent.manifest;
-        let dev = with_dev.then_some(&manifest.dev_dependencies);
+        let dev = is_root.then_some(&manifest.dev_dependencies);
         for (name, dependency) in manifest.dependencies.iter().chain(dev.into_iter().flatten()) {
-            let (dir, origin, checksum) = match (dependency, self.vendored(name)) {
-                (Dependency::Registry { registry, .. }, _) => {
-                    let registry = registry.clone().unwrap_or_else(|| DEFAULT_REGISTRY.to_owned());
-                    self.registry_of.borrow_mut().entry(name.clone()).or_insert(registry);
-                    continue;
+            if let Some(want) = Want::of(dependency, dependent, is_root) {
+                if want.root && want.named {
+                    self.pinned.entry(name.clone()).or_insert(want);
+                } else {
+                    self.ask(name, want);
                 }
+                continue;
+            }
+            let locked_commit = match dependency {
+                Dependency::Git { url, reference, .. } => {
+                    self.locked_commit(name, url, reference)?
+                }
+                _ => None,
+            };
+            let vendored = match dependency {
+                Dependency::Git { .. } if locked_commit.is_none() => None,
+                _ => self.vendored(name),
+            };
+            let (dir, origin, checksum) = match (dependency, vendored) {
+                (Dependency::Registry { .. }, _) => continue,
                 (Dependency::Path { path, .. }, _) => {
                     let path = dependent.root.join(path);
                     (path.canonicalize().unwrap_or(path), Origin::Path, None)
@@ -414,14 +577,11 @@ impl<'a> Loader<'a> {
                     (dir, Origin::Url(url.clone()), Some(sha256.clone()))
                 }
                 (Dependency::Git { url, reference, .. }, None) => {
-                    let prefix = format!("git+{url}#");
-                    let recorded =
-                        self.recorded.get(name).filter(|_| !self.locking.refreshes(name));
-                    let commit =
-                        recorded.and_then(|locked| locked.source.as_deref()?.strip_prefix(&prefix));
-                    let checkout = git::checkout(self.session, url, reference, commit)
-                        .map_err(|source| GraphError::Git { name: name.clone(), source })?;
-                    (checkout.dir, Origin::Git { url: url.clone(), commit: checkout.commit }, None)
+                    let checkout =
+                        git::checkout(self.session, url, reference, locked_commit.as_deref())
+                            .map_err(|source| GraphError::Git { name: name.clone(), source })?;
+                    let (url, reference) = (url.clone(), reference.clone());
+                    (checkout.dir, Origin::Git { url, reference, commit: checkout.commit }, None)
                 }
             };
             if let Some(known) = self.placed.get(name) {
@@ -449,6 +609,117 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
+    /// The commit that the lockfile records for a git dependency, as long as
+    /// it was recorded for the same repository and reference. A lockfile of
+    /// fracht 0.1 does not say which reference it followed, so its commit
+    /// is looked up again rather than kept on trust.
+    fn locked_commit(
+        &self,
+        name: &PackageName,
+        url: &str,
+        reference: &GitReference,
+    ) -> Result<Option<String>, GraphError> {
+        let recorded = self.recorded.get(name).filter(|_| !self.locking.refreshes(name));
+        let Some(source) = recorded.and_then(|locked| GitSource::parse(locked.source.as_deref()?))
+        else {
+            return Ok(None);
+        };
+        match source.reference {
+            _ if source.url != url => Ok(None),
+            Some(recorded) if recorded == *reference => Ok(Some(source.commit)),
+            Some(recorded) if *self.locking == Locking::Frozen => {
+                Err(GraphError::GitReferenceChanged {
+                    name: name.clone(),
+                    wanted: lockfile::describe(reference),
+                    recorded: lockfile::describe(&recorded),
+                })
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Notes a request; a named registry takes the place of an implied one.
+    fn ask(&self, name: &PackageName, want: Want) {
+        let mut registry_of = self.registry_of.borrow_mut();
+        match registry_of.get_mut(name) {
+            Some(known) if want.named && !known.named => *known = want,
+            Some(_) => {}
+            None => {
+                registry_of.insert(name.clone(), want);
+            }
+        }
+    }
+
+    fn want(&self, name: &PackageName) -> Want {
+        let asked = self.registry_of.borrow().get(name).cloned();
+        self.pinned.get(name).cloned().or(asked).unwrap_or_else(|| Want {
+            registry: DEFAULT_REGISTRY.to_owned(),
+            by: String::new(),
+            root: false,
+            named: false,
+            in_index: false,
+        })
+    }
+
+    /// Checks that every package of the resolution is wanted from one
+    /// registry and was listed from it. Returns those listed from another.
+    fn settle(
+        &self,
+        root: &Package,
+        resolution: &resolve::Resolution,
+    ) -> Result<Vec<(PackageName, Want)>, GraphError> {
+        let mut wants: BTreeMap<PackageName, Vec<Want>> = BTreeMap::new();
+        let mut note = |dependencies: &BTreeMap<PackageName, Dependency>, dependent, is_root| {
+            for (name, dependency) in dependencies {
+                if let Some(want) = Want::of(dependency, dependent, is_root) {
+                    wants.entry(name.clone()).or_default().push(want);
+                }
+            }
+        };
+        note(&root.manifest.dependencies, root, true);
+        note(&root.manifest.dev_dependencies, root, true);
+        for placed in self.placed.values() {
+            note(&placed.package.manifest.dependencies, &placed.package, false);
+        }
+        let listings = self.listings.borrow();
+        for (name, version) in &resolution.packages {
+            let listed = listings.get(name).into_iter().flatten().find(|(at, _)| at == version);
+            let Some((_, Listed::Registry { registry, entry })) = listed else { continue };
+            for dependency in &entry.deps {
+                wants.entry(dependency.name.clone()).or_default().push(Want {
+                    registry: dependency.registry.clone().unwrap_or_else(|| registry.clone()),
+                    by: format!("{name} {version}"),
+                    root: false,
+                    named: dependency.registry.is_some(),
+                    in_index: true,
+                });
+            }
+        }
+
+        let mut moved = Vec::new();
+        for (name, wants) in wants {
+            if !resolution.packages.contains_key(&name) || self.placed.contains_key(&name) {
+                continue;
+            }
+            let first = match chosen_registry(wants) {
+                Ok(Some(first)) => first,
+                Ok(None) => continue,
+                Err((first, second)) => {
+                    return Err(GraphError::TwoRegistries { name, first, second });
+                }
+            };
+            let listed = self.listed_from.borrow().get(&name).cloned();
+            if listed.is_some_and(|listed| listed != first.registry) {
+                if let Some(earlier) = self.moved.get(&name) {
+                    let (first, second) = (earlier.clone(), first.clone());
+                    return Err(GraphError::TwoRegistries { name, first, second });
+                }
+                moved.push((name, first.clone()));
+            }
+        }
+        Ok(moved)
+    }
+
     fn client(&self, registry: &str) -> Result<Option<Rc<RegistryClient<'a>>>, RegistryError> {
         if let Some(known) = self.clients.borrow().get(registry) {
             return Ok(known.clone());
@@ -468,12 +739,8 @@ impl<'a> Loader<'a> {
             return Ok(vec![candidate]);
         }
 
-        let registry = self
-            .registry_of
-            .borrow()
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_REGISTRY.to_owned());
+        let want = self.want(name);
+        let registry = want.registry.clone();
         let mut candidates = Vec::new();
         let mut listed = Vec::new();
         match self.client(&registry)? {
@@ -487,12 +754,17 @@ impl<'a> Loader<'a> {
                 for entry in client.entries(name, cache_suffices)? {
                     for dependency in &entry.deps {
                         // Without a registry of its own, a dependency comes from where its dependent does.
-                        let registry =
-                            dependency.registry.clone().unwrap_or_else(|| registry.clone());
-                        self.registry_of
-                            .borrow_mut()
-                            .entry(dependency.name.clone())
-                            .or_insert(registry);
+                        let want = Want {
+                            registry: dependency
+                                .registry
+                                .clone()
+                                .unwrap_or_else(|| registry.clone()),
+                            by: format!("{name} {}", entry.vers),
+                            root: false,
+                            named: dependency.registry.is_some(),
+                            in_index: true,
+                        };
+                        self.ask(&dependency.name, want);
                     }
                     candidates.push(Candidate {
                         version: entry.vers.clone(),
@@ -508,6 +780,13 @@ impl<'a> Loader<'a> {
                         entry.vers.clone(),
                         Listed::Registry { registry: registry.clone(), entry },
                     ));
+                }
+            }
+            None if want.in_index && (want.named || registry != DEFAULT_REGISTRY) => {
+                let unless_builtin = registry == DEFAULT_REGISTRY
+                    && builtin::PACKAGES.iter().any(|package| package.name == name.as_str());
+                if !unless_builtin {
+                    return Err(GraphError::IndexNamesUnknownRegistry { name: name.clone(), want });
                 }
             }
             None if registry != DEFAULT_REGISTRY => {
@@ -531,6 +810,7 @@ impl<'a> Loader<'a> {
             }
         }
         self.listings.borrow_mut().insert(name.clone(), listed);
+        self.listed_from.borrow_mut().insert(name.clone(), registry);
         Ok(candidates)
     }
 
@@ -548,7 +828,10 @@ impl<'a> Loader<'a> {
         };
         drop(listings);
 
-        let recorded = self.recorded.get(name).filter(|locked| locked.version == *version);
+        let recorded = self
+            .recorded
+            .get(name)
+            .filter(|locked| locked.version == *version && !self.locking.refreshes(name));
         Ok(match listed {
             Listed::Vendored { dir } => Placed {
                 package: self.package(&dir)?,
@@ -596,5 +879,54 @@ impl PackageSource for Loader<'_> {
             return Ok(vec![candidate_of(&placed.package.manifest)]);
         }
         self.list(name).map_err(|error| SourceError::new(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn want(registry: &str, by: &str, root: bool, named: bool) -> Want {
+        let in_index = !root;
+        Want { registry: registry.to_owned(), by: by.to_owned(), root, named, in_index }
+    }
+
+    #[test]
+    fn one_registry_reached_twice_is_chosen() {
+        let wants =
+            vec![want("company", "a 1.0.0", false, false), want("company", "b 1.0.0", false, true)];
+        assert_eq!(chosen_registry(wants).unwrap().unwrap().by, "b 1.0.0");
+        assert_eq!(chosen_registry(Vec::new()).unwrap(), None);
+    }
+
+    #[test]
+    fn two_registries_disagree_whatever_the_order() {
+        let public = want("default", "aaa-pub 1.0.0", false, false);
+        let private = want("company", "internal 1.0.0", false, false);
+        for wants in [vec![public.clone(), private.clone()], vec![private.clone(), public.clone()]]
+        {
+            assert_eq!(chosen_registry(wants).unwrap_err(), (private.clone(), public.clone()));
+        }
+        let named = want("company", "internal 1.1.0", false, true);
+        let wants = vec![public.clone(), named.clone()];
+        assert_eq!(chosen_registry(wants).unwrap_err(), (named.clone(), public.clone()));
+
+        let text = two_registries(&"secretlib".parse().unwrap(), &named, &public);
+        assert!(text.contains("registry = \"company\" }"), "{text}");
+    }
+
+    #[test]
+    fn root_overrules_implied_registries_but_not_named_ones() {
+        let root = want("company", "app", true, true);
+        let implied = want("default", "aaa-pub 1.0.0", false, false);
+        let wants = vec![implied, root.clone()];
+        assert_eq!(chosen_registry(wants).unwrap(), Some(root.clone()));
+
+        let named = want("default", "named-pub 1.0.0", false, true);
+        let (first, second) = chosen_registry(vec![named.clone(), root.clone()]).unwrap_err();
+        assert_eq!((first, second.clone()), (root, named.clone()));
+        assert!(
+            two_registries(&"x".parse().unwrap(), &second, &named).contains("neither gives way")
+        );
     }
 }

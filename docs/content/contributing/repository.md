@@ -3,7 +3,7 @@ title: Repository
 weight: 10
 summary: Layout and design rules.
 ---
-fracht is a Rust workspace. The repository pins the toolchain in `rust-toolchain.toml`.
+fracht is a Rust workspace. The repository pins the toolchain in `rust-toolchain.toml`; releases are built with it. The oldest Rust that builds fracht is `rust-version` in `Cargo.toml`, and CI checks that it does.
 
 | Path | Role |
 |---|---|
