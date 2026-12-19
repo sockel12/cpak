@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fracht_core::settings::Settings;
+use rustls::CertificateError;
 use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -21,6 +22,8 @@ pub struct Http {
     agent: ureq::Agent,
     settings: Settings,
     offline: bool,
+    /// The file that replaces the built-in certificate authorities, if any.
+    ca_bundle: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +32,8 @@ pub enum HttpError {
     Offline { url: String },
     #[error("{url}: {message}")]
     Transport { url: String, message: String },
+    #[error("{url}: {problem}{}", hint.as_ref().map(|hint| format!("\n  {hint}")).unwrap_or_default())]
+    Certificate { url: String, problem: String, hint: Option<String> },
     #[error("{url}: the server answered {status}{}", if detail.is_empty() { String::new() } else { format!(": {detail}") })]
     Status { url: String, status: u16, detail: String, authenticated: bool },
     #[error("{url}: more than {MAX_REDIRECTS} redirects")]
@@ -58,10 +63,14 @@ impl Http {
         )]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut tls = TlsConfig::builder().unversioned_rustls_crypto_provider(provider);
-        let bundle =
-            settings.http.ca_bundle.clone().or_else(|| std::env::var("SSL_CERT_FILE").ok());
-        if let Some(bundle) = bundle.filter(|path| !path.is_empty()) {
-            tls = tls.root_certs(root_certificates(Path::new(&bundle))?);
+        let ca_bundle = settings
+            .http
+            .ca_bundle
+            .clone()
+            .or_else(|| std::env::var("SSL_CERT_FILE").ok())
+            .filter(|path| !path.is_empty());
+        if let Some(bundle) = &ca_bundle {
+            tls = tls.root_certs(root_certificates(Path::new(bundle))?);
         }
 
         let timeout = settings.http.timeout_seconds.map_or(DEFAULT_TIMEOUT, Duration::from_secs);
@@ -79,7 +88,7 @@ impl Http {
             })?;
             config = config.proxy(Some(parsed));
         }
-        Ok(Self { agent: config.build().new_agent(), settings, offline })
+        Ok(Self { agent: config.build().new_agent(), settings, offline, ca_bundle })
     }
 
     pub fn offline(&self) -> bool {
@@ -132,7 +141,7 @@ impl Http {
         }
         let transport = |url: &str| {
             let url = url.to_owned();
-            move |error: ureq::Error| HttpError::Transport { url, message: error.to_string() }
+            move |error: ureq::Error| transport_error(url, &error, self.ca_bundle.as_deref())
         };
         let mut current = url.to_owned();
         for _ in 0..=MAX_REDIRECTS {
@@ -167,6 +176,42 @@ impl Http {
             });
         }
         Err(HttpError::TooManyRedirects { url: url.to_owned() })
+    }
+}
+
+fn transport_error(url: String, error: &ureq::Error, ca_bundle: Option<&str>) -> HttpError {
+    let Some(certificate) = certificate_error(error) else {
+        return HttpError::Transport { url, message: error.to_string() };
+    };
+    let problem = format!("the server's certificate is refused: {certificate}");
+    let hint = match certificate {
+        CertificateError::UnknownIssuer => Some(match ca_bundle {
+            None => "if a certificate authority of your own issued it, set `ca-bundle` under [http] \
+                     in config.toml, or SSL_CERT_FILE, to a PEM file with that authority's certificate"
+                .to_owned(),
+            Some(bundle) => format!(
+                "the certificate authorities in {bundle} (`ca-bundle` or SSL_CERT_FILE) replace \
+                 the built-in ones, and none of them issued this certificate"
+            ),
+        }),
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+            Some("use the host name that the certificate is issued for in the URL".to_owned())
+        }
+        _ => None,
+    };
+    HttpError::Certificate { url, problem, hint }
+}
+
+/// rustls reports a refused certificate inside an I/O error of ureq.
+fn certificate_error(error: &ureq::Error) -> Option<&CertificateError> {
+    let tls = match error {
+        ureq::Error::Rustls(tls) => Some(tls),
+        ureq::Error::Io(io) => io.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+        _ => None,
+    };
+    match tls? {
+        rustls::Error::InvalidCertificate(certificate) => Some(certificate),
+        _ => None,
     }
 }
 
@@ -307,6 +352,61 @@ mod tests {
         assert_eq!(join(base, "a/.."), "https://a.example/artifactory/repo/index/");
         assert_eq!(resolve("https://a.example/d/f", "../z"), "https://a.example/z");
         assert_eq!(join("file:///srv/index/", "../x"), "file:///srv/index/../x");
+    }
+
+    #[test]
+    fn refused_certificates_say_what_to_configure() {
+        let refused = |certificate: CertificateError| {
+            ureq::Error::Io(io::Error::other(rustls::Error::InvalidCertificate(certificate)))
+        };
+        let unknown = transport_error(
+            "https://a.example/x".to_owned(),
+            &refused(CertificateError::UnknownIssuer),
+            None,
+        )
+        .to_string();
+        assert!(
+            unknown.starts_with("https://a.example/x: the server's certificate is refused: "),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains(
+                "\n  if a certificate authority of your own issued it, set `ca-bundle` under [http]"
+            ),
+            "{unknown}"
+        );
+        let with_bundle = transport_error(
+            "https://a.example/x".to_owned(),
+            &refused(CertificateError::UnknownIssuer),
+            Some("/etc/ca.pem"),
+        )
+        .to_string();
+        assert!(
+            with_bundle.contains(
+                "the certificate authorities in /etc/ca.pem (`ca-bundle` or SSL_CERT_FILE) replace"
+            ),
+            "{with_bundle}"
+        );
+        let misnamed = transport_error(
+            "https://b.example/x".to_owned(),
+            &refused(CertificateError::NotValidForName),
+            None,
+        )
+        .to_string();
+        assert!(
+            misnamed.contains("use the host name that the certificate is issued for"),
+            "{misnamed}"
+        );
+        let expired = transport_error(
+            "https://c.example/x".to_owned(),
+            &refused(CertificateError::Expired),
+            None,
+        )
+        .to_string();
+        assert!(!expired.contains("\n"), "{expired}");
+        let other =
+            transport_error("https://d.example/x".to_owned(), &ureq::Error::HostNotFound, None);
+        assert!(matches!(other, HttpError::Transport { .. }));
     }
 
     #[test]
