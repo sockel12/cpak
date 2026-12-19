@@ -34,7 +34,7 @@ Every command accepts these options. `-V` belongs to `fracht` itself.
 | [`fracht build`]({{< relref "commands/fracht-build.md" >}}) | Compile the package and its dependencies |
 | [`fracht run`]({{< relref "commands/fracht-run.md" >}}) | Build and run the package's program |
 | [`fracht test`]({{< relref "commands/fracht-test.md" >}}) | Build and run the package's tests |
-| [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}) | Remove the build directory |
+| [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}) | Remove the build output |
 | [`fracht compdb`]({{< relref "commands/fracht-compdb.md" >}}) | Write `build/compile_commands.json` without compiling |
 
 ## Dependencies

@@ -2,13 +2,14 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File, TryLockError};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use fracht_core::depfile;
 use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
+use fracht_core::{depfile, layout};
 
 use crate::fingerprint::{self, Fingerprint, Verdict};
 use crate::fsx::{self, IoError};
@@ -63,7 +64,7 @@ pub struct BuildLock {
 
 pub fn lock_build_dir(dir: &Path, on_wait: impl FnOnce()) -> Result<BuildLock, IoError> {
     fsx::create_dir_all(dir)?;
-    let path = dir.join(".lock");
+    let path = dir.join(layout::BUILD_LOCK_FILE);
     let file = File::create(&path).map_err(fsx::error("create", &path))?;
     match file.try_lock() {
         Ok(()) => {}
@@ -74,6 +75,61 @@ pub fn lock_build_dir(dir: &Path, on_wait: impl FnOnce()) -> Result<BuildLock, I
         Err(TryLockError::Error(source)) => return Err(fsx::error("lock", &path)(source)),
     }
     Ok(BuildLock { _file: file })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cleaned {
+    NoBuildDir,
+    /// `build` is a file, or a link that leads out of the package; nothing was touched.
+    LeftAlone,
+    /// fracht's output is gone. `kept` names what else was in the directory,
+    /// which is removed only if nothing was.
+    Removed {
+        kept: Vec<String>,
+        dir_removed: bool,
+    },
+}
+
+/// Removes what fracht wrote into the `build/` directory of the package at
+/// `root`, waiting for a build that uses it to finish.
+pub fn clean_build_dir(root: &Path, on_wait: impl FnOnce()) -> Result<Cleaned, IoError> {
+    let dir = root.join(layout::BUILD_DIR);
+    let metadata = match fs::symlink_metadata(&dir) {
+        Ok(metadata) => metadata,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Cleaned::NoBuildDir),
+        Err(source) => return Err(fsx::error("inspect", &dir)(source)),
+    };
+    let is_link = metadata.file_type().is_symlink();
+    let inside_package = || match (fs::canonicalize(&dir), fs::canonicalize(root)) {
+        (Ok(target), Ok(root)) => target.is_dir() && target.starts_with(root),
+        _ => false,
+    };
+    if (is_link && !inside_package()) || (!is_link && !metadata.is_dir()) {
+        return Ok(Cleaned::LeftAlone);
+    }
+
+    let lock = lock_build_dir(&dir, on_wait)?;
+    for output in layout::BUILD_OUTPUTS.into_iter().filter(|&o| o != layout::BUILD_LOCK_FILE) {
+        let path = dir.join(output);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => fsx::remove_dir_all(&path)?,
+            Ok(_) => fsx::remove_file(&path)?,
+            Err(_) => {}
+        }
+    }
+    let mut kept = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(fsx::error("list", &dir))? {
+        let name = entry.map_err(fsx::error("list", &dir))?.file_name();
+        if name != layout::BUILD_LOCK_FILE {
+            kept.push(name.to_string_lossy().into_owned());
+        }
+    }
+    kept.sort();
+    fsx::remove_file(&dir.join(layout::BUILD_LOCK_FILE))?;
+    drop(lock);
+    // A link stays, as the user made it; a build started meanwhile keeps the directory.
+    let dir_removed = !is_link && kept.is_empty() && fs::remove_dir(&dir).is_ok();
+    Ok(Cleaned::Removed { kept, dir_removed })
 }
 
 /// Read by CMake 3.12 and newer as the number of jobs for the builds it drives.

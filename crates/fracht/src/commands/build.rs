@@ -3,7 +3,7 @@ use std::process::{Command, ExitCode, ExitStatus};
 
 use fracht_core::plan::Executable;
 use fracht_core::{brand, layout};
-use fracht_ops::fsx;
+use fracht_ops::execute::{self, Cleaned};
 use fracht_ops::package::{self, Package};
 
 use crate::workspace::{self, BuildOptions, Workspace};
@@ -179,9 +179,32 @@ fn exit_code(shown: &Path, status: ExitStatus) -> crate::Result<ExitCode> {
 }
 
 pub fn clean(context: &Context) -> crate::Result<()> {
-    let build_dir = package::locate(&context.cwd)?.join(layout::BUILD_DIR);
-    fsx::remove_dir_all(&build_dir)?;
-    context.shell.status("Removed", build_dir.display());
+    let root = package::locate(&context.cwd)?;
+    let build_dir = root.join(layout::BUILD_DIR);
+    let shell = &context.shell;
+    let waiting = || shell.status("Blocking", "waiting for another build of this directory");
+    match execute::clean_build_dir(&root, waiting)? {
+        Cleaned::NoBuildDir => {}
+        Cleaned::LeftAlone => shell.warn(format!(
+            "{} is not a directory of this package, so {tool} did not write it; left it alone\n  \
+             a file or a link that leads out of the package is the user's to remove",
+            build_dir.display(),
+            tool = brand::TOOL_NAME
+        )),
+        Cleaned::Removed { dir_removed: true, .. } => shell.status("Removed", build_dir.display()),
+        Cleaned::Removed { kept, .. } if kept.is_empty() => {
+            shell.status("Removed", format!("the build output in {}", build_dir.display()))
+        }
+        Cleaned::Removed { kept, .. } => shell.status(
+            "Removed",
+            format!(
+                "the build output in {}; kept {}, which {} did not write",
+                build_dir.display(),
+                kept.join(", "),
+                brand::TOOL_NAME
+            ),
+        ),
+    }
     Ok(())
 }
 

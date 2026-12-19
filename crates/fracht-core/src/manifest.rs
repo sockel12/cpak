@@ -63,6 +63,13 @@ pub enum ManifestError {
     )]
     SourceDirWithoutCMake,
     #[error(
+        "`source-dir` under [build.cmake] is `{dir}`, inside `{build}/{output}`, which fracht \
+         replaces when it builds and removes in `fracht clean`\n  \
+         keep the CMake project elsewhere in the package, such as in `{build}/cmake`",
+        build = layout::BUILD_DIR
+    )]
+    SourceDirInBuildOutput { dir: String, output: &'static str },
+    #[error(
         "{table} needs the fixed layout, but this package {reason}\n  \
          programs and test programs are built only for a package in include/, src/ and tests/"
     )]
@@ -110,6 +117,19 @@ impl Manifest {
         }
         if build.system != BuildSystem::Cmake && build.cmake.source_dir.is_some() {
             return Err(ManifestError::SourceDirWithoutCMake);
+        }
+        if let Some(dir) = &build.cmake.source_dir {
+            let mut parts = dir.as_str().split('/').filter(|part| *part != ".");
+            let output = (parts.next() == Some(layout::BUILD_DIR))
+                .then(|| parts.next())
+                .flatten()
+                .and_then(|part| layout::BUILD_OUTPUTS.into_iter().find(|output| *output == part));
+            if let Some(output) = output {
+                return Err(ManifestError::SourceDirInBuildOutput {
+                    dir: dir.as_str().to_owned(),
+                    output,
+                });
+            }
         }
         if manifest.uses_fixed_layout() {
             let set = [
@@ -757,7 +777,7 @@ pub enum ProfileKind {
 }
 
 impl ProfileKind {
-    pub fn dir_name(self) -> &'static str {
+    pub const fn dir_name(self) -> &'static str {
         match self {
             Self::Dev => "dev",
             Self::Release => "release",
@@ -956,6 +976,12 @@ mod tests {
         let manifest =
             parse_with(&format!("{cmake}[build.cmake]\nsource-dir = \"build/cmake\"\n")).unwrap();
         assert_eq!(manifest.build.cmake.source_dir(), "build/cmake");
+        for dir in ["build/dev/cmake", "./build/release", "build/package"] {
+            let error = parse_with(&format!("{cmake}[build.cmake]\nsource-dir = \"{dir}\"\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("which fracht replaces when it builds"), "{error}");
+        }
     }
 
     #[test]

@@ -383,6 +383,60 @@ fn clean_removes_the_build_directory() {
 }
 
 #[test]
+fn clean_keeps_a_cmake_project_and_user_files_below_build() {
+    let manifest = "[package]\nname = \"zs\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+                    [build]\nsystem = \"cmake\"\n\n[build.cmake]\nsource-dir = \"build/cmake\"\n\n\
+                    [exports]\nlibs = [\"zs\"]\n";
+    let lists = "project(zs C)\n# installs: lib/libzs.a\n# installs: include/zs.h\n";
+    let p = project()
+        .file("Fracht.toml", manifest)
+        .file("build/cmake/CMakeLists.txt", lists)
+        .file("build/notes.txt", "mine\n")
+        .file("lib/zs.c", "int zs(void) { return 1; }\n")
+        .build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
+    p.fracht("package").assert().success();
+    for output in ["dev", "compile_commands.json", ".lock", "package"] {
+        assert!(p.root().join("build").join(output).exists(), "{output}");
+    }
+
+    p.fracht("clean").assert().success().stderr_has(
+        "Removed the build output in [..]build; kept cmake, notes.txt, which fracht did not write",
+    );
+    assert_eq!(p.read("build/cmake/CMakeLists.txt"), lists);
+    assert_eq!(p.read("build/notes.txt"), "mine\n");
+    for output in ["dev", "compile_commands.json", ".lock", "package"] {
+        assert!(!p.root().join("build").join(output).exists(), "{output}");
+    }
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_has("Configuring zs");
+}
+
+#[test]
+fn clean_does_not_follow_build_out_of_the_package() {
+    let p = package("app").build();
+    p.write("../elsewhere/dev/keep.txt", "kept\n");
+    std::os::unix::fs::symlink(p.root().join("../elsewhere"), p.root().join("build")).unwrap();
+    p.fracht("clean")
+        .assert()
+        .success()
+        .stderr_has("warning: [..]build is not a directory of this package, so fracht did not write it; left it alone");
+    assert_eq!(p.read("../elsewhere/dev/keep.txt"), "kept\n");
+
+    std::fs::remove_file(p.root().join("build")).unwrap();
+    p.write("build", "a file\n");
+    p.fracht("clean").assert().success().stderr_has("left it alone");
+    assert_eq!(p.read("build"), "a file\n");
+
+    std::fs::remove_file(p.root().join("build")).unwrap();
+    p.write("out/dev/old.o", "");
+    std::os::unix::fs::symlink("out", p.root().join("build")).unwrap();
+    p.fracht("clean").assert().success().stderr_has("Removed the build output in [..]build");
+    assert!(p.root().join("build").is_symlink() && !p.root().join("out/dev").exists());
+}
+
+#[test]
 fn dry_run_prints_the_commands_and_runs_none() {
     let p = package("app").build();
     let gcc = p.install(fakecc::gcc("13.2.0"));

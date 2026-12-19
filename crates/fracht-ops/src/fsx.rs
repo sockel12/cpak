@@ -46,6 +46,16 @@ pub fn remove_dir_all(path: &Path) -> Result<(), IoError> {
     }
 }
 
+/// Succeeds if the file is already gone. A symlink is removed, not what it points to.
+pub fn remove_file(path: &Path) -> Result<(), IoError> {
+    match fs::remove_file(path) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            Err(error("remove", path)(source))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Copies a directory with everything in it, hidden files included.
 pub fn copy_dir(from: &Path, to: &Path) -> Result<(), IoError> {
     create_dir_all(to)?;

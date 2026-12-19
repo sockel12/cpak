@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::manifest::{ProgramTable, RelativePath};
+use crate::manifest::{ProfileKind, ProgramTable, RelativePath};
 use crate::name::{InvalidName, PackageName};
 
 /// The table of the settings that apply on every system.
@@ -13,6 +13,18 @@ pub const INCLUDE_DIR: &str = "include";
 pub const SOURCE_DIR: &str = "src";
 pub const TEST_DIR: &str = "tests";
 pub const BUILD_DIR: &str = "build";
+pub const COMPILE_COMMANDS_FILE: &str = "compile_commands.json";
+pub const PACKAGE_OUTPUT_DIR: &str = "package";
+pub const BUILD_LOCK_FILE: &str = ".lock";
+/// Everything fracht writes directly below `build/`. Anything else there
+/// belongs to the user, such as a CMake project, and is left alone.
+pub const BUILD_OUTPUTS: [&str; 5] = [
+    ProfileKind::Dev.dir_name(),
+    ProfileKind::Release.dir_name(),
+    PACKAGE_OUTPUT_DIR,
+    COMPILE_COMMANDS_FILE,
+    BUILD_LOCK_FILE,
+];
 pub const REQUIRED_DIRS: [&str; 3] = [INCLUDE_DIR, SOURCE_DIR, TEST_DIR];
 
 const CXX_EXTENSIONS: [&str; 3] = ["cpp", "cc", "cxx"];

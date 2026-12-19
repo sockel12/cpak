@@ -20,8 +20,6 @@ use fracht_ops::{fsx, tools};
 
 use crate::Context;
 
-const COMPILE_COMMANDS: &str = "compile_commands.json";
-
 #[derive(clap::Args)]
 pub struct BuildOptions {
     /// Build with optimizations, into build/release
@@ -144,7 +142,7 @@ impl Workspace {
     /// Writes `build/compile_commands.json`, covering the tests as well so
     /// that editors understand every file of the package.
     pub fn write_compile_commands(&self) -> crate::Result<PathBuf> {
-        let path = self.build_dir().join(COMPILE_COMMANDS);
+        let path = self.build_dir().join(layout::COMPILE_COMMANDS_FILE);
         let contents = compdb::compile_commands(&self.plan(true));
         // Rewriting an unchanged file would make editors reload it for nothing.
         if fsx::read_to_string(&path).ok().as_ref() != Some(&contents) {

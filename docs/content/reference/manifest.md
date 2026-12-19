@@ -136,7 +136,7 @@ exclude = ["src/legacy/**", "tests/slow_test.cpp"]
 |---|---|---|---|
 | `options` | table of strings | `{}` | Cache entries, passed to CMake as `-D<name>=<value>`. |
 | `minimum` | string | none | The oldest CMake that can build the package, such as `"3.10"`. fracht refuses an older one and names the `cmake` it found. |
-| `source-dir` | string | `"."` | The directory with the project's top-level `CMakeLists.txt`, relative to the package root or, for a recipe, to the downloaded code. It must lie inside it: an absolute path or `..` is an error. Needs `system = "cmake"`. |
+| `source-dir` | string | `"."` | The directory with the project's top-level `CMakeLists.txt`, relative to the package root or, for a recipe, to the downloaded code. It must lie inside it: an absolute path or `..` is an error. It may lie below `build/`, as in `build/cmake`, but not in `build/dev`, `build/release` or `build/package`, which fracht writes. Needs `system = "cmake"`. |
 
 ```toml
 [build.cmake]
