@@ -97,11 +97,11 @@ Controls how a package is compiled. Every key is optional.
 | `system` | `"native"` or `"cmake"` | `"native"` | `"cmake"` builds the package with CMake. |
 | `sources` | list of strings | none | Source files, relative to the package or, for a recipe, to the downloaded code. Entries may contain `*` and `**`. Setting it ends the fixed layout. |
 | `exclude` | list of strings | `[]` | Source files not to compile, as paths or patterns like those of `sources`. Applies to the fixed layout and to `sources`. Not for `system = "cmake"`. |
-| `include-dirs` | list of strings | `["include"]` | Public include directories that dependents get. Recipes only. |
-| `private-include-dirs` | list of strings | `[]` | Include directories used only to compile this package. Recipes only. |
-| `defines` | list of strings | `[]` | Macros for compiling this package, such as `"FOO"` or `"FOO=1"`. Takes [placeholders](#placeholders). |
-| `flags` | list of strings | `[]` | Extra compiler flags for every compile command of this package. Takes placeholders. |
-| `link-flags` | list of strings | `[]` | Extra linker flags, used only when this package is the root and its program or test program is linked. A dependency's `[build] link-flags` are ignored; see `link-flags` in [`[exports]`](#exports). Takes placeholders. |
+| `include-dirs` | list of strings | `["include"]` | Public include directories that dependents get. Only for a package that names its `sources`, and for a recipe. |
+| `private-include-dirs` | list of strings | `[]` | Include directories used only to compile this package. Only for a package that names its `sources`, and for a recipe that does. |
+| `defines` | list of strings | `[]` | Macros for compiling this package, such as `"FOO"` or `"FOO=1"`. Not for `system = "cmake"`. Takes [placeholders](#placeholders). |
+| `flags` | list of strings | `[]` | Extra compiler flags for every compile command of this package. Not for `system = "cmake"`. Takes placeholders. |
+| `link-flags` | list of strings | `[]` | Extra linker flags, used only when this package is the root and its program or test program is linked. A dependency's `[build] link-flags` are ignored; see `link-flags` in [`[exports]`](#exports). Only for the fixed layout, since only it has programs. Takes placeholders. |
 
 A package has the fixed layout when it has no `[source]` table, `system` is `"native"` and `sources` is not set. In that case `include/` is its public include directory and `src/` its private one, and `include-dirs` and `private-include-dirs` are an error:
 
@@ -110,6 +110,22 @@ A package has the fixed layout when it has no `[source]` table, `system` is `"na
 ```
 
 Packages without the fixed layout pass their include directories with `-I`.
+
+Any key that cannot have an effect for the kind of package is an error that says why and where the setting belongs. These are:
+
+| Package | Keys that are an error |
+|---|---|
+| Fixed layout | `[build] include-dirs`, `private-include-dirs`; `[build.cmake] options`, `minimum`; `[exports] libs`, `include-dirs` |
+| Names its `sources`, or a recipe | `[build] link-flags`; `[build.cmake] options`, `minimum`; `[exports] libs`, `include-dirs` |
+| Recipe without `sources` | as above, and `[build] defines`, `flags`, `private-include-dirs` |
+| `system = "cmake"` | `[build] sources`, `include-dirs`, `private-include-dirs`, `defines`, `flags`, `link-flags`, `exclude` |
+
+The same holds for these keys in [target tables](#target). For example:
+
+```text
+`flags` under [build] has no effect, because CMake builds this package
+  set it in the CMake project, or through `options` under [build.cmake], such as CMAKE_CXX_FLAGS; what the users of the package need belongs in [exports]
+```
 
 ### Leaving files out
 
@@ -134,8 +150,8 @@ exclude = ["src/legacy/**", "tests/slow_test.cpp"]
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `options` | table of strings | `{}` | Cache entries, passed to CMake as `-D<name>=<value>`. |
-| `minimum` | string | none | The oldest CMake that can build the package, such as `"3.10"`. fracht refuses an older one and names the `cmake` it found. |
+| `options` | table of strings | `{}` | Cache entries, passed to CMake as `-D<name>=<value>`. Needs `system = "cmake"`. |
+| `minimum` | string | none | The oldest CMake that can build the package, such as `"3.10"`. fracht refuses an older one and names the `cmake` it found. Needs `system = "cmake"`. |
 | `source-dir` | string | `"."` | The directory with the project's top-level `CMakeLists.txt`, relative to the package root or, for a recipe, to the downloaded code. It must lie inside it: an absolute path or `..` is an error. It may lie below `build/`, as in `build/cmake`, but not in `build/dev`, `build/release` or `build/package`, which fracht writes. Needs `system = "cmake"`. |
 
 ```toml
@@ -291,8 +307,8 @@ What dependents get besides headers and library.
 | `flags` | list of strings | `[]` | Compiler flags for this package and everything that depends on it, directly or through other packages. Takes placeholders. |
 | `link-flags` | list of strings | `[]` | Linker flags for every program and test program that contains this package. Takes placeholders. |
 | `system-libs` | list of strings | `[]` | System libraries to link, as `-l<name>`. `"pthread"` becomes `-pthread` for compiling and linking. |
-| `libs` | list of strings | `[]` | CMake builds only. The static libraries the build installs into `lib/`, without `lib` and `.a`, in link order. |
-| `include-dirs` | list of strings | `["include"]` | CMake builds only. Include directories below the install prefix. |
+| `libs` | list of strings | `[]` | CMake builds only, an error otherwise. The static libraries the build installs into `lib/`, without `lib` and `.a`, in link order. |
+| `include-dirs` | list of strings | `["include"]` | CMake builds only, an error otherwise. Include directories below the install prefix. |
 
 ```toml
 [exports]

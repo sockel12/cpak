@@ -65,7 +65,7 @@ exclude = ["src/win32/*.c"]
 
 `include-dirs` are the directories dependents get on their include path. The default is `include`. `private-include-dirs` are used only to build the recipe. Both are relative to the unpacked code, and `"."` is its root. `defines`, `flags` and `link-flags` work as in [the manifest]({{< relref "reference/manifest.md" >}}).
 
-`cxx-std` is the oldest standard the upstream code builds with. It is a minimum: the recipe is compiled with the standard of the package you build, which must be at least this one. A recipe without `sources` and without `system = "cmake"` provides headers only.
+`cxx-std` is the oldest standard the upstream code builds with. It is a minimum: the recipe is compiled with the standard of the package you build, which must be at least this one. A recipe without `sources` and without `system = "cmake"` provides headers only. Nothing of it is compiled, so `defines`, `flags`, `link-flags` and `private-include-dirs` under `[build]` would have no effect and are an error; put what users need into `[exports]`. A recipe has no programs, so `[build] link-flags` is an error in any recipe.
 
 ### A library that needs frameworks or system switches
 
@@ -193,7 +193,7 @@ link-flags = ["-framework", "CoreFoundation", "-framework", "Security"]
 system-libs = ["ws2_32", "crypt32"]
 ```
 
-`minimum` and `source-dir` cannot be conditional. As in `[build]`, `exclude` in a target table is an error for a CMake build, and `defines`, `flags`, `link-flags` and `sources` there do not apply to it.
+`minimum` and `source-dir` cannot be conditional. As in `[build]`, `exclude`, `defines`, `flags`, `link-flags` and `sources` in a target table are an error for a CMake build.
 
 ### What the install produced
 
@@ -224,7 +224,7 @@ The build type is always Release because many projects derive library file names
 
 The exported flags are the `exports.flags` of every package the CMake package depends on, directly or not, deepest first, followed by its own. The exported link flags are the `exports.link-flags` of the package and of everything it depends on, in link order. They are in the toolchain file and not in the targets that `find_package` provides, so they apply to every target of the project. CMake removes repeated flags from a target's options and would break pairs such as `-include config.h`; the strings of the toolchain file reach the compiler as written. fracht joins the flags with spaces, so an entry cannot contain a space there. That includes the path of [`${package-dir}`]({{< relref "reference/manifest.md#placeholders" >}}) in a directory whose name has a space, and the profile's lists.
 
-The `[build]` keys `defines`, `flags` and `link-flags` do not apply to a CMake build. Set CMake options in `[build.cmake]` instead.
+The `[build]` keys `sources`, `include-dirs`, `private-include-dirs`, `defines`, `flags` and `link-flags` have no effect on a CMake build and are an error. Set CMake options in `[build.cmake]` instead, and put what the users of the package need into `[exports]`.
 
 The build does not download anything at configure time. A project that uses `FetchContent` needs its dependencies provided as fracht dependencies.
 

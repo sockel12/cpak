@@ -188,3 +188,25 @@ fn own_defines_override_what_dependencies_export() {
     let app = joined(&gcc.compilation_of("src/app.cpp"));
     assert!(app.contains(" -DLOG_LEVEL=0 -DMID_API -DLOG_LEVEL=2 "), "{app}");
 }
+
+#[test]
+fn keys_meant_for_the_other_kind_of_package_are_errors() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dependencies]\nd = { path = \"../d\" }\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    library(&p, "d", "[exports]\nlibs = [\"zzz\"]\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has(
+            "`libs` under [exports] has no effect, because fracht compiles this package itself, not CMake",
+        )
+        .stderr_has("  it names what a CMake build installs; the library fracht makes is linked without it");
+
+    library(&p, "d", "[build]\nsystem = \"cmake\"\ninclude-dirs = [\"extra\"]\n");
+    p.fracht("build").toolchain(&gcc).assert().failure().stderr_has(
+        "`include-dirs` under [build] has no effect, because CMake builds this package",
+    );
+}
