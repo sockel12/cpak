@@ -48,16 +48,31 @@ pub fn run(args: &[String]) -> Result<()> {
     third_party::run(&["--check".to_owned()])?;
     docker::require()?;
     let image = docker::build_image("dist")?;
-    shell::run(
-        Command::new("docker")
-            .args(["run", "--rm", "--volume"])
-            .arg(docker::mount(&root(), "/work"))
-            // Named volumes keep the build fast: bind mounts are slow on macOS.
-            .args(["--volume", "fracht-dist-target:/target"])
-            .args(["--volume", "fracht-dist-registry:/usr/local/cargo/registry"])
-            .args(["--workdir", "/work", "--env", "CARGO_TARGET_DIR=/target", &image])
-            .args(["cargo", "run", "--quiet", "--package", "xtask", "--", "dist", IN_CONTAINER]),
-    )?;
+    let mut docker_run = Command::new("docker");
+    docker_run
+        .args(["run", "--rm", "--volume"])
+        .arg(docker::mount(&root(), "/work"))
+        // Named volumes keep the build fast: bind mounts are slow on macOS.
+        .args(["--volume", "fracht-dist-target:/target"])
+        .args(["--volume", "fracht-dist-registry:/usr/local/cargo/registry"]);
+    // Git inside the container may refuse the mounted repository, so ask it here.
+    if let (Some(commit), Some(date)) =
+        (git(&["rev-parse", "--short=9", "HEAD"]), git(&["log", "-1", "--format=%cs"]))
+    {
+        docker_run.args(["--env", &format!("FRACHT_BUILD_COMMIT={commit}")]);
+        docker_run.args(["--env", &format!("FRACHT_BUILD_DATE={date}")]);
+    }
+    docker_run.args(["--workdir", "/work", "--env", "CARGO_TARGET_DIR=/target", &image]).args([
+        "cargo",
+        "run",
+        "--quiet",
+        "--package",
+        "xtask",
+        "--",
+        "dist",
+        IN_CONTAINER,
+    ]);
+    shell::run(&mut docker_run)?;
 
     for (target, machine) in TARGETS {
         let binary = dir(target).join("fracht");
@@ -66,6 +81,13 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("{target}: static, {:.1} MB", size as f64 / 1_048_576.0);
     }
     Ok(())
+}
+
+fn git(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").current_dir(root()).args(args).output().ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let text = text.trim();
+    (output.status.success() && !text.is_empty()).then(|| text.to_owned())
 }
 
 fn build(target: &str) -> Result<()> {

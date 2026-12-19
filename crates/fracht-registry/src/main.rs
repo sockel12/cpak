@@ -11,7 +11,7 @@ use fracht_registry::{BaseUrl, ServeError, ServerConfig, Token, parse_tokens, se
 const TOKEN_ENV: &str = "FRACHT_REGISTRY_TOKEN";
 
 #[derive(Parser)]
-#[command(version, about = "Serves a fracht package registry and its publish API")]
+#[command(version = fracht_core::brand::version(), about = "Serves a fracht package registry and its publish API")]
 struct Cli {
     /// Directory for the index and the archives; created if it does not exist
     #[arg(long, value_name = "DIR")]

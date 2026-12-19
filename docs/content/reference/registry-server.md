@@ -23,7 +23,7 @@ serving `/var/lib/fracht-registry` on 127.0.0.1:8080 as https://registry.example
 | `--token-file <PATH>` | File with the accepted tokens, one per line. Blank lines are ignored. |
 | `--require-token-for-reads` | Require a token for downloads as well, not only for publishing. Needs at least one token. |
 | `-h`, `--help` | Print help. |
-| `-V`, `--version` | Print version. |
+| `-V`, `--version` | Print the version and, when known, the commit and its date. |
 
 `--base-url` goes into `config.json`, so it must be the address clients use. Behind a proxy, give the public URL.
 

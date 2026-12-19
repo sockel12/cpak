@@ -18,7 +18,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Parser)]
 #[command(
     name = brand::TOOL_NAME,
-    version,
+    version = brand::version(),
     about = "A Cargo-like package manager and build tool for C++",
     arg_required_else_help = true
 )]

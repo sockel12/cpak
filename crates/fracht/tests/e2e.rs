@@ -2,8 +2,8 @@ use fracht_testkit::{fakecc, project};
 
 #[test]
 fn version_names_the_tool() {
-    let expected = concat!("fracht ", env!("CARGO_PKG_VERSION"));
-    project().build().fracht("--version").assert().success().stdout_has(expected);
+    let expected = format!("fracht {}", fracht_core::brand::version());
+    project().build().fracht("--version").assert().success().stdout_has(&expected);
 }
 
 #[test]
