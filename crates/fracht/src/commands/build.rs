@@ -89,6 +89,9 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
+    if let Some(filter) = &args.filter {
+        check_one_filter(filter, &args.args)?;
+    }
     let workspace = Workspace::open(context, &args.options)?;
     let package = workspace.root();
     package.check_tests()?;
@@ -166,6 +169,22 @@ fn filter_arg(manifest: &Manifest, filter: &str) -> String {
     }
 }
 
+/// googletest keeps only the last `--gtest_filter`, so one after `--` would
+/// silently replace `filter`.
+fn check_one_filter(filter: &str, args: &[String]) -> crate::Result<()> {
+    let is_gtest_filter =
+        |arg: &String| arg == "--gtest_filter" || arg.starts_with("--gtest_filter=");
+    if !args.iter().any(is_gtest_filter) {
+        return Ok(());
+    }
+    Err(format!(
+        "the test filter was given twice: as `{filter}` and as --gtest_filter after `--`\n  \
+         googletest would use only the last one; give the filter either before `--` or as \
+         --gtest_filter after it"
+    )
+    .into())
+}
+
 /// A plain word selects every test containing it; anything that already uses
 /// googletest's pattern syntax is passed on unchanged.
 fn gtest_filter(filter: &str) -> String {
@@ -216,6 +235,15 @@ mod tests {
         assert_eq!(gtest_filter("Greeting"), "*Greeting*");
         assert_eq!(gtest_filter("Greeting.*"), "Greeting.*");
         assert_eq!(gtest_filter("A.B:C.D"), "A.B:C.D");
+    }
+
+    #[test]
+    fn filter_given_twice_is_refused() {
+        let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert!(check_one_filter("A", &args(&["--gtest_repeat=2"])).is_ok());
+        assert!(check_one_filter("A", &args(&["--gtest_filter=B.*"])).is_err());
+        let error = check_one_filter("A", &args(&["--gtest_filter", "B.*"])).unwrap_err();
+        assert!(error.to_string().starts_with("the test filter was given twice"), "{error}");
     }
 
     #[test]

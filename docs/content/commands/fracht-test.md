@@ -34,7 +34,7 @@ What `FILTER` becomes depends on the package's test framework:
 - If `googletest` is one of the package's `[dependencies]` or `[dev-dependencies]`, the filter becomes `--gtest_filter`. A plain word runs the tests whose name contains it (`--gtest_filter=*Greeting*`). A filter containing `*`, `?`, `:` or `-` is passed as given.
 - Otherwise the filter is passed unchanged as the first argument. Catch2 and doctest, for example, take a test spec there: `fracht test '[parse]'` runs `<name>-tests [parse]`.
 
-The filter and the arguments after `--` go to every test program that runs.
+The filter and the arguments after `--` go to every test program that runs. A `FILTER` together with `--gtest_filter` after `--` is an error, because googletest would use only the last one; give the filter in one of the two forms.
 
 ## Options
 

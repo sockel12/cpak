@@ -472,3 +472,17 @@ fn test_passes_the_filter_unchanged_without_googletest() {
         .stdout_has("fake program app-tests LexicalCast --durations yes")
         .stdout_lacks("gtest");
 }
+
+#[test]
+fn test_refuses_a_filter_given_twice() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    for args in ["--gtest_filter=Other.*", "--gtest_filter Other.*"] {
+        p.fracht(&format!("test Greeting -- {args}"))
+            .toolchain(&gcc)
+            .assert()
+            .failure()
+            .stderr_has("error: the test filter was given twice: as `Greeting` and as --gtest_filter after `--`")
+            .stderr_lacks("Compiling");
+    }
+}
