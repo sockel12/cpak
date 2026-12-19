@@ -14,6 +14,18 @@ $ fracht test -- --gtest_repeat=10
 
 `fracht test` builds every source in `tests/` into one program, `build/dev/bin/<name>-tests`, links it with the package's library and its dependencies including `[dev-dependencies]`, and runs it. The exit code is that of the test program.
 
+## Several test programs
+
+Tests that are slow, or that need to be run apart, can get a test program of their own with `[[test]]`:
+
+```toml
+[[test]]
+name = "long"
+sources = ["tests/long/**"]
+```
+
+The files it names leave the default test program and form `build/dev/bin/<name>-long-tests`. `fracht test` runs every test program, the default one first, and fails after all of them have run if one failed. `fracht test --test long` runs only that one; `fracht test --test <name>` with the package's name runs only the default one. See [`fracht test`]({{< relref "commands/fracht-test.md" >}}).
+
 ## Writing tests
 
 New packages list `googletest = "1"` under `[dev-dependencies]`. googletest is part of fracht, so it needs no registry and no network.
@@ -36,7 +48,7 @@ Include the package's own headers with quotes and `<gtest/gtest.h>` with angle b
 |---|---|
 | `Greeting` | Tests whose name contains `Greeting`. fracht passes `--gtest_filter=*Greeting*`. |
 | `'Greeting.*'` | A googletest filter. A filter containing `*`, `?`, `:` or `-` is passed as given. |
-| `-- <args>` | Everything after `--` goes to the test program. |
+| `-- <args>` | Everything after `--` goes to every test program that runs. |
 
 `--release` builds and runs the tests with the release profile. If `tests/` contains no source file, `fracht test` says so.
 

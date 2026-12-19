@@ -13,7 +13,7 @@ fracht compdb [OPTIONS]
 
 ## Description
 
-`fracht compdb` writes `build/compile_commands.json` without compiling anything. The file lists every source of the package, its tests and its dependencies, with the exact flags of the build. Files left out with `exclude` in `[build]` are not in it. `--release` selects the release flags.
+`fracht compdb` writes `build/compile_commands.json` without compiling anything. The file lists every source of the package, its programs, its test programs and its dependencies, with the exact flags of the build. Files left out with `exclude` in `[build]` are not in it. `--release` selects the release flags.
 
 `build`, `run`, `test` and `tidy` write the file too.
 

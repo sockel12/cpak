@@ -3,13 +3,14 @@ title: Package layout
 weight: 20
 summary: The fixed layout and the include rule.
 ---
-A package has a fixed layout. There is no list of source files in `Fracht.toml`; fracht builds what is there, except for the files that `exclude` in `[build]` leaves out.
+A package has a fixed layout. There is no list of source files in `Fracht.toml`; fracht builds what is there, except for the files that `exclude` in `[build]` leaves out. Programs outside `src/` and further test programs are named with `[[bin]]` and `[[test]]`.
 
 | Path | Role |
 |---|---|
 | `include/` | Public headers. Packages that depend on this one get the directory on their include path. |
 | `src/` | Library sources and private headers. |
 | `src/main.cpp` | Makes the package a program. `main.cc` and `main.cxx` also work. |
+| `src/bin/` | Further programs, one per file or directory. |
 | `tests/` | Test sources. Built only by `fracht test`. |
 
 All three directories must exist. `fracht new` and `fracht init` create them.
@@ -18,11 +19,53 @@ Sources end in `.cpp`, `.cc`, `.cxx` or `.c`. New files are found on the next bu
 
 ## What is built
 
-- Everything in `src/` except `src/main.*` goes into the static library `build/dev/lib/lib<name>.a`.
+- Everything in `src/` except `src/main.*` and `src/bin/` goes into the static library `build/dev/lib/lib<name>.a`.
 - `src/main.cpp` is compiled separately and linked with the library into `build/dev/bin/<name>`.
-- A `main.cpp` in a subdirectory of `src/` is ordinary library code.
+- A `main.cpp` in a subdirectory of `src/` other than `src/bin/` is ordinary library code.
 - Everything in `tests/` is linked with the library and the dependencies, including `[dev-dependencies]`, into `build/dev/bin/<name>-tests`.
-- A package with headers only has no library.
+- A package with headers only has no library. A package with programs only has none either.
+
+## Programs
+
+A package can have several programs. The common cases need no entry in `Fracht.toml`:
+
+```text
+app/
+├── Fracht.toml
+├── include/app/app.hpp
+├── src/
+│   ├── app.cpp              library
+│   ├── main.cpp             program app
+│   └── bin/
+│       ├── zip.cpp          program zip
+│       └── pack/            program pack
+│           ├── main.cpp
+│           ├── util.hpp
+│           └── util.cpp
+└── tests/
+    └── app_test.cpp         test program app-tests
+```
+
+- `src/main.cpp` makes the program named after the package.
+- `src/bin/<name>.cpp` makes the program `<name>` from one file.
+- `src/bin/<name>/` makes the program `<name>` from every source below it. One of them has `main`.
+- File and directory names in `src/bin/` follow the rules of package names. `src/bin/x.cpp` and `src/bin/x/` together are an error, as is a program with the name of another.
+
+Every program is linked with the package's library and its `[dependencies]` into `build/dev/bin/<name>`. A program's sources are compiled like those of `src/`, so `src/bin/pack/main.cpp` can include `"util.hpp"` from its own directory and `"app/app.hpp"` from `include/`.
+
+Programs whose sources lie outside `src/`, such as in `tools/`, and further test programs are declared with [`[[bin]]` and `[[test]]`]({{< relref "reference/manifest.md#bin-and-test" >}}):
+
+```toml
+[[bin]]
+name = "pe_pack"
+sources = ["tools/pack/**"]
+
+[[test]]
+name = "long"
+sources = ["tests/long/**"]
+```
+
+`fracht build` builds the library and every program. `fracht run --bin <name>` runs one; with only one program, `fracht run` runs it. `fracht test` builds and runs every test program. Only the package you build gets its programs built: the programs of dependencies are not compiled.
 
 ## Leaving files out
 
@@ -61,7 +104,7 @@ error: headers of the package itself must be included with quotes
   src/main.cpp:1: write #include "hello/hello.hpp" instead of <hello/hello.hpp>
 ```
 
-The headers in `include/` and the sources in `src/` are checked by every command that builds the package. The sources in `tests/` are checked by the commands that compile them: `fracht test` and `fracht tidy`. `fracht package` and `fracht publish` check them as well.
+The headers in `include/`, the sources in `src/` and the sources of every `[[bin]]` are checked by every command that builds the package. The sources in `tests/` are checked by the commands that compile them: `fracht test` and `fracht tidy`. `fracht package` and `fracht publish` check them as well.
 
 ## Warnings
 

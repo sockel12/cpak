@@ -317,3 +317,50 @@ fn building_dependencies_changes_nothing_in_the_home_directory() {
         .stderr_has("Compiling googletest [..]");
     assert_eq!(p.home_files(), fetched);
 }
+
+#[test]
+fn programs_of_src_bin_and_test_programs_of_test_tables_build_and_run() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project().build();
+    p.fracht("new app").assert().success();
+    p.write(
+        "app/Fracht.toml",
+        &(p.read("app/Fracht.toml")
+            + "\n[[test]]\nname = \"long\"\nsources = [\"tests/long/**\"]\n"),
+    );
+    p.write("app/src/twice.hpp", "#pragma once\nint twice(int value);\n");
+    p.write(
+        "app/src/twice.cpp",
+        "#include \"twice.hpp\"\nint twice(int value) { return 2 * value; }\n",
+    );
+    p.write(
+        "app/src/bin/twice.cpp",
+        "#include \"twice.hpp\"\n#include <iostream>\nint main() { std::cout << twice(21) << '\\n'; }\n",
+    );
+    p.write(
+        "app/tests/long/twice_test.cpp",
+        "#include \"twice.hpp\"\n#include <gtest/gtest.h>\nTEST(Twice, Doubles) { EXPECT_EQ(42, twice(21)); }\n",
+    );
+
+    p.fracht("-C app build").assert().success().stderr_has("Linking twice");
+    p.fracht("-C app run")
+        .assert()
+        .failure()
+        .stderr_has("error: package `app` has several programs: app, twice");
+    p.fracht("-C app run --bin twice").assert().success().stdout_has("42");
+    p.fracht("-C app run --bin app").assert().success().stdout_has("Hello from app!");
+    p.fracht("-C app test")
+        .assert()
+        .success()
+        .stderr_has("Running build/dev/bin/app-tests")
+        .stderr_has("Running build/dev/bin/app-long-tests")
+        .stdout_has("[       OK ] Greeting.NamesThePackage[..]")
+        .stdout_has("[       OK ] Twice.Doubles[..]");
+    p.fracht("-C app test --test long Twice")
+        .assert()
+        .success()
+        .stdout_has("[  PASSED  ] 1 test.")
+        .stdout_lacks("Greeting");
+}

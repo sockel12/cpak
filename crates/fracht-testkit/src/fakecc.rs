@@ -6,7 +6,8 @@
 //! A source file is "compiled" by looking at its preprocessor lines only:
 //! `#error` fails, `#warning` warns, and quoted includes that resolve end up
 //! in the dependency file. A "linked" program is a copy of this executable,
-//! which prints its name and arguments when run.
+//! which prints its name and arguments when run, and fails if its name is
+//! in the comma-separated list of [`FAILING_PROGRAMS`].
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -23,6 +24,9 @@ mod cmake;
 
 pub use clang_tools::{ClangTools, ToolsIdentity, clang_tools};
 pub use cmake::{CMake, CMakeIdentity, cmake};
+
+/// The environment variable that names the "linked" programs that fail.
+pub const FAILING_PROGRAMS: &str = "FAKECC_FAILING_PROGRAMS";
 
 const IDENTITY_FILE: &str = "fakecc.json";
 const LOG_FILE: &str = "invocations.jsonl";
@@ -433,7 +437,9 @@ pub fn main() -> ExitCode {
     // Without an identity this is a program that the fake compiler "linked".
     let Ok(identity) = fs::read_to_string(dir.join(IDENTITY_FILE)) else {
         println!("fake program {program} {}", args.join(" "));
-        return ExitCode::SUCCESS;
+        let failing = std::env::var(FAILING_PROGRAMS).unwrap_or_default();
+        let fails = failing.split(',').any(|name| name == program);
+        return if fails { ExitCode::from(3) } else { ExitCode::SUCCESS };
     };
     let identity: Identity = serde_json::from_str(&identity).expect("parse identity file");
 

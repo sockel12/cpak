@@ -299,3 +299,33 @@ fn recipe_sources_and_cmake_options_per_target() {
          `lib/win/oi.c`, which matches no file",
     );
 }
+
+const TOOLS: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+[dev-dependencies]\ngoogletest = \"1\"\n\n\
+[[bin]]\nname = \"service\"\nsources = [\"tools/service/**\"]\n\n\
+[target.'cfg(not(windows))'.build]\nexclude = [\"src/bin/regedit.cpp\", \"tools/service/**\"]\n";
+
+#[test]
+fn programs_are_left_out_per_target_too() {
+    let p = package("app")
+        .file("Fracht.toml", TOOLS)
+        .file("src/bin/regedit.cpp", "int main() { return 0; }\n")
+        .file("tools/service/service.cpp", "int main() { return 0; }\n")
+        .build();
+    let linux = p.install(fakecc::gcc("13.2.0"));
+    let mingw = p.install(fakecc::gcc("13.2.0").target(MINGW));
+    p.fracht("build").toolchain(&linux).assert().success();
+    p.fracht("build").toolchain(&mingw).assert().success();
+
+    assert_eq!(linux.compiled_sources(), ["app.cpp", "main.cpp"]);
+    assert_eq!(mingw.compiled_sources(), ["app.cpp", "main.cpp", "regedit.cpp", "service.cpp"]);
+    mingw.link_of("bin/regedit");
+    mingw.link_of("bin/service");
+    p.fracht("run").toolchain(&linux).assert().success().stdout_has("fake program app");
+
+    p.write("Fracht.toml", &TOOLS.replace("regedit.cpp", "regedt.cpp"));
+    p.fracht("build").toolchain(&linux).assert().failure().stderr_has(
+        "`exclude` under [target.'cfg(not(windows))'.build] of package `app` has the pattern \
+         `src/bin/regedt.cpp`, which matches none of its sources",
+    );
+}

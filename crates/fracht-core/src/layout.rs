@@ -1,8 +1,14 @@
 //! The fixed directory layout of a native package and the rule that a package
 //! includes its own headers with quotes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
+use crate::manifest::{ProgramTable, RelativePath};
+use crate::name::{InvalidName, PackageName};
+
+/// The table of the settings that apply on every system.
+pub const UNCONDITIONAL: &str = "[build]";
 pub const INCLUDE_DIR: &str = "include";
 pub const SOURCE_DIR: &str = "src";
 pub const TEST_DIR: &str = "tests";
@@ -15,27 +21,311 @@ const C_EXTENSION: &str = "c";
 /// A package's files by role. Paths are relative to the package root with `/` separators.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
-    /// `src/main.*`; its presence makes the package build an executable.
+    /// `src/main.*`, the program named after the package.
     pub main: Option<String>,
     pub library: Vec<String>,
+    /// The programs of `src/bin/` by name, then those of `[[bin]]` in manifest order.
+    pub programs: Vec<Program>,
+    /// The sources of the default test program: what no `[[test]]` claims.
     pub tests: Vec<String>,
+    /// The test programs of `[[test]]`, in manifest order.
+    pub test_programs: Vec<Program>,
     /// Public headers, relative to `include/`.
     pub headers: BTreeSet<String>,
+    /// Files of any kind outside `include/`, `src/` and `tests/` that a
+    /// `[[bin]]` pattern names, excluded ones included.
+    pub elsewhere: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    pub name: PackageName,
+    pub sources: Vec<String>,
 }
 
 impl Sources {
     /// The files that are compiled, in no particular order.
     pub fn compiled(&self) -> impl Iterator<Item = &String> {
-        self.main.iter().chain(&self.library).chain(&self.tests)
+        let programs = self.programs.iter().chain(&self.test_programs);
+        self.main
+            .iter()
+            .chain(&self.library)
+            .chain(&self.tests)
+            .chain(programs.flat_map(|program| &program.sources))
     }
 
     /// Takes the files that one of `patterns` matches out of what is compiled.
     pub fn exclude<P: AsRef<str>>(&mut self, patterns: &[P]) {
-        let kept = |file: &String| !patterns.iter().any(|pattern| fits(pattern.as_ref(), file));
+        let kept = |file: &String| !excluded(patterns, file);
         self.main = self.main.take().filter(kept);
         self.library.retain(kept);
         self.tests.retain(kept);
+        for program in self.programs.iter_mut().chain(&mut self.test_programs) {
+            program.sources.retain(kept);
+        }
+        self.programs.retain(|program| !program.sources.is_empty());
+        self.test_programs.retain(|program| !program.sources.is_empty());
     }
+}
+
+fn excluded<P: AsRef<str>>(patterns: &[P], file: &str) -> bool {
+    patterns.iter().any(|pattern| fits(pattern.as_ref(), file))
+}
+
+/// What the manifest says about a package in the fixed layout.
+pub struct Rules<'a> {
+    pub package: &'a PackageName,
+    pub exclude: &'a [RelativePath],
+    /// The `exclude` lists of the target tables, each with the name of its table.
+    /// They are checked like `exclude`; which of them apply is decided later.
+    pub conditional_exclude: Vec<(String, &'a [RelativePath])>,
+    pub programs: &'a [ProgramTable],
+    pub test_programs: &'a [ProgramTable],
+}
+
+/// Where a program or a claim on a file comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Main { name: String, file: String },
+    BinFile { name: String, file: String },
+    BinDir { name: String, dir: String },
+    Bin { name: String },
+    Test { name: String },
+    DefaultTests { name: String },
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Main { name, file } | Self::BinFile { name, file } => {
+                write!(f, "the program `{name}` of {file}")
+            }
+            Self::BinDir { name, dir } => write!(f, "the program `{name}` of {dir}/"),
+            Self::Bin { name } => write!(f, "[[bin]] `{name}`"),
+            Self::Test { name } => write!(f, "[[test]] `{name}`"),
+            Self::DefaultTests { name } => write!(f, "the default test program `{name}`"),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LayoutError {
+    /// Reported by the caller, which knows where the package lies.
+    #[error("the `exclude` pattern `{pattern}` under {table} matches none of the sources")]
+    UnmatchedExclude { table: String, pattern: String },
+    #[error(
+        "{file} would make the program `{name}`, but that is not a valid name: {reason}\n  \
+         program names follow the rules of package names; rename the {kind}"
+    )]
+    InvalidProgramName { file: String, name: String, reason: &'static str, kind: &'static str },
+    #[error("two programs are named `{name}`: {first} and {second}\n  rename one of them")]
+    SameName { name: String, first: Origin, second: Origin },
+    #[error(
+        "{first} and {second} both have the output file build/<profile>/bin/{name}\n  \
+         rename the program"
+    )]
+    SameOutput { name: String, first: Origin, second: Origin },
+    #[error(
+        "{file} belongs to {first} and to {second}\n  \
+         a file can belong to one program only; narrow the patterns of `sources`"
+    )]
+    ClaimedTwice { file: String, first: Origin, second: Origin },
+    #[error(
+        "{target} has the pattern `{pattern}`, which matches none of the package's {what}\n  \
+         patterns are relative to the package root and match .c, .cc, .cpp and .cxx files \
+         that `exclude` under [build] does not leave out; correct the pattern or remove it"
+    )]
+    UnmatchedProgram { target: Origin, pattern: String, what: &'static str },
+    #[error(
+        "{target} names {file}, but tests/ holds test sources\n  \
+         move the file out of tests/, or make it a test program with [[test]]"
+    )]
+    ProgramInTests { target: Origin, file: String },
+}
+
+/// Sorts a package's files into roles, leaves out what `exclude` names and
+/// applies `[[bin]]` and `[[test]]`. `files` are those below `include/`,
+/// `src/` and `tests/`, and if there are `[[bin]]` tables, any others they may name.
+pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutError> {
+    let named_by_bin = |file: &str| {
+        rules.programs.iter().any(|target| target.sources.iter().any(|p| fits(p.as_str(), file)))
+    };
+    let mut sources = Sources::default();
+    let mut in_bin = Vec::new();
+    let mut outside = Vec::new();
+    for file in files {
+        if let Some(header) = file.strip_prefix("include/") {
+            sources.headers.insert(header.to_owned());
+            continue;
+        }
+        let in_layout = file.starts_with("src/") || file.starts_with("tests/");
+        if !in_layout && named_by_bin(file) {
+            sources.elsewhere.push(file.clone());
+        }
+        if !is_source(file) {
+            continue;
+        }
+        if let Some(in_src) = file.strip_prefix("src/") {
+            let is_main = CXX_EXTENSIONS.iter().any(|ext| in_src == format!("main.{ext}"));
+            if is_main && sources.main.is_none() {
+                sources.main = Some(file.clone());
+            } else if in_src.starts_with("bin/") {
+                in_bin.push(file.clone());
+            } else {
+                sources.library.push(file.clone());
+            }
+        } else if file.starts_with("tests/") {
+            sources.tests.push(file.clone());
+        } else if named_by_bin(file) {
+            outside.push(file.clone());
+        }
+    }
+
+    let compiled: Vec<&str> =
+        sources.compiled().chain(&in_bin).chain(&outside).map(String::as_str).collect();
+    let unconditional = (UNCONDITIONAL.to_owned(), rules.exclude);
+    for (table, exclude) in std::iter::once(&unconditional).chain(&rules.conditional_exclude) {
+        if let Some(pattern) = unmatched(exclude, &compiled) {
+            let (table, pattern) = (table.clone(), pattern.to_owned());
+            return Err(LayoutError::UnmatchedExclude { table, pattern });
+        }
+    }
+    sources.exclude(rules.exclude);
+    in_bin.retain(|file| !excluded(rules.exclude, file));
+    outside.retain(|file| !excluded(rules.exclude, file));
+
+    let package = rules.package.to_string();
+    let mut owners: BTreeMap<String, Origin> = BTreeMap::new();
+    let mut names: BTreeMap<PackageName, Origin> = BTreeMap::new();
+    if let Some(main) = &sources.main {
+        let origin = Origin::Main { name: package.clone(), file: main.clone() };
+        owners.insert(main.clone(), origin.clone());
+        names.insert(rules.package.clone(), origin);
+    }
+    let mut conventional: BTreeMap<PackageName, Vec<String>> = BTreeMap::new();
+    for file in &in_bin {
+        let (origin, kind) = bin_origin(file);
+        let name = match &origin {
+            Origin::BinFile { name, .. } | Origin::BinDir { name, .. } => name.clone(),
+            _ => continue,
+        };
+        let name: PackageName =
+            name.parse().map_err(|error: InvalidName| LayoutError::InvalidProgramName {
+                file: file.clone(),
+                name: name.clone(),
+                reason: error.reason(),
+                kind,
+            })?;
+        if let Some(first) = names.get(&name) {
+            if *first != origin {
+                return Err(same_name(&name, first, origin));
+            }
+        } else {
+            names.insert(name.clone(), origin.clone());
+        }
+        owners.insert(file.clone(), origin);
+        conventional.entry(name).or_default().push(file.clone());
+    }
+    sources.programs =
+        conventional.into_iter().map(|(name, sources)| Program { name, sources }).collect();
+
+    let claimable: Vec<&String> = sources
+        .main
+        .iter()
+        .chain(&in_bin)
+        .chain(&sources.library)
+        .chain(&outside)
+        .chain(&sources.tests)
+        .collect();
+    for target in rules.programs {
+        let origin = Origin::Bin { name: target.name.to_string() };
+        if let Some(first) = names.get(&target.name) {
+            return Err(same_name(&target.name, first, origin));
+        }
+        names.insert(target.name.clone(), origin.clone());
+        let files = claim(target, &origin, &claimable, "source files", &mut owners)?;
+        if let Some(file) = files.iter().find(|file| file.starts_with("tests/")) {
+            return Err(LayoutError::ProgramInTests { target: origin, file: file.clone() });
+        }
+        sources.programs.push(Program { name: target.name.clone(), sources: files });
+    }
+    sources.library.retain(|file| !owners.contains_key(file));
+
+    let tests: Vec<&String> = sources.tests.iter().collect();
+    for target in rules.test_programs {
+        let origin = Origin::Test { name: target.name.to_string() };
+        let files = claim(target, &origin, &tests, "test sources", &mut owners)?;
+        sources.test_programs.push(Program { name: target.name.clone(), sources: files });
+    }
+    sources.tests.retain(|file| !owners.contains_key(file));
+
+    let default_tests =
+        (format!("{package}-tests"), Origin::DefaultTests { name: package.clone() });
+    let test_outputs = std::iter::once(default_tests).chain(rules.test_programs.iter().map(|t| {
+        (format!("{package}-{}-tests", t.name), Origin::Test { name: t.name.to_string() })
+    }));
+    for (output, test) in test_outputs {
+        if let Some((name, program)) = names.iter().find(|(name, _)| name.as_str() == output) {
+            return Err(LayoutError::SameOutput {
+                name: name.to_string(),
+                first: program.clone(),
+                second: test,
+            });
+        }
+    }
+    Ok(sources)
+}
+
+/// The program a file below `src/bin/` belongs to, and what to rename to fix its name.
+fn bin_origin(file: &str) -> (Origin, &'static str) {
+    let in_bin = file.strip_prefix("src/bin/").unwrap_or(file);
+    match in_bin.split_once('/') {
+        Some((dir, _)) => {
+            let origin = Origin::BinDir { name: dir.to_owned(), dir: format!("src/bin/{dir}") };
+            (origin, "directory")
+        }
+        None => {
+            let stem = in_bin.rsplit_once('.').map_or(in_bin, |(stem, _)| stem);
+            (Origin::BinFile { name: stem.to_owned(), file: file.to_owned() }, "file")
+        }
+    }
+}
+
+fn same_name(name: &PackageName, first: &Origin, second: Origin) -> LayoutError {
+    LayoutError::SameName { name: name.to_string(), first: first.clone(), second }
+}
+
+/// The files among `candidates` that `target` names, each recorded as its own.
+fn claim(
+    target: &ProgramTable,
+    origin: &Origin,
+    candidates: &[&String],
+    what: &'static str,
+    owners: &mut BTreeMap<String, Origin>,
+) -> Result<Vec<String>, LayoutError> {
+    let mut claimed = BTreeSet::new();
+    for pattern in &target.sources {
+        let matched: Vec<&String> =
+            candidates.iter().copied().filter(|file| fits(pattern.as_str(), file)).collect();
+        if matched.is_empty() {
+            let pattern = pattern.as_str().to_owned();
+            return Err(LayoutError::UnmatchedProgram { target: origin.clone(), pattern, what });
+        }
+        claimed.extend(matched.into_iter().cloned());
+    }
+    for file in &claimed {
+        match owners.get(file) {
+            Some(first) => {
+                return Err(LayoutError::ClaimedTwice {
+                    file: file.clone(),
+                    first: first.clone(),
+                    second: origin.clone(),
+                });
+            }
+            None => owners.insert(file.clone(), origin.clone()),
+        };
+    }
+    Ok(claimed.into_iter().collect())
 }
 
 /// The first of `patterns` that matches none of `files`.
@@ -60,27 +350,6 @@ fn is_source(path: &str) -> bool {
 
 fn extension(path: &str) -> Option<&str> {
     path.rsplit('/').next()?.rsplit_once('.').map(|(_, extension)| extension)
-}
-
-pub fn classify(files: &[String]) -> Sources {
-    let mut sources = Sources::default();
-    for file in files {
-        if let Some(header) = file.strip_prefix("include/") {
-            sources.headers.insert(header.to_owned());
-        } else if !is_source(file) {
-            continue;
-        } else if let Some(in_src) = file.strip_prefix("src/") {
-            let is_main = CXX_EXTENSIONS.iter().any(|ext| in_src == format!("main.{ext}"));
-            if is_main && sources.main.is_none() {
-                sources.main = Some(file.clone());
-            } else {
-                sources.library.push(file.clone());
-            }
-        } else if file.starts_with("tests/") {
-            sources.tests.push(file.clone());
-        }
-    }
-    sources
 }
 
 pub fn is_pattern(entry: &str) -> bool {
@@ -178,9 +447,32 @@ mod tests {
         paths.iter().map(|path| (*path).to_owned()).collect()
     }
 
+    /// `manifest` holds the tables after `[package]` of a package called `app`.
+    fn arranged(paths: &[&str], manifest: &str) -> Result<Sources, LayoutError> {
+        let text =
+            format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n{manifest}");
+        let manifest = crate::manifest::Manifest::parse(&text).unwrap();
+        let rules = Rules {
+            package: &manifest.package.name,
+            exclude: &manifest.build.exclude,
+            conditional_exclude: manifest.conditional_excludes(),
+            programs: &manifest.programs,
+            test_programs: &manifest.test_programs,
+        };
+        arrange(&files(paths), &rules)
+    }
+
+    fn classify(paths: &[&str]) -> Sources {
+        arranged(paths, "").unwrap()
+    }
+
+    fn program(name: &str, sources: &[&str]) -> Program {
+        Program { name: name.parse().unwrap(), sources: files(sources) }
+    }
+
     #[test]
     fn files_are_sorted_into_roles() {
-        let sources = classify(&files(&[
+        let sources = classify(&[
             "include/app/app.hpp",
             "src/app.cpp",
             "src/detail/util.cc",
@@ -188,29 +480,30 @@ mod tests {
             "src/main.cpp",
             "src/notes.txt",
             "tests/app_test.cpp",
-        ]));
+        ]);
         assert_eq!(sources.main.as_deref(), Some("src/main.cpp"));
         assert_eq!(sources.library, ["src/app.cpp", "src/detail/util.cc", "src/legacy.c"]);
         assert_eq!(sources.tests, ["tests/app_test.cpp"]);
         assert!(sources.headers.contains("app/app.hpp"));
+        assert!(sources.programs.is_empty() && sources.test_programs.is_empty());
     }
 
     #[test]
     fn excluded_files_are_not_compiled() {
-        let mut sources = classify(&files(&[
-            "src/app.cpp",
-            "src/legacy/old.cpp",
-            "src/legacy/older.c",
-            "src/main.cpp",
-            "src/os_win32.cpp",
-            "tests/app_test.cpp",
-            "tests/slow_test.cpp",
-        ]));
-        let patterns =
-            ["src/legacy/**", "src/*_win32.cpp", "tests/slow_test.cpp", "./src/main.cpp"];
-        let compiled: Vec<&str> = sources.compiled().map(String::as_str).collect();
-        assert_eq!(unmatched(&patterns, &compiled), None);
-        sources.exclude(&patterns);
+        let sources = arranged(
+            &[
+                "src/app.cpp",
+                "src/legacy/old.cpp",
+                "src/legacy/older.c",
+                "src/main.cpp",
+                "src/os_win32.cpp",
+                "tests/app_test.cpp",
+                "tests/slow_test.cpp",
+            ],
+            "[build]\nexclude = [\"src/legacy/**\", \"src/*_win32.cpp\", \
+             \"tests/slow_test.cpp\", \"./src/main.cpp\"]\n",
+        )
+        .unwrap();
         assert_eq!(sources.main, None);
         assert_eq!(sources.library, ["src/app.cpp"]);
         assert_eq!(sources.tests, ["tests/app_test.cpp"]);
@@ -218,19 +511,255 @@ mod tests {
 
     #[test]
     fn pattern_that_matches_nothing_is_named() {
-        let sources = classify(&files(&["src/app.cpp", "include/app/app.hpp"]));
+        let sources = classify(&["src/app.cpp", "include/app/app.hpp"]);
         let compiled: Vec<&str> = sources.compiled().map(String::as_str).collect();
         let patterns = ["src/*.cpp", "src/legacy/**", "include/app/app.hpp", "src/app.cp"];
         assert_eq!(unmatched(&patterns, &compiled), Some("src/legacy/**"));
         assert_eq!(unmatched(&patterns[2..], &compiled), Some("include/app/app.hpp"));
         assert_eq!(unmatched(&patterns[3..], &compiled), Some("src/app.cp"));
+
+        let error = arranged(&["src/app.cpp"], "[build]\nexclude = [\"src/legasy/**\"]\n");
+        assert_eq!(
+            error.unwrap_err(),
+            LayoutError::UnmatchedExclude {
+                table: "[build]".to_owned(),
+                pattern: "src/legasy/**".to_owned()
+            }
+        );
     }
 
     #[test]
     fn main_in_a_subdirectory_is_ordinary_library_code() {
-        let sources = classify(&files(&["src/tool/main.cpp"]));
+        let sources = classify(&["src/tool/main.cpp"]);
         assert_eq!(sources.main, None);
         assert_eq!(sources.library, ["src/tool/main.cpp"]);
+    }
+
+    #[test]
+    fn programs_of_src_bin_are_named_after_their_file_or_directory() {
+        let sources = classify(&[
+            "src/app.cpp",
+            "src/bin/zip.cpp",
+            "src/bin/pack/main.cpp",
+            "src/bin/pack/util.cpp",
+            "src/bin/pack/util.hpp",
+            "src/bin/README.md",
+            "src/main.cpp",
+            "tests/app_test.cpp",
+        ]);
+        assert_eq!(sources.main.as_deref(), Some("src/main.cpp"));
+        assert_eq!(sources.library, ["src/app.cpp"]);
+        assert_eq!(
+            sources.programs,
+            [
+                program("pack", &["src/bin/pack/main.cpp", "src/bin/pack/util.cpp"]),
+                program("zip", &["src/bin/zip.cpp"])
+            ]
+        );
+        assert!(sources.elsewhere.is_empty());
+    }
+
+    #[test]
+    fn package_of_programs_only_has_no_library() {
+        let sources = classify(&["src/bin/one.cpp", "src/bin/two.c"]);
+        assert_eq!(sources.main, None);
+        assert!(sources.library.is_empty());
+        assert_eq!(sources.programs.len(), 2);
+    }
+
+    #[test]
+    fn bin_tables_take_their_files_from_anywhere_and_out_of_the_library() {
+        let sources = arranged(
+            &[
+                "src/app.cpp",
+                "src/pe_pack.cpp",
+                "src/main.cpp",
+                "tools/pack/main.cpp",
+                "tools/pack/pack.hpp",
+                "tools/pack/old.cpp",
+                "tools/other.cpp",
+                "tests/app_test.cpp",
+            ],
+            "[build]\nexclude = [\"tools/pack/old.cpp\"]\n\
+             [[bin]]\nname = \"pe_pack\"\nsources = [\"tools/pack/**\", \"src/pe_pack.cpp\"]\n",
+        )
+        .unwrap();
+        assert_eq!(sources.library, ["src/app.cpp"]);
+        assert_eq!(
+            sources.programs,
+            [program("pe_pack", &["src/pe_pack.cpp", "tools/pack/main.cpp"])]
+        );
+        assert_eq!(
+            sources.elsewhere,
+            ["tools/pack/main.cpp", "tools/pack/pack.hpp", "tools/pack/old.cpp"],
+            "excluded files and headers are still part of the package"
+        );
+    }
+
+    #[test]
+    fn test_tables_take_their_files_from_the_default_test_program() {
+        let paths = ["src/app.cpp", "tests/app_test.cpp", "tests/long/a.cpp", "tests/long/b.cpp"];
+        let sources =
+            arranged(&paths, "[[test]]\nname = \"long\"\nsources = [\"tests/long/**\"]\n").unwrap();
+        assert_eq!(sources.tests, ["tests/app_test.cpp"]);
+        assert_eq!(
+            sources.test_programs,
+            [program("long", &["tests/long/a.cpp", "tests/long/b.cpp"])]
+        );
+
+        let sources = arranged(
+            &paths,
+            "[[test]]\nname = \"long\"\nsources = [\"tests/long/**\"]\n\
+             [[test]]\nname = \"fast\"\nsources = [\"tests/*.cpp\"]\n",
+        )
+        .unwrap();
+        assert!(sources.tests.is_empty(), "all claimed: no default test program");
+        let names: Vec<&str> = sources.test_programs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["long", "fast"], "manifest order");
+    }
+
+    fn error_of(paths: &[&str], manifest: &str) -> String {
+        arranged(paths, manifest).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn two_programs_with_one_name_are_named_both() {
+        let error = error_of(&["src/bin/x.cpp", "src/bin/x/main.cpp"], "");
+        assert!(
+            error.starts_with(
+                "two programs are named `x`: the program `x` of src/bin/x.cpp \
+                 and the program `x` of src/bin/x/"
+            ),
+            "{error}"
+        );
+        let error = error_of(&["src/bin/x.c", "src/bin/x.cpp"], "");
+        assert!(error.contains("of src/bin/x.c and the program `x` of src/bin/x.cpp"), "{error}");
+
+        let bin = "[[bin]]\nname = \"x\"\nsources = [\"tools/x.cpp\"]\n";
+        let error = error_of(&["src/bin/x.cpp", "tools/x.cpp"], bin);
+        assert!(
+            error.starts_with(
+                "two programs are named `x`: the program `x` of src/bin/x.cpp and [[bin]] `x`"
+            ),
+            "{error}"
+        );
+        let error = error_of(
+            &["src/main.cpp", "tools/app.cpp"],
+            &bin.replace("\"x\"", "\"app\"").replace("x.cpp", "app.cpp"),
+        );
+        assert!(
+            error.starts_with(
+                "two programs are named `app`: the program `app` of src/main.cpp and [[bin]] `app`"
+            ),
+            "{error}"
+        );
+        assert!(
+            arranged(
+                &["tools/app.cpp"],
+                &bin.replace("\"x\"", "\"app\"").replace("x.cpp", "app.cpp")
+            )
+            .is_ok(),
+            "without src/main.cpp the name is free"
+        );
+    }
+
+    #[test]
+    fn program_with_the_name_of_a_test_program_is_refused() {
+        let error = error_of(&["src/bin/app-tests.cpp", "tests/t.cpp"], "");
+        assert!(
+            error.starts_with(
+                "the program `app-tests` of src/bin/app-tests.cpp and the default test program \
+                 `app` both have the output file build/<profile>/bin/app-tests"
+            ),
+            "{error}"
+        );
+        let test = "[[test]]\nname = \"long\"\nsources = [\"tests/long.cpp\"]\n";
+        let error = error_of(&["src/bin/app-long-tests.cpp", "tests/long.cpp"], test);
+        assert!(error.contains("and [[test]] `long` both have"), "{error}");
+    }
+
+    #[test]
+    fn file_claimed_twice_names_both_claims() {
+        let two = "[[bin]]\nname = \"a\"\nsources = [\"tools/**\"]\n\
+                   [[bin]]\nname = \"b\"\nsources = [\"tools/b/*.cpp\"]\n";
+        let error = error_of(&["tools/a/main.cpp", "tools/b/main.cpp"], two);
+        assert!(
+            error.starts_with("tools/b/main.cpp belongs to [[bin]] `a` and to [[bin]] `b`"),
+            "{error}"
+        );
+        let main = "[[bin]]\nname = \"a\"\nsources = [\"src/*.cpp\"]\n";
+        let error = error_of(&["src/main.cpp", "src/a.cpp"], main);
+        assert!(
+            error.starts_with(
+                "src/main.cpp belongs to the program `app` of src/main.cpp and to [[bin]] `a`"
+            ),
+            "{error}"
+        );
+        let in_bin = "[[bin]]\nname = \"a\"\nsources = [\"src/bin/**\"]\n";
+        let error = error_of(&["src/bin/z.cpp"], in_bin);
+        assert!(
+            error.contains("belongs to the program `z` of src/bin/z.cpp and to [[bin]] `a`"),
+            "{error}"
+        );
+        let tests = "[[test]]\nname = \"a\"\nsources = [\"tests/**\"]\n\
+                     [[test]]\nname = \"b\"\nsources = [\"tests/b.cpp\"]\n";
+        let error = error_of(&["tests/b.cpp"], tests);
+        assert!(
+            error.starts_with("tests/b.cpp belongs to [[test]] `a` and to [[test]] `b`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn target_pattern_that_matches_nothing_is_named() {
+        let bin = "[[bin]]\nname = \"pack\"\nsources = [\"tools/pack/**\", \"tools/pak/*.cpp\"]\n";
+        let error = error_of(&["tools/pack/main.cpp"], bin);
+        assert!(
+            error.starts_with(
+                "[[bin]] `pack` has the pattern `tools/pak/*.cpp`, which matches none of the package's source files"
+            ),
+            "{error}"
+        );
+        let excluded = format!("[build]\nexclude = [\"tools/pak/*.cpp\"]\n{bin}");
+        let error = error_of(&["tools/pack/main.cpp", "tools/pak/a.cpp"], &excluded);
+        assert!(
+            error.contains("pattern `tools/pak/*.cpp`, which matches none"),
+            "excluded first: {error}"
+        );
+        let header = "[[bin]]\nname = \"pack\"\nsources = [\"tools/pack/*.hpp\"]\n";
+        assert!(error_of(&["tools/pack/pack.hpp"], header).contains("matches none"));
+
+        let test = "[[test]]\nname = \"long\"\nsources = [\"tests/long/**\"]\n";
+        let error = error_of(&["tests/app_test.cpp"], test);
+        assert!(
+            error.starts_with("[[test]] `long` has the pattern `tests/long/**`, which matches none of the package's test sources"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn bin_table_cannot_take_test_sources() {
+        let bin = "[[bin]]\nname = \"tool\"\nsources = [\"tests/tool.cpp\"]\n";
+        let error = error_of(&["tests/tool.cpp"], bin);
+        assert!(
+            error.starts_with("[[bin]] `tool` names tests/tool.cpp, but tests/ holds test sources"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn program_file_that_is_no_valid_name_is_named() {
+        let error = error_of(&["src/bin/Pack Tool.cpp"], "");
+        assert!(
+            error.starts_with(
+                "src/bin/Pack Tool.cpp would make the program `Pack Tool`, but that is not a valid name: \
+                 it must start with a lowercase letter"
+            ),
+            "{error}"
+        );
+        assert!(error.ends_with("rename the file"), "{error}");
+        let error = error_of(&["src/bin/My/main.cpp"], "");
+        assert!(error.ends_with("rename the directory"), "{error}");
     }
 
     #[test]

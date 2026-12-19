@@ -2,13 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use fracht_core::layout::{self, AngleInclude, Sources};
+use fracht_core::layout::{self, AngleInclude, LayoutError, Rules, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError};
 use fracht_core::plan::{CMakeBuild, Unit};
 use fracht_core::target::{CompilerKind, Target};
 use fracht_core::{brand, cmake};
 
 use crate::fsx::{self, IoError};
+use crate::graph::{UPSTREAM_DIR, VENDOR_DIR};
 
 #[derive(Clone, Debug)]
 pub struct Package {
@@ -46,6 +47,8 @@ pub enum PackageError {
         root.display()
     )]
     UnmatchedExclude { table: String, name: String, pattern: String, root: PathBuf },
+    #[error("package `{name}`: {source}")]
+    Layout { name: String, source: LayoutError },
     #[error(
         "`sources` under [target.'{cfg}'.build] of package `{name}` has the entry `{entry}`, which matches no file\n  \
          entries are relative to {}, and must match a file on every system, so that a typo shows; \
@@ -97,7 +100,33 @@ impl Package {
                 let below = fsx::files_below(&root.join(dir))?;
                 files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
             }
-            layout::classify(&files)
+            if !manifest.programs.is_empty() {
+                let skipped = [layout::BUILD_DIR, VENDOR_DIR, UPSTREAM_DIR];
+                let elsewhere = |file: &String| {
+                    let top = file.split_once('/').map(|(top, _)| top);
+                    !top.is_some_and(|top| {
+                        layout::REQUIRED_DIRS.contains(&top) || skipped.contains(&top)
+                    })
+                };
+                files.extend(fsx::files_below(root)?.into_iter().filter(elsewhere));
+            }
+            let rules = Rules {
+                package: &manifest.package.name,
+                exclude: &manifest.build.exclude,
+                conditional_exclude: manifest.conditional_excludes(),
+                programs: &manifest.programs,
+                test_programs: &manifest.test_programs,
+            };
+            layout::arrange(&files, &rules).map_err(|error| {
+                let name = manifest.package.name.to_string();
+                match error {
+                    LayoutError::UnmatchedExclude { table, pattern } => {
+                        let root = root.to_owned();
+                        PackageError::UnmatchedExclude { table, name, pattern, root }
+                    }
+                    source => PackageError::Layout { name, source },
+                }
+            })?
         } else {
             Sources::default()
         };
@@ -115,6 +144,10 @@ impl Package {
     /// Points a package that does not follow the fixed layout to its code.
     pub fn with_source(mut self, source_root: &Path) -> Result<Self, PackageError> {
         self.source_root = source_root.to_owned();
+        // A package in the fixed layout was arranged when it was loaded.
+        if self.manifest.uses_fixed_layout() {
+            return Ok(self);
+        }
         let manifest = &self.manifest;
         let name = || manifest.package.name.to_string();
         let tables: Vec<_> = manifest.target.iter().collect();
@@ -153,11 +186,8 @@ impl Package {
             .chain(conditional_sources.iter().flatten())
             .map(String::as_str)
             .collect();
-        let excludes = std::iter::once(("[build]".to_owned(), &manifest.build.exclude)).chain(
-            tables
-                .iter()
-                .map(|table| (format!("[target.'{}'.build]", table.cfg), &table.build.exclude)),
-        );
+        let unconditional = (layout::UNCONDITIONAL.to_owned(), &manifest.build.exclude[..]);
+        let excludes = std::iter::once(unconditional).chain(manifest.conditional_excludes());
         for (table, exclude) in excludes {
             if let Some(pattern) = layout::unmatched(exclude, &compiled) {
                 return Err(PackageError::UnmatchedExclude {
@@ -233,8 +263,9 @@ impl Package {
         }
         let headers =
             self.sources.headers.iter().map(|header| format!("{}/{header}", layout::INCLUDE_DIR));
-        let sources = self.sources.library.iter().chain(&self.sources.main).cloned();
-        self.check_includes(headers.chain(sources))
+        let programs = self.sources.programs.iter().flat_map(|program| &program.sources);
+        let sources = self.sources.library.iter().chain(&self.sources.main).chain(programs);
+        self.check_includes(headers.chain(sources.cloned()))
     }
 
     /// The include rule of [`Package::check_layout`] for the test sources,
@@ -243,7 +274,8 @@ impl Package {
         if !self.manifest.uses_fixed_layout() {
             return Ok(());
         }
-        self.check_includes(self.sources.tests.iter().cloned())
+        let programs = self.sources.test_programs.iter().flat_map(|program| &program.sources);
+        self.check_includes(self.sources.tests.iter().chain(programs).cloned())
     }
 
     fn check_includes(&self, files: impl Iterator<Item = String>) -> Result<(), PackageError> {
@@ -292,7 +324,9 @@ impl Package {
             root: self.source_root.clone(),
             library_sources: self.sources.library.clone(),
             main: self.sources.main.clone(),
+            programs: self.sources.programs.clone(),
             test_sources: self.sources.tests.clone(),
+            test_programs: self.sources.test_programs.clone(),
             include_dirs,
             private_include_dirs,
             quote_own_includes: fixed,
