@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fracht_core::brand;
+use fracht_core::checksum::Sha256;
 
 use crate::bins;
 use crate::cmd::Cmd;
@@ -89,6 +91,27 @@ impl Project {
     /// Removes fracht's home directory: settings, credentials and every cache.
     pub fn wipe_home(&self) {
         fs::remove_dir_all(self.home().join(brand::HOME_DIR_NAME)).expect("remove home directory");
+    }
+
+    /// Every file in fracht's home directory, by its path below it, with the
+    /// checksum of its contents. Empty if there is no home directory.
+    pub fn home_files(&self) -> BTreeMap<String, Sha256> {
+        fn collect(dir: &Path, prefix: &str, files: &mut BTreeMap<String, Sha256>) {
+            let Ok(entries) = fs::read_dir(dir) else { return };
+            for entry in entries {
+                let entry = entry.expect("list home directory");
+                let relative = format!("{prefix}{}", entry.file_name().to_string_lossy());
+                if entry.file_type().expect("inspect home entry").is_dir() {
+                    collect(&entry.path(), &format!("{relative}/"), files);
+                } else {
+                    let contents = fs::read(entry.path()).expect("read home file");
+                    files.insert(relative, Sha256::of(&contents));
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        collect(&self.home().join(brand::HOME_DIR_NAME), "", &mut files);
+        files
     }
 
     #[track_caller]

@@ -142,7 +142,7 @@ pub fn translation_units(plan: &BuildPlan, package_root: &Path) -> Vec<PathBuf> 
     let units: BTreeSet<&PathBuf> = plan
         .actions
         .iter()
-        .filter(|action| !action.shared && action.command.cwd == package_root)
+        .filter(|action| action.command.cwd == package_root)
         .filter_map(|action| match &action.step {
             Step::Compile { source } => Some(source),
             _ => None,
@@ -314,7 +314,7 @@ Error reading /p/.clang-format: Invalid argument
         assert!(files_needing_format(diagnostics).is_empty());
     }
 
-    fn compile(root: &str, source: &str, shared: bool) -> Action {
+    fn compile(root: &str, source: &str) -> Action {
         let source = Path::new(root).join(source);
         Action {
             step: Step::Compile { source: source.clone() },
@@ -324,22 +324,21 @@ Error reading /p/.clang-format: Invalid argument
             output: PathBuf::new(),
             depfile: None,
             fingerprint: PathBuf::new(),
-            shared,
             needs: Vec::new(),
         }
     }
 
     #[test]
     fn translation_units_are_the_root_packages_sources_only() {
-        let archive = Action { step: Step::Archive, ..compile("/work/app", "libapp.a", false) };
+        let archive = Action { step: Step::Archive, ..compile("/work/app", "libapp.a") };
         let plan = BuildPlan {
             actions: vec![
-                compile("/home/src/googletest", "src/gtest-all.cc", true),
-                compile("/work/mathlib", "src/mathlib.cpp", false),
-                compile("/work/app/libs/nested", "src/nested.cpp", false),
-                compile("/work/app", "tests/app_test.cpp", false),
-                compile("/work/app", "src/main.cpp", false),
-                compile("/work/app", "src/app.cpp", false),
+                compile("/home/src/googletest", "src/gtest-all.cc"),
+                compile("/work/mathlib", "src/mathlib.cpp"),
+                compile("/work/app/libs/nested", "src/nested.cpp"),
+                compile("/work/app", "tests/app_test.cpp"),
+                compile("/work/app", "src/main.cpp"),
+                compile("/work/app", "src/app.cpp"),
                 archive,
             ],
             ..BuildPlan::default()

@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::checksum::Sha256;
 use crate::cmake::{self, ImportedPackage, ToolchainFile};
 use crate::cxx_std::CxxStd;
 use crate::layout;
@@ -33,9 +34,8 @@ pub struct Unit {
     pub system_libs: Vec<String>,
     /// Set if CMake builds the unit instead of the plan's own compile commands.
     pub cmake: Option<CMakeBuild>,
-    /// Where the unit's objects and library go, if not into the project's
-    /// build directory. Used for packages whose source never changes, so
-    /// that every project shares one build of them.
+    /// Where the unit's objects and library go, if not directly into the
+    /// plan's output directory. See [`dependency_out_dir`].
     pub out_dir: Option<PathBuf>,
     /// Indices into the unit list.
     pub dependencies: Vec<usize>,
@@ -124,8 +124,6 @@ pub struct Action {
     pub depfile: Option<PathBuf>,
     /// Where the executor records what the output was made from.
     pub fingerprint: PathBuf,
-    /// True if the output lies in a directory shared between projects.
-    pub shared: bool,
     /// Indices of the actions whose output this one reads.
     pub needs: Vec<usize>,
 }
@@ -149,21 +147,18 @@ pub struct BuildPlan {
     pub test_executable: Option<PathBuf>,
 }
 
-impl BuildPlan {
-    /// The actions that write to shared directories. They never need one that does not.
-    pub fn shared_part(&self) -> Self {
-        let mut new_index = vec![None; self.actions.len()];
-        let mut actions = Vec::new();
-        for (index, action) in self.actions.iter().enumerate().filter(|(_, action)| action.shared) {
-            let needs = action.needs.iter().filter_map(|&need| new_index[need]).collect();
-            new_index[index] = Some(actions.len());
-            actions.push(Action { needs, ..action.clone() });
-        }
-        Self { actions, executable: None, test_executable: None }
-    }
-}
-
 const FINGERPRINT_DIR: &str = "fingerprint";
+const DEPENDENCIES_DIR: &str = "deps";
+
+/// The output directory, below the plan's, of a dependency whose source
+/// cannot change. `built_from` is everything that makes two builds of that
+/// source differ. It becomes part of the name, so that another compiler or
+/// another version of a dependency gets a directory of its own instead of
+/// one that holds the output of both.
+pub fn dependency_out_dir(out_dir: &Path, package_id: &str, built_from: &[&str]) -> PathBuf {
+    let key = Sha256::of(built_from.join("\0").as_bytes());
+    out_dir.join(DEPENDENCIES_DIR).join(format!("{package_id}-{}", &key.as_str()[..16]))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
@@ -277,7 +272,6 @@ impl Planner<'_> {
             output: output.clone(),
             depfile: None,
             fingerprint: self.fingerprint(index, &format!("lib/{file_name}")),
-            shared: unit.out_dir.is_some(),
             needs: objects,
         });
         self.built[index] = Some(Built { libraries: vec![output], action });
@@ -287,7 +281,6 @@ impl Planner<'_> {
         let input = self.input;
         let unit = &input.units[index];
         let Some(build) = &unit.cmake else { return };
-        let shared = unit.out_dir.is_some();
         let base = self.cmake_dir(index);
         let (build_dir, prefix) = (base.join("build"), base.join("prefix"));
         // Holds the descriptions of the dependencies that CMake did not build.
@@ -332,7 +325,6 @@ impl Planner<'_> {
             output: build_dir.join(cmake::CACHE_FILE),
             depfile: None,
             fingerprint: self.fingerprint(index, "cmake/configure"),
-            shared,
             needs,
         });
 
@@ -348,7 +340,6 @@ impl Planner<'_> {
             output: installed.unwrap_or_else(|| build_dir.join(cmake::INSTALL_MANIFEST)),
             depfile: None,
             fingerprint: self.fingerprint(index, "cmake/build"),
-            shared,
             needs: vec![configure],
         });
         self.built[index] = Some(Built { libraries, action });
@@ -455,7 +446,6 @@ impl Planner<'_> {
             output: object,
             depfile: Some(depfile),
             fingerprint: self.fingerprint(index, &relative),
-            shared: unit.out_dir.is_some(),
             needs,
         })
     }
@@ -498,7 +488,6 @@ impl Planner<'_> {
             output: output.to_owned(),
             depfile: None,
             fingerprint: input.out_dir.join(FINGERPRINT_DIR).join(format!("bin/{file_name}")),
-            shared: false,
             needs,
         });
     }
@@ -726,28 +715,42 @@ mod tests {
     }
 
     #[test]
-    fn unit_with_its_own_output_directory_is_built_there_and_marked_shared() {
+    fn unit_with_its_own_output_directory_is_built_there() {
         let app = Unit {
             test_sources: vec!["tests/t.cpp".to_owned()],
             dev_dependencies: vec![1],
             ..native("app")
         };
-        let gtest = Unit { out_dir: Some("/cache/gtest".into()), ..native("googletest") };
+        let out_dir = Path::new("/work/app/build/dev");
+        let gtest_dir = dependency_out_dir(out_dir, "googletest-1.18.0", &["gcc 13", "-O0"]);
+        let gtest = Unit { out_dir: Some(gtest_dir.clone()), ..native("googletest") };
         let plan = planned(&[app, gtest], true);
 
-        let shared = plan.shared_part();
-        let titles: Vec<String> = shared.actions.iter().map(Action::title).collect();
+        let (compile, archive) = (&plan.actions[0], &plan.actions[1]);
+        assert_eq!(compile.title(), "Compiling googletest src/googletest.cpp");
+        assert_eq!(compile.output, gtest_dir.join("obj/googletest/src/googletest.cpp.o"));
         assert_eq!(
-            titles,
-            ["Compiling googletest src/googletest.cpp", "Archiving libgoogletest.a"]
+            compile.fingerprint,
+            gtest_dir.join("fingerprint/obj/googletest/src/googletest.cpp.o")
         );
-        assert_eq!(shared.actions[1].needs, [0]);
-        assert_eq!(shared.actions[1].output, Path::new("/cache/gtest/lib/libgoogletest.a"));
-        assert_eq!(
-            shared.actions[0].fingerprint,
-            Path::new("/cache/gtest/fingerprint/obj/googletest/src/googletest.cpp.o")
-        );
-        assert!(joined(plan.actions.last().unwrap()).contains("/cache/gtest/lib/libgoogletest.a"));
+        assert_eq!(archive.output, gtest_dir.join("lib/libgoogletest.a"));
+        let library = gtest_dir.join("lib/libgoogletest.a");
+        assert!(joined(plan.actions.last().unwrap()).contains(&path_arg(&library)));
+    }
+
+    #[test]
+    fn dependency_directory_is_named_after_what_the_dependency_is_built_from() {
+        let out_dir = Path::new("/work/app/build/dev");
+        let dir = |built_from: &[&str]| dependency_out_dir(out_dir, "fmt-10.2.1", built_from);
+        let name = dir(&["gcc 13", "-O0"]).strip_prefix(out_dir).unwrap().to_owned();
+        let name = name.to_string_lossy().into_owned();
+        let key = name.strip_prefix("deps/fmt-10.2.1-").unwrap();
+        assert!(key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit()), "{name}");
+
+        assert_eq!(dir(&["gcc 13", "-O0"]), dir(&["gcc 13", "-O0"]));
+        assert_ne!(dir(&["gcc 13", "-O0"]), dir(&["gcc 14", "-O0"]));
+        assert_ne!(dir(&["gcc 13", "-O0"]), dir(&["gcc 13", "-O2"]));
+        assert_ne!(dir(&["ab", "c"]), dir(&["a", "bc"]));
     }
 
     #[test]
@@ -825,7 +828,8 @@ mod tests {
     fn cmake_package_finds_its_dependencies() {
         let app = Unit { dependencies: vec![1], ..native("app") };
         let spdlog = Unit { dependencies: vec![2, 3], ..built_by_cmake("spdlog", &["spdlog"]) };
-        let fmt = Unit { out_dir: Some("/cache/fmt".into()), ..built_by_cmake("fmt", &[]) };
+        let fmt_dir = "/work/app/build/dev/deps/fmt-10.2.1-0123456789abcdef";
+        let fmt = Unit { out_dir: Some(fmt_dir.into()), ..built_by_cmake("fmt", &[]) };
         let zlib = Unit {
             system_libs: vec!["m".to_owned()],
             exported_defines: vec!["ZLIB_CONST".to_owned()],
@@ -837,7 +841,7 @@ mod tests {
         let configure = plan.actions.iter().find(|a| a.title() == "Configuring spdlog").unwrap();
         let files = written_by(configure);
         let toolchain = files.iter().find(|f| f.path.ends_with("toolchain.cmake")).unwrap();
-        let prefixes = format!("{base}/deps;/cache/fmt/cmake/fmt/prefix");
+        let prefixes = format!("{base}/deps;{fmt_dir}/cmake/fmt/prefix");
         assert!(toolchain.contents.contains(&format!("set(CMAKE_PREFIX_PATH \"{prefixes}\")")));
 
         let config = format!("{base}/deps/lib/cmake/zlib/zlib-config.cmake");
@@ -862,9 +866,7 @@ mod tests {
         let headers_only = plan.actions.iter().find(|a| a.title() == "Building fmt").unwrap();
         assert_eq!(
             headers_only.output,
-            Path::new("/cache/fmt/cmake/fmt/build/install_manifest.txt")
+            Path::new(&format!("{fmt_dir}/cmake/fmt/build/install_manifest.txt"))
         );
-        let shared: Vec<String> = plan.shared_part().actions.iter().map(Action::title).collect();
-        assert_eq!(shared, ["Configuring fmt", "Building fmt"]);
     }
 }

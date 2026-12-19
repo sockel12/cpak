@@ -81,7 +81,7 @@ Running main() from gmock_main.cc
 [  PASSED  ] 1 test.
 ```
 
-The first `fracht test` compiles googletest and keeps the result in `~/.fracht`. Later builds and other packages reuse it.
+The first `fracht test` compiles googletest into `build/`, like every dependency. Later builds of the package reuse it until `fracht clean`.
 
 ## Next
 

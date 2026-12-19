@@ -7,7 +7,7 @@ This page lists the files fracht writes in a package and in its home directory.
 
 ## In the package
 
-Everything fracht writes into a package is in `build/`, except `Fracht.lock` and `vendor/`. `fracht clean` removes `build/`.
+Everything fracht writes into a package is in `build/`, except `Fracht.lock` and `vendor/`. Everything fracht compiles is in `build/`, including the dependencies. `fracht clean` removes `build/`.
 
 ```text
 build/
@@ -16,9 +16,17 @@ build/
 │   ├── bin/         # <name>, <name>-tests
 │   ├── lib/         # lib<name>.a
 │   ├── obj/         # <package>/<path>.o and .d files
-│   └── fingerprint/
+│   ├── cmake/       # <package>/: build tree and install prefix of a CMake package
+│   ├── fingerprint/
+│   └── deps/        # <name>-<version>-<hash>/, one per dependency
 └── package/         # archives made by `fracht package`
 ```
+
+| Path below `build/<profile>/` | Contents |
+|---|---|
+| `bin/` | The program `<name>` and the test program `<name>-tests`. |
+| `lib/`, `obj/`, `cmake/`, `fingerprint/` | The output of the package itself, of path dependencies and of vendored packages. |
+| `deps/<name>-<version>-<hash>/` | The output of one dependency whose source cannot change, with its own `lib/`, `obj/`, `cmake/` and `fingerprint/`. |
 
 The `dev` profile uses `-O0 -g`. `--release` uses `-O2 -DNDEBUG` and no `-g`. Change either in [the manifest]({{< relref "reference/manifest.md" >}}).
 
@@ -42,11 +50,13 @@ Steps run in parallel, `-j N` at a time. Warnings of a successful compile are pr
 
 Two fracht processes never build in the same `build/` at once. The second prints `Blocking waiting for another build of this directory` and waits.
 
-## Shared builds
+## Dependencies
 
-A package whose source cannot change is built once and shared by all packages. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. They are built in `~/.fracht/built/<name>-<version>-<hash>/`. The hash covers the compiler, target, standard, profile settings and exact dependencies, so a different compiler or profile gets its own directory.
+Every package compiles its dependencies itself, once per profile. Nothing that is compiled is shared between packages, so the built-in googletest is compiled in every package that has tests. Only the downloads and the unpacked sources are shared, in [the home directory](#the-home-directory).
 
-Path dependencies and vendored packages are built in the package's `build/`, because their source can change.
+A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings and the exact dependencies with the place each comes from. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
+
+Path dependencies and vendored packages are built directly in `build/<profile>/`, because their source can change. No two packages of a build have the same name, so `obj/<package>/` and `cmake/<package>/` are unambiguous.
 
 ## The home directory
 
@@ -63,8 +73,13 @@ Path dependencies and vendored packages are built in the package's `build/`, bec
 | `src/upstream/` | Downloaded sources of recipes. |
 | `src/git/<key>-<commit>/` | Exported trees of git dependencies. |
 | `git/<key>/` | Bare clones of git repositories. |
-| `built/` | Shared builds. |
+
+The home directory holds no build output. A build reads the unpacked sources and never changes them: objects, libraries and the build trees of CMake are written to the package's `build/`.
 
 ## Cleaning up
 
-Unpacked sources are never modified. No command cleans the home directory. To reclaim space, delete `built/`, `src/`, `git/` or `registry/`, or all of `~/.fracht` except `config.toml`, `credentials.toml` and `templates/`. fracht recreates what it needs.
+`fracht clean` removes `build/` and with it all build output of the package. The next build compiles the package and its dependencies again.
+
+No command cleans the home directory. To reclaim space, delete `src/`, `git/` or `registry/`, or all of `~/.fracht` except `config.toml`, `credentials.toml` and `templates/`. fracht downloads and unpacks again what it needs.
+
+Older versions of fracht built dependencies in `~/.fracht/built/`. Nothing reads or writes that directory any more, and fracht leaves it alone. It is safe to delete.

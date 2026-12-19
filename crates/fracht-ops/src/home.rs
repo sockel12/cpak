@@ -60,9 +60,4 @@ impl Home {
     pub fn credentials_file(&self) -> PathBuf {
         self.root.join("credentials.toml")
     }
-
-    /// Builds of packages whose source never changes, shared by all projects.
-    pub fn built(&self) -> PathBuf {
-        self.root.join("built")
-    }
 }

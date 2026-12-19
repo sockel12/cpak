@@ -1,21 +1,13 @@
 //! Package sources unpacked below the home directory. A source directory is
-//! never changed once it exists, so builds of it can be shared.
+//! never changed once it exists.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use fracht_core::archive::Entry;
 
 use crate::fingerprint;
 use crate::fsx::{self, IoError};
-use crate::home::Home;
-
-/// Where the build of an immutable package goes. `configuration` is
-/// everything that makes two builds of the same source differ.
-pub fn build_dir(home: &Home, package_id: &str, configuration: &[&str]) -> PathBuf {
-    let key = fingerprint::command_hash(configuration);
-    home.built().join(format!("{package_id}-{}", &key[..16]))
-}
 
 /// A short name for a directory derived from a longer identity such as a URL.
 pub fn key(identity: &str) -> String {

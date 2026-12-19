@@ -84,7 +84,7 @@ libs = ["greet"]
 include-dirs = ["include"]
 ```
 
-fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then builds the `install` target. The upstream project needs a `CMakeLists.txt` at its root and must install its static libraries into `lib/`. The result is installed below `build/<profile>/cmake/<name>/`, or into the shared cache for packages from a registry.
+fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then builds the `install` target. The upstream project needs a `CMakeLists.txt` at its root and must install its static libraries into `lib/`. The build tree and the install prefix are in the package's `build/` directory, below `build/<profile>/cmake/<name>/` or, for a recipe from a registry, below `build/<profile>/deps/<name>-<version>-<hash>/cmake/<name>/`. See [Build output and caches]({{< relref "reference/build-output.md" >}}).
 
 `[exports]` tells fracht what the install produced:
 
@@ -140,7 +140,7 @@ error: package `greet` is built with CMake and needs version 3.20 or newer, but 
   put a newer cmake first in PATH
 ```
 
-CMake steps run one at a time. `-j N` sets `CMAKE_BUILD_PARALLEL_LEVEL`, which CMake 3.12 and newer read. fracht shows CMake's output only when the step fails or with `-v`. A CMake package that is not shared, such as a path dependency or a vendored one, is built again when any file in its source directory changes.
+CMake steps run one at a time. `-j N` sets `CMAKE_BUILD_PARALLEL_LEVEL`, which CMake 3.12 and newer read. fracht shows CMake's output only when the step fails or with `-v`. A CMake package whose source can change, such as a path dependency or a vendored one, is built again when any file in its source directory changes.
 
 ## Limits
 

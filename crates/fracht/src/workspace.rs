@@ -15,7 +15,7 @@ use fracht_ops::graph::{self, Graph, Locking};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package};
 use fracht_ops::session::Session;
-use fracht_ops::{fsx, store, tools};
+use fracht_ops::{fsx, tools};
 
 use crate::Context;
 
@@ -79,7 +79,7 @@ pub fn load_graph(
 impl Workspace {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
-        let (graph, session) = load_graph(context, &options.network, &locking)?;
+        let (graph, _) = load_graph(context, &options.network, &locking)?;
         let manifest = &graph.root().manifest;
 
         let required = manifest.package.cxx_std;
@@ -98,10 +98,11 @@ impl Workspace {
         let profile = manifest.profile(profile_kind);
         let identity = toolchain.identity();
         let configuration = format!("{profile:?}");
+        let out_dir = graph.root().root.join(layout::BUILD_DIR).join(profile_kind.dir_name());
         let units = graph.units(|node, fixed_inputs| {
             let package = &node.package.manifest.package;
             let id = format!("{}-{}", package.name, package.version);
-            store::build_dir(&session.home, &id, &[&identity, &configuration, fixed_inputs])
+            plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
         })?;
         let cmake = find_cmake(&graph, &env)?;
         let cpus = || std::thread::available_parallelism().ok().map(usize::from);
@@ -150,39 +151,18 @@ impl Workspace {
         let started = Instant::now();
         let shell = &context.shell;
         let waiting = || shell.status("Blocking", "waiting for another build of this directory");
-        let _project_lock = execute::lock_build_dir(&self.build_dir(), waiting)?;
+        let _lock = execute::lock_build_dir(&self.build_dir(), waiting)?;
         self.write_compile_commands()?;
 
         let identity = self.toolchain.identity();
         let options = Options { jobs: self.jobs, salt: &identity };
-        let run = |plan: &BuildPlan| match execute::execute(plan, &options, shell) {
-            Err(ExecuteError::Failed(failures)) => {
-                for failure in &failures {
-                    eprint!("{}", failure.output);
-                }
-                Err(ExecuteError::Failed(failures))
+        let executed = execute::execute(plan, &options, shell);
+        if let Err(ExecuteError::Failed(failures)) = &executed {
+            for failure in failures {
+                eprint!("{}", failure.output);
             }
-            other => other,
-        };
-
-        // Builds in shared directories are locked on their own and only for
-        // as long as they take, so projects do not wait on one another.
-        let shared = plan.shared_part();
-        if !shared.actions.is_empty() {
-            let mut dirs: Vec<PathBuf> =
-                self.units.iter().filter_map(|unit| unit.out_dir.clone()).collect();
-            dirs.sort();
-            let mut notify = Some(|| {
-                shell.status("Blocking", "waiting for another build of a shared package");
-            });
-            let mut locks = Vec::new();
-            for dir in &dirs {
-                let waiting = || notify.take().into_iter().for_each(|notify| notify());
-                locks.push(execute::lock_build_dir(dir, waiting)?);
-            }
-            run(&shared)?;
         }
-        run(plan)?;
+        executed?;
 
         let seconds = started.elapsed().as_secs_f64();
         let profile = self.profile_kind.dir_name();

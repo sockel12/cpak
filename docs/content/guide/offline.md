@@ -26,7 +26,7 @@ note: builds now use vendor/ for these packages; commit it together with Fracht.
 
 `fracht vendor` copies the sources of every dependency that comes from a registry, a URL or git into `vendor/<name>-<version>/`. Path dependencies and the built-in googletest are not copied. A build uses `vendor/` for a package when `Fracht.lock` records its version. Commit `vendor/` together with `Fracht.lock`.
 
-Vendored packages are built in the package's `build/` directory, not in the shared cache. With `vendor/` in place, a build needs no registry configuration and no network.
+With `vendor/` in place, a build needs no registry configuration and no network.
 
 ## Prepare another machine
 

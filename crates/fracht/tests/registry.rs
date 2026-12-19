@@ -58,7 +58,9 @@ fn registry_dependency_is_resolved_fetched_built_and_locked() {
     p.fracht("clean").assert().success();
     gcc.clear_invocations();
     p.fracht("build --locked").toolchain(&gcc).assert().success();
-    assert_eq!(gcc.compiled_sources(), ["app.cpp", "main.cpp"], "dependencies are built once");
+    assert_eq!(gcc.compiled_sources(), ["app.cpp", "fmt.cpp", "main.cpp", "zlib.cpp"]);
+    let object = gcc.compilation_of("src/fmt.cpp").value_of("-o").unwrap().to_owned();
+    assert!(object.contains("/project/build/dev/deps/fmt-10.2.1-"), "{object}");
 }
 
 #[test]
