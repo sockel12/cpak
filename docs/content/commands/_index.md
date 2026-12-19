@@ -18,6 +18,8 @@ Every command accepts these options. `-V` belongs to `fracht` itself.
 | `-h, --help` | Print help. |
 | `-V, --version` | Print the version and, when known, the commit and its date, as in `fracht 0.1.1 (667d087fc 2026-12-19)`. |
 
+`-C <DIR>` changes to `DIR` before anything else, as `git -C` and `make -C` do: the package is looked for from there, relative paths on the command line are taken from there, and the programs and tests that `run` and `test` start run there. A `DIR` that does not exist is an error for every command.
+
 `fracht` without arguments prints the help. The exit code is 0 on success and 1 on an error. `run` and `test` return the exit code of the program they start. Errors are printed to standard error as `error: ...`, with hints on indented lines. Messages use color only on a terminal; `NO_COLOR` and `TERM=dumb` switch it off.
 
 ## Package

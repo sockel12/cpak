@@ -24,3 +24,42 @@ fn closed_output_keeps_the_exit_code_of_a_failure() {
     let failed = p.fracht("build -j4").toolchain(&gcc).assert_with_closed_output().failure();
     assert_eq!(failed.code(), Some(1));
 }
+
+#[test]
+fn programs_and_tests_run_in_the_directory_given_with_dash_c() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    std::fs::create_dir(p.root().join("outside")).unwrap();
+    let root = p.root().canonicalize().unwrap();
+    let runs_in_root = format!("fake program runs in {}", root.display());
+    p.fracht("-C .. run")
+        .dir(p.root().join("outside"))
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stdout_has(&runs_in_root);
+    p.fracht("-C .. test")
+        .dir(p.root().join("outside"))
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stdout_has(&runs_in_root);
+    p.fracht("-C src run")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stdout_has(&format!("fake program runs in {}", root.join("src").display()));
+}
+
+#[test]
+fn dash_c_with_a_directory_that_does_not_exist_is_an_error_for_every_command() {
+    let p = package("app").build();
+    for command in ["build", "new x", "init", "clean", "doctor"] {
+        p.fracht(&format!("-C nowhere {command}"))
+            .assert()
+            .failure()
+            .stderr_has("`-C nowhere` does not exist");
+    }
+    assert!(!p.root().join("nowhere").exists());
+    p.fracht("-C Fracht.toml build").assert().failure().stderr_has("is not a directory");
+}
