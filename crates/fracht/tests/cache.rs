@@ -64,7 +64,10 @@ fn cache_clean_removes_what_can_be_fetched_again_and_nothing_else() {
     p.write_home("config.toml", &local);
     p.fracht("build").toolchain(&gcc).assert().success();
     let fetched_again = p.home_files();
-    assert!(fetched_again.contains_key("src/default/fmt-10.2.1/src/fmt.cpp"));
+    let unpacked = |file: &String| {
+        file.starts_with("src/default/fmt-10.2.1-") && file.ends_with("/src/fmt.cpp")
+    };
+    assert!(fetched_again.keys().any(unpacked), "{fetched_again:?}");
     assert!(fetched_again.contains_key("registry/default/archives/fmt-10.2.1.fracht"));
     assert_eq!(
         kinds(&fetched_again),

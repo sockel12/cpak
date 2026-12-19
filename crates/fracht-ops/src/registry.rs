@@ -17,6 +17,9 @@ use crate::session::Session;
 use crate::store;
 
 const CONFIG_FILE: &str = "config.json";
+/// Hexadecimal digits of an archive's checksum in the name of its unpacked
+/// directory: 128 bits, too many to find two archives that share them.
+const SOURCE_DIGEST_LENGTH: usize = 32;
 
 pub struct RegistryClient<'a> {
     name: String,
@@ -257,7 +260,10 @@ impl<'a> RegistryClient<'a> {
 
     /// Makes the source of one version available on disk and returns its directory.
     pub fn source(&self, entry: &IndexEntry) -> Result<PathBuf, RegistryError> {
-        let id = format!("{}-{}", entry.name, entry.vers);
+        // Named after the archive too: a registry that serves another archive
+        // under the same version must not be answered with the old sources.
+        let digest = &entry.sha256.as_str()[..SOURCE_DIGEST_LENGTH];
+        let id = format!("{}-{}-{digest}", entry.name, entry.vers);
         let destination = self.session.home.sources()?.join(&self.name).join(id);
         if !destination.is_dir() {
             let entries = archive::unpack(&self.archive(entry)?).map_err(|source| {
