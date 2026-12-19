@@ -8,6 +8,7 @@ use crate::shell::{self, Result};
 use crate::{dist, docker};
 
 const IMAGE: &str = "i386/centos:6";
+const PLATFORM: &str = "linux/386";
 
 const SCRIPT: &str = r#"set -e
 cat /etc/redhat-release
@@ -38,11 +39,11 @@ pub fn run() -> Result<()> {
     let in_container = |image: &str, script: &str| {
         shell::run(
             Command::new("docker")
-                .args(["run", "--rm", "--platform", "linux/386", "--volume"])
+                .args(["run", "--rm", "--platform", PLATFORM, "--volume"])
                 .arg(docker::mount(&binaries, "/fracht:ro"))
                 .args(["--env", "FRACHT_TEST_BIN_DIR=/fracht", image, "sh", "-c", script]),
         )
     };
     in_container(IMAGE, SCRIPT)?;
-    in_container(&docker::build_image("centos6-gcc")?, GCC_SCRIPT)
+    in_container(&docker::build_image_for("centos6-gcc", PLATFORM)?, GCC_SCRIPT)
 }

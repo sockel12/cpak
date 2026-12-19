@@ -14,14 +14,24 @@ pub fn require() -> Result<()> {
 
 /// Builds `docker/<name>.Dockerfile` as image `fracht-<name>` and returns the tag.
 pub fn build_image(name: &str) -> Result<String> {
+    build(name, None)
+}
+
+/// Like [`build_image`], for a platform other than the host's. An image store
+/// that keeps the platform of each image finds it only under that platform.
+pub fn build_image_for(name: &str, platform: &str) -> Result<String> {
+    build(name, Some(platform))
+}
+
+fn build(name: &str, platform: Option<&str>) -> Result<String> {
     let tag = format!("fracht-{name}");
     let dockerfile = root().join(format!("docker/{name}.Dockerfile"));
-    shell::run_quiet(
-        Command::new("docker")
-            .args(["build", "--progress", "plain", "--tag", &tag, "--file"])
-            .arg(dockerfile)
-            .arg(root()),
-    )?;
+    let mut command = Command::new("docker");
+    command.args(["build", "--progress", "plain", "--tag", &tag]);
+    if let Some(platform) = platform {
+        command.args(["--platform", platform]);
+    }
+    shell::run_quiet(command.arg("--file").arg(dockerfile).arg(root()))?;
     Ok(tag)
 }
 
