@@ -25,6 +25,7 @@ Dependencies point inward: `fracht` uses `fracht-ops` and `fracht-core`; `fracht
 | `cargo xtask dist` | Static i686 and x86_64 musl binaries in `target/dist/`, with the license files next to them | Docker |
 | `cargo xtask centos6` | Runs the i686 binaries and tests in a CentOS 6 container, then builds and tests a new project there with GCC 4.4.7 | Docker, `dist` |
 | `cargo xtask kernel-smoke` | Runs them on kernel 2.6.32 in QEMU | Docker or QEMU, `dist` |
+| `cargo xtask gitea` | Publishes to and consumes from a registry hosted on a Gitea in a throwaway container, as the registry hosting documentation describes, and removes the container again | Docker, git, curl, a C++ compiler |
 | `cargo xtask vendor-googletest <version>` | Adds a googletest release to the built-in packages | Network |
 | `cargo xtask third-party` | Rewrites `LICENSE_THIRD_PARTY.txt` from the dependencies; run it after changing them | Rust |
 
