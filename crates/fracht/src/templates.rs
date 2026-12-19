@@ -62,7 +62,7 @@ fn check_layout(dir: &Path, with_executable: bool) -> crate::Result<()> {
     };
     Err(format!(
         "the template in {} {missing}\n  a template is laid out as\n    \
-         {BASE_LAYER}/            files every package gets, such as {}\n    \
+         {BASE_LAYER}/             files every package gets, such as {}\n    \
          {BIN_LAYER}/src/main.cpp  the program of an application\n  \
          `new --eject-template <dir>` writes the built-in template in this layout",
         dir.display(),
@@ -78,10 +78,10 @@ fn has_main(src: &Path) -> bool {
 
 fn not_a_name(home: Option<&Home>, name: &str) -> String {
     let place = home
-        .map(|home| format!(" and names a directory in {}", home.templates().display()))
+        .map(|home| format!(", a directory in {}", home.templates().display()))
         .unwrap_or_default();
     format!(
-        "`--template {name}` is a path, but a template is chosen by name{place}\n  \
+        "`--template {name}` looks like a path, but `--template` takes the name of a template{place}\n  \
          copy or link the template there and pass its name"
     )
 }

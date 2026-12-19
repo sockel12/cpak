@@ -202,8 +202,9 @@ fn template_must_have_its_layout_and_be_chosen_by_name() {
         p.fracht(&format!("new m8 --template {path}"))
             .assert()
             .failure()
-            .stderr_has(&format!("`--template {path}` is a path, but a template is chosen by name"))
-            .stderr_has("names a directory in [..]templates");
+            .stderr_has(&format!(
+                "`--template {path}` looks like a path, but `--template` takes the name of a template, a directory in [..]templates"
+            ));
     }
 }
 
