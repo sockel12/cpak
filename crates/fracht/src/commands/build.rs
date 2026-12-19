@@ -182,8 +182,7 @@ pub fn clean(context: &Context) -> crate::Result<()> {
     let root = package::locate(&context.cwd)?;
     let build_dir = root.join(layout::BUILD_DIR);
     let shell = &context.shell;
-    let waiting = || shell.status("Blocking", "waiting for another build of this directory");
-    match execute::clean_build_dir(&root, waiting)? {
+    match execute::clean_build_dir(&root, || workspace::waiting(context))? {
         Cleaned::NoBuildDir => {}
         Cleaned::LeftAlone => shell.warn(format!(
             "{} is not a directory of this package, so {tool} did not write it; left it alone\n  \
@@ -210,6 +209,7 @@ pub fn clean(context: &Context) -> crate::Result<()> {
 
 pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
     let workspace = Workspace::open(context, &args.options)?;
+    let _lock = workspace.lock(context)?;
     let path = workspace.write_compile_commands()?;
     context.shell.status("Wrote", path.display());
     Ok(())

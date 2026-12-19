@@ -33,7 +33,10 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
         .then(|| tools::require(&tool::CLANG_APPLY_REPLACEMENTS, &env, required))
         .transpose()?;
 
-    let database = workspace.write_compile_commands()?;
+    let database = {
+        let _lock = workspace.lock(context)?;
+        workspace.write_compile_commands()?
+    };
     let build_dir = database.parent().unwrap_or(&package.root);
     let units = tool::translation_units(&workspace.plan(true), &package.root);
     let sources = selected(context, package, units, &args.files)?;

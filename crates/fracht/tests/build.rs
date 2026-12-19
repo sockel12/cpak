@@ -510,3 +510,25 @@ fn exclude_pattern_that_matches_no_source_is_an_error() {
         .stderr_has("Fracht.toml: TOML parse error at line 7[..]")
         .stderr_has("`../src/app.cpp` leaves the package through `..`");
 }
+
+#[test]
+fn clean_and_compdb_wait_for_a_build_that_uses_the_directory() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    for command in ["compdb", "clean"] {
+        let lock = std::fs::File::open(p.root().join("build/.lock")).unwrap();
+        lock.lock().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(lock);
+        });
+        p.fracht(command)
+            .toolchain(&gcc)
+            .assert()
+            .success()
+            .stderr_has("Blocking waiting for another build of this directory");
+        release.join().unwrap();
+    }
+    assert!(!p.root().join("build").exists());
+}

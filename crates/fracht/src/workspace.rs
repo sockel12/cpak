@@ -11,7 +11,7 @@ use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, layout};
 use fracht_ops::detect::{self, Env};
-use fracht_ops::execute::{self, ExecuteError, Options};
+use fracht_ops::execute::{self, BuildLock, ExecuteError, Options};
 use fracht_ops::graph::{self, Graph, Locking};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package};
@@ -151,11 +151,15 @@ impl Workspace {
         Ok(path)
     }
 
+    /// Waits until no other command uses the build directory.
+    pub fn lock(&self, context: &Context) -> crate::Result<BuildLock> {
+        Ok(execute::lock_build_dir(&self.build_dir(), || waiting(context))?)
+    }
+
     pub fn build(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
         let started = Instant::now();
         let shell = &context.shell;
-        let waiting = || shell.status("Blocking", "waiting for another build of this directory");
-        let _lock = execute::lock_build_dir(&self.build_dir(), waiting)?;
+        let _lock = self.lock(context)?;
         self.write_compile_commands()?;
 
         let identity = self.toolchain.identity();
@@ -223,6 +227,10 @@ fn find_cmake(graph: &Graph, env: &Env) -> crate::Result<PathBuf> {
         .into());
     }
     Ok(program)
+}
+
+pub fn waiting(context: &Context) {
+    context.shell.status("Blocking", "waiting for another build of this directory");
 }
 
 pub fn missing_target(package: &Package, what: &str, file: &str) -> String {

@@ -49,7 +49,7 @@ Every step records a fingerprint: a hash of the command line and the compiler, a
 
 Steps run in parallel, `-j N` at a time. Warnings of a successful compile are printed under the step. When a step fails, fracht prints its output and the list of failed steps.
 
-Two fracht processes never build in the same `build/` at once. The second prints `Blocking waiting for another build of this directory` and waits.
+Two fracht processes never build in the same `build/` at once. The second prints `Blocking waiting for another build of this directory` and waits. `fracht clean`, and `fracht compdb` and `fracht tidy` while they write `compile_commands.json`, wait the same way.
 
 ## Dependencies
 
