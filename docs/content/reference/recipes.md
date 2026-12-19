@@ -54,7 +54,7 @@ system-libs = ["m"]
 - An entry without `*` is a path and is used as written.
 - An entry with `*` is a pattern. `*` matches part of one file or directory name, and `**` matches any number of directories. A pattern selects only files ending in `.c`, `.cc`, `.cpp` or `.cxx`. Examples: `src/*.cc`, `src/**/*.cc`, `src/**/u*.cc`.
 - `.c` files are compiled with the C compiler and without `-std=`. The others are compiled with the C++ compiler and the recipe's `cxx-std`.
-- Everything is compiled with `-w`.
+- Everything is compiled with `-w`, also when you build the recipe itself in its own directory: the warnings are upstream's. A package that names its `sources` but has no `[source]` table is your own code and gets `-Wall -Wextra` when you build it.
 
 `exclude` takes files out of what `sources` selects, such as the sources of another platform. Its entries are relative to the unpacked code as well, and each must match one of the selected files:
 

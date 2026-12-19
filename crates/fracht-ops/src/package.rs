@@ -330,6 +330,7 @@ impl Package {
             include_dirs,
             private_include_dirs,
             quote_own_includes: fixed,
+            is_recipe: self.manifest.source.is_some(),
             defines: build.defines.clone(),
             exported_defines: exports.defines.clone(),
             flags: build.flags.clone(),

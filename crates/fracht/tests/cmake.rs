@@ -4,7 +4,7 @@ use std::path::Path;
 
 use fracht_core::archive::{self, Entry};
 use fracht_core::checksum::Sha256;
-use fracht_testkit::{Project, fakecc, package, registry};
+use fracht_testkit::{Project, fakecc, package, project, registry};
 
 const GREET_MANIFEST: &str = "[package]\nname = \"greet\"\nversion = \"1.2.0\"\ncxx-std = \"11\"\n\n\
     [dependencies]\n\n[build]\nsystem = \"cmake\"\n\n[build.cmake]\noptions = { GREET_SHOUT = \"ON\" }\n\n\
@@ -572,4 +572,35 @@ fn pinned_sources_may_unpack_to_4_gib() {
             .failure()
             .stderr_has(&format!("{url}: {expected}"));
     }
+}
+
+#[test]
+fn recipe_built_as_the_root_is_compiled_with_w() {
+    let recipe = format!(
+        "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\ncxx-std = \"98\"\n\n\
+         [source]\nurl = \"https://example.com/tiny-1.0.tar.gz\"\nsha256 = \"{}\"\n\n\
+         [build]\nsources = [\"*.c\"]\ninclude-dirs = [\".\"]\n",
+        "0".repeat(64)
+    );
+    let p = project()
+        .file("Fracht.toml", &recipe)
+        .file("upstream/tiny.h", "int tiny(void);\n")
+        .file("upstream/tiny.c", "#include \"tiny.h\"\n")
+        .build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_has("Compiling tiny tiny.c");
+    let compile = gcc.compilation_of("tiny.c");
+    assert!(compile.has("-w") && !compile.has("-Wall"), "{:?}", compile.args);
+
+    let own = "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\ncxx-std = \"98\"\n\n\
+               [build]\nsources = [\"upstream/*.c\"]\ninclude-dirs = [\"upstream\"]\n";
+    p.write("Fracht.toml", own);
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let compile = gcc.compilation_of("upstream/tiny.c");
+    assert!(
+        compile.has("-Wall") && !compile.has("-w"),
+        "own code named by `sources`: {:?}",
+        compile.args
+    );
 }

@@ -31,6 +31,8 @@ pub struct Unit {
     /// A package in the fixed layout reaches its own headers only with quotes.
     /// Applies to both lists of include directories.
     pub quote_own_includes: bool,
+    /// A recipe's code is someone else's: it is compiled with `-w` also as the root.
+    pub is_recipe: bool,
     pub defines: Vec<String>,
     pub exported_defines: Vec<String>,
     pub flags: Vec<String>,
@@ -429,7 +431,7 @@ impl Planner<'_> {
         }
         args.extend(profile_flags(input.profile));
         // Warnings in someone else's code are not the user's to fix.
-        args.extend(if is_root {
+        args.extend(if is_root && !unit.is_recipe {
             vec!["-Wall".to_owned(), "-Wextra".to_owned()]
         } else {
             vec!["-w".to_owned()]
@@ -697,6 +699,18 @@ mod tests {
             plan.programs,
             [Executable { name: "app".to_owned(), path: "/work/app/build/dev/bin/app".into() }]
         );
+    }
+
+    #[test]
+    fn recipe_is_compiled_without_warnings_also_as_the_root() {
+        let compile_flags = |unit: Unit| {
+            let plan = planned(&[unit], false);
+            joined(&plan.actions[0])
+        };
+        let own = compile_flags(native("app"));
+        assert!(own.contains("-Wall -Wextra") && !own.contains(" -w "), "{own}");
+        let recipe = compile_flags(Unit { is_recipe: true, ..native("zlib") });
+        assert!(recipe.contains(" -w ") && !recipe.contains("-Wall"), "{recipe}");
     }
 
     #[test]
