@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use fracht_core::archive::Entry;
 use fracht_core::checksum::Sha256;
 use fracht_core::manifest::Source;
-use fracht_core::settings::{self, Credential, Credentials, Settings};
+use fracht_core::settings::{
+    self, AuthScheme, Binding, Credential, CredentialError, Credentials, Settings,
+};
 use fracht_core::{archive, brand};
 
 use crate::fsx::{self, IoError};
@@ -23,6 +25,10 @@ pub const PROJECT_SETTINGS: &str = ".fracht/config.toml";
 pub struct Session {
     pub home: Home,
     pub settings: Settings,
+    /// The user's own settings, which alone can bind credentials to a host.
+    user_settings: Settings,
+    /// The project's settings file and the registries it defines.
+    project: Option<(PathBuf, Settings)>,
     credentials: Credentials,
     pub http: Http,
 }
@@ -31,6 +37,11 @@ pub struct Session {
 pub enum SessionError {
     #[error("{}: {source}", path.display())]
     Syntax { path: PathBuf, source: toml::de::Error },
+    #[error(
+        "{}: line {line}, column {column}: {message}\n  the line is not shown because the file holds secrets",
+        path.display()
+    )]
+    CredentialsSyntax { path: PathBuf, line: usize, column: usize, message: String },
     #[error(transparent)]
     Http(#[from] HttpError),
     #[error(transparent)]
@@ -65,33 +76,89 @@ impl Session {
         project_root: Option<&Path>,
         offline: bool,
     ) -> Result<Self, SessionError> {
-        let mut settings = read_settings(&home.settings_file())?;
+        let user_settings = read_settings(&home.settings_file())?;
+        let mut settings = user_settings.clone();
+        let mut project = None;
         if let Some(root) = project_root {
-            settings = settings.overridden_by(read_settings(&root.join(PROJECT_SETTINGS))?);
+            let path = root.join(PROJECT_SETTINGS);
+            let project_settings = read_settings(&path)?;
+            settings = settings.overridden_by(project_settings.clone());
+            project = Some((path, project_settings));
         }
         let credentials_file = home.credentials_file();
         let credentials = match read_optional(&credentials_file)? {
             Some(text) => Credentials::parse(&text)
-                .map_err(|source| SessionError::Syntax { path: credentials_file, source })?,
+                .map_err(|error| syntax_error_without_source(credentials_file, &text, &error))?,
             None => Credentials::default(),
         };
         let offline =
             offline || std::env::var_os(OFFLINE_ENV).is_some_and(|value| !value.is_empty());
         let http = Http::new(settings.clone(), offline)?;
-        Ok(Self { home, settings, credentials, http })
+        Ok(Self { home, settings, user_settings, project, credentials, http })
     }
 
     /// The client for a configured registry, or `None` if no such registry is configured.
     pub fn registry(&self, name: &str) -> Option<RegistryClient<'_>> {
         let registry = self.settings.registries.get(name)?;
-        let from_env =
-            std::env::var(settings::token_variable(name)).ok().filter(|token| !token.is_empty());
+        let credential = self.credential(name);
+        let auth = match self.withheld(name) {
+            Some(withheld) => Err(withheld),
+            None => settings::auth_header(name, &registry.auth, credential.as_ref()),
+        };
+        Some(RegistryClient::new(name, &registry.index, auth, self))
+    }
+
+    /// Registries whose credentials stay home because a project points them elsewhere.
+    pub fn withheld_credentials(&self) -> Vec<CredentialError> {
+        self.settings.registries.keys().filter_map(|name| self.withheld(name)).collect()
+    }
+
+    fn credential(&self, name: &str) -> Option<Credential> {
+        let from_env = env_value(&settings::token_variable(name));
         let mut credential = self.credentials.registries.get(name).cloned();
         if let Some(token) = from_env {
             credential = Some(Credential { token: Some(token), ..credential.unwrap_or_default() });
         }
-        let auth = settings::auth_header(name, &registry.auth, credential.as_ref());
-        Some(RegistryClient::new(name, &registry.index, auth, self))
+        credential.filter(Credential::has_secret)
+    }
+
+    fn withheld(&self, name: &str) -> Option<CredentialError> {
+        let registry = self.settings.registries.get(name)?;
+        if registry.auth == AuthScheme::None || self.credential(name).is_none() {
+            return None;
+        }
+        let pointed_by = match &self.project {
+            Some((path, project)) if project.registries.contains_key(name) => path,
+            _ => &self.home.settings_file(),
+        };
+        withheld(
+            name,
+            &registry.index,
+            pointed_by,
+            self.binding(name),
+            &self.home.credentials_file(),
+        )
+    }
+
+    /// The first of: `index` in credentials.toml, `FRACHT_REGISTRY_<NAME>_INDEX`,
+    /// and `index` in the user's config.toml.
+    fn binding(&self, name: &str) -> Option<Binding> {
+        let variable = settings::index_variable(name);
+        let candidates = [
+            self.credentials
+                .registries
+                .get(name)
+                .and_then(|credential| credential.index.clone())
+                .map(|index| (index, self.home.credentials_file().display().to_string())),
+            env_value(&variable).map(|index| (index, variable.clone())),
+            self.user_settings.registries.get(name).map(|registry| {
+                (registry.index.clone(), self.home.settings_file().display().to_string())
+            }),
+        ];
+        let (index, named_by) = candidates.into_iter().flatten().next()?;
+        http::local_path(&index)
+            .is_none()
+            .then(|| Binding { origin: http::origin(&index).to_owned(), named_by })
     }
 
     /// Makes the package archive behind a `url` dependency available on disk.
@@ -152,6 +219,63 @@ impl Session {
     }
 }
 
+/// Credentials go to a host only if the user, not a project, named it for them.
+fn withheld(
+    registry: &str,
+    index: &str,
+    pointed_by: &Path,
+    bound: Option<Binding>,
+    credentials_file: &Path,
+) -> Option<CredentialError> {
+    let local = http::local_path(index).is_some();
+    if local || bound.as_ref().is_some_and(|bound| http::same_origin(&bound.origin, index)) {
+        return None;
+    }
+    Some(CredentialError::Withheld {
+        registry: registry.to_owned(),
+        origin: http::origin(index).to_owned(),
+        index: index.to_owned(),
+        pointed_by: pointed_by.display().to_string(),
+        bound,
+        credentials_file: credentials_file.display().to_string(),
+    })
+}
+
+fn env_value(variable: &str) -> Option<String> {
+    std::env::var(variable).ok().filter(|value| !value.is_empty())
+}
+
+/// A syntax error without the source line, which may hold a token.
+fn syntax_error_without_source(path: PathBuf, text: &str, error: &toml::de::Error) -> SessionError {
+    let start = error.span().map_or(0, |span| span.start).min(text.len());
+    let before = &text.as_bytes()[..start];
+    let line = 1 + before.iter().filter(|byte| **byte == b'\n').count();
+    let line_start = before.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    let column = 1 + String::from_utf8_lossy(&before[line_start..]).chars().count();
+    let message = without_values(error.message());
+    SessionError::CredentialsSyntax { path, line, column, message }
+}
+
+/// serde names the value it did not expect, as in ``invalid type: integer `123`, expected a string``.
+fn without_values(message: &str) -> String {
+    if !message.starts_with("invalid") {
+        return message.to_owned();
+    }
+    let (head, tail) = message.split_once(", expected").unwrap_or((message, ""));
+    let mut kept = String::new();
+    let mut quote = None;
+    for c in head.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '`' || c == '"' => quote = Some(c),
+            None => kept.push(c),
+        }
+    }
+    let separator = if tail.is_empty() { "" } else { ", expected" };
+    format!("{}{separator}{tail}", kept.trim_end())
+}
+
 fn read_optional(path: &Path) -> Result<Option<String>, IoError> {
     if path.is_file() { fsx::read_to_string(path).map(Some) } else { Ok(None) }
 }
@@ -168,4 +292,61 @@ fn read_settings(path: &Path) -> Result<Settings, SessionError> {
         }
     }
     Ok(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error_of(text: &str) -> String {
+        let error = Credentials::parse(text).unwrap_err();
+        syntax_error_without_source(PathBuf::from("/h/credentials.toml"), text, &error).to_string()
+    }
+
+    #[test]
+    fn syntax_errors_in_credentials_show_no_values() {
+        let typo = error_of("[registries.a]\ntoken = \"SECRET1\"\ntokn = \"SECRET2\"\n");
+        assert!(typo.starts_with("/h/credentials.toml: line 3, column 1: unknown field `tokn`"));
+        for text in [
+            "[registries.a]\ntoken = 123456789\n",
+            "[registries.a]\ntoken = SECRET3\n",
+            "[registries.a]\ntoken = \"SECRET4\n",
+            "[registries]\na = \"SECRET5\"\n",
+            "[registries.a]\ntoken = 'x'\ntoken = 'SECRET6'\n",
+        ] {
+            let error = error_of(text);
+            assert!(!error.contains("SECRET") && !error.contains("123456789"), "{error}");
+        }
+        assert_eq!(
+            error_of("[registries.a]\ntoken = 123456789\n"),
+            "/h/credentials.toml: line 2, column 9: invalid type: integer, expected a string\n  \
+             the line is not shown because the file holds secrets"
+        );
+    }
+
+    fn bound(origin: &str) -> Option<Binding> {
+        Some(Binding { origin: origin.to_owned(), named_by: "credentials.toml".to_owned() })
+    }
+
+    #[test]
+    fn credentials_go_only_to_the_origin_the_user_named() {
+        let check = |index: &str, binding| {
+            withheld("corp", index, Path::new("/p/.fracht/config.toml"), binding, Path::new("/h/c"))
+        };
+        assert_eq!(check("https://a.example/index/", bound("https://a.example")), None);
+        assert_eq!(check("https://A.example/other/", bound("https://a.example")), None);
+        assert_eq!(check("/srv/registry", None), None);
+        assert!(check("https://a.example:8443/index/", bound("https://a.example")).is_some());
+
+        let other = check("https://b.example/index/", bound("https://a.example")).unwrap();
+        assert_eq!(
+            other.to_string(),
+            "the credentials of registry `corp` are not sent to https://b.example, where \
+             /p/.fracht/config.toml points it; they are bound to https://a.example by credentials.toml\n  \
+             if that host may have them, add `index = \"https://b.example/index/\"` under \
+             [registries.corp] in /h/c, or set FRACHT_REGISTRY_CORP_INDEX to that URL"
+        );
+        let unbound = check("https://b.example/index/", None).unwrap().to_string();
+        assert!(unbound.contains("points it; they are not bound to any host\n"), "{unbound}");
+    }
 }

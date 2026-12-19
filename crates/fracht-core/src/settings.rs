@@ -107,11 +107,19 @@ pub struct Credential {
     pub token: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,
+    /// The index the user allows these credentials to go to; only its origin counts.
+    pub index: Option<String>,
 }
 
 impl std::fmt::Debug for Credential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Credential(hidden)")
+    }
+}
+
+impl Credential {
+    pub fn has_secret(&self) -> bool {
+        self.token.is_some() || self.username.is_some() || self.password.is_some()
     }
 }
 
@@ -123,11 +131,28 @@ impl Credentials {
 
 /// The environment variable that can hold a registry's token: `FRACHT_REGISTRY_<NAME>_TOKEN`.
 pub fn token_variable(registry: &str) -> String {
+    registry_variable(registry, "TOKEN")
+}
+
+/// The environment variable that names the index a registry's credentials
+/// may go to: `FRACHT_REGISTRY_<NAME>_INDEX`.
+pub fn index_variable(registry: &str) -> String {
+    registry_variable(registry, "INDEX")
+}
+
+fn registry_variable(registry: &str, suffix: &str) -> String {
     let name: String = registry
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
         .collect();
-    format!("{}_REGISTRY_{name}_TOKEN", crate::brand::TOOL_NAME.to_ascii_uppercase())
+    format!("{}_REGISTRY_{name}_{suffix}", crate::brand::TOOL_NAME.to_ascii_uppercase())
+}
+
+/// The origin that a registry's credentials are bound to, and who named it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub origin: String,
+    pub named_by: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -138,6 +163,23 @@ pub enum CredentialError {
         "registry `{registry}` uses basic authentication, which needs `username` and `password` (or `token`) under [registries.{registry}] in credentials.toml"
     )]
     NoPassword { registry: String },
+    #[error(
+        "the credentials of registry `{registry}` are not sent to {origin}, where {pointed_by} points it; {bound}\n  \
+         if that host may have them, add `index = \"{index}\"` under [registries.{registry}] in {credentials_file}, or set {variable} to that URL",
+        bound = match bound {
+            Some(Binding { origin, named_by }) => format!("they are bound to {origin} by {named_by}"),
+            None => "they are not bound to any host".to_owned(),
+        },
+        variable = index_variable(registry)
+    )]
+    Withheld {
+        registry: String,
+        origin: String,
+        index: String,
+        pointed_by: String,
+        bound: Option<Binding>,
+        credentials_file: String,
+    },
 }
 
 /// The header that authenticates a request, or none for an open registry.
@@ -269,6 +311,7 @@ mod tests {
     fn missing_token_names_the_variable_to_set() {
         let error = auth_header("my-corp", &AuthScheme::Bearer, None).unwrap_err().to_string();
         assert!(error.contains("set FRACHT_REGISTRY_MY_CORP_TOKEN"), "{error}");
+        assert_eq!(index_variable("my-corp"), "FRACHT_REGISTRY_MY_CORP_INDEX");
     }
 
     #[test]

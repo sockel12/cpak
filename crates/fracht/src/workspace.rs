@@ -66,6 +66,13 @@ pub fn open_session(project: Option<&Path>, network: &NetworkOptions) -> crate::
     Ok(Session::open(Home::from_env()?, project, network.offline)?)
 }
 
+/// Reading goes on without them; `publish` and `yank` fail with the same message instead.
+pub fn warn_about_withheld_credentials(context: &Context, session: &Session) {
+    for withheld in session.withheld_credentials() {
+        context.shell.warn(withheld);
+    }
+}
+
 pub fn load_graph(
     context: &Context,
     network: &NetworkOptions,
@@ -73,6 +80,7 @@ pub fn load_graph(
 ) -> crate::Result<(Graph, Session)> {
     let root = root_package(context)?;
     let session = open_session(Some(&root.root), network)?;
+    warn_about_withheld_credentials(context, &session);
     let graph = graph::load(root, &session, locking)?;
     Ok((graph, session))
 }

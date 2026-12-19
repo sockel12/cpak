@@ -52,7 +52,7 @@ If `config.json` has no `api`, `fracht publish` writes the registry itself:
 
 `fracht yank` reads the index file and `PUT`s it back with `yanked` changed. The host must accept `PUT` for both locations and allow replacing the index file. If it answers 405 to the `PUT` of the index file, fracht cannot write the index on that host, and the error says so; if the archive was uploaded already, it also says where. Change such an index by hand. Two simultaneous publishes of one package are not protected: the later write of the index file wins and the other line is lost. Publish from one place, or run publishing jobs one at a time.
 
-Credentials go only to the origin of the index.
+Credentials go only to the origin of the index, and only if you named that origin for them; see [Where credentials go]({{< relref "reference/configuration.md#where-credentials-go" >}}).
 
 ## JFrog Artifactory
 
@@ -101,7 +101,7 @@ auth = "bearer"
 
 ### Credentials
 
-Every kind of `auth` works, with the credentials in `credentials.toml` or the token in `FRACHT_REGISTRY_DEFAULT_TOKEN`:
+Every kind of `auth` works, with the credentials in `credentials.toml` or the token in `FRACHT_REGISTRY_DEFAULT_TOKEN`. If the registry is defined in a package's `.fracht/config.toml` rather than in your own `config.toml`, also name its `index` next to the credentials, or in `FRACHT_REGISTRY_DEFAULT_INDEX`; see [Where credentials go]({{< relref "reference/configuration.md#where-credentials-go" >}}):
 
 | `auth` | Credential |
 |---|---|
@@ -155,7 +155,7 @@ index = "https://gitea.example.com/owner/fracht-index/raw/branch/main/"
 auth = "bearer"
 ```
 
-Put a Gitea access token in `credentials.toml` or in `FRACHT_REGISTRY_DEFAULT_TOKEN`. Reading needs a token with the scopes `read:repository` and `read:package`. `auth = "basic"` with the user name and the token as password works as well. An open registry needs no `auth`.
+Put a Gitea access token in `credentials.toml` or in `FRACHT_REGISTRY_DEFAULT_TOKEN`, and if a package's `.fracht/config.toml` defines the registry, its `index` next to it or in `FRACHT_REGISTRY_DEFAULT_INDEX`. Reading needs a token with the scopes `read:repository` and `read:package`. `auth = "basic"` with the user name and the token as password works as well. An open registry needs no `auth`.
 
 ### Private registry
 
