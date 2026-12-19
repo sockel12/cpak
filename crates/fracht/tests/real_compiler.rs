@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fracht_testkit::project;
+use fracht_testkit::{package, project, registry};
 
 fn compiler_present() -> bool {
     let works = |program: &str| {
@@ -168,4 +168,58 @@ fn library_built_by_cmake_links_into_the_program() {
         .stderr_has("Configuring greet")
         .stdout_has("Hello from base!!");
     p.fracht("-C app build").env("CMAKE", &cmake).assert().success().stderr_lacks("greet");
+}
+
+#[test]
+fn building_dependencies_changes_nothing_in_the_home_directory() {
+    let Some(cmake) = installed("cmake") else { return };
+    if !compiler_present() {
+        return;
+    }
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dependencies]\ngreet = \"1\"\nplain = \"1\"\n\n\
+                    [dev-dependencies]\ngoogletest = \"1\"\n";
+    let p = package("app")
+        .file("Fracht.toml", manifest)
+        .file(
+            "src/app.cpp",
+            "#include \"app/app.hpp\"\n#include <greet/greet.hpp>\n#include <plain/plain.hpp>\n\
+             int answer() { return 40 + greet_version() + plain_version(); }\n",
+        )
+        .build();
+    registry()
+        .package("plain", "1.0.0")
+        .package("greet", "1.0.0")
+        .file(
+            "CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.5)\nproject(greet CXX)\n\
+             add_library(greet src/greet.cpp)\n\
+             target_include_directories(greet PUBLIC include)\n\
+             install(TARGETS greet ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})\n\
+             install(DIRECTORY include/ DESTINATION include)\n",
+        )
+        .manifest_tables("\n[build]\nsystem = \"cmake\"\n\n[exports]\nlibs = [\"greet\"]\n")
+        .publish(&p);
+
+    p.fracht("fetch").assert().success();
+    let fetched = p.home_files();
+    p.fracht("test")
+        .env("CMAKE", &cmake)
+        .assert()
+        .success()
+        .stderr_has("Configuring greet")
+        .stderr_has("Compiling plain src/plain.cpp")
+        .stderr_has("Compiling googletest [..]")
+        .stdout_has("[  PASSED  ] 1 test.");
+    p.fracht("build --release").env("CMAKE", &cmake).assert().success();
+    assert_eq!(p.home_files(), fetched);
+
+    p.fracht("clean").assert().success();
+    p.fracht("test")
+        .env("CMAKE", &cmake)
+        .assert()
+        .success()
+        .stderr_has("Configuring greet")
+        .stderr_has("Compiling googletest [..]");
+    assert_eq!(p.home_files(), fetched);
 }

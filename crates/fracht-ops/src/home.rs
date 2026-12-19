@@ -2,6 +2,13 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::brand;
 
+const SOURCES_DIR: &str = "src";
+const REGISTRY_DIR: &str = "registry";
+const GIT_DIR: &str = "git";
+/// Held the builds of dependencies until those moved into the projects. An
+/// older fracht may have left it behind.
+const FORMER_BUILDS_DIR: &str = "built";
+
 /// The per-user directory holding templates, settings and caches.
 #[derive(Clone, Debug)]
 pub struct Home {
@@ -40,17 +47,17 @@ impl Home {
 
     /// Unpacked package sources.
     pub fn sources(&self) -> PathBuf {
-        self.root.join("src")
+        self.root.join(SOURCES_DIR)
     }
 
     /// Per registry: copies of index files and downloaded archives.
     pub fn registry_cache(&self, registry: &str) -> PathBuf {
-        self.root.join("registry").join(registry)
+        self.root.join(REGISTRY_DIR).join(registry)
     }
 
     /// Bare clones of git dependencies.
     pub fn git(&self) -> PathBuf {
-        self.root.join("git")
+        self.root.join(GIT_DIR)
     }
 
     pub fn settings_file(&self) -> PathBuf {
@@ -61,8 +68,11 @@ impl Home {
         self.root.join("credentials.toml")
     }
 
-    /// Builds of packages whose source never changes, shared by all projects.
-    pub fn built(&self) -> PathBuf {
-        self.root.join("built")
+    /// The directories that hold nothing but what fracht can download or
+    /// make again. Whatever else is in the home directory is the user's.
+    pub fn caches(&self) -> Vec<PathBuf> {
+        [REGISTRY_DIR, SOURCES_DIR, GIT_DIR, FORMER_BUILDS_DIR]
+            .map(|dir| self.root.join(dir))
+            .to_vec()
     }
 }

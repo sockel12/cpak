@@ -1,4 +1,6 @@
+use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 
 use fracht_core::archive::{self, Entry};
 use fracht_core::checksum::Sha256;
@@ -153,6 +155,10 @@ fn cmake_package_finds_what_it_depends_on() {
     assert!(position("libgreet.a") < position("libfmtlib.a"));
     assert!(position("libgreet.a") < position("libbase.a"));
 
+    cmake.clear_invocations();
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
+    assert!(cmake.configurations().is_empty() && cmake.builds().is_empty());
+
     p.write("../greet/Fracht.toml", GREET_MANIFEST);
     p.fracht("build")
         .toolchain(&gcc)
@@ -208,11 +214,8 @@ fn problems_with_cmake_are_explained() {
         .stderr_has("error: package `greet` is built with CMake, but it has no CMakeLists.txt");
 }
 
-#[test]
-fn cmake_package_from_a_registry_is_built_once_for_all_projects() {
-    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
-                    [dependencies]\nfmtlib = \"10\"\n";
-    let p = package("app").file("Fracht.toml", manifest).build();
+/// `fmtlib`, a package that CMake builds, in the project's registry.
+fn publish_fmtlib(p: &Project) {
     registry()
         .package("fmtlib", "10.0.0")
         .file(
@@ -220,24 +223,85 @@ fn cmake_package_from_a_registry_is_built_once_for_all_projects() {
             "# installs: lib/libfmtlib.a\n# installs: include/fmtlib/fmtlib.hpp\n",
         )
         .manifest_tables("\n[build]\nsystem = \"cmake\"\n\n[exports]\nlibs = [\"fmtlib\"]\n")
-        .publish(&p);
+        .publish(p);
+}
+
+#[test]
+fn cmake_package_from_a_registry_is_built_in_a_directory_of_its_own() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dependencies]\nfmtlib = \"10\"\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    publish_fmtlib(&p);
     let gcc = p.install(fakecc::gcc("13.2.0"));
     let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
     let build = |args: &str| p.fracht(args).toolchain(&gcc).cmake(&cmake).assert().success();
     build("build").stderr_has("Configuring fmtlib");
 
     let cwd = cmake.configurations()[0].cwd.to_string_lossy().into_owned();
-    assert!(cwd.contains("/.fracht/built/fmtlib-10.0.0-"), "{cwd}");
+    assert!(cwd.contains("/project/build/dev/deps/fmtlib-10.0.0-"), "{cwd}");
     assert!(cwd.ends_with("/cmake/fmtlib/build"), "{cwd}");
+    build("build").stderr_lacks("fmtlib");
 
-    p.fracht("clean").assert().success();
-    build("build").stderr_lacks("fmtlib").stderr_has("Compiling app src/app.cpp");
+    build("build --release").stderr_has("Configuring fmtlib");
+    let cwd = cmake.configurations().last().unwrap().cwd.to_string_lossy().into_owned();
+    assert!(cwd.contains("/project/build/release/deps/fmtlib-10.0.0-"), "{cwd}");
 
     p.fracht("vendor").assert().success().stderr_has("Vendored fmtlib 10.0.0");
     p.wipe_home();
     build("build --offline --locked").stderr_has("Configuring fmtlib");
     let cwd = cmake.configurations().last().unwrap().cwd.clone();
     assert!(cwd.ends_with("build/dev/cmake/fmtlib/build"), "{}", cwd.display());
+}
+
+#[test]
+fn all_build_output_is_in_the_project_and_none_in_the_home_directory() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dependencies]\nfmtlib = \"10\"\n\n[dev-dependencies]\ngoogletest = \"1\"\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    publish_fmtlib(&p);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    let test =
+        |gcc: &fakecc::Toolchain| p.fracht("test").toolchain(gcc).cmake(&cmake).assert().success();
+
+    p.fracht("fetch").assert().success();
+    let fetched = p.home_files();
+    let kinds: BTreeSet<&str> = fetched.keys().filter_map(|file| file.split('/').next()).collect();
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["config.toml", "registry", "src"]);
+
+    test(&gcc).stderr_has("Configuring fmtlib").stderr_has("Compiling googletest [..]");
+    assert_eq!(p.home_files(), fetched, "a build changes nothing in the home directory");
+
+    let fmtlib = cmake.configurations()[0].cwd.to_string_lossy().into_owned();
+    assert!(fmtlib.contains("/project/build/dev/deps/fmtlib-10.0.0-"), "{fmtlib}");
+    let prefix = fmtlib.replace("/cmake/fmtlib/build", "/cmake/fmtlib/prefix");
+    assert!(Path::new(&prefix).join("lib/libfmtlib.a").is_file());
+    let include = format!("{prefix}/include");
+    let compile = gcc.compilation_of("src/app.cpp");
+    assert!(compile.args.contains(&include), "{:?}", compile.args);
+    assert!(p.read("build/compile_commands.json").contains(&include));
+    let gtest = gcc.compilation_of("gtest-all.cc").value_of("-o").unwrap().to_owned();
+    assert!(gtest.contains("/project/build/dev/deps/googletest-1.18.0-"), "{gtest}");
+
+    cmake.clear_invocations();
+    gcc.clear_invocations();
+    test(&gcc).stderr_lacks("fmtlib").stderr_lacks("Compiling");
+    assert!(cmake.configurations().is_empty() && gcc.compilations().is_empty());
+
+    p.fracht("clean").assert().success();
+    assert!(!p.root().join("build").exists());
+    test(&gcc)
+        .stderr_has("Configuring fmtlib")
+        .stderr_has("Building fmtlib")
+        .stderr_has("Compiling googletest [..]");
+    assert_eq!(cmake.configurations()[0].cwd.to_string_lossy(), fmtlib);
+
+    let newer = p.install(fakecc::gcc("14.1.0"));
+    test(&newer).stderr_has("Configuring fmtlib").stderr_has("Compiling googletest [..]");
+    let rebuilt = cmake.configurations()[1].cwd.to_string_lossy().into_owned();
+    assert!(rebuilt.contains("/project/build/dev/deps/fmtlib-10.0.0-"), "{rebuilt}");
+    assert_ne!(rebuilt, fmtlib, "another compiler builds into another directory");
+    assert_eq!(p.home_files(), fetched);
 }
 
 #[test]

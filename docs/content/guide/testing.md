@@ -60,7 +60,7 @@ googletest = "~1.8"
 
 The tilde matters: `"1.8"` means `^1.8` and still selects 1.12.1. See [Old systems]({{< relref "reference/old-systems.md" >}}).
 
-googletest is built once per compiler, standard and profile, and shared by all packages through `~/.fracht`.
+googletest is compiled in the package's `build/` directory, once per profile. Its source is unpacked once into `~/.fracht` and shared by all packages.
 
 ## See also
 

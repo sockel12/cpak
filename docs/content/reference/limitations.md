@@ -23,6 +23,7 @@ This page lists what fracht does not do.
 ## Dependencies and recipes
 
 - **One version per package.** Conflicts are errors.
+- **No shared builds.** Every package compiles its dependencies, including googletest, in its own `build/`. Only downloads and unpacked sources are shared.
 - **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`.
 - **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
 - **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
@@ -42,6 +43,6 @@ This page lists what fracht does not do.
 ## Commands
 
 - **No JSON output.** Messages are for people. `build/compile_commands.json` and `fracht package --index-line` are the machine-readable outputs.
-- **No cache cleanup command.** `~/.fracht` grows. Delete what you do not need.
+- **The cache is cleaned all at once.** `~/.fracht` holds downloaded archives, index copies, unpacked sources and git clones, and it grows. It holds no build output. [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes all of them; no command removes only what is old or unused.
 - **No `search`, `login` or `install`.** Edit `config.toml` and `credentials.toml`, or set an environment variable.
 - **`description`, `license` and `upstream-version`** in `[package]` are read, and no command uses them yet.

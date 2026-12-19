@@ -53,7 +53,7 @@ fn library_has_nothing_to_run() {
 }
 
 #[test]
-fn test_builds_googletest_once_and_runs_the_test_program() {
+fn test_builds_googletest_in_the_project_and_runs_the_test_program() {
     let p = package("app").build();
     let gcc = p.install(fakecc::gcc("13.2.0"));
     p.fracht("test Answer")
@@ -70,15 +70,20 @@ fn test_builds_googletest_once_and_runs_the_test_program() {
     assert!(test.args.iter().any(is_gtest_include), "{:?}", test.args);
     assert!(gcc.compilation_of("gtest-all.cc").has("-w"), "a dependency's warnings are not shown");
 
-    // The build of googletest lives in the home directory, not the project.
-    p.fracht("clean").assert().success();
+    let object = gcc.compilation_of("gtest-all.cc").value_of("-o").unwrap().to_owned();
+    assert!(object.contains("/project/build/dev/deps/googletest-1.18.0-"), "{object}");
+
     gcc.clear_invocations();
     p.fracht("test -- --gtest_repeat=2")
         .toolchain(&gcc)
         .assert()
         .success()
         .stdout_has("fake program app-tests --gtest_repeat=2");
-    assert_eq!(gcc.compiled_sources(), ["app.cpp", "app_test.cpp", "main.cpp"]);
+    assert!(gcc.compilations().is_empty(), "{:?}", gcc.compiled_sources());
+
+    p.fracht("clean").assert().success();
+    p.fracht("test").toolchain(&gcc).assert().success();
+    assert!(gcc.compiled_sources().contains(&"gtest-all.cc".to_owned()));
 }
 
 #[test]

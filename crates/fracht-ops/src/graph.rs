@@ -71,7 +71,7 @@ impl Origin {
         }
     }
 
-    /// True if the source can never change, so one build of it serves every project.
+    /// True if the source can never change.
     pub fn is_immutable(&self) -> bool {
         matches!(self, Self::Registry(_) | Self::Url(_) | Self::Git { .. })
     }
@@ -240,17 +240,17 @@ impl Graph {
         &self.nodes[0].package
     }
 
-    /// The packages as the build planner sees them. `shared_dir` names the
-    /// directory for the build of a package that is the same in every
-    /// project; it is given the package and what [`Graph::fixed_inputs`] says.
-    pub fn units(&self, shared_dir: impl Fn(&Node, &str) -> PathBuf) -> Result<Vec<Unit>, IoError> {
+    /// The packages as the build planner sees them. `own_dir` names the
+    /// output directory of a package that is built from sources that cannot
+    /// change; it is given the package and what [`Graph::fixed_inputs`] says.
+    pub fn units(&self, own_dir: impl Fn(&Node, &str) -> PathBuf) -> Result<Vec<Unit>, IoError> {
         let mut units = Vec::new();
         for (index, node) in self.nodes.iter().enumerate() {
             let fixed = self.fixed_inputs(index);
             let mut unit = Unit {
                 dependencies: node.dependencies.clone(),
                 dev_dependencies: node.dev_dependencies.clone(),
-                out_dir: fixed.map(|inputs| shared_dir(node, &inputs)),
+                out_dir: fixed.map(|inputs| own_dir(node, &inputs)),
                 ..node.package.unit()
             };
             if let (Some(cmake), None) = (&mut unit.cmake, &unit.out_dir) {
@@ -262,8 +262,7 @@ impl Graph {
     }
 
     /// Names the package and everything it depends on, or is `None` if any
-    /// of them has a source that can change. A build is only shared between
-    /// projects if all that went into it is the same.
+    /// of them has a source that can change.
     fn fixed_inputs(&self, index: usize) -> Option<String> {
         let mut closure = BTreeSet::new();
         let mut pending = vec![index];
