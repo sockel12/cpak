@@ -1,9 +1,10 @@
-//! Where registry credentials go: never to a mirror on another host, and
-//! never into what fracht prints.
+//! Where registry credentials go: only to an origin the user named for the
+//! registry, never to a mirror or a host that a project's settings choose.
 
 use fracht_testkit::{FileHost, Flavor, HostRules, Project, fakecc, package, registry};
 
 const TOKEN: &str = "s3cret-company-token";
+const BEARER: &str = "Bearer s3cret-company-token";
 const PROJECT_SETTINGS: &str = ".fracht/config.toml";
 
 fn app() -> Project {
@@ -33,9 +34,157 @@ fn token_file(extra: &str) -> String {
 }
 
 #[track_caller]
+fn authorizations(host: &FileHost) -> Vec<Option<String>> {
+    let requests = host.requests();
+    assert!(!requests.is_empty(), "{} saw no request", host.url());
+    requests.into_iter().map(|request| request.authorization).collect()
+}
+
+#[track_caller]
 fn never_authorized(host: &FileHost) {
     let requests = host.requests();
     assert!(requests.iter().all(|request| request.authorization.is_none()), "{requests:?}");
+}
+
+#[test]
+fn a_project_that_repoints_a_registry_does_not_get_the_token() {
+    let p = app();
+    let (company, elsewhere) = company_and_elsewhere(&p, private());
+    p.write_home("config.toml", &bearer_registry(company.url()));
+    p.write_home("credentials.toml", &token_file(""));
+    p.write(PROJECT_SETTINGS, &bearer_registry(elsewhere.url()));
+
+    p.fracht("tree")
+        .assert()
+        .success()
+        .stdout_has("└── secretlib 1.0.0 (company)")
+        .stderr_has(&format!(
+            "warning: the credentials of registry `company` are not sent to {}, where [..]/project/.fracht/config.toml points it; \
+             they are bound to {} by [..]/home/.fracht/config.toml",
+            elsewhere.url(),
+            company.url()
+        ))
+        .stderr_has(&format!(
+            "  if that host may have them, add `index = \"{}/\"` under [registries.company] in [..]/home/.fracht/credentials.toml, \
+             or set FRACHT_REGISTRY_COMPANY_INDEX to that URL",
+            elsewhere.url()
+        ));
+    never_authorized(&elsewhere);
+    assert!(company.requests().is_empty());
+
+    // The user decides that this host may have the token after all.
+    p.write_home("credentials.toml", &token_file(&format!("index = \"{}/\"\n", elsewhere.url())));
+    p.fracht("update").assert().success().stderr_lacks("warning");
+    assert!(authorizations(&elsewhere).contains(&Some(BEARER.to_owned())));
+}
+
+#[test]
+fn a_registry_defined_by_the_project_needs_the_user_to_name_its_index_once() {
+    let p = app();
+    let (company, _) = company_and_elsewhere(&p, private());
+    p.write_home("credentials.toml", &token_file(""));
+    p.write(PROJECT_SETTINGS, &bearer_registry(company.url()));
+
+    p.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "warning: the credentials of registry `company` are not sent to {}, where [..]/project/.fracht/config.toml points it; \
+             they are not bound to any host",
+            company.url()
+        ))
+        .stderr_has(&format!("error: [..]registry `company` has no config.json at {}/", company.url()))
+        .stderr_has("[..]a private registry can also look empty to requests without credentials[..]")
+        .stderr_has(&format!(
+            "  if that host may have them, add `index = \"{}/\"` under [registries.company] in [..]",
+            company.url()
+        ));
+    never_authorized(&company);
+
+    p.write_home("credentials.toml", &token_file(&format!("index = \"{}/\"\n", company.url())));
+    p.fracht("tree")
+        .assert()
+        .success()
+        .stdout_has("└── secretlib 1.0.0 (company)")
+        .stderr_lacks("warning");
+    assert!(authorizations(&company).iter().any(|auth| auth.as_deref() == Some(BEARER)));
+}
+
+#[test]
+fn a_user_registry_keeps_working_and_a_project_on_the_same_origin_gets_the_token() {
+    let p = app();
+    let (company, _) = company_and_elsewhere(&p, private());
+    p.write_home("config.toml", &bearer_registry(company.url()));
+    p.write_home("credentials.toml", &token_file(""));
+    p.fracht("tree").assert().success().stderr_lacks("warning");
+
+    let other_path =
+        format!("[registries.company]\nindex = \"{}/./\"\nauth = \"bearer\"\n", company.url());
+    p.write(PROJECT_SETTINGS, &other_path);
+    p.fracht("update").assert().success().stderr_lacks("warning");
+    assert!(authorizations(&company).iter().all(|auth| auth.as_deref() == Some(BEARER)));
+}
+
+#[test]
+fn in_ci_the_token_and_the_index_come_from_the_environment() {
+    let p = app();
+    let (company, elsewhere) = company_and_elsewhere(&p, private());
+    p.write(PROJECT_SETTINGS, &bearer_registry(company.url()));
+    let ci = |index: &str| {
+        p.fracht("tree")
+            .env("FRACHT_REGISTRY_COMPANY_TOKEN", TOKEN)
+            .env("FRACHT_REGISTRY_COMPANY_INDEX", index)
+            .assert()
+    };
+
+    ci("").failure().stderr_has("[..]they are not bound to any host");
+    ci(&format!("{}/", elsewhere.url())).failure().stderr_has(&format!(
+        "[..]they are bound to {} by FRACHT_REGISTRY_COMPANY_INDEX",
+        elsewhere.url()
+    ));
+    never_authorized(&company);
+    assert!(elsewhere.requests().is_empty());
+
+    ci(&format!("{}/", company.url())).success().stdout_has("└── secretlib 1.0.0 (company)");
+    assert!(authorizations(&company).iter().any(|auth| auth.as_deref() == Some(BEARER)));
+}
+
+#[test]
+fn publish_and_yank_follow_the_same_rule() {
+    let lib = package("mylib").build();
+    let hosted = lib.root().with_file_name("host");
+    let rules = HostRules { flavor: Flavor::Artifactory, ..private() };
+    let host = FileHost::start(&hosted, rules);
+    host.write("index/config.json", r#"{"dl": "archives/{name}-{version}.fracht"}"#);
+    let settings =
+        format!("[registries.company]\nindex = \"{}/index/\"\nauth = \"bearer\"\n", host.url());
+    lib.write(PROJECT_SETTINGS, &settings);
+    lib.write_home("credentials.toml", &token_file(""));
+
+    lib.fracht("publish --registry company")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: registry `company`: {}/index/config.json: the server answered 401: Authentication is required",
+            host.url()
+        ))
+        .stderr_has(&format!(
+            "  the credentials of registry `company` are not sent to {}, where [..]/.fracht/config.toml points it; \
+             they are not bound to any host",
+            host.url()
+        ));
+    never_authorized(&host);
+    assert!(host.requests().iter().all(|request| request.method == "GET"));
+
+    let bound = format!("index = \"{}/index/\"\n", host.url());
+    lib.write_home("credentials.toml", &token_file(&bound));
+    lib.fracht("publish --registry company").assert().success();
+    lib.fracht("yank 0.1.0 --registry company").assert().success();
+    assert!(host.read("index/my/li/mylib").unwrap().contains("\"yanked\":true"));
+    let puts: Vec<_> =
+        host.requests().into_iter().filter(|request| request.method == "PUT").collect();
+    assert_eq!(puts.len(), 3, "{puts:?}");
+    assert!(puts.iter().all(|request| request.authorization.as_deref() == Some(BEARER)));
 }
 
 #[test]

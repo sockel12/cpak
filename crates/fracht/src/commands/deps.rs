@@ -155,6 +155,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
                 Some(requirement) => requirement,
                 None => {
                     let session = workspace::open_session(Some(&root.root), &args.network)?;
+                    workspace::warn_about_withheld_credentials(context, &session);
                     let standard = root.manifest.package.cxx_std;
                     let offered = graph::offered(&session, &name, args.registry.as_deref())?;
                     let usable = offered.iter().filter(|candidate| {

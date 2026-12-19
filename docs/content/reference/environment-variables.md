@@ -21,6 +21,7 @@ This page lists the environment variables fracht reads. An empty value counts as
 | `CLANG_APPLY_REPLACEMENTS` | The `clang-apply-replacements` program. |
 | `PATH` | Where fracht looks for programs. |
 | `FRACHT_REGISTRY_<NAME>_TOKEN` | The token of registry `<NAME>`, instead of `credentials.toml`. `<NAME>` is upper case, and every character that is not a letter or digit becomes `_`. |
+| `FRACHT_REGISTRY_<NAME>_INDEX` | The index that the credentials of registry `<NAME>` may go to; only its origin counts. Like `index` in `credentials.toml`, which wins if both are set. Needed when only a package's `.fracht/config.toml` defines the registry. |
 | `SSL_CERT_FILE` | PEM bundle of trusted certificate authorities, if `ca-bundle` is not set. Replaces the built-in roots. |
 | `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | Proxy settings, also in lower case, used when `proxy` is not set in `config.toml`. |
 | `NO_COLOR` | If set, messages use no color. Color is used only when standard error is a terminal and `TERM` is not `dumb`. |

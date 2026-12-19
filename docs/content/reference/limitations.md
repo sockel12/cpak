@@ -44,7 +44,7 @@ This page lists what fracht does not do.
 - **The registry server speaks plain HTTP with bearer tokens only.** It has no accounts and no per-package permissions: every token can publish and yank everything.
 - **Artifactory, Gitea and GitHub hosting are not tested** against real installations. See [Registry hosting]({{< relref "reference/registry-hosting.md" >}}).
 - **`ca-bundle` replaces** the built-in root certificates. It does not add to them.
-- **Credentials go only to the origin of the registry's `index`.** Archives that need credentials must be on that origin.
+- **Credentials go only to the origin of the registry's `index`,** and only if you named that origin in `credentials.toml`, `FRACHT_REGISTRY_<NAME>_INDEX` or your own `config.toml`. Archives that need credentials must be on that origin, and a mirror of a private registry must be configured as its `index`.
 
 ## Commands
 
