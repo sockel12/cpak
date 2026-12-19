@@ -31,7 +31,7 @@ pub struct ToolchainFile<'a> {
 
 impl ToolchainFile<'_> {
     pub fn render(&self) -> String {
-        let Toolchain { cxx, cc, ar, .. } = self.toolchain;
+        let Toolchain { cxx, cxx_args, cc, cc_args, ar, .. } = self.toolchain;
         let flags = quoted(&self.flags.join(" "));
         let prefixes = quoted(&list(self.prefix_path.iter().map(|path| path.to_string_lossy())));
         let mut text = String::from(HEADER);
@@ -39,8 +39,13 @@ impl ToolchainFile<'_> {
             let cache = if kind.is_empty() { String::new() } else { format!(" CACHE {kind} \"\"") };
             text.push_str(&format!("set({name} {value}{cache})\n"));
         };
-        set("CMAKE_C_COMPILER", &quoted_path(cc), "");
-        set("CMAKE_CXX_COMPILER", &quoted_path(cxx), "");
+        // CMake takes arguments the compiler cannot do without as further list items.
+        let compiler = |program: &Path, args: &[String]| {
+            let args = args.iter().map(|arg| format!(" {}", quoted(arg)));
+            std::iter::once(quoted_path(program)).chain(args).collect::<String>()
+        };
+        set("CMAKE_C_COMPILER", &compiler(cc, cc_args), "");
+        set("CMAKE_CXX_COMPILER", &compiler(cxx, cxx_args), "");
         set("CMAKE_AR", &quoted_path(ar), "FILEPATH");
         set("CMAKE_CXX_STANDARD", self.cxx_std.year(), "");
         set("CMAKE_CXX_STANDARD_REQUIRED", "ON", "");
@@ -172,7 +177,9 @@ mod tests {
     fn toolchain_file_carries_compiler_standard_profile_and_prefixes() {
         let toolchain = Toolchain {
             cxx: "/tc/g++".into(),
+            cxx_args: Vec::new(),
             cc: "/tc/gcc".into(),
+            cc_args: Vec::new(),
             ar: "/tc/ar".into(),
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
             target: "x86_64-pc-linux-gnu".to_owned(),
@@ -200,6 +207,22 @@ mod tests {
             assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
         }
         assert!(!text.contains("CMAKE_C_FLAGS ") && !text.contains("STANDARD_LIBRARIES"), "{text}");
+
+        let launched = Toolchain {
+            cxx: "/usr/bin/ccache".into(),
+            cxx_args: vec!["g++".to_owned()],
+            ..toolchain.clone()
+        };
+        let text = ToolchainFile {
+            toolchain: &launched,
+            cxx_std: CxxStd::Cxx17,
+            flags: &[],
+            exported_flags: &[],
+            exported_link_flags: &[],
+            prefix_path: &[],
+        }
+        .render();
+        assert!(text.contains("set(CMAKE_CXX_COMPILER \"/usr/bin/ccache\" \"g++\")\n"), "{text}");
 
         let exported = ["-include", "/a/cfg.h", "-include", "/b/x.h"].map(str::to_owned);
         let link_flags = ["-framework", "Cocoa"].map(str::to_owned);

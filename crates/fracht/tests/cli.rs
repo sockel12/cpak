@@ -293,3 +293,41 @@ fn init_adds_the_missing_entries_to_an_existing_gitignore() {
         .success()
         .stderr_has("already has every file of the template; nothing was changed");
 }
+
+#[test]
+fn cxx_may_hold_a_program_with_arguments() {
+    let p = package("app").file("src/legacy.c", "int legacy(void) { return 0; }\n").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cxx = format!("{} -stdlib=libc++", gcc.cxx().display());
+    p.fracht("build").env("CXX", &cxx).env("CC", gcc.cc()).env("AR", gcc.ar()).assert().success();
+    assert_eq!(gcc.compilation_of("src/app.cpp").args[0], "-stdlib=libc++");
+    assert_eq!(gcc.link_of("bin/app").args[0], "-stdlib=libc++");
+    assert_ne!(gcc.compilation_of("src/legacy.c").args[0], "-stdlib=libc++");
+    let probes = gcc.invocations().into_iter().filter(|call| call.has("-E"));
+    assert!(probes.into_iter().all(|call| call.args[0] == "-stdlib=libc++"));
+    assert!(p.read("build/compile_commands.json").contains("-stdlib=libc++"));
+
+    gcc.clear_invocations();
+    p.fracht("build")
+        .env("CXX", gcc.cxx())
+        .env("CC", gcc.cc())
+        .env("AR", gcc.ar())
+        .assert()
+        .success();
+    assert!(!gcc.compilations().is_empty(), "other arguments are another compiler");
+
+    // `env` stands in for a launcher such as ccache, which takes the compiler as its first argument.
+    gcc.clear_invocations();
+    let launched = format!("/usr/bin/env {}", gcc.cxx().display());
+    p.fracht("build -v").env("CXX", &launched).assert().success().stderr_has(&format!(
+        "Running `/usr/bin/env {}[..]-c [..]src/legacy.c",
+        gcc.cc().display()
+    ));
+    assert!(!gcc.compilations().is_empty());
+
+    p.fracht("build")
+        .env("CXX", "ccache-that-is-not-there g++")
+        .assert()
+        .failure()
+        .stderr_has("CXX is set to `ccache-that-is-not-there g++`, but its first word `ccache-that-is-not-there` names no program");
+}

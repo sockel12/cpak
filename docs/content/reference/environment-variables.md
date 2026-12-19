@@ -12,8 +12,8 @@ This page lists the environment variables fracht reads. An empty value counts as
 | `FRACHT_HOME` | The home directory for settings, caches and templates. Default: `$HOME/.fracht`. If neither is set, fracht stops. A relative path is taken from the directory fracht was started in, after `-C`. |
 | `HOME` | Used for the default of `FRACHT_HOME`. |
 | `FRACHT_OFFLINE` | Any non-empty value acts like `--offline` on every command that has it. |
-| `CXX` | The C++ compiler: a name searched in `PATH`, or a path. Must exist. Default: the first of `c++`, `g++`, `clang++` in `PATH`. |
-| `CC` | The C compiler, for `.c` files and CMake. Default: the sibling of the C++ driver, else `cc`, `gcc`, `clang`. |
+| `CXX` | The C++ compiler: a name searched in `PATH`, or a path. Must exist. May be followed by arguments, as in `ccache g++` or `clang++ -stdlib=libc++`; see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#finding-the-compiler" >}}). Default: the first of `c++`, `g++`, `clang++` in `PATH`. |
+| `CC` | The C compiler, for `.c` files and CMake. May be followed by arguments, as `CXX`. Default: the sibling of the C++ driver, else `cc`, `gcc`, `clang`. |
 | `AR` | The archiver. Default: `ar` next to the compiler, else in `PATH`. |
 | `CMAKE` | The `cmake` program, for packages built with CMake. |
 | `CLANG_FORMAT` | The `clang-format` program. |

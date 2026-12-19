@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::cxx_std::CxxStd;
 use fracht_core::doctor::{self, Compiler, Facts, Lookup, Report, Requirement, Standard};
+use fracht_core::toolchain::Driver;
 use fracht_core::tools::{self as tool, Tool};
 
 use crate::detect::{self, DetectError, Env, Support};
@@ -49,13 +50,16 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
 fn compiler(env: &Env) -> Result<Compiler, DetectError> {
     // Every compiler accepts C++98, so this finds the tools whatever a package asks for.
     let toolchain = detect::detect(env, CxxStd::Cxx98)?;
-    let standards = detect::supported_standards(&toolchain.cxx)?
+    let driver = Driver { program: toolchain.cxx.clone(), args: toolchain.cxx_args.clone() };
+    let standards = detect::supported_standards(&driver)?
         .into_iter()
         .map(|Support { standard, complete }| Standard { standard, complete })
         .collect();
+    let cc = Driver { program: toolchain.cc, args: toolchain.cc_args };
     Ok(Compiler {
-        cxx: toolchain.cxx,
-        cc: toolchain.cc,
+        // Shown as they are run, arguments included.
+        cxx: PathBuf::from(driver.to_string()),
+        cc: PathBuf::from(cc.to_string()),
         ar: toolchain.ar,
         id: toolchain.id,
         target: toolchain.target,

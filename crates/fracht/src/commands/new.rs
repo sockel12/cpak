@@ -327,7 +327,7 @@ fn default_standard(context: &Context) -> CxxStd {
     context.shell.note(format!(
         "{} supports {newest} at most, so the package is set to that instead of {DEFAULT_STANDARD}\n  \
          `--cxx-std` or `cxx-std` in {} overrides it",
-        cxx.display(),
+        cxx,
         brand::MANIFEST_FILE
     ));
     newest

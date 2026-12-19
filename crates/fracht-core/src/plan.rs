@@ -465,7 +465,12 @@ impl Planner<'_> {
         args.extend(["-MD".to_owned(), "-MF".to_owned(), path_arg(&depfile)]);
         args.extend(["-c".to_owned(), path_arg(&source_path), "-o".to_owned(), path_arg(&object)]);
 
-        let program = if is_c { toolchain.cc.clone() } else { toolchain.cxx.clone() };
+        let (program, first) = if is_c {
+            (toolchain.cc.clone(), &toolchain.cc_args)
+        } else {
+            (toolchain.cxx.clone(), &toolchain.cxx_args)
+        };
+        let args = first.iter().cloned().chain(args).collect();
         self.push(Action {
             step: Step::Compile { source: source_path.clone() },
             subject: format!("{} {source}", unit.label()),
@@ -526,7 +531,7 @@ impl Planner<'_> {
             subject: file_name.to_string(),
             command: CommandSpec {
                 program: input.toolchain.cxx.clone(),
-                args,
+                args: input.toolchain.cxx_args.iter().cloned().chain(args).collect(),
                 cwd: root.root.clone(),
             },
             inputs,
@@ -608,7 +613,9 @@ mod tests {
     fn toolchain() -> Toolchain {
         Toolchain {
             cxx: "/tc/g++".into(),
+            cxx_args: Vec::new(),
             cc: "/tc/gcc".into(),
+            cc_args: Vec::new(),
             ar: "/tc/ar".into(),
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
             target: "x86_64-pc-linux-gnu".to_owned(),
