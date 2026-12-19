@@ -1,0 +1,137 @@
+use cpak_core::brand;
+use cpak_core::layout;
+use cpak_core::name::PackageName;
+use cpak_core::settings::DEFAULT_REGISTRY;
+use cpak_core::version::Version;
+use cpak_ops::fsx;
+use cpak_ops::package;
+use cpak_ops::publish::{self, Packed};
+use cpak_ops::registry::RegistryError;
+
+use crate::Context;
+use crate::workspace::{self, NetworkOptions};
+
+#[derive(clap::Args)]
+pub struct PackageArgs {
+    /// Only print the files that would be packaged
+    #[arg(long)]
+    list: bool,
+    /// Also print the line that describes this version in a registry's index
+    #[arg(long)]
+    index_line: bool,
+}
+
+#[derive(clap::Args)]
+pub struct PublishArgs {
+    /// The registry to publish to, as named in config.toml
+    #[arg(long, value_name = "NAME", default_value = DEFAULT_REGISTRY)]
+    registry: String,
+    /// Do everything except the upload
+    #[arg(long)]
+    dry_run: bool,
+    #[command(flatten)]
+    network: NetworkOptions,
+}
+
+#[derive(clap::Args)]
+pub struct YankArgs {
+    /// The version to take out of circulation
+    version: Version,
+    /// The package, if not the one in this directory
+    #[arg(long, value_name = "NAME")]
+    package: Option<PackageName>,
+    /// Put the version back into circulation
+    #[arg(long)]
+    undo: bool,
+    /// The registry the version is in, as named in config.toml
+    #[arg(long, value_name = "NAME", default_value = DEFAULT_REGISTRY)]
+    registry: String,
+    #[command(flatten)]
+    network: NetworkOptions,
+}
+
+pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
+    let root = workspace::root_package(context)?;
+    let packed = publish::pack(&root)?;
+    if args.list {
+        packed.files.iter().for_each(|file| println!("{file}"));
+        return Ok(());
+    }
+    let Packed { archive, entry, files } = &packed;
+    let file_name = format!("{}-{}.{}", entry.name, entry.vers, brand::ARCHIVE_EXTENSION);
+    let path = root.root.join(layout::BUILD_DIR).join("package").join(file_name);
+    fsx::write(&path, archive)?;
+    context.shell.status(
+        "Packaged",
+        format!(
+            "{} file{}, {} bytes, sha256 {} into {}",
+            files.len(),
+            if files.len() == 1 { "" } else { "s" },
+            archive.len(),
+            entry.sha256,
+            path.display()
+        ),
+    );
+    if args.index_line {
+        println!("{}", entry.to_line());
+    }
+    Ok(())
+}
+
+pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
+    let root = workspace::root_package(context)?;
+    let Packed { archive, entry, .. } = publish::pack(&root)?;
+    let session = workspace::open_session(Some(&root.root), &args.network)?;
+    let registry =
+        session.registry(&args.registry).ok_or_else(|| RegistryError::NotConfigured {
+            registry: args.registry.clone(),
+            package: entry.name.clone(),
+        })?;
+
+    // In an index, a dependency without a registry belongs to the registry of its dependent.
+    let unnamed: Vec<&str> = entry
+        .deps
+        .iter()
+        .filter(|dep| dep.registry.is_none())
+        .map(|dep| dep.name.as_str())
+        .collect();
+    if args.registry != DEFAULT_REGISTRY && !unnamed.is_empty() {
+        context.shell.note(format!(
+            "users of this package will look for {} in registry `{}` as well; \
+             name another registry in {} if that is wrong",
+            unnamed.join(", "),
+            args.registry,
+            brand::MANIFEST_FILE
+        ));
+    }
+    let subject = format!("{} {} to registry `{}`", entry.name, entry.vers, args.registry);
+    if args.dry_run {
+        context.shell.status("Skipped", format!("upload of {subject} (dry run)"));
+        return Ok(());
+    }
+    registry.publish(&entry, &archive)?;
+    context.shell.status("Published", subject);
+    Ok(())
+}
+
+pub fn yank(context: &Context, args: &YankArgs) -> crate::Result<()> {
+    let name = match &args.package {
+        Some(name) => name.clone(),
+        None => workspace::root_package(context)?.manifest.package.name,
+    };
+    // Naming the package makes the command usable outside of any package.
+    let project = package::locate(&context.cwd).ok();
+    let session = workspace::open_session(project.as_deref(), &args.network)?;
+    let registry = session.registry(&args.registry).ok_or_else(|| {
+        RegistryError::NotConfigured { registry: args.registry.clone(), package: name.clone() }
+    })?;
+    registry.set_yanked(&name, &args.version, !args.undo)?;
+    let verb = if args.undo { "Restored" } else { "Yanked" };
+    context.shell.status(verb, format!("{name} {} in registry `{}`", args.version, args.registry));
+    if !args.undo {
+        context.shell.note(
+            "projects that have it in their lockfile keep building; it is no longer chosen anew",
+        );
+    }
+    Ok(())
+}

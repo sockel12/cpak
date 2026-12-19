@@ -1,0 +1,5 @@
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+# Errors are built once per failed run; boxing them to save stack space buys nothing.
+large-error-threshold = 512

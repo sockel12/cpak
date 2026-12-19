@@ -1,0 +1,322 @@
+//! Runs the out-of-date actions of a build plan, several at a time.
+
+use std::collections::VecDeque;
+use std::fs::{self, File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+
+use cpak_core::depfile;
+use cpak_core::plan::{Action, BuildPlan, CommandSpec, Step};
+
+use crate::fingerprint::{self, Fingerprint, Verdict};
+use crate::fsx::{self, IoError};
+
+pub struct Options<'a> {
+    pub jobs: usize,
+    /// Anything outside the commands that invalidates outputs, such as the compiler's version.
+    pub salt: &'a str,
+}
+
+/// Receives events from worker threads.
+pub trait Progress: Sync {
+    fn started(&self, action: &Action);
+    /// What a successful action printed, typically warnings.
+    fn diagnostics(&self, action: &Action, output: &str);
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub executed: usize,
+    pub fresh: usize,
+}
+
+#[derive(Debug)]
+pub struct Failure {
+    pub title: String,
+    pub command: CommandSpec,
+    pub output: String,
+    pub reason: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExecuteError {
+    #[error("{}", summarize(.0))]
+    Failed(Vec<Failure>),
+    #[error(transparent)]
+    Io(#[from] IoError),
+}
+
+fn summarize(failures: &[Failure]) -> String {
+    let lines: Vec<String> = failures
+        .iter()
+        .map(|failure| format!("{} failed ({})", failure.title, failure.reason))
+        .collect();
+    lines.join("\n")
+}
+
+/// Held while a build directory is in use, so two builds cannot interleave.
+pub struct BuildLock {
+    _file: File,
+}
+
+pub fn lock_build_dir(dir: &Path, on_wait: impl FnOnce()) -> Result<BuildLock, IoError> {
+    fsx::create_dir_all(dir)?;
+    let path = dir.join(".lock");
+    let file = File::create(&path).map_err(fsx::error("create", &path))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            on_wait();
+            file.lock().map_err(fsx::error("lock", &path))?;
+        }
+        Err(TryLockError::Error(source)) => return Err(fsx::error("lock", &path)(source)),
+    }
+    Ok(BuildLock { _file: file })
+}
+
+/// Read by CMake 3.12 and newer as the number of jobs for the builds it drives.
+const CMAKE_JOBS_VARIABLE: &str = "CMAKE_BUILD_PARALLEL_LEVEL";
+
+struct Queue {
+    ready: VecDeque<usize>,
+    running: usize,
+    /// True while an action runs that uses all the jobs by itself.
+    exclusive: bool,
+    /// Per action: how many of its needs have not finished.
+    waiting_for: Vec<usize>,
+    /// Per action: whether one of its needs was executed in this run.
+    need_executed: Vec<bool>,
+    unfinished: usize,
+    summary: Summary,
+    failures: Vec<Failure>,
+    error: Option<IoError>,
+}
+
+impl Queue {
+    fn stopped(&self) -> bool {
+        self.unfinished == 0 || !self.failures.is_empty() || self.error.is_some()
+    }
+
+    /// The next action to start, if one may start now. An external build
+    /// runs alone, because it starts as many jobs as this executor does.
+    fn next(&mut self, actions: &[Action]) -> Option<usize> {
+        if self.exclusive {
+            return None;
+        }
+        let external = self.ready.iter().position(|&index| actions[index].step.is_external());
+        let index = match external {
+            // What is running finishes first; nothing new is started meanwhile.
+            Some(_) if self.running > 0 => return None,
+            Some(position) => self.ready.remove(position)?,
+            None => self.ready.pop_front()?,
+        };
+        self.running += 1;
+        self.exclusive = actions[index].step.is_external();
+        Some(index)
+    }
+}
+
+pub fn execute(
+    plan: &BuildPlan,
+    options: &Options<'_>,
+    progress: &dyn Progress,
+) -> Result<Summary, ExecuteError> {
+    let actions = &plan.actions;
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); actions.len()];
+    for (index, action) in actions.iter().enumerate() {
+        for &need in &action.needs {
+            dependents[need].push(index);
+        }
+    }
+    let waiting_for: Vec<usize> = actions.iter().map(|action| action.needs.len()).collect();
+    let queue = Mutex::new(Queue {
+        ready: (0..actions.len()).filter(|&index| waiting_for[index] == 0).collect(),
+        running: 0,
+        exclusive: false,
+        waiting_for,
+        need_executed: vec![false; actions.len()],
+        unfinished: actions.len(),
+        summary: Summary::default(),
+        failures: Vec::new(),
+        error: None,
+    });
+    let wake = Condvar::new();
+
+    let worker = || {
+        loop {
+            let (index, forced) = {
+                let mut queue = lock(&queue);
+                loop {
+                    if queue.stopped() {
+                        return;
+                    }
+                    if let Some(index) = queue.next(actions) {
+                        break (index, queue.need_executed[index]);
+                    }
+                    queue = wake.wait(queue).unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+            let outcome = perform(&actions[index], forced, options, progress);
+
+            let mut queue = lock(&queue);
+            queue.unfinished -= 1;
+            queue.running -= 1;
+            queue.exclusive = false;
+            match outcome {
+                Ok(executed) => {
+                    if executed {
+                        queue.summary.executed += 1;
+                    } else {
+                        queue.summary.fresh += 1;
+                    }
+                    for &dependent in &dependents[index] {
+                        queue.need_executed[dependent] |= executed;
+                        queue.waiting_for[dependent] -= 1;
+                        if queue.waiting_for[dependent] == 0 {
+                            queue.ready.push_back(dependent);
+                        }
+                    }
+                }
+                Err(Stop::Failure(failure)) => queue.failures.push(*failure),
+                Err(Stop::Io(error)) => queue.error = Some(error),
+            }
+            wake.notify_all();
+        }
+    };
+    thread::scope(|scope| {
+        for _ in 0..options.jobs.clamp(1, actions.len().max(1)) {
+            scope.spawn(worker);
+        }
+    });
+
+    let queue = queue.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if let Some(error) = queue.error {
+        return Err(error.into());
+    }
+    if !queue.failures.is_empty() {
+        return Err(ExecuteError::Failed(queue.failures));
+    }
+    Ok(queue.summary)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A worker that panicked leaves the queue consistent: it is only changed under the lock.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+enum Stop {
+    Failure(Box<Failure>),
+    Io(IoError),
+}
+
+impl From<IoError> for Stop {
+    fn from(error: IoError) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Returns whether the action had to be executed.
+fn perform(
+    action: &Action,
+    forced: bool,
+    options: &Options<'_>,
+    progress: &dyn Progress,
+) -> Result<bool, Stop> {
+    let command = &action.command;
+    let program = command.program.as_os_str().as_encoded_bytes();
+    let parts = [options.salt.as_bytes(), program, command.cwd.as_os_str().as_encoded_bytes()];
+    // Files that an action writes for its command belong to the command.
+    let written = match &action.step {
+        Step::CMakeConfigure { files, .. } => files.as_slice(),
+        _ => &[],
+    };
+    let written = written.iter().map(|file| file.contents.as_bytes());
+    let command_hash = fingerprint::command_hash(
+        parts.into_iter().chain(command.args.iter().map(String::as_bytes)).chain(written),
+    );
+    let fingerprint_path = &action.fingerprint;
+
+    let recorded =
+        if forced || !action.output.exists() { None } else { Fingerprint::load(fingerprint_path) };
+    if let Some(recorded) = recorded {
+        match recorded.verdict(&command_hash) {
+            Verdict::Stale => {}
+            Verdict::Fresh => return Ok(false),
+            Verdict::FreshAndSettled => {
+                if let Some(settled) = Fingerprint::of(command_hash, &recorded.inputs()) {
+                    fsx::write(fingerprint_path, settled.to_json())?;
+                }
+                return Ok(false);
+            }
+        }
+    }
+
+    progress.started(action);
+    // Without its fingerprint, the output of an interrupted run is never taken for valid.
+    let _ = fs::remove_file(fingerprint_path);
+    for path in [Some(&action.output), action.depfile.as_ref()].into_iter().flatten() {
+        if let Some(parent) = path.parent() {
+            fsx::create_dir_all(parent)?;
+        }
+    }
+    match &action.step {
+        // `ar` adds to an existing archive, which would keep objects of deleted sources.
+        Step::Archive => {
+            let _ = fs::remove_file(&action.output);
+        }
+        Step::CMakeConfigure { dir, files } => {
+            fsx::remove_dir_all(dir)?;
+            for file in files {
+                fsx::write(&file.path, &file.contents)?;
+            }
+            fsx::create_dir_all(&command.cwd)?;
+        }
+        _ => {}
+    }
+
+    let failure = |output: String, reason: String| {
+        let title = action.title();
+        Stop::Failure(Box::new(Failure { title, command: command.clone(), output, reason }))
+    };
+    let output = Command::new(&command.program)
+        .args(&command.args)
+        .current_dir(&command.cwd)
+        .env(CMAKE_JOBS_VARIABLE, options.jobs.to_string())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            failure(String::new(), format!("cannot run {}: {error}", command.program.display()))
+        })?;
+    let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stdout));
+    if !output.status.success() {
+        return Err(failure(text, output.status.to_string()));
+    }
+    if !action.output.exists() {
+        let missing = format!("it did not produce {}", action.output.display());
+        return Err(failure(text, missing));
+    }
+    if !text.is_empty() {
+        progress.diagnostics(action, &text);
+    }
+
+    if let Some(fingerprint) = Fingerprint::of(command_hash, &inputs_used(action)) {
+        fsx::write(fingerprint_path, fingerprint.to_json())?;
+    }
+    Ok(true)
+}
+
+/// The declared inputs plus the headers the compiler reports having read.
+fn inputs_used(action: &Action) -> Vec<PathBuf> {
+    let mut inputs = action.inputs.clone();
+    let reported = action.depfile.as_ref().and_then(|depfile| fs::read_to_string(depfile).ok());
+    for prerequisite in reported.iter().flat_map(|text| depfile::prerequisites(text)) {
+        let path = action.command.cwd.join(prerequisite);
+        if !inputs.contains(&path) {
+            inputs.push(path);
+        }
+    }
+    inputs
+}

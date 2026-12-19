@@ -1,0 +1,10 @@
+{{ if and (not .IsHome) (not .IsSection) }}
+{{ $page := . }}
+{{ $pages := .Parent.RegularPages.ByWeight }}
+<nav class="prevnext">
+{{ range $i, $p := $pages }}{{ if eq $p.RelPermalink $page.RelPermalink }}
+{{ if gt $i 0 }}{{ with index $pages (sub $i 1) }}<a class="prev" href="{{ .RelPermalink }}">&larr; {{ .Title }}</a>{{ end }}{{ end }}
+{{ if lt (add $i 1) (len $pages) }}{{ with index $pages (add $i 1) }}<a class="next" href="{{ .RelPermalink }}">{{ .Title }} &rarr;</a>{{ end }}{{ end }}
+{{ end }}{{ end }}
+</nav>
+{{ end }}

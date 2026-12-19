@@ -1,0 +1,10 @@
+[package]
+name = "{{name}}"
+version = "0.1.0"
+cxx-std = "{{cxx_std}}"
+license = "{{license}}"
+
+[dependencies]
+
+[dev-dependencies]
+googletest = "1"

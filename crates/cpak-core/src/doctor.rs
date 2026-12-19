@@ -1,0 +1,599 @@
+//! What `doctor` reports: the findings as data, the problems and hints that
+//! follow from them, and the text shown to the user.
+
+use std::path::{Path, PathBuf};
+
+use crate::brand;
+use crate::cxx_std::CxxStd;
+use crate::toolchain::{CompilerId, Vendor};
+use crate::tools::Tool;
+use crate::version::{Version, VersionReq};
+
+/// Errors are kept as the message that explains them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub tool_version: String,
+    pub platform: String,
+    pub home: Result<PathBuf, String>,
+    pub compiler: Result<Compiler, String>,
+    pub tools: Vec<(Tool, Lookup)>,
+    /// `None` outside a package.
+    pub package: Option<Result<Package, String>>,
+    pub hints: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Compiler {
+    pub cxx: PathBuf,
+    pub cc: PathBuf,
+    pub ar: PathBuf,
+    pub id: CompilerId,
+    pub target: String,
+    /// The standards the compiler accepts, oldest first.
+    pub standards: Vec<Standard>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standard {
+    pub standard: CxxStd,
+    /// False if the compiler only knows the standard under its draft name.
+    pub complete: bool,
+}
+
+impl Standard {
+    fn draft_flag(self) -> String {
+        let names = self.standard.flag_names();
+        format!("-std={}", names.last().copied().unwrap_or_default())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    /// The version is `None` if the tool's answer to `--version` has none.
+    Found {
+        path: PathBuf,
+        version: Option<Version>,
+    },
+    NotFound,
+    /// Chosen by the user but not usable; the message says why.
+    Unusable(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    pub cxx_std: CxxStd,
+    /// The manifest's `[tools]` table with what was found for each entry.
+    pub requirements: Vec<Requirement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requirement {
+    pub program: String,
+    pub versions: VersionReq,
+    pub lookup: Lookup,
+}
+
+impl Requirement {
+    fn problem(&self) -> Option<String> {
+        let Self { program, versions, lookup } = self;
+        match lookup {
+            Lookup::Found { version: Some(version), .. } if versions.matches(version) => None,
+            Lookup::Found { path, version: Some(version) } => Some(format!(
+                "{program} {version} ({}) does not satisfy the requirement `{versions}` in {}",
+                path.display(),
+                brand::MANIFEST_FILE
+            )),
+            Lookup::Found { path, version: None } => Some(format!(
+                "{program} ({}) does not tell its version, \
+                 so the requirement `{versions}` in {} cannot be checked",
+                path.display(),
+                brand::MANIFEST_FILE
+            )),
+            Lookup::NotFound => Some(format!(
+                "{program}, which {} requires as `{versions}`, was not found",
+                brand::MANIFEST_FILE
+            )),
+            Lookup::Unusable(reason) => Some(reason.clone()),
+        }
+    }
+
+    fn summary(&self) -> String {
+        let finding = match &self.lookup {
+            Lookup::Found { version: Some(version), .. } if self.versions.matches(version) => {
+                format!("found {version}")
+            }
+            Lookup::Found { path, version: Some(version) } => {
+                format!("not satisfied by {version} at {}", path.display())
+            }
+            Lookup::Found { path, version: None } => {
+                format!("unknown version at {}", path.display())
+            }
+            Lookup::NotFound => "not found".to_owned(),
+            Lookup::Unusable(reason) => reason.clone(),
+        };
+        format!("{} {}: {finding}", self.program, self.versions)
+    }
+}
+
+impl Compiler {
+    fn support(&self, standard: CxxStd) -> Option<Standard> {
+        self.standards.iter().copied().find(|known| known.standard == standard)
+    }
+}
+
+impl Report {
+    /// What keeps cpak from working here. `doctor` fails if there is any.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        problems.extend(self.home.as_ref().err().cloned());
+        problems.extend(self.compiler.as_ref().err().cloned());
+        match &self.package {
+            None => {}
+            Some(Err(reason)) => problems.push(reason.clone()),
+            Some(Ok(package)) => {
+                if let Ok(compiler) = &self.compiler
+                    && compiler.support(package.cxx_std).is_none()
+                {
+                    problems.push(format!(
+                        "{} ({}) does not support {}, which package `{}` requires",
+                        compiler.id,
+                        compiler.cxx.display(),
+                        package.cxx_std,
+                        package.name
+                    ));
+                }
+                problems.extend(package.requirements.iter().filter_map(Requirement::problem));
+            }
+        }
+        problems
+    }
+}
+
+pub struct Facts<'a> {
+    /// As in `std::env::consts::OS`.
+    pub os: &'a str,
+    pub kernel_release: Option<&'a str>,
+    /// The kernel's estimate of the entropy in its pool.
+    pub entropy_bits: Option<u32>,
+    pub compiler: Option<&'a Compiler>,
+}
+
+/// The kernel release that introduced the `getrandom` system call.
+const GETRANDOM_SINCE: (u32, u32) = (3, 17);
+const LOW_ENTROPY_BITS: u32 = 200;
+const SYSTEM_COMPILER_DIR: &str = "/usr/bin";
+
+/// Advice for situations that are not errors but are known to cost time.
+pub fn hints(facts: &Facts<'_>) -> Vec<String> {
+    let mut hints = Vec::new();
+
+    let lacks_getrandom =
+        |release: &&str| kernel_version(release).is_some_and(|kernel| kernel < GETRANDOM_SINCE);
+    if facts.os == "linux"
+        && let Some(release) = facts.kernel_release.filter(lacks_getrandom)
+        && let Some(bits) = facts.entropy_bits.filter(|bits| *bits < LOW_ENTROPY_BITS)
+    {
+        hints.push(format!(
+            "HTTPS downloads can block until the kernel has gathered entropy; \
+             its pool holds {bits} bits\n  \
+             kernel {release} has no getrandom(), so TLS reads /dev/random, \
+             which waits while the pool is low\n  \
+             wait for it to fill, or run an entropy daemon such as rngd or haveged"
+        ));
+    }
+
+    if let Some(compiler) = facts.compiler
+        && compiler.id.vendor == Vendor::Gcc
+        && let Some(dir) = compiler.cxx.parent()
+        && dir != Path::new(SYSTEM_COMPILER_DIR)
+    {
+        hints.push(format!(
+            "clangd needs `--query-driver={}/*` to find the system headers of {}\n  \
+             add it to the arguments your editor starts clangd with",
+            dir.display(),
+            compiler.id
+        ));
+    }
+    hints
+}
+
+/// Major and minor number of a release such as `2.6.32-754.el6.x86_64`.
+fn kernel_version(release: &str) -> Option<(u32, u32)> {
+    let mut numbers = release.split('.').map(|part| {
+        let end = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
+        part[..end].parse::<u32>().ok()
+    });
+    Some((numbers.next()??, numbers.next()??))
+}
+
+const INDENT: &str = "  ";
+const COLUMN_GAP: &str = "  ";
+
+pub fn render(report: &Report) -> String {
+    let mut out = format!("{} {}\n", brand::TOOL_NAME, report.tool_version);
+    let home = match &report.home {
+        Ok(home) => home.display().to_string(),
+        Err(reason) => reason.clone(),
+    };
+    table(&mut out, &[row(["platform", &report.platform]), row(["home", &home])]);
+
+    out.push_str("\nCompiler\n");
+    match &report.compiler {
+        Ok(compiler) => table(&mut out, &compiler_rows(compiler)),
+        Err(reason) => paragraphs(&mut out, std::slice::from_ref(reason)),
+    }
+
+    out.push_str("\nTools\n");
+    let tools: Vec<Vec<String>> =
+        report.tools.iter().map(|(tool, lookup)| tool_row(tool, lookup)).collect();
+    table(&mut out, &tools);
+
+    match &report.package {
+        None => {}
+        Some(Err(reason)) => {
+            out.push_str("\nPackage\n");
+            paragraphs(&mut out, std::slice::from_ref(reason));
+        }
+        Some(Ok(package)) => {
+            out.push_str("\nPackage\n");
+            table(&mut out, &package_rows(package, report.compiler.as_ref().ok()));
+        }
+    }
+
+    for (title, items) in [("Hints", &report.hints), ("Problems", &report.problems())] {
+        if !items.is_empty() {
+            out.push_str(&format!("\n{title}\n"));
+            paragraphs(&mut out, items);
+        }
+    }
+    out
+}
+
+fn row<const N: usize>(cells: [&str; N]) -> Vec<String> {
+    cells.iter().map(|cell| (*cell).to_owned()).collect()
+}
+
+fn compiler_rows(compiler: &Compiler) -> Vec<Vec<String>> {
+    let standards: Vec<String> = compiler
+        .standards
+        .iter()
+        .map(|known| {
+            if known.complete {
+                known.standard.to_string()
+            } else {
+                format!("{} (draft only, {})", known.standard, known.draft_flag())
+            }
+        })
+        .collect();
+    let standards = if standards.is_empty() { "none".to_owned() } else { standards.join(", ") };
+    vec![
+        row(["c++", &compiler.cxx.display().to_string()]),
+        row(["identity", &compiler.id.to_string()]),
+        row(["target", &compiler.target]),
+        row(["standards", &standards]),
+        row(["cc", &compiler.cc.display().to_string()]),
+        row(["ar", &compiler.ar.display().to_string()]),
+    ]
+}
+
+fn tool_row(tool: &Tool, lookup: &Lookup) -> Vec<String> {
+    match lookup {
+        Lookup::Found { path, version } => {
+            let version = version.as_ref().map_or("unknown".to_owned(), Version::to_string);
+            row([tool.program, &version, &path.display().to_string()])
+        }
+        Lookup::NotFound => row([tool.program, &format!("not found; {}", tool.needed_by)]),
+        Lookup::Unusable(reason) => row([tool.program, reason]),
+    }
+}
+
+fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<String>> {
+    let cxx_std = package.cxx_std;
+    let support = match compiler {
+        None => String::new(),
+        Some(compiler) => match compiler.support(cxx_std) {
+            Some(known) if known.complete => format!(", supported by {}", compiler.id),
+            Some(known) => {
+                format!(", supported by {} only as a draft ({})", compiler.id, known.draft_flag())
+            }
+            None => format!(", not supported by {}", compiler.id),
+        },
+    };
+    let mut rows = vec![
+        row(["name", &package.name]),
+        row(["version", &package.version]),
+        row(["cxx-std", &format!("{cxx_std}{support}")]),
+    ];
+    rows.extend(
+        package.requirements.iter().map(|requirement| row(["requires", &requirement.summary()])),
+    );
+    rows
+}
+
+/// Appends the rows with their columns lined up. The last cell of a row may
+/// be of any length and have several lines.
+fn table(out: &mut String, rows: &[Vec<String>]) {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..columns)
+        .map(|column| {
+            let padded = rows.iter().filter(|row| row.len() > column + 1);
+            padded.map(|row| row[column].chars().count()).max().unwrap_or(0)
+        })
+        .collect();
+    for row in rows {
+        let Some((last, padded)) = row.split_last() else { continue };
+        let mut line = INDENT.to_owned();
+        for (cell, width) in padded.iter().zip(&widths) {
+            line.push_str(&format!("{cell:<width$}{COLUMN_GAP}"));
+        }
+        let below = format!("\n{}", " ".repeat(line.chars().count()));
+        out.push_str(&line);
+        out.push_str(&last.replace('\n', &below));
+        out.push('\n');
+    }
+}
+
+fn paragraphs(out: &mut String, paragraphs: &[String]) {
+    for paragraph in paragraphs {
+        out.push_str(INDENT);
+        out.push_str(&paragraph.trim_end().replace('\n', &format!("\n{INDENT}")));
+        out.push('\n');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools;
+
+    fn old_gcc(dir: &str) -> Compiler {
+        Compiler {
+            cxx: Path::new(dir).join("g++"),
+            cc: Path::new(dir).join("gcc"),
+            ar: "/usr/bin/ar".into(),
+            id: CompilerId { vendor: Vendor::Gcc, version: [4, 4, 7] },
+            target: "x86_64-redhat-linux".to_owned(),
+            standards: vec![
+                Standard { standard: CxxStd::Cxx98, complete: true },
+                Standard { standard: CxxStd::Cxx11, complete: false },
+            ],
+        }
+    }
+
+    fn found(path: &str, version: &str) -> Lookup {
+        Lookup::Found { path: path.into(), version: Some(version.parse().unwrap()) }
+    }
+
+    fn requirement(versions: &str, lookup: Lookup) -> Requirement {
+        Requirement {
+            program: "clang-format".to_owned(),
+            versions: versions.parse().unwrap(),
+            lookup,
+        }
+    }
+
+    fn package(cxx_std: CxxStd, requirements: Vec<Requirement>) -> Package {
+        Package { name: "app".to_owned(), version: "0.1.0".to_owned(), cxx_std, requirements }
+    }
+
+    fn report() -> Report {
+        Report {
+            tool_version: "0.1.0".to_owned(),
+            platform: "x86_64 linux, kernel 2.6.32-754.el6.x86_64".to_owned(),
+            home: Ok("/home/dev/.cpak".into()),
+            compiler: Ok(old_gcc("/usr/bin")),
+            tools: vec![
+                (tools::CLANG_FORMAT, found("/usr/bin/clang-format", "18.1.8")),
+                (tools::CLANG_TIDY, Lookup::NotFound),
+                (tools::GIT, Lookup::Found { path: "/usr/bin/git".into(), version: None }),
+            ],
+            package: None,
+            hints: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn report_outside_a_package_lines_up_its_columns() {
+        let expected = "\
+cpak 0.1.0
+  platform  x86_64 linux, kernel 2.6.32-754.el6.x86_64
+  home      /home/dev/.cpak
+
+Compiler
+  c++        /usr/bin/g++
+  identity   GCC 4.4.7
+  target     x86_64-redhat-linux
+  standards  C++98, C++11 (draft only, -std=c++0x)
+  cc         /usr/bin/gcc
+  ar         /usr/bin/ar
+
+Tools
+  clang-format  18.1.8   /usr/bin/clang-format
+  clang-tidy    not found; `cpak tidy` needs it
+  git           unknown  /usr/bin/git
+";
+        assert_eq!(render(&report()), expected);
+        assert!(report().problems().is_empty());
+    }
+
+    #[test]
+    fn package_section_shows_draft_support_and_met_requirements() {
+        let met = requirement(">=18, <19", found("/usr/bin/clang-format", "18.1.8"));
+        let report = Report { package: Some(Ok(package(CxxStd::Cxx11, vec![met]))), ..report() };
+        let expected = "
+Package
+  name      app
+  version   0.1.0
+  cxx-std   C++11, supported by GCC 4.4.7 only as a draft (-std=c++0x)
+  requires  clang-format >=18, <19: found 18.1.8
+";
+        let text = render(&report);
+        assert!(text.ends_with(expected), "{text}");
+        assert!(report.problems().is_empty());
+    }
+
+    #[test]
+    fn unsupported_standard_and_unmet_requirements_are_problems() {
+        let requirements = vec![
+            requirement(">=18, <19", found("/opt/bin/clang-format", "17.0.6")),
+            requirement(">=18", Lookup::NotFound),
+            requirement("*", Lookup::Found { path: "/opt/bin/clang-format".into(), version: None }),
+        ];
+        let report = Report { package: Some(Ok(package(CxxStd::Cxx17, requirements))), ..report() };
+        let expected = "
+Package
+  name      app
+  version   0.1.0
+  cxx-std   C++17, not supported by GCC 4.4.7
+  requires  clang-format >=18, <19: not satisfied by 17.0.6 at /opt/bin/clang-format
+  requires  clang-format >=18: not found
+  requires  clang-format *: unknown version at /opt/bin/clang-format
+
+Problems
+  GCC 4.4.7 (/usr/bin/g++) does not support C++17, which package `app` requires
+  clang-format 17.0.6 (/opt/bin/clang-format) does not satisfy the requirement `>=18, <19` in Cpak.toml
+  clang-format, which Cpak.toml requires as `>=18`, was not found
+  clang-format (/opt/bin/clang-format) does not tell its version, so the requirement `*` in Cpak.toml cannot be checked
+";
+        let text = render(&report);
+        assert!(text.ends_with(expected), "{text}");
+        assert_eq!(report.problems().len(), 4);
+    }
+
+    #[test]
+    fn missing_compiler_home_and_broken_manifest_are_problems_shown_with_their_advice() {
+        let no_compiler = "no C++ compiler found\n  looked for c++ in PATH; set CXX to choose one";
+        let report = Report {
+            home: Err("cannot find a home directory".to_owned()),
+            compiler: Err(no_compiler.to_owned()),
+            tools: vec![(
+                tools::CLANG_FORMAT,
+                Lookup::Unusable("CLANG_FORMAT is wrong".to_owned()),
+            )],
+            package: Some(Err("/p/Cpak.toml: bad".to_owned())),
+            ..report()
+        };
+        let expected = "\
+cpak 0.1.0
+  platform  x86_64 linux, kernel 2.6.32-754.el6.x86_64
+  home      cannot find a home directory
+
+Compiler
+  no C++ compiler found
+    looked for c++ in PATH; set CXX to choose one
+
+Tools
+  clang-format  CLANG_FORMAT is wrong
+
+Package
+  /p/Cpak.toml: bad
+
+Problems
+  cannot find a home directory
+  no C++ compiler found
+    looked for c++ in PATH; set CXX to choose one
+  /p/Cpak.toml: bad
+";
+        assert_eq!(render(&report), expected);
+    }
+
+    #[test]
+    fn package_without_a_compiler_shows_its_standard_without_a_verdict() {
+        let report = Report {
+            compiler: Err("no C++ compiler found".to_owned()),
+            package: Some(Ok(package(CxxStd::Cxx17, Vec::new()))),
+            ..report()
+        };
+        assert!(render(&report).contains("  cxx-std  C++17\n"));
+        assert_eq!(report.problems(), ["no C++ compiler found"]);
+    }
+
+    #[test]
+    fn hints_are_listed_with_their_details_indented() {
+        let report = Report { hints: vec!["first\n  detail".to_owned()], ..report() };
+        assert!(render(&report).ends_with("\nHints\n  first\n    detail\n"));
+    }
+
+    fn facts<'a>(
+        os: &'a str,
+        kernel_release: &'a str,
+        entropy_bits: u32,
+        compiler: Option<&'a Compiler>,
+    ) -> Facts<'a> {
+        Facts {
+            os,
+            kernel_release: Some(kernel_release),
+            entropy_bits: Some(entropy_bits),
+            compiler,
+        }
+    }
+
+    #[test]
+    fn low_entropy_matters_only_on_kernels_without_getrandom() {
+        let hints = hints(&facts("linux", "2.6.32-754.el6.x86_64", 52, None));
+        assert_eq!(hints.len(), 1);
+        assert!(hints[0].starts_with(
+            "HTTPS downloads can block until the kernel has gathered entropy; its pool holds 52 bits\n"
+        ));
+        assert!(hints[0].contains("kernel 2.6.32-754.el6.x86_64 has no getrandom()"));
+
+        for (os, release, bits) in [
+            ("linux", "2.6.32-754.el6.x86_64", 3000),
+            ("linux", "3.17.0", 10),
+            ("linux", "6.8.0-45-generic", 10),
+            ("linux", "3.16.7-ckt20", 200),
+            ("macos", "2.6.32", 10),
+            ("linux", "unreadable", 10),
+        ] {
+            assert!(hints_for(os, release, bits).is_empty(), "{os} {release} {bits}");
+        }
+        assert_eq!(hints_for("linux", "3.16.7-ckt20", 199).len(), 1);
+        assert_eq!(hints_for("linux", "3.2-rc1", 0).len(), 1);
+    }
+
+    fn hints_for(os: &str, release: &str, bits: u32) -> Vec<String> {
+        hints(&facts(os, release, bits, None))
+    }
+
+    #[test]
+    fn unknown_kernel_or_entropy_gives_no_hint() {
+        let unknown =
+            Facts { os: "linux", kernel_release: None, entropy_bits: None, compiler: None };
+        assert!(hints(&unknown).is_empty());
+        let no_entropy = Facts { kernel_release: Some("2.6.32"), ..unknown };
+        assert!(hints(&no_entropy).is_empty());
+    }
+
+    #[test]
+    fn gcc_outside_the_system_directory_needs_a_query_driver_for_clangd() {
+        let elsewhere = old_gcc("/opt/rh/devtoolset-9/root/usr/bin");
+        let hints_elsewhere = hints(&facts("linux", "6.8.0", 256, Some(&elsewhere)));
+        assert_eq!(
+            hints_elsewhere,
+            [
+                "clangd needs `--query-driver=/opt/rh/devtoolset-9/root/usr/bin/*` to find the system headers of GCC 4.4.7\n  \
+              add it to the arguments your editor starts clangd with"
+            ]
+        );
+
+        let system = old_gcc("/usr/bin");
+        assert!(hints(&facts("linux", "6.8.0", 256, Some(&system))).is_empty());
+
+        let clang = Compiler {
+            id: CompilerId { vendor: Vendor::Clang, version: [18, 1, 0] },
+            ..old_gcc("/opt/llvm/bin")
+        };
+        assert!(hints(&facts("linux", "6.8.0", 256, Some(&clang))).is_empty());
+    }
+
+    #[test]
+    fn kernel_release_is_read_up_to_its_minor_number() {
+        assert_eq!(kernel_version("2.6.32-754.el6.x86_64"), Some((2, 6)));
+        assert_eq!(kernel_version("6.8.0-45-generic"), Some((6, 8)));
+        assert_eq!(kernel_version("4.4-custom"), Some((4, 4)));
+        assert_eq!(kernel_version("5"), None);
+        assert_eq!(kernel_version(""), None);
+    }
+}

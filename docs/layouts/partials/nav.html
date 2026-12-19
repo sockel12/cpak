@@ -1,0 +1,13 @@
+{{ $page := . }}
+<nav class="side">
+<ul>
+{{ range .Site.Home.Sections.ByWeight }}
+<li class="section"><a href="{{ .RelPermalink }}"{{ if eq $page.RelPermalink .RelPermalink }} aria-current="page"{{ end }}>{{ .Title }}</a>
+<ul>
+{{ range .Pages.ByWeight }}
+<li><a href="{{ .RelPermalink }}"{{ if eq $page.RelPermalink .RelPermalink }} aria-current="page"{{ end }}>{{ .Title }}</a></li>
+{{ end }}
+</ul></li>
+{{ end }}
+</ul>
+</nav>

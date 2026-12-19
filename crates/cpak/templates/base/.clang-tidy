@@ -1,0 +1,7 @@
+Checks: >
+  bugprone-*,
+  performance-*,
+  readability-*,
+  -readability-identifier-length,
+  -readability-magic-numbers
+HeaderFilterRegex: '(include|src|tests)/'

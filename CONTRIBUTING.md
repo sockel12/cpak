@@ -1,0 +1,107 @@
+# Working on cpak
+
+cpak is a Cargo-like package manager and build tool for C++. "cpak" is a
+working name; every user-visible name lives in `crates/cpak-core/src/brand.rs`.
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `crates/cpak-core` | Pure logic. No file, network or process access. |
+| `crates/cpak-ops` | Everything with side effects. |
+| `crates/cpak` | The binary: argument parsing, output, wiring. |
+| `crates/cpak-testkit` | Test support: sandboxed projects, fake tools, a registry builder, assertions. |
+| `crates/cpak-registry` | The registry server, a library and a program of its own. |
+| `xtask` | Developer commands, run as `cargo xtask <command>`. |
+| `xtask/guest-init` | The init program of the QEMU guest that `kernel-smoke` boots. |
+| `docs` | The documentation, a Hugo site: `hugo server --source docs`. |
+
+Dependencies point inward: `cpak` uses `cpak-ops` and `cpak-core`; `cpak-core` uses neither.
+
+## Commands
+
+| Command | What it does | Needs |
+|---|---|---|
+| `cargo xtask ci` | Format check, clippy, all tests, and that `LICENSE_THIRD_PARTY.txt` is current | Rust |
+| `cargo xtask dist` | Static i686 and x86_64 musl binaries in `target/dist/`, with the licence files next to them | Docker |
+| `cargo xtask centos6` | Runs the i686 binaries and tests in a CentOS 6 container, then builds and tests a new project there with GCC 4.4.7 | Docker, `dist` |
+| `cargo xtask kernel-smoke` | Runs them on kernel 2.6.32 in QEMU | Docker or QEMU, `dist` |
+| `cargo xtask vendor-googletest <version>` | Adds a googletest release to the built-in packages | Network |
+| `cargo xtask third-party` | Rewrites `LICENSE_THIRD_PARTY.txt` from the dependencies; run it after changing them | Rust |
+
+CentOS 6 with kernel 2.6.32 is the oldest supported host, and Rust does not
+officially support kernels below 3.2. A container shares the host's kernel, so
+`centos6` checks the old userland and only `kernel-smoke` checks the kernel.
+Run both after changing anything that touches the operating system, and add a
+check to `cpak self-test` when cpak starts using a new OS facility.
+
+## Rules
+
+- **Logic in `cpak-core`, effects in `cpak-ops`.** If a function can take data
+  and return data, it belongs in core and gets a unit test.
+- **Parse, don't validate.** Domain values are types that can only be built by
+  parsing, so an invalid one cannot exist.
+- **Commands are data.** Build a program-plus-arguments value; never
+  concatenate a command line into a string.
+- **Errors are typed** (`thiserror`) in core and ops. A user-facing message
+  says what failed, why, and what to do about it.
+- **No panics in product code.** `unwrap`, `expect` and `panic!` are denied by
+  lint outside tests; `unsafe` is forbidden.
+- **Deterministic output.** Sort what you list; no timestamps in generated
+  files.
+- **Comments say what the code cannot:** a reason, a constraint, a workaround.
+  Do not restate the code, and do not document self-explanatory items.
+- **Few dependencies, no C code** beyond `ring`. Anything else complicates the
+  i686-musl cross-build.
+
+## Tests
+
+A change is done when its logic has unit tests, its behaviour has one
+end-to-end test, and `cargo xtask ci` passes.
+
+End-to-end tests live in `crates/cpak/tests/` and use the testkit:
+
+```rust
+use cpak_testkit::{fakecc, project};
+
+#[test]
+fn version_names_the_tool() {
+    project().build().cpak("--version").assert().success().stdout_has("cpak ");
+}
+
+#[test]
+fn fake_compiler_records_what_it_was_asked() {
+    let p = project().file("src/main.cpp", "int main() {}\n").build();
+    let gcc = p.install(fakecc::gcc("4.4.7"));
+
+    p.command(gcc.cxx()).args("-c src/main.cpp -o build/main.o").assert().success();
+
+    assert_eq!(gcc.invocations()[0].args, ["-c", "src/main.cpp", "-o", "build/main.o"]);
+}
+```
+
+- `project()` creates a project in a sandbox with its own home and temp
+  directories and a scrubbed environment.
+- `fakecc::gcc(version)` and `fakecc::clang(version)` describe a fake
+  compiler. It answers version queries, records every call and writes a
+  placeholder output file, so tests need no real compiler and can simulate any
+  version. `.toolchain(&gcc)` on a command hands it to cpak as `CXX` and `CC`.
+- `p.install_tools(fakecc::clang_tools(version))` does the same for
+  clang-format, clang-tidy and clang-apply-replacements, which react to marker
+  words such as `UNFORMATTED` and `TIDY_WARNING` in the files they are given.
+  `.clang_tools(&tools)` on a command points cpak to them.
+- `p.install_cmake(fakecc::cmake(version))` installs a fake CMake, which does
+  what comment lines in a `CMakeLists.txt` say: `# installs: <path>`,
+  `# requires: <package>`, `# fails: <message>`. `.cmake(&cmake)` on a command
+  points cpak to it.
+- `package(name)` is `project()` with a ready-made application in it.
+- `registry().package("fmt", "10.2.1").dep("zlib", "^1").publish(&p)` writes a
+  directory registry and makes it the project's default.
+- `tests/real_compiler.rs` runs with the compiler, CMake and clang-format of
+  the machine and prints `SKIPPED` where one is missing.
+- Run `cargo test -p cpak`, not a single `--test`: only the former rebuilds
+  the fake tools, which are an example program of the `cpak` crate.
+- Helpers in a test file must not panic (the lints only allow it inside
+  `#[test]` functions); put such helpers into the testkit.
+- `stdout_has` and `stderr_has` accept `[..]` as a wildcard within a line.
+- Set `CPAK_TEST_KEEP=1` to keep sandbox directories for inspection.

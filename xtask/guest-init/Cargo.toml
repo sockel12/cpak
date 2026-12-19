@@ -1,0 +1,13 @@
+[package]
+name = "guest-init"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

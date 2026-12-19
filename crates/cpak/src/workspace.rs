@@ -1,0 +1,244 @@
+//! The steps most commands share: load the package and its dependencies,
+//! find the compiler, plan, write the compilation database, build.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use cpak_core::manifest::{Profile, ProfileKind};
+use cpak_core::plan::{self, BuildPlan, PlanInput, Unit};
+use cpak_core::toolchain::Toolchain;
+use cpak_core::tools::CMAKE;
+use cpak_core::{brand, cmake, compdb, layout};
+use cpak_ops::detect::{self, Env};
+use cpak_ops::execute::{self, ExecuteError, Options};
+use cpak_ops::graph::{self, Graph, Locking};
+use cpak_ops::home::Home;
+use cpak_ops::package::{self, Package};
+use cpak_ops::session::Session;
+use cpak_ops::{fsx, store, tools};
+
+use crate::Context;
+
+const COMPILE_COMMANDS: &str = "compile_commands.json";
+
+#[derive(clap::Args)]
+pub struct BuildOptions {
+    /// Build with optimisations, into build/release
+    #[arg(long)]
+    release: bool,
+    /// Number of parallel jobs; defaults to the number of CPUs
+    #[arg(short, long, value_name = "N")]
+    jobs: Option<usize>,
+    /// Fail if Cpak.lock would have to change
+    #[arg(long)]
+    locked: bool,
+    #[command(flatten)]
+    pub network: NetworkOptions,
+}
+
+#[derive(clap::Args)]
+pub struct NetworkOptions {
+    /// Use only what is already on this machine; never touch the network
+    #[arg(long)]
+    offline: bool,
+}
+
+pub struct Workspace {
+    pub graph: Graph,
+    pub toolchain: Toolchain,
+    units: Vec<Unit>,
+    cmake: PathBuf,
+    profile_kind: ProfileKind,
+    profile: Profile,
+    jobs: usize,
+}
+
+/// Loads the package the command was started in, without its dependencies.
+pub fn root_package(context: &Context) -> crate::Result<Package> {
+    let package = Package::load(&package::locate(&context.cwd)?)?;
+    package.check_layout()?;
+    Ok(package)
+}
+
+/// `project` is the root of the package whose settings apply, if the command runs in one.
+pub fn open_session(project: Option<&Path>, network: &NetworkOptions) -> crate::Result<Session> {
+    Ok(Session::open(Home::from_env()?, project, network.offline)?)
+}
+
+pub fn load_graph(
+    context: &Context,
+    network: &NetworkOptions,
+    locking: &Locking,
+) -> crate::Result<(Graph, Session)> {
+    let root = root_package(context)?;
+    let session = open_session(Some(&root.root), network)?;
+    let graph = graph::load(root, &session, locking)?;
+    Ok((graph, session))
+}
+
+impl Workspace {
+    pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
+        let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
+        let (graph, session) = load_graph(context, &options.network, &locking)?;
+        let manifest = &graph.root().manifest;
+
+        let required = manifest.package.cxx_std;
+        let env = Env::from_process();
+        let toolchain = detect::detect(&env, required)?;
+        if !toolchain.std_complete {
+            context.shell.warn(format!(
+                "{} knows {required} only as a draft ({}); parts of the standard may be missing\n  \
+                 a dependency written for the finished standard may not compile; \
+                 an older release of it can be chosen with a range such as \"~1.8\"",
+                toolchain.id, toolchain.std_flag
+            ));
+        }
+
+        let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
+        let profile = manifest.profile(profile_kind);
+        let identity = toolchain.identity();
+        let configuration = format!("{profile:?}");
+        let units = graph.units(|node, fixed_inputs| {
+            let package = &node.package.manifest.package;
+            let id = format!("{}-{}", package.name, package.version);
+            store::build_dir(&session.home, &id, &[&identity, &configuration, fixed_inputs])
+        })?;
+        let cmake = find_cmake(&graph, &env)?;
+        let cpus = || std::thread::available_parallelism().ok().map(usize::from);
+        let jobs = options.jobs.or_else(cpus).unwrap_or(1).max(1);
+        Ok(Self { graph, toolchain, units, cmake, profile_kind, profile, jobs })
+    }
+
+    pub fn root(&self) -> &Package {
+        self.graph.root()
+    }
+
+    pub fn jobs(&self) -> usize {
+        self.jobs
+    }
+
+    pub fn build_dir(&self) -> PathBuf {
+        self.root().root.join(layout::BUILD_DIR)
+    }
+
+    pub fn plan(&self, with_tests: bool) -> BuildPlan {
+        plan::plan(&PlanInput {
+            units: &self.units,
+            root: 0,
+            toolchain: &self.toolchain,
+            cxx_std: self.root().manifest.package.cxx_std,
+            cmake: &self.cmake,
+            profile: self.profile,
+            out_dir: &self.build_dir().join(self.profile_kind.dir_name()),
+            with_tests,
+        })
+    }
+
+    /// Writes `build/compile_commands.json`, covering the tests as well so
+    /// that editors understand every file of the package.
+    pub fn write_compile_commands(&self) -> crate::Result<PathBuf> {
+        let path = self.build_dir().join(COMPILE_COMMANDS);
+        let contents = compdb::compile_commands(&self.plan(true));
+        // Rewriting an unchanged file would make editors reload it for nothing.
+        if fsx::read_to_string(&path).ok().as_ref() != Some(&contents) {
+            fsx::write(&path, contents)?;
+        }
+        Ok(path)
+    }
+
+    pub fn build(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
+        let started = Instant::now();
+        let shell = &context.shell;
+        let waiting = || shell.status("Blocking", "waiting for another build of this directory");
+        let _project_lock = execute::lock_build_dir(&self.build_dir(), waiting)?;
+        self.write_compile_commands()?;
+
+        let identity = self.toolchain.identity();
+        let options = Options { jobs: self.jobs, salt: &identity };
+        let run = |plan: &BuildPlan| match execute::execute(plan, &options, shell) {
+            Err(ExecuteError::Failed(failures)) => {
+                for failure in &failures {
+                    eprint!("{}", failure.output);
+                }
+                Err(ExecuteError::Failed(failures))
+            }
+            other => other,
+        };
+
+        // Builds in shared directories are locked on their own and only for
+        // as long as they take, so projects do not wait on one another.
+        let shared = plan.shared_part();
+        if !shared.actions.is_empty() {
+            let mut dirs: Vec<PathBuf> =
+                self.units.iter().filter_map(|unit| unit.out_dir.clone()).collect();
+            dirs.sort();
+            let mut notify = Some(|| {
+                shell.status("Blocking", "waiting for another build of a shared package");
+            });
+            let mut locks = Vec::new();
+            for dir in &dirs {
+                let waiting = || notify.take().into_iter().for_each(|notify| notify());
+                locks.push(execute::lock_build_dir(dir, waiting)?);
+            }
+            run(&shared)?;
+        }
+        run(plan)?;
+
+        let seconds = started.elapsed().as_secs_f64();
+        let profile = self.profile_kind.dir_name();
+        shell.status("Finished", format!("{profile} profile in {seconds:.2}s"));
+        Ok(())
+    }
+}
+
+/// CMake is only looked for, and only has to be new enough, if a package needs it.
+fn find_cmake(graph: &Graph, env: &Env) -> crate::Result<PathBuf> {
+    let mut built_by_cmake =
+        graph.nodes.iter().map(|node| &node.package).filter(|package| package.is_built_by_cmake());
+    let Some(first) = built_by_cmake.clone().next() else {
+        return Ok(PathBuf::from(cmake::PROGRAM));
+    };
+    let needing = |package: &Package| {
+        let package = &package.manifest.package;
+        format!("package `{}` is built with CMake", package.name)
+    };
+    let required = &graph.root().manifest.tools;
+    let program = tools::require(&CMAKE, env, required)
+        .map_err(|error| format!("{}, but {error}", needing(first)))?;
+    let version = tools::version(&program)?.map(|version| version.to_string());
+    let lists = |package: &Package| package.source_root.join(cmake::LISTS_FILE);
+    if let Some(package) = built_by_cmake.clone().find(|package| !lists(package).is_file()) {
+        return Err(format!(
+            "{}, but it has no {}\n  looked in {}",
+            needing(package),
+            cmake::LISTS_FILE,
+            package.source_root.display()
+        )
+        .into());
+    }
+    let too_old = |package: &&Package| {
+        let minimum = package.manifest.build.cmake.minimum.as_deref();
+        let found = version.as_deref().unwrap_or("0");
+        minimum.is_some_and(|minimum| !cmake::version_at_least(found, minimum))
+    };
+    if let Some(package) = built_by_cmake.find(too_old) {
+        return Err(format!(
+            "{} and needs version {} or newer, but {} is {}\n  \
+             put a newer cmake first in PATH",
+            needing(package),
+            package.manifest.build.cmake.minimum.as_deref().unwrap_or_default(),
+            program.display(),
+            version.as_deref().unwrap_or("of an unknown version"),
+        )
+        .into());
+    }
+    Ok(program)
+}
+
+pub fn missing_target(package: &Package, what: &str, file: &str) -> String {
+    format!(
+        "package `{}` has no {what}\n  add {file} to get one; {} needs no change",
+        package.manifest.package.name,
+        brand::MANIFEST_FILE
+    )
+}

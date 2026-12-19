@@ -1,0 +1,431 @@
+//! The contents of `Cpak.toml`. A manifest in a project describes a native
+//! package; one with a `[source]` table is a recipe for someone else's code.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+use crate::checksum::Sha256;
+use crate::cxx_std::CxxStd;
+use crate::name::PackageName;
+use crate::version::{Version, VersionReq};
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Manifest {
+    pub package: Package,
+    #[serde(default)]
+    pub dependencies: BTreeMap<PackageName, Dependency>,
+    #[serde(default)]
+    pub dev_dependencies: BTreeMap<PackageName, Dependency>,
+    #[serde(default)]
+    pub build: Build,
+    #[serde(default)]
+    pub exports: Exports,
+    pub source: Option<Source>,
+    #[serde(default)]
+    pub profile: Profiles,
+    /// Required versions of external tools such as clang-format, by program name.
+    #[serde(default)]
+    pub tools: BTreeMap<String, VersionReq>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ManifestError {
+    #[error("{0}")]
+    Syntax(#[from] toml::de::Error),
+    #[error(
+        "`{key}` under [build] is for recipes, which name their `sources`; this package uses the fixed layout\n  \
+         its public headers belong in include/, private ones next to the sources in src/"
+    )]
+    RecipeOnly { key: &'static str },
+}
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Self, ManifestError> {
+        let manifest: Self = toml::from_str(text)?;
+        if manifest.uses_fixed_layout() {
+            let build = &manifest.build;
+            let set = [
+                ("include-dirs", build.include_dirs.is_some()),
+                ("private-include-dirs", !build.private_include_dirs.is_empty()),
+            ];
+            if let Some((key, _)) = set.into_iter().find(|(_, is_set)| *is_set) {
+                return Err(ManifestError::RecipeOnly { key });
+            }
+        }
+        Ok(manifest)
+    }
+
+    pub fn profile(&self, kind: ProfileKind) -> Profile {
+        let (defaults, overrides) = match kind {
+            ProfileKind::Dev => (Profile::DEV, &self.profile.dev),
+            ProfileKind::Release => (Profile::RELEASE, &self.profile.release),
+        };
+        Profile {
+            opt_level: overrides.opt_level.unwrap_or(defaults.opt_level),
+            debug: overrides.debug.unwrap_or(defaults.debug),
+            link: overrides.link.unwrap_or(defaults.link),
+        }
+    }
+
+    /// A native package follows the fixed `include/`, `src/`, `tests/` layout.
+    /// Recipes name their sources because upstream projects are laid out freely.
+    pub fn uses_fixed_layout(&self) -> bool {
+        self.source.is_none()
+            && self.build.system == BuildSystem::Native
+            && self.build.sources.is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Package {
+    pub name: PackageName,
+    pub version: Version,
+    /// The oldest C++ standard the package compiles with.
+    pub cxx_std: CxxStd,
+    pub description: Option<String>,
+    pub license: Option<String>,
+    /// The upstream version when it is not valid SemVer, e.g. `1.1.1w`.
+    pub upstream_version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawDependency")]
+pub enum Dependency {
+    Registry { req: VersionReq, registry: Option<String> },
+    Path { path: String, req: Option<VersionReq> },
+    Git { url: String, reference: GitReference, req: Option<VersionReq> },
+    Url { url: String, sha256: Sha256 },
+}
+
+impl Dependency {
+    /// The versions the dependent accepts. A dependency pinned to a place
+    /// without naming versions accepts whatever is there.
+    pub fn requirement(&self) -> VersionReq {
+        match self {
+            Self::Registry { req, .. } => req.clone(),
+            Self::Path { req, .. } | Self::Git { req, .. } => {
+                req.clone().unwrap_or(VersionReq::STAR)
+            }
+            Self::Url { .. } => VersionReq::STAR,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitReference {
+    Tag(String),
+    Rev(String),
+    Branch(String),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawDependency {
+    Requirement(VersionReq),
+    Table(DependencyTable),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DependencyTable {
+    version: Option<VersionReq>,
+    registry: Option<String>,
+    path: Option<String>,
+    git: Option<String>,
+    tag: Option<String>,
+    rev: Option<String>,
+    branch: Option<String>,
+    url: Option<String>,
+    sha256: Option<Sha256>,
+}
+
+impl TryFrom<RawDependency> for Dependency {
+    type Error = String;
+
+    fn try_from(raw: RawDependency) -> Result<Self, Self::Error> {
+        let table = match raw {
+            RawDependency::Requirement(req) => {
+                return Ok(Self::Registry { req, registry: None });
+            }
+            RawDependency::Table(table) => table,
+        };
+        let DependencyTable { version, registry, path, git, tag, rev, branch, url, sha256 } = table;
+        let has_reference = tag.is_some() || rev.is_some() || branch.is_some();
+
+        match (path, git, url) {
+            (None, None, None) => {
+                let req = version.ok_or("a dependency needs `version`, `path`, `git` or `url`")?;
+                reject(has_reference, "`tag`, `rev` and `branch` need `git`")?;
+                reject(sha256.is_some(), "`sha256` needs `url`")?;
+                Ok(Self::Registry { req, registry })
+            }
+            (Some(path), None, None) => {
+                reject(
+                    has_reference || sha256.is_some() || registry.is_some(),
+                    "`path` only combines with `version`",
+                )?;
+                Ok(Self::Path { path, req: version })
+            }
+            (None, Some(url), None) => {
+                reject(
+                    sha256.is_some() || registry.is_some(),
+                    "`git` only combines with `version` and a reference",
+                )?;
+                let reference = match (tag, rev, branch) {
+                    (Some(tag), None, None) => GitReference::Tag(tag),
+                    (None, Some(rev), None) => GitReference::Rev(rev),
+                    (None, None, Some(branch)) => GitReference::Branch(branch),
+                    _ => {
+                        return Err(
+                            "a git dependency needs exactly one of `tag`, `rev` or `branch`"
+                                .to_owned(),
+                        );
+                    }
+                };
+                Ok(Self::Git { url, reference, req: version })
+            }
+            (None, None, Some(url)) => {
+                reject(
+                    has_reference || version.is_some() || registry.is_some(),
+                    "`url` only combines with `sha256`",
+                )?;
+                let sha256 = sha256.ok_or("a `url` dependency needs `sha256`")?;
+                Ok(Self::Url { url, sha256 })
+            }
+            _ => Err("`path`, `git` and `url` exclude each other".to_owned()),
+        }
+    }
+}
+
+fn reject(condition: bool, message: &str) -> Result<(), String> {
+    if condition { Err(message.to_owned()) } else { Ok(()) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BuildSystem {
+    #[default]
+    Native,
+    Cmake,
+}
+
+/// How the package itself is compiled.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Build {
+    pub system: BuildSystem,
+    /// Source files relative to the package root. Recipes only.
+    pub sources: Option<Vec<String>>,
+    /// Public include directories. Recipes only; native packages use `include`.
+    pub include_dirs: Option<Vec<String>>,
+    pub private_include_dirs: Vec<String>,
+    pub defines: Vec<String>,
+    pub flags: Vec<String>,
+    pub link_flags: Vec<String>,
+    pub cmake: CMake,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct CMake {
+    pub options: BTreeMap<String, String>,
+    pub minimum: Option<String>,
+}
+
+/// What packages depending on this one get, beyond its headers and library.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Exports {
+    pub defines: Vec<String>,
+    pub system_libs: Vec<String>,
+    /// Names of the libraries a CMake build installs, in link order.
+    pub libs: Vec<String>,
+    /// Include directories below a CMake build's install prefix.
+    pub include_dirs: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Source {
+    pub url: String,
+    pub sha256: Sha256,
+    /// Leading directory inside the archive to drop, e.g. `fmt-10.2.1`.
+    pub strip_prefix: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileKind {
+    Dev,
+    Release,
+}
+
+impl ProfileKind {
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Release => "release",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub opt_level: OptLevel,
+    pub debug: bool,
+    pub link: LinkMode,
+}
+
+impl Profile {
+    const DEV: Self = Self { opt_level: OptLevel::O0, debug: true, link: LinkMode::Dynamic };
+    const RELEASE: Self = Self { opt_level: OptLevel::O2, debug: false, link: LinkMode::Dynamic };
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Profiles {
+    dev: ProfileOverrides,
+    release: ProfileOverrides,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+struct ProfileOverrides {
+    opt_level: Option<OptLevel>,
+    debug: Option<bool>,
+    link: Option<LinkMode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "toml::Value")]
+pub enum OptLevel {
+    O0,
+    O1,
+    O2,
+    O3,
+    Size,
+}
+
+impl TryFrom<toml::Value> for OptLevel {
+    type Error = &'static str;
+
+    fn try_from(value: toml::Value) -> Result<Self, Self::Error> {
+        match (value.as_integer(), value.as_str()) {
+            (Some(0), _) => Ok(Self::O0),
+            (Some(1), _) => Ok(Self::O1),
+            (Some(2), _) => Ok(Self::O2),
+            (Some(3), _) => Ok(Self::O3),
+            (_, Some("s")) => Ok(Self::Size),
+            _ => Err("opt-level must be 0, 1, 2, 3 or \"s\""),
+        }
+    }
+}
+
+/// How much of the C and C++ runtime is linked into executables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkMode {
+    Dynamic,
+    /// The C++ runtime is static; libc stays dynamic. For glibc systems.
+    StaticRuntime,
+    /// Fully static. Reliable only with musl.
+    Static,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = "[package]\nname = \"hello\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n";
+
+    fn parse_with(extra: &str) -> Result<Manifest, ManifestError> {
+        Manifest::parse(&format!("{MINIMAL}{extra}"))
+    }
+
+    fn dependency(spec: &str) -> Result<Dependency, ManifestError> {
+        let manifest = parse_with(&format!("[dependencies]\ndep = {spec}\n"))?;
+        Ok(manifest.dependencies.into_values().next().unwrap())
+    }
+
+    #[test]
+    fn minimal_manifest_is_a_native_package_with_default_profiles() {
+        let manifest = parse_with("").unwrap();
+        assert_eq!(manifest.package.name.as_str(), "hello");
+        assert_eq!(manifest.package.cxx_std, CxxStd::Cxx17);
+        assert!(manifest.uses_fixed_layout());
+        assert_eq!(manifest.profile(ProfileKind::Dev).opt_level, OptLevel::O0);
+        assert!(!manifest.profile(ProfileKind::Release).debug);
+    }
+
+    #[test]
+    fn profile_settings_override_defaults_one_by_one() {
+        let manifest =
+            parse_with("[profile.release]\nlink = \"static\"\nopt-level = \"s\"\n").unwrap();
+        let release = manifest.profile(ProfileKind::Release);
+        assert_eq!(
+            (release.link, release.opt_level, release.debug),
+            (LinkMode::Static, OptLevel::Size, false)
+        );
+    }
+
+    #[test]
+    fn dependency_forms() {
+        let registry = dependency("\"10.2\"").unwrap();
+        assert!(matches!(registry, Dependency::Registry { registry: None, .. }));
+        let named = dependency("{ version = \">=1.12, <2\", registry = \"company\" }").unwrap();
+        assert!(matches!(named, Dependency::Registry { registry: Some(_), .. }));
+        assert!(matches!(dependency("{ path = \"../dep\" }").unwrap(), Dependency::Path { .. }));
+        let git = dependency("{ git = \"https://example.com/dep.git\", tag = \"v1\" }").unwrap();
+        assert!(matches!(git, Dependency::Git { reference: GitReference::Tag(_), .. }));
+        let digest = "ab".repeat(32);
+        let url = dependency(&format!(
+            "{{ url = \"https://example.com/d.tar.gz\", sha256 = \"{digest}\" }}"
+        ));
+        assert!(matches!(url.unwrap(), Dependency::Url { .. }));
+    }
+
+    #[test]
+    fn contradictory_dependency_is_rejected_with_a_reason() {
+        let error =
+            dependency("{ git = \"https://example.com/dep.git\" }").unwrap_err().to_string();
+        assert!(error.contains("exactly one of `tag`, `rev` or `branch`"), "{error}");
+        let error = dependency("{ path = \"x\", url = \"y\" }").unwrap_err().to_string();
+        assert!(error.contains("exclude each other"), "{error}");
+    }
+
+    #[test]
+    fn error_points_at_the_offending_line() {
+        let error =
+            Manifest::parse("[package]\nname = \"Hello\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n")
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("line 2"), "{error}");
+        assert!(error.contains("must start with a lowercase letter"), "{error}");
+    }
+
+    #[test]
+    fn unknown_key_is_an_error() {
+        let error = parse_with("[pakage]\n").unwrap_err().to_string();
+        assert!(error.contains("pakage"), "{error}");
+    }
+
+    #[test]
+    fn recipe_is_exempt_from_the_fixed_layout() {
+        let digest = "cd".repeat(32);
+        let recipe = parse_with(&format!(
+            "[source]\nurl = \"https://example.com/x.tar.gz\"\nsha256 = \"{digest}\"\n[build]\nsources = [\"a.cc\"]\n"
+        ))
+        .unwrap();
+        assert!(!recipe.uses_fixed_layout());
+    }
+
+    #[test]
+    fn include_dirs_are_refused_where_they_would_be_ignored() {
+        for key in ["include-dirs", "private-include-dirs"] {
+            let error = parse_with(&format!("[build]\n{key} = [\"extra\"]\n")).unwrap_err();
+            assert!(error.to_string().starts_with(&format!("`{key}` under [build]")), "{error}");
+        }
+    }
+}

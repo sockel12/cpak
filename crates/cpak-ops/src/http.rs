@@ -1,0 +1,250 @@
+//! Fetching and sending over HTTP(S), and reading `file://` URLs and plain
+//! paths the same way, so a registry can be a server or a directory.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use cpak_core::settings::Settings;
+use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem};
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_REDIRECTS: usize = 10;
+const MAX_BODY_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// A header that authenticates requests to one host.
+pub type AuthHeader = (String, String);
+
+pub struct Http {
+    agent: ureq::Agent,
+    settings: Settings,
+    offline: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    #[error("{url} is needed but `--offline` forbids the network")]
+    Offline { url: String },
+    #[error("{url}: {message}")]
+    Transport { url: String, message: String },
+    #[error("{url}: the server answered {status}{}", if detail.is_empty() { String::new() } else { format!(": {detail}") })]
+    Status { url: String, status: u16, detail: String },
+    #[error("{url}: more than {MAX_REDIRECTS} redirects")]
+    TooManyRedirects { url: String },
+    #[error("cannot read {}: {source}", path.display())]
+    File { path: PathBuf, source: io::Error },
+    #[error("cannot use the certificate bundle {}: {message}", path.display())]
+    CaBundle { path: PathBuf, message: String },
+    #[error("invalid proxy `{proxy}`: {message}")]
+    Proxy { proxy: String, message: String },
+}
+
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl Http {
+    pub fn new(settings: Settings, offline: bool) -> Result<Self, HttpError> {
+        #[expect(
+            deprecated,
+            reason = "ring only lacks post-quantum key exchange; aws-lc, the alternative, does not build for i686-musl"
+        )]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut tls = TlsConfig::builder().unversioned_rustls_crypto_provider(provider);
+        let bundle =
+            settings.http.ca_bundle.clone().or_else(|| std::env::var("SSL_CERT_FILE").ok());
+        if let Some(bundle) = bundle.filter(|path| !path.is_empty()) {
+            tls = tls.root_certs(root_certificates(Path::new(&bundle))?);
+        }
+
+        let timeout = settings.http.timeout_seconds.map_or(DEFAULT_TIMEOUT, Duration::from_secs);
+        let mut config = ureq::Agent::config_builder()
+            .tls_config(tls.build())
+            .timeout_global(Some(timeout))
+            // Redirects are followed here, to decide per hop whether credentials may go along.
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .user_agent(concat!("cpak/", env!("CARGO_PKG_VERSION")));
+        if let Some(proxy) = &settings.http.proxy {
+            let parsed = ureq::Proxy::new(proxy).map_err(|error| HttpError::Proxy {
+                proxy: proxy.clone(),
+                message: error.to_string(),
+            })?;
+            config = config.proxy(Some(parsed));
+        }
+        Ok(Self { agent: config.build().new_agent(), settings, offline })
+    }
+
+    pub fn offline(&self) -> bool {
+        self.offline
+    }
+
+    /// The body, or `None` if the server or directory has no such file.
+    pub fn get(&self, url: &str, auth: Option<&AuthHeader>) -> Result<Option<Vec<u8>>, HttpError> {
+        let url = self.settings.mirrored(url);
+        if let Some(path) = local_path(&url) {
+            return match fs::read(&path) {
+                Ok(contents) => Ok(Some(contents)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(source) => Err(HttpError::File { path, source }),
+            };
+        }
+        let response = self.request("GET", &url, auth, None)?;
+        match response.status {
+            200 => Ok(Some(response.body)),
+            404 | 410 => Ok(None),
+            status => Err(HttpError::Status { url, status, detail: first_line(&response.body) }),
+        }
+    }
+
+    /// Sends a body and returns whatever the server answers; the caller judges the status.
+    pub fn send(
+        &self,
+        method: &str,
+        url: &str,
+        auth: Option<&AuthHeader>,
+        body: &[u8],
+    ) -> Result<Response, HttpError> {
+        self.request(method, &self.settings.mirrored(url), auth, Some(body))
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        url: &str,
+        auth: Option<&AuthHeader>,
+        body: Option<&[u8]>,
+    ) -> Result<Response, HttpError> {
+        if self.offline {
+            return Err(HttpError::Offline { url: url.to_owned() });
+        }
+        let transport = |url: &str| {
+            let url = url.to_owned();
+            move |error: ureq::Error| HttpError::Transport { url, message: error.to_string() }
+        };
+        let mut current = url.to_owned();
+        for _ in 0..=MAX_REDIRECTS {
+            let mut request = ureq::http::Request::builder().method(method).uri(&current);
+            // Credentials belong to the host they were issued for and never follow a redirect elsewhere.
+            if let Some((name, value)) = auth.filter(|_| origin(&current) == origin(url)) {
+                request = request.header(name, value);
+            }
+            let request = request.body(body.unwrap_or_default()).map_err(|error| {
+                HttpError::Transport { url: current.clone(), message: error.to_string() }
+            })?;
+            let mut response = self.agent.run(request).map_err(transport(&current))?;
+            let status = response.status().as_u16();
+
+            let location = response.headers().get("location").and_then(|value| value.to_str().ok());
+            if let (301 | 302 | 303 | 307 | 308, Some(location)) = (status, location) {
+                current = resolve(&current, location);
+                continue;
+            }
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(MAX_BODY_BYTES)
+                .read_to_vec()
+                .map_err(transport(&current))?;
+            return Ok(Response { status, body });
+        }
+        Err(HttpError::TooManyRedirects { url: url.to_owned() })
+    }
+}
+
+fn root_certificates(path: &Path) -> Result<RootCerts, HttpError> {
+    let invalid = |message: String| HttpError::CaBundle { path: path.to_owned(), message };
+    let pem = fs::read(path).map_err(|error| invalid(error.to_string()))?;
+    let mut certificates: Vec<Certificate<'static>> = Vec::new();
+    for item in parse_pem(&pem) {
+        if let PemItem::Certificate(certificate) =
+            item.map_err(|error| invalid(error.to_string()))?
+        {
+            certificates.push(certificate);
+        }
+    }
+    if certificates.is_empty() {
+        return Err(invalid("it contains no certificate".to_owned()));
+    }
+    Ok(RootCerts::new_with_certs(&certificates))
+}
+
+/// The file a `file://` URL or a plain path names; `None` for network URLs.
+pub fn local_path(url: &str) -> Option<PathBuf> {
+    match url.strip_prefix("file://") {
+        Some(path) => Some(PathBuf::from(path)),
+        None => (!url.contains("://")).then(|| PathBuf::from(url)),
+    }
+}
+
+/// Scheme, host and port: what credentials are bound to.
+pub fn origin(url: &str) -> &str {
+    let after_scheme = url.find("://").map_or(0, |at| at + 3);
+    let end = url[after_scheme..].find('/').map_or(url.len(), |at| after_scheme + at);
+    &url[..end]
+}
+
+fn resolve(base: &str, location: &str) -> String {
+    if location.contains("://") {
+        location.to_owned()
+    } else if location.starts_with('/') {
+        format!("{}{location}", origin(base))
+    } else {
+        join(base, location)
+    }
+}
+
+/// `relative` seen from the directory of `base`, for URLs and paths alike.
+pub fn join(base: &str, relative: &str) -> String {
+    let directory_end = base.rfind('/').map_or(0, |at| at + 1);
+    format!("{}{relative}", &base[..directory_end.max(origin(base).len().min(base.len()))])
+}
+
+fn first_line(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    text.lines().next().unwrap_or_default().chars().take(200).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_is_scheme_host_and_port() {
+        assert_eq!(origin("https://a.example:8443/x/y"), "https://a.example:8443");
+        assert_eq!(origin("https://a.example"), "https://a.example");
+    }
+
+    #[test]
+    fn redirect_targets_resolve_against_the_request() {
+        let base = "https://a.example/dir/file";
+        assert_eq!(resolve(base, "https://b.example/z"), "https://b.example/z");
+        assert_eq!(resolve(base, "/z"), "https://a.example/z");
+        assert_eq!(resolve(base, "z"), "https://a.example/dir/z");
+    }
+
+    #[test]
+    fn local_and_network_locations_are_told_apart() {
+        assert_eq!(
+            local_path("file:///srv/registry/config.json"),
+            Some("/srv/registry/config.json".into())
+        );
+        assert_eq!(local_path("/srv/registry"), Some("/srv/registry".into()));
+        assert_eq!(local_path("https://a.example/x"), None);
+    }
+
+    #[test]
+    fn joining_keeps_the_directory_of_the_base() {
+        assert_eq!(
+            join("https://a.example/index/", "fm/t-/fmt"),
+            "https://a.example/index/fm/t-/fmt"
+        );
+        assert_eq!(
+            join("/srv/registry/index/", "../archives/x.cpak"),
+            "/srv/registry/index/../archives/x.cpak"
+        );
+    }
+}

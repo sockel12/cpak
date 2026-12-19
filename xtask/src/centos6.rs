@@ -1,0 +1,48 @@
+//! Runs the i686 binaries in a CentOS 6 container. That covers the old
+//! userland only: a container uses the Docker host's kernel, which is why
+//! `kernel-smoke` exists.
+
+use std::process::Command;
+
+use crate::shell::{self, Result};
+use crate::{dist, docker};
+
+const IMAGE: &str = "i386/centos:6";
+
+const SCRIPT: &str = r#"set -e
+cat /etc/redhat-release
+/cpak/cpak self-test
+for test in /cpak/tests/*; do "$test"; done"#;
+
+/// A new project has to build and pass its tests with the distribution's
+/// GCC 4.4.7, both as C++98 and in the compiler's draft of C++11.
+const GCC_SCRIPT: &str = r#"set -e
+g++ --version | head -n 1
+export HOME=/tmp/home
+mkdir -p /tmp/work
+cd /tmp/work
+/cpak/cpak new first
+cd first
+/cpak/cpak test
+/cpak/cpak run
+cd ..
+/cpak/cpak new draft --cxx-std 11
+cd draft
+sed -i 's/^googletest = .*/googletest = "~1.8"/' Cpak.toml
+grep -q '^googletest = "~1.8"$' Cpak.toml
+/cpak/cpak test"#;
+
+pub fn run() -> Result<()> {
+    let binaries = dist::built_baseline()?;
+    docker::require()?;
+    let in_container = |image: &str, script: &str| {
+        shell::run(
+            Command::new("docker")
+                .args(["run", "--rm", "--platform", "linux/386", "--volume"])
+                .arg(docker::mount(&binaries, "/cpak:ro"))
+                .args(["--env", "CPAK_TEST_BIN_DIR=/cpak", image, "sh", "-c", script]),
+        )
+    };
+    in_container(IMAGE, SCRIPT)?;
+    in_container(&docker::build_image("centos6-gcc")?, GCC_SCRIPT)
+}
