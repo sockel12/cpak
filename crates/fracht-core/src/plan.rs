@@ -324,7 +324,7 @@ impl Planner<'_> {
             inputs: vec![unit.root.join(cmake::LISTS_FILE)],
             output: build_dir.join(cmake::CACHE_FILE),
             depfile: None,
-            fingerprint: self.fingerprint(index, "cmake/configure"),
+            fingerprint: self.fingerprint(index, &format!("cmake/{}/configure", unit.label())),
             needs,
         });
 
@@ -339,7 +339,7 @@ impl Planner<'_> {
             inputs: build.inputs.iter().map(|file| unit.root.join(file)).collect(),
             output: installed.unwrap_or_else(|| build_dir.join(cmake::INSTALL_MANIFEST)),
             depfile: None,
-            fingerprint: self.fingerprint(index, "cmake/build"),
+            fingerprint: self.fingerprint(index, &format!("cmake/{}/build", unit.label())),
             needs: vec![configure],
         });
         self.built[index] = Some(Built { libraries, action });
@@ -810,6 +810,9 @@ mod tests {
         assert_eq!(joined(build), format!("--build {base}/build --target install"));
         assert_eq!(build.output, Path::new(&format!("{base}/prefix/lib/libfmt.a")));
         assert_eq!(build.needs, [0]);
+        let fingerprints = "/work/app/build/dev/fingerprint/cmake/fmt";
+        assert_eq!(configure.fingerprint, Path::new(&format!("{fingerprints}/configure")));
+        assert_eq!(build.fingerprint, Path::new(&format!("{fingerprints}/build")));
 
         let files = written_by(configure);
         assert_eq!(files.len(), 1);

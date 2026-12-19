@@ -155,6 +155,10 @@ fn cmake_package_finds_what_it_depends_on() {
     assert!(position("libgreet.a") < position("libfmtlib.a"));
     assert!(position("libgreet.a") < position("libbase.a"));
 
+    cmake.clear_invocations();
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
+    assert!(cmake.configurations().is_empty() && cmake.builds().is_empty());
+
     p.write("../greet/Fracht.toml", GREET_MANIFEST);
     p.fracht("build")
         .toolchain(&gcc)
