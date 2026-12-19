@@ -4,8 +4,24 @@ use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use fracht_core::brand;
+
 use crate::fsx::{self, IoError};
 use crate::home::Home;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CleanError {
+    #[error(
+        "refusing to clean {}: it is {what}, not fracht's\n  \
+         {} should name a directory of its own such as ~/{}; check what it is set to",
+        path.display(),
+        brand::HOME_ENV,
+        brand::HOME_DIR_NAME
+    )]
+    NotFrachts { path: PathBuf, what: &'static str },
+    #[error(transparent)]
+    Io(#[from] IoError),
+}
 
 pub struct Cache {
     pub path: PathBuf,
@@ -15,7 +31,11 @@ pub struct Cache {
 
 /// Removes the caches that exist and returns them. With `dry_run` they are
 /// only measured.
-pub fn clean(home: &Home, dry_run: bool) -> Result<Vec<Cache>, IoError> {
+pub fn clean(home: &Home, dry_run: bool) -> Result<Vec<Cache>, CleanError> {
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(what) = foreign(home.root(), user_home.as_deref()) {
+        return Err(CleanError::NotFrachts { path: home.root().to_owned(), what });
+    }
     let mut caches = Vec::new();
     for path in home.caches() {
         let Some(metadata) = inspect(&path)? else { continue };
@@ -38,6 +58,20 @@ pub fn clean(home: &Home, dry_run: bool) -> Result<Vec<Cache>, IoError> {
         caches.push(Cache { path, bytes });
     }
     Ok(caches)
+}
+
+/// Says what the directory is if it cannot be fracht's own: there, `src` or
+/// `git` are most likely the user's.
+fn foreign(root: &Path, user_home: Option<&Path>) -> Option<&'static str> {
+    let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let root = resolved(root);
+    if root.parent().is_none() {
+        Some("the root of the file system")
+    } else if user_home.is_some_and(|user_home| resolved(user_home) == root) {
+        Some("your home directory")
+    } else {
+        None
+    }
 }
 
 /// `None` for what is not there, also if it went away a moment ago: another
@@ -103,5 +137,16 @@ mod tests {
         left.sort();
         assert_eq!(left, ["config.toml", "git", "unknown"]);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn file_system_root_and_the_users_home_directory_are_not_frachts() {
+        let user_home = std::env::temp_dir();
+        let user_home = user_home.as_path();
+        assert_eq!(foreign(Path::new("/"), Some(user_home)), Some("the root of the file system"));
+        assert_eq!(foreign(user_home, Some(user_home)), Some("your home directory"));
+        assert_eq!(foreign(&user_home.join("."), Some(user_home)), Some("your home directory"));
+        assert_eq!(foreign(&user_home.join(".fracht"), Some(user_home)), None);
+        assert_eq!(foreign(user_home, None), None);
     }
 }

@@ -22,7 +22,7 @@ fracht cache clean [OPTIONS]
 | `git/` | Bare clones of git repositories. |
 | `built/` | Builds of dependencies, left by older versions of fracht. |
 
-It does not touch `config.toml`, `credentials.toml`, `templates/` or any other file or directory. The home directory is `~/.fracht`, or the directory named by `FRACHT_HOME`.
+It does not touch `config.toml`, `credentials.toml`, `templates/` or any other file or directory. The home directory is `~/.fracht`, or the directory named by `FRACHT_HOME`. If that is your own home directory or the root of the file system, the command refuses, also with `--dry-run`, because a `src/` or `git/` there is most likely not fracht's.
 
 The command works outside a package and needs no network. It prints how much it removed, counted as the sizes of the files. A directory that does not exist is skipped. A directory that is a symbolic link is unlinked, and what it points to stays.
 

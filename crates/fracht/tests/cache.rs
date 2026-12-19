@@ -89,6 +89,31 @@ fn cache_clean_works_without_a_home_directory() {
         .stderr_has("error: cannot find a home directory: neither FRACHT_HOME nor HOME is set");
 }
 
+#[test]
+fn cache_clean_refuses_a_home_directory_that_is_the_users() {
+    let p = project().build();
+    let users = p.home();
+    fs::create_dir_all(users.join("src/my-project")).unwrap();
+    fs::write(users.join("src/my-project/main.cpp"), "int main() {}\n").unwrap();
+    for command in ["cache clean", "cache clean --dry-run"] {
+        p.fracht(command)
+            .env("FRACHT_HOME", &users)
+            .assert()
+            .failure()
+            .stderr_has(
+                "error: refusing to clean [..]/home: it is your home directory, not fracht's",
+            )
+            .stderr_has("  FRACHT_HOME should name a directory of its own such as ~/.fracht[..]");
+    }
+    assert!(users.join("src/my-project/main.cpp").is_file());
+
+    p.fracht("cache clean")
+        .env("FRACHT_HOME", "/")
+        .assert()
+        .failure()
+        .stderr_has("error: refusing to clean /: it is the root of the file system, not fracht's");
+}
+
 #[cfg(unix)]
 #[test]
 fn cache_that_is_a_link_is_unlinked_and_its_target_kept() {
