@@ -386,9 +386,11 @@ fn compile(args: &[String], output: &Path) -> Reply {
     if let Some(depfile) = value_of(args, "-MF") {
         let mut headers = BTreeSet::new();
         collect_headers(Path::new(source), &search_dirs(args), &mut headers);
-        let mut rule = format!("{}: {source}", output.display());
+        // Escaped as GCC does it, so that a path with a space stays one path.
+        let escaped = |path: &str| path.replace(' ', "\\ ").replace('$', "$$");
+        let mut rule = format!("{}: {}", output.display(), escaped(source));
         for header in headers {
-            rule.push_str(&format!(" \\\n  {}", header.display()));
+            rule.push_str(&format!(" \\\n  {}", escaped(&header.to_string_lossy())));
         }
         write_output(Path::new(depfile), rule + "\n");
     }
