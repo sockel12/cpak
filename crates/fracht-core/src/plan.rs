@@ -26,6 +26,9 @@ pub struct Unit {
     pub test_sources: Vec<String>,
     /// Test programs besides the one of `test_sources`.
     pub test_programs: Vec<Program>,
+    /// `[build.test]`, for the unit's own test sources only.
+    pub test_defines: Vec<String>,
+    pub test_flags: Vec<String>,
     pub include_dirs: Vec<PathBuf>,
     pub private_include_dirs: Vec<PathBuf>,
     /// A package in the fixed layout reaches its own headers only with quotes.
@@ -75,7 +78,7 @@ pub struct PlanInput<'a> {
     pub toolchain: &'a Toolchain,
     pub cxx_std: CxxStd,
     pub cmake: &'a Path,
-    pub profile: Profile,
+    pub profile: &'a Profile,
     pub out_dir: &'a Path,
     pub with_tests: bool,
 }
@@ -325,10 +328,15 @@ impl Planner<'_> {
             }
         }
         let toolchain_file = base.join("toolchain.cmake");
+        let profile = input.profile;
+        let mut flags = profile_flags(profile);
+        flags.extend(profile.defines.iter().map(|define| format!("-D{define}")));
+        flags.extend(profile.flags.iter().cloned());
         let contents = ToolchainFile {
             toolchain: input.toolchain,
             cxx_std: input.cxx_std,
-            flags: &profile_flags(input.profile),
+            flags: &flags,
+            link_flags: &profile.link_flags,
             exported_flags: &exported_flags(input.units, &closure),
             exported_link_flags: &exported_link_flags(input.units, &closure),
             prefix_path: &prefix_path,
@@ -416,7 +424,9 @@ impl Planner<'_> {
         let input = self.input;
         let unit = &input.units[index];
         let toolchain = input.toolchain;
+        let profile = input.profile;
         let is_root = index == input.root;
+        let is_test = role == Role::Test;
         let is_c = layout::is_c_source(source);
         let source_path = unit.root.join(source);
         let relative = format!("obj/{}/{source}.o", unit.label());
@@ -427,7 +437,7 @@ impl Planner<'_> {
         if !is_c {
             args.push(toolchain.std_flag.clone());
         }
-        args.extend(profile_flags(input.profile));
+        args.extend(profile_flags(profile));
         // Warnings in someone else's code are not the user's to fix.
         args.extend(if is_root {
             vec!["-Wall".to_owned(), "-Wextra".to_owned()]
@@ -436,11 +446,14 @@ impl Planner<'_> {
         });
 
         let own_flag = if unit.quote_own_includes { "-iquote" } else { "-I" };
-        for dir in unit.include_dirs.iter().chain(&unit.private_include_dirs) {
+        // Helpers of the tests, such as tests/support/temp_dir.hpp.
+        let test_dir = is_test.then(|| unit.root.join(layout::TEST_DIR));
+        let own_dirs = unit.include_dirs.iter().chain(&unit.private_include_dirs);
+        for dir in own_dirs.chain(&test_dir) {
             args.extend([own_flag.to_owned(), path_arg(dir)]);
         }
 
-        let closure = link_order(input.units, index, role == Role::Test);
+        let closure = link_order(input.units, index, is_test);
         let dependencies = closure.iter().filter(|&&other| other != index);
         // Headers that CMake installs are not there before it has run.
         let mut needs = Vec::new();
@@ -454,14 +467,19 @@ impl Planner<'_> {
         }
         let inherited =
             dependencies.flat_map(|&dependency| &input.units[dependency].exported_defines);
-        for define in unit.defines.iter().chain(&unit.exported_defines).chain(inherited) {
+        let none: &[String] = &[];
+        let (test_defines, test_flags) =
+            if is_test { (&unit.test_defines[..], &unit.test_flags[..]) } else { (none, none) };
+        let defines = profile.defines.iter().chain(&unit.defines).chain(test_defines);
+        for define in defines.chain(&unit.exported_defines).chain(inherited) {
             args.push(format!("-D{define}"));
         }
         if closure.iter().any(|&unit| uses_threads(&input.units[unit])) {
             args.push("-pthread".to_owned());
         }
+        args.extend(profile.flags.iter().cloned());
         args.extend(exported_flags(input.units, &closure));
-        args.extend(unit.flags.iter().cloned());
+        args.extend(unit.flags.iter().chain(test_flags).cloned());
         args.extend(["-MD".to_owned(), "-MF".to_owned(), path_arg(&depfile)]);
         args.extend(["-c".to_owned(), path_arg(&source_path), "-o".to_owned(), path_arg(&object)]);
 
@@ -509,6 +527,7 @@ impl Planner<'_> {
 
         let mut args: Vec<String> = inputs.iter().map(|input| path_arg(input)).collect();
         args.extend(exported_link_flags(input.units, units));
+        args.extend(input.profile.link_flags.iter().cloned());
         args.extend(root.link_flags.iter().cloned());
         match input.profile.link {
             LinkMode::Dynamic => {}
@@ -574,7 +593,7 @@ fn system_lib_flags(units: &[Unit], linked: &[usize]) -> Vec<String> {
     libs.into_iter().map(flag).collect()
 }
 
-fn profile_flags(profile: Profile) -> Vec<String> {
+fn profile_flags(profile: &Profile) -> Vec<String> {
     let mut flags = vec![optimization_flag(profile.opt_level).to_owned()];
     if profile.debug {
         flags.push("-g".to_owned());
@@ -643,7 +662,7 @@ mod tests {
             toolchain: &toolchain,
             cxx_std: CxxStd::Cxx17,
             cmake: Path::new("/tc/cmake"),
-            profile: profile(ProfileKind::Dev),
+            profile: &profile(ProfileKind::Dev),
             out_dir: Path::new("/work/app/build/dev"),
             with_tests,
         })
@@ -924,6 +943,92 @@ mod tests {
     }
 
     #[test]
+    fn profile_settings_and_test_settings_have_their_place_on_every_command_line() {
+        let toolchain = toolchain();
+        let manifest = "[package]\nname = \"x\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\
+                        [profile.dev]\ndefines = [\"CHECKED\"]\nflags = [\"-fsanitize=address\"]\n\
+                        link-flags = [\"-fsanitize=address\", \"-fuse-ld=gold\"]\n";
+        let profile = Manifest::parse(manifest).unwrap().profile(ProfileKind::Dev);
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            test_sources: vec!["tests/t.cpp".to_owned()],
+            test_programs: vec![program("long", &["tests/long.cpp"])],
+            defines: vec!["OWN".to_owned()],
+            test_defines: vec!["DATA=\"/work/app/tests/data\"".to_owned()],
+            flags: vec!["-fown".to_owned()],
+            test_flags: vec!["-ftest".to_owned()],
+            link_flags: vec!["-rdynamic".to_owned()],
+            ..exporting("app", vec![1, 2])
+        };
+        let low = Unit { exported_defines: vec!["LOW".to_owned()], ..exporting("low", vec![]) };
+        let units = [app, low, built_by_cmake("fmt", &["fmt"])];
+        let plan = plan(&PlanInput {
+            units: &units,
+            root: 0,
+            toolchain: &toolchain,
+            cxx_std: CxxStd::Cxx17,
+            cmake: Path::new("/tc/cmake"),
+            profile: &profile,
+            out_dir: Path::new("/work/app/build/dev"),
+            with_tests: true,
+        });
+        let args =
+            |subject: &str| joined(plan.actions.iter().find(|a| a.subject == subject).unwrap());
+        let from = |args: String, from: &str| args[args.find(from).unwrap()..].to_owned();
+
+        let library = args("app src/app.cpp");
+        assert!(
+            library.contains("-iquote /work/app/include -iquote /work/app/src -isystem"),
+            "{library}"
+        );
+        assert_eq!(
+            from(library, "-DCHECKED"),
+            "-DCHECKED -DOWN -DLOW -fsanitize=address -flow -include low.h -fapp -include app.h \
+             -fown -MD -MF /work/app/build/dev/obj/app/src/app.cpp.d \
+             -c /work/app/src/app.cpp -o /work/app/build/dev/obj/app/src/app.cpp.o"
+        );
+        for test in ["app tests/t.cpp", "app tests/long.cpp"] {
+            let test = args(test);
+            assert!(
+                test.contains(
+                    "-iquote /work/app/include -iquote /work/app/src -iquote /work/app/tests -isystem"
+                ),
+                "{test}"
+            );
+            let tail = from(test, "-DCHECKED");
+            assert!(
+                tail.starts_with(
+                    "-DCHECKED -DOWN -DDATA=\"/work/app/tests/data\" -DLOW -fsanitize=address \
+                     -flow -include low.h -fapp -include app.h -fown -ftest -MD"
+                ),
+                "{tail}"
+            );
+        }
+        let dependency = args("low src/low.cpp");
+        assert!(dependency.contains(" -w -iquote /work/low/include -iquote /work/low/src -DCHECKED -DLOW -fsanitize=address -flow"), "{dependency}");
+        assert!(!dependency.contains("tests") && !dependency.contains("-ftest"), "{dependency}");
+
+        for program in ["app", "app-tests", "app-long-tests"] {
+            let link = from(args(program), "-framework");
+            assert!(
+                link.contains(
+                    "-framework appKit -framework lowKit -fsanitize=address -fuse-ld=gold -rdynamic -o"
+                ),
+                "{link}"
+            );
+        }
+
+        let configure = plan.actions.iter().find(|a| a.title() == "Configuring fmt").unwrap();
+        let toolchain_file = &written_by(configure)[0].contents;
+        for line in [
+            "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -g -DCHECKED -fsanitize=address\" CACHE STRING \"\")",
+            "set(CMAKE_EXE_LINKER_FLAGS_RELEASE \"-fsanitize=address -fuse-ld=gold\" CACHE STRING \"\")",
+        ] {
+            assert!(toolchain_file.contains(line), "{line} is missing in {toolchain_file}");
+        }
+    }
+
+    #[test]
     fn release_static_build_and_c_sources() {
         let toolchain = toolchain();
         let manifest = "[package]\nname = \"x\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n[profile.release]\nlink = \"static\"\n";
@@ -938,7 +1043,7 @@ mod tests {
             toolchain: &toolchain,
             cxx_std: CxxStd::Cxx17,
             cmake: Path::new("/tc/cmake"),
-            profile: Manifest::parse(manifest).unwrap().profile(ProfileKind::Release),
+            profile: &Manifest::parse(manifest).unwrap().profile(ProfileKind::Release),
             out_dir: Path::new("/out"),
             with_tests: false,
         });

@@ -98,6 +98,7 @@ impl Workspace {
         let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
         let profile = manifest.profile(profile_kind);
         let identity = toolchain.identity();
+        // Every setting of the profile, its defines and flags included.
         let configuration = format!("{profile:?}");
         let out_dir = graph.root().root.join(layout::BUILD_DIR).join(profile_kind.dir_name());
         // The identity names the target and the compiler, so a dependency's
@@ -134,7 +135,7 @@ impl Workspace {
             toolchain: &self.toolchain,
             cxx_std: self.root().manifest.package.cxx_std,
             cmake: &self.cmake,
-            profile: self.profile,
+            profile: &self.profile,
             out_dir: &self.build_dir().join(self.profile_kind.dir_name()),
             with_tests,
         })
