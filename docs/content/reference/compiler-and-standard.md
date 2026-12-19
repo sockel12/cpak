@@ -16,6 +16,8 @@ The C compiler for `.c` files comes from `CC`. Otherwise it is the sibling of th
 
 fracht recognizes GCC, Clang and Apple Clang. Any other program is rejected as not behaving like a C++ compiler. It finds the supported standards by asking the compiler which `-std=` flags it accepts.
 
+fracht also asks the compiler for its target with `-dumpmachine`, such as `x86_64-pc-linux-gnu` or `arm64-apple-darwin25.1.0`. The operating system and processor in it, together with the kind of compiler (`gcc`, or `clang` for Clang and Apple Clang), decide which [`[target.'cfg(…)']` tables]({{< relref "reference/manifest.md#target" >}}) of the package and its dependencies apply. The target is that of the compiler, not of the machine fracht runs on.
+
 ## cxx-std
 
 `cxx-std` in `[package]` is the oldest C++ standard the package compiles with. Valid values are `"98"`, `"11"`, `"14"`, `"17"`, `"20"`, `"23"` and `"26"`. fracht compiles the package and every dependency with `-std=c++<N>`.
@@ -57,6 +59,7 @@ Compiler
   c++        /usr/bin/c++
   identity   Apple Clang 21.0.0
   target     arm64-apple-darwin27.2.0
+  cfg        os = "macos", arch = "aarch64", compiler = "clang", unix
   standards  C++98, C++11, C++14, C++17, C++20, C++23, C++26
   cc         /usr/bin/cc
   ar         /usr/bin/ar
@@ -76,7 +79,10 @@ Package
 
 Inside a package, `fracht doctor` also reports the package, whether the compiler supports its `cxx-std`, and whether the tools meet the `[tools]` requirements. It exits with 1 if there is a problem: no compiler, an unsupported standard, an unreadable manifest, or a tool that does not satisfy a `[tools]` requirement. A tool that is merely missing is not a problem.
 
+The `cfg` line shows what the conditions of `[target.'cfg(…)']` tables are evaluated against: `os`, `arch` and `compiler`, and `unix` or `windows` where one of them holds. A part of the target that fracht does not know is shown as `os unknown` or `arch unknown`.
+
 `fracht doctor` also prints hints:
 
 - With a GCC outside `/usr/bin`, the `--query-driver` argument clangd needs.
+- With a target whose system or processor fracht does not recognize, that conditions on it in `[target.'cfg(…)']` tables never hold and only their negations do.
 - On Linux kernels older than 3.17 with fewer than 200 bits of entropy, a warning that HTTPS downloads can block. See [Old systems]({{< relref "reference/old-systems.md" >}}).

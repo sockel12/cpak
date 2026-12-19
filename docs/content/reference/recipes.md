@@ -69,7 +69,7 @@ exclude = ["src/win32/*.c"]
 
 ### A library that needs frameworks or system switches
 
-A library that its users can link only with extra linker arguments says so in `[exports]`. Every program that contains the library, directly or through other packages, gets them:
+A library that its users can link only with extra linker arguments says so in `[exports]`. Every program that contains the library, directly or through other packages, gets them. What differs between systems goes into `[target.'cfg(…)']` tables:
 
 ```toml
 [package]
@@ -86,15 +86,33 @@ sources = ["src/*.c"]
 
 [exports]
 flags = ["-funsigned-char"]
+
+[target.'cfg(os = "macos")'.build]
+sources = ["src/cocoa/*.c"]
+
+[target.'cfg(os = "macos")'.exports]
 link-flags = ["-framework", "Cocoa", "-framework", "IOKit"]
-system-libs = ["m"]
+
+[target.'cfg(os = "linux")'.build]
+sources = ["src/x11/*.c"]
+
+[target.'cfg(os = "linux")'.exports]
+system-libs = ["X11", "dl", "m"]
+
+[target.'cfg(windows)'.build]
+sources = ["src/win32/*.c"]
+defines = ["WIN32_LEAN_AND_MEAN", "NOMINMAX"]
+
+[target.'cfg(windows)'.exports]
+system-libs = ["gdi32", "user32", "ws2_32"]
 ```
 
 - `system-libs` is for libraries that are linked as `-l<name>`. `"framework Cocoa"` there is an error.
 - `link-flags` holds every other linker argument, one argument per entry: `-framework Cocoa` is two entries.
 - `flags` are compiler flags for the library and for every package that uses it. Use them for settings that the library and its users must agree on, such as whether `char` is signed.
+- The `sources` of a target table add to those of `[build]`. Each entry must match a file of the downloaded code on every system, so a typo shows wherever the recipe is built.
 
-The same keys work in a native package that is not a recipe. The flags are passed as written and are specific to the compiler. A recipe whose library needs different flags on different systems cannot say so yet; see [Limitations]({{< relref "reference/limitations.md" >}}).
+The same keys work in a native package that is not a recipe; there `exclude` in a target table leaves out the files of the other systems. The conditions are evaluated against the target of the compiler, and one compiler builds the recipe and the package that uses it. The flags are passed as written and are specific to the compiler. See [`[target]`]({{< relref "reference/manifest.md#target" >}}) for the conditions and what can be conditional.
 
 ## CMake recipes
 
@@ -147,6 +165,35 @@ error: package `zstd` is built with CMake, but it has no CMakeLists.txt
 ```
 
 `source-dir` cannot leave the unpacked code: an absolute path or `..` is an error.
+
+### Options per system
+
+CMake options that differ between systems go into `[target.'cfg(…)'.build.cmake]`. An option there replaces the one of the same name in `[build.cmake]`; where several tables that hold set it, the one later in the file wins. The `[exports]` keys can be conditional too, for libraries or system libraries that exist on one system only:
+
+```toml
+[build]
+system = "cmake"
+
+[build.cmake]
+options = { CURL_USE_OPENSSL = "ON", BUILD_CURL_EXE = "OFF" }
+
+[target.'cfg(os = "macos")'.build.cmake]
+options = { CURL_USE_OPENSSL = "OFF", CURL_USE_SECTRANSP = "ON" }
+
+[target.'cfg(windows)'.build.cmake]
+options = { CURL_USE_OPENSSL = "OFF", CURL_USE_SCHANNEL = "ON" }
+
+[exports]
+libs = ["curl"]
+
+[target.'cfg(os = "macos")'.exports]
+link-flags = ["-framework", "CoreFoundation", "-framework", "Security"]
+
+[target.'cfg(windows)'.exports]
+system-libs = ["ws2_32", "crypt32"]
+```
+
+`minimum` and `source-dir` cannot be conditional. As in `[build]`, `exclude` in a target table is an error for a CMake build, and `defines`, `flags`, `link-flags` and `sources` there do not apply to it.
 
 ### What the install produced
 

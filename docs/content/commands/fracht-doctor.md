@@ -15,6 +15,8 @@ fracht doctor [OPTIONS]
 
 `fracht doctor` shows the compiler, the tools and, inside a package, the package, with what is wrong and hints. It exits with 1 if something keeps fracht from working: no compiler, an unsupported `cxx-std`, an unreadable manifest, or a tool that does not satisfy a `[tools]` requirement. A tool that is only missing is not a problem.
 
+The compiler part names the compiler's target, such as `x86_64-pc-linux-gnu`, and in the line `cfg` the facts that the conditions of [`[target.'cfg(…)']` tables]({{< relref "reference/manifest.md#target" >}}) are evaluated against, such as `os = "linux", arch = "x86_64", compiler = "gcc", unix`. A target fracht does not recognize gets a hint.
+
 The command also works outside a package, where it skips the package part.
 
 ## Options

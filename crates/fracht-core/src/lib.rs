@@ -17,6 +17,7 @@ pub mod plan;
 pub mod resolve;
 pub mod settings;
 pub mod size;
+pub mod target;
 pub mod template;
 pub mod toolchain;
 pub mod tools;

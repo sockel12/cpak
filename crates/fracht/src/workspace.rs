@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use fracht_core::manifest::{Profile, ProfileKind};
 use fracht_core::plan::{self, BuildPlan, PlanInput, Unit};
+use fracht_core::target::{CompilerKind, Target};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, layout};
@@ -99,7 +100,11 @@ impl Workspace {
         let identity = toolchain.identity();
         let configuration = format!("{profile:?}");
         let out_dir = graph.root().root.join(layout::BUILD_DIR).join(profile_kind.dir_name());
-        let units = graph.units(|node, fixed_inputs| {
+        // The identity names the target and the compiler, so a dependency's
+        // directory also stands for the target tables that applied to it.
+        let target = Target::from_triple(&toolchain.target);
+        let compiler = CompilerKind::from(toolchain.id.vendor);
+        let units = graph.units(&target, compiler, |node, fixed_inputs| {
             let package = &node.package.manifest.package;
             let id = format!("{}-{}", package.name, package.version);
             plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
