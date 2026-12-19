@@ -1,12 +1,13 @@
 //! The contents of `Fracht.toml`. A manifest in a project describes a native
 //! package; one with a `[source]` table is a recipe for someone else's code.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
 use crate::checksum::Sha256;
 use crate::cxx_std::CxxStd;
+use crate::layout;
 use crate::name::PackageName;
 use crate::version::{Version, VersionReq};
 
@@ -28,6 +29,12 @@ pub struct Manifest {
     /// Required versions of external tools such as clang-format, by program name.
     #[serde(default)]
     pub tools: BTreeMap<String, VersionReq>,
+    /// Programs besides `src/main.cpp` and `src/bin/`, from `[[bin]]`.
+    #[serde(default, rename = "bin")]
+    pub programs: Vec<Target>,
+    /// Test programs besides the default one, from `[[test]]`.
+    #[serde(default, rename = "test")]
+    pub test_programs: Vec<Target>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +56,29 @@ pub enum ManifestError {
          it names the directory with the top-level CMakeLists.txt of a package that CMake builds"
     )]
     SourceDirWithoutCMake,
+    #[error(
+        "{table} needs the fixed layout, but this package {reason}\n  \
+         programs and test programs are built only for a package in include/, src/ and tests/"
+    )]
+    TargetWithoutFixedLayout { table: &'static str, reason: &'static str },
+    #[error(
+        "{table} `{name}` has no `sources`\n  name its files, such as sources = [\"{example}\"]"
+    )]
+    TargetWithoutSources { table: &'static str, name: String, example: &'static str },
+    #[error("two {table} tables are named `{name}`\n  every program needs a name of its own")]
+    DuplicateTarget { table: &'static str, name: String },
+    #[error(
+        "[[test]] `{name}` has the name of the package\n  \
+         that is the name of the default test program, made from the tests no [[test]] claims; \
+         choose another name"
+    )]
+    TestNamedLikePackage { name: String },
+    #[error(
+        "[[test]] `{name}` has the pattern `{pattern}`, which is not below tests/\n  \
+         test sources live in tests/; write the pattern relative to the package root, \
+         such as `tests/{name}/**`"
+    )]
+    TestOutsideTests { name: String, pattern: String },
 }
 
 impl Manifest {
@@ -70,7 +100,56 @@ impl Manifest {
                 return Err(ManifestError::RecipeOnly { key });
             }
         }
+        manifest.check_targets()?;
         Ok(manifest)
+    }
+
+    fn check_targets(&self) -> Result<(), ManifestError> {
+        let tables = [
+            ("[[bin]]", &self.programs, "tools/<name>/**"),
+            ("[[test]]", &self.test_programs, "tests/<name>/**"),
+        ];
+        for (table, targets, example) in tables {
+            if targets.is_empty() {
+                continue;
+            }
+            if !self.uses_fixed_layout() {
+                let reason = if self.source.is_some() {
+                    "is a recipe"
+                } else if self.build.system == BuildSystem::Cmake {
+                    "is built with CMake"
+                } else {
+                    "names its `sources` under [build]"
+                };
+                return Err(ManifestError::TargetWithoutFixedLayout { table, reason });
+            }
+            let mut names = BTreeSet::new();
+            for target in targets {
+                let name = target.name.to_string();
+                if target.sources.is_empty() {
+                    return Err(ManifestError::TargetWithoutSources { table, name, example });
+                }
+                if !names.insert(&target.name) {
+                    return Err(ManifestError::DuplicateTarget { table, name });
+                }
+            }
+        }
+        for target in &self.test_programs {
+            let name = target.name.to_string();
+            if target.name == self.package.name {
+                return Err(ManifestError::TestNamedLikePackage { name });
+            }
+            let outside = target.sources.iter().find(|pattern| {
+                pattern.as_str().split('/').find(|part| *part != ".") != Some(layout::TEST_DIR)
+            });
+            if let Some(pattern) = outside {
+                return Err(ManifestError::TestOutsideTests {
+                    name,
+                    pattern: pattern.as_str().to_owned(),
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn profile(&self, kind: ProfileKind) -> Profile {
@@ -259,6 +338,15 @@ impl CMake {
     pub fn source_dir(&self) -> &str {
         self.source_dir.as_ref().map_or(".", RelativePath::as_str)
     }
+}
+
+/// A program or test program named in `[[bin]]` or `[[test]]`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub name: PackageName,
+    /// Paths and patterns relative to the package root.
+    pub sources: Vec<RelativePath>,
 }
 
 /// A path or pattern inside the package, with `/` separators.
@@ -613,6 +701,76 @@ mod tests {
         for key in ["include-dirs", "private-include-dirs"] {
             let error = parse_with(&format!("[build]\n{key} = [\"extra\"]\n")).unwrap_err();
             assert!(error.to_string().starts_with(&format!("`{key}` under [build]")), "{error}");
+        }
+    }
+
+    #[test]
+    fn bin_and_test_tables_are_read_in_order() {
+        let manifest = parse_with(
+            "[[bin]]\nname = \"pe_pack\"\nsources = [\"tools/pack/**\"]\n\
+             [[test]]\nname = \"long\"\nsources = [\"tests/long/**\"]\n\
+             [[test]]\nname = \"io\"\nsources = [\"./tests/io.cpp\"]\n",
+        )
+        .unwrap();
+        assert_eq!(manifest.programs.len(), 1);
+        assert_eq!(manifest.programs[0].name.as_str(), "pe_pack");
+        assert_eq!(manifest.programs[0].sources[0].as_str(), "tools/pack/**");
+        let tests: Vec<&str> = manifest.test_programs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tests, ["long", "io"]);
+        assert!(parse_with("").unwrap().programs.is_empty());
+    }
+
+    #[test]
+    fn bad_bin_and_test_tables_are_refused_with_a_reason() {
+        for (extra, expected) in [
+            (
+                "[[bin]]\nname = \"Tool\"\nsources = [\"a.cpp\"]\n",
+                "must start with a lowercase letter",
+            ),
+            ("[[bin]]\nname = \"tool\"\n", "missing field `sources`"),
+            (
+                "[[bin]]\nname = \"tool\"\nsources = [\"a.cpp\"]\nmain = \"a.cpp\"\n",
+                "unknown field `main`",
+            ),
+            ("[[bin]]\nname = \"tool\"\nsources = [\"../a.cpp\"]\n", "leaves the package"),
+            ("[[test]]\nname = \"long\"\nsources = [\"/abs/**\"]\n", "is not a relative path"),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.contains(expected) && error.contains("line "), "{error}");
+        }
+        for (extra, expected) in [
+            ("[[bin]]\nname = \"tool\"\nsources = []\n", "[[bin]] `tool` has no `sources`"),
+            (
+                "[[bin]]\nname = \"t\"\nsources = [\"a.cpp\"]\n[[bin]]\nname = \"t\"\nsources = [\"b.cpp\"]\n",
+                "two [[bin]] tables are named `t`",
+            ),
+            (
+                "[[test]]\nname = \"t\"\nsources = [\"tests/a.cpp\"]\n[[test]]\nname = \"t\"\nsources = [\"tests/b.cpp\"]\n",
+                "two [[test]] tables are named `t`",
+            ),
+            (
+                "[[test]]\nname = \"hello\"\nsources = [\"tests/a.cpp\"]\n",
+                "[[test]] `hello` has the name of the package",
+            ),
+            (
+                "[[test]]\nname = \"long\"\nsources = [\"tests/long/**\", \"slow/**\"]\n",
+                "[[test]] `long` has the pattern `slow/**`, which is not below tests/",
+            ),
+            (
+                "[[test]]\nname = \"long\"\nsources = [\"**/*_long.cpp\"]\n",
+                "[[test]] `long` has the pattern `**/*_long.cpp`, which is not below tests/",
+            ),
+            (
+                "[build]\nsources = [\"a.cc\"]\n[[bin]]\nname = \"t\"\nsources = [\"t.cc\"]\n",
+                "[[bin]] needs the fixed layout, but this package names its `sources` under [build]",
+            ),
+            (
+                "[build]\nsystem = \"cmake\"\n[[test]]\nname = \"t\"\nsources = [\"tests/t.cc\"]\n",
+                "[[test]] needs the fixed layout, but this package is built with CMake",
+            ),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.starts_with(expected), "{error}");
         }
     }
 }

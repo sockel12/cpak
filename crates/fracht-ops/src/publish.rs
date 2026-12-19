@@ -40,7 +40,7 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
         if file == brand::MANIFEST_FILE || (!file.contains('/') && is_document(file)) {
             true
         } else if package.manifest.uses_fixed_layout() {
-            in_dir(file, &layout::REQUIRED_DIRS)
+            in_dir(file, &layout::REQUIRED_DIRS) || package.sources.elsewhere.contains(file)
         } else if package.manifest.source.is_some() {
             // A recipe travels alone; its code is fetched from where `[source]` points.
             false

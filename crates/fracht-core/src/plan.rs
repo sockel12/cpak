@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::checksum::Sha256;
 use crate::cmake::{self, ImportedPackage, ToolchainFile};
 use crate::cxx_std::CxxStd;
-use crate::layout;
+use crate::layout::{self, Program};
 use crate::manifest::{LinkMode, OptLevel, Profile};
 use crate::name::PackageName;
 use crate::toolchain::Toolchain;
@@ -21,7 +21,11 @@ pub struct Unit {
     /// Source paths are relative to `root`.
     pub library_sources: Vec<String>,
     pub main: Option<String>,
+    /// Programs besides `main`. Like `main`, built for the root unit only.
+    pub programs: Vec<Program>,
     pub test_sources: Vec<String>,
+    /// Test programs besides the one of `test_sources`.
+    pub test_programs: Vec<Program>,
     pub include_dirs: Vec<PathBuf>,
     pub private_include_dirs: Vec<PathBuf>,
     /// A package in the fixed layout reaches its own headers only with quotes.
@@ -148,8 +152,18 @@ pub struct GeneratedFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BuildPlan {
     pub actions: Vec<Action>,
-    pub executable: Option<PathBuf>,
-    pub test_executable: Option<PathBuf>,
+    /// The program of `main` first, then the others in the order of the unit.
+    pub programs: Vec<Executable>,
+    /// The default test program first, then the others in the order of the unit.
+    pub tests: Vec<Executable>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Executable {
+    /// The name that selects it: the program's name, or the test program's,
+    /// which is the package name for the default one.
+    pub name: String,
+    pub path: PathBuf,
 }
 
 const FINGERPRINT_DIR: &str = "fingerprint";
@@ -185,7 +199,8 @@ pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
     let mut planner =
         Planner { input, plan: BuildPlan::default(), built: vec![None; input.units.len()] };
     let root = &input.units[input.root];
-    let with_dev = input.with_tests && !root.test_sources.is_empty();
+    let with_dev =
+        input.with_tests && (!root.test_sources.is_empty() || !root.test_programs.is_empty());
 
     // `link_order` puts dependents first; libraries are built in the reverse order.
     let order = link_order(input.units, input.root, with_dev);
@@ -193,21 +208,25 @@ pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
         planner.library(unit);
     }
 
-    if let Some(main) = &root.main {
-        let object = planner.compile(input.root, main, Role::Main);
-        let output = input.out_dir.join("bin").join(root.label());
-        planner.link(&[object], &link_order(input.units, input.root, false), &output);
-        planner.plan.executable = Some(output);
+    let package = root.label();
+    let linked = link_order(input.units, input.root, false);
+    let main = root.main.iter().map(|main| (package, std::slice::from_ref(main)));
+    let others = root.programs.iter().map(|program| (program.name.as_str(), &program.sources[..]));
+    for (name, sources) in main.chain(others) {
+        let executable = planner.executable(name, name, sources, Role::Main, &linked);
+        planner.plan.programs.push(executable);
     }
     if with_dev {
-        let objects: Vec<usize> = root
-            .test_sources
-            .iter()
-            .map(|source| planner.compile(input.root, source, Role::Test))
-            .collect();
-        let output = input.out_dir.join("bin").join(format!("{}-tests", root.label()));
-        planner.link(&objects, &order, &output);
-        planner.plan.test_executable = Some(output);
+        let default = (!root.test_sources.is_empty())
+            .then(|| (package, format!("{package}-tests"), &root.test_sources[..]));
+        let others = root.test_programs.iter().map(|program| {
+            let name = program.name.as_str();
+            (name, format!("{package}-{name}-tests"), &program.sources[..])
+        });
+        for (name, file_name, sources) in default.into_iter().chain(others) {
+            let executable = planner.executable(name, &file_name, sources, Role::Test, &order);
+            planner.plan.tests.push(executable);
+        }
     }
     planner.plan
 }
@@ -459,6 +478,22 @@ impl Planner<'_> {
         })
     }
 
+    fn executable(
+        &mut self,
+        name: &str,
+        file_name: &str,
+        sources: &[String],
+        role: Role,
+        units: &[usize],
+    ) -> Executable {
+        let root = self.input.root;
+        let objects: Vec<usize> =
+            sources.iter().map(|source| self.compile(root, source, role)).collect();
+        let path = self.input.out_dir.join("bin").join(file_name);
+        self.link(&objects, units, &path);
+        Executable { name: name.to_owned(), path }
+    }
+
     fn link(&mut self, objects: &[usize], units: &[usize], output: &Path) {
         let input = self.input;
         let root = &input.units[input.root];
@@ -648,7 +683,10 @@ mod tests {
             "/work/app/build/dev/obj/app/src/main.cpp.o /work/app/build/dev/lib/libapp.a -o /work/app/build/dev/bin/app"
         );
         assert_eq!(plan.actions[3].needs, [2, 1]);
-        assert_eq!(plan.executable.as_deref(), Some(Path::new("/work/app/build/dev/bin/app")));
+        assert_eq!(
+            plan.programs,
+            [Executable { name: "app".to_owned(), path: "/work/app/build/dev/bin/app".into() }]
+        );
     }
 
     #[test]
@@ -694,7 +732,7 @@ mod tests {
         let gtest = Unit { quote_own_includes: false, ..native("googletest") };
 
         let without = planned(&[app.clone(), gtest.clone()], false);
-        assert!(without.test_executable.is_none());
+        assert!(without.tests.is_empty());
         assert!(without.actions.iter().all(|action| !action.subject.contains("googletest")));
 
         let with = planned(&[app, gtest], true);
@@ -704,7 +742,124 @@ mod tests {
         assert!(args.contains("-isystem /work/googletest/include"), "{args}");
         let link = joined(with.actions.last().unwrap());
         assert!(link.contains("libapp.a") && link.contains("libgoogletest.a"), "{link}");
-        assert!(with.test_executable.unwrap().ends_with("bin/app-tests"));
+        assert_eq!(with.tests.len(), 1);
+        assert_eq!(with.tests[0].name, "app");
+        assert!(with.tests[0].path.ends_with("bin/app-tests"));
+    }
+
+    fn program(name: &str, sources: &[&str]) -> Program {
+        let sources = sources.iter().map(|&source| source.to_owned()).collect();
+        Program { name: name.parse().unwrap(), sources }
+    }
+
+    #[test]
+    fn every_program_links_the_library_and_the_dependencies() {
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            programs: vec![
+                program("pack", &["src/bin/pack/main.cpp", "src/bin/pack/util.cpp"]),
+                program("zip", &["src/bin/zip/main.cpp", "src/bin/zip/util.cpp"]),
+            ],
+            test_sources: vec!["tests/app_test.cpp".to_owned()],
+            dependencies: vec![1],
+            ..native("app")
+        };
+        let plan = planned(&[app, native("low")], false);
+
+        let names: Vec<(&str, &Path)> =
+            plan.programs.iter().map(|p| (p.name.as_str(), p.path.as_path())).collect();
+        assert_eq!(
+            names,
+            [
+                ("app", Path::new("/work/app/build/dev/bin/app")),
+                ("pack", Path::new("/work/app/build/dev/bin/pack")),
+                ("zip", Path::new("/work/app/build/dev/bin/zip")),
+            ]
+        );
+        assert!(plan.tests.is_empty(), "tests are built only when asked for");
+        for name in ["app", "pack", "zip"] {
+            let link = plan.actions.iter().find(|a| a.step == Step::Link && a.subject == name);
+            let args = joined(link.unwrap());
+            assert!(
+                args.contains("/work/app/build/dev/lib/libapp.a /work/app/build/dev/lib/liblow.a"),
+                "{args}"
+            );
+            assert!(args.ends_with(&format!("-o /work/app/build/dev/bin/{name}")), "{args}");
+        }
+        let pack = plan.actions.iter().find(|a| a.title() == "Linking pack").unwrap();
+        assert!(joined(pack).starts_with(
+            "/work/app/build/dev/obj/app/src/bin/pack/main.cpp.o \
+             /work/app/build/dev/obj/app/src/bin/pack/util.cpp.o /work/app/build/dev/lib/libapp.a"
+        ));
+
+        let objects: Vec<&Path> = plan
+            .actions
+            .iter()
+            .filter(|a| matches!(a.step, Step::Compile { .. }))
+            .map(|a| a.output.as_path())
+            .collect();
+        let distinct: BTreeSet<&Path> = objects.iter().copied().collect();
+        assert_eq!(objects.len(), distinct.len(), "{objects:?}");
+        let compile =
+            plan.actions.iter().find(|a| a.subject == "app src/bin/zip/util.cpp").unwrap();
+        assert!(
+            joined(compile)
+                .contains("-Wall -Wextra -iquote /work/app/include -iquote /work/app/src")
+        );
+    }
+
+    #[test]
+    fn every_test_program_links_the_library_and_the_development_dependencies() {
+        let app = Unit {
+            programs: vec![program("tool", &["tools/tool.cpp"])],
+            test_sources: vec!["tests/app_test.cpp".to_owned()],
+            test_programs: vec![
+                program("long", &["tests/long/a.cpp", "tests/long/b.cpp"]),
+                program("io", &["tests/io.cpp"]),
+            ],
+            dev_dependencies: vec![1],
+            ..native("app")
+        };
+        let gtest = Unit { quote_own_includes: false, ..native("googletest") };
+        let plan = planned(&[app.clone(), gtest.clone()], true);
+
+        let tests: Vec<(&str, &Path)> =
+            plan.tests.iter().map(|t| (t.name.as_str(), t.path.as_path())).collect();
+        assert_eq!(
+            tests,
+            [
+                ("app", Path::new("/work/app/build/dev/bin/app-tests")),
+                ("long", Path::new("/work/app/build/dev/bin/app-long-tests")),
+                ("io", Path::new("/work/app/build/dev/bin/app-io-tests")),
+            ]
+        );
+        for test in &plan.tests {
+            let file_name = test.path.file_name().unwrap().to_string_lossy();
+            let link = plan.actions.iter().find(|a| a.title() == format!("Linking {file_name}"));
+            let args = joined(link.unwrap());
+            assert!(args.contains("libapp.a") && args.contains("libgoogletest.a"), "{args}");
+        }
+        let compile = plan.actions.iter().find(|a| a.subject == "app tests/long/b.cpp").unwrap();
+        assert!(joined(compile).contains("-isystem /work/googletest/include"));
+        let tool = plan.actions.iter().find(|a| a.title() == "Linking tool").unwrap();
+        assert!(!joined(tool).contains("googletest"), "{}", joined(tool));
+
+        let claimed_all = Unit { test_sources: Vec::new(), ..app };
+        let plan = planned(&[claimed_all, gtest], true);
+        let names: Vec<&str> = plan.tests.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["long", "io"], "no default test program without its sources");
+    }
+
+    #[test]
+    fn package_with_programs_only_links_them_without_a_library() {
+        let app = Unit {
+            library_sources: Vec::new(),
+            programs: vec![program("tool", &["src/bin/tool.cpp"])],
+            ..native("app")
+        };
+        let plan = planned(&[app], false);
+        let titles: Vec<String> = plan.actions.iter().map(Action::title).collect();
+        assert_eq!(titles, ["Compiling app src/bin/tool.cpp", "Linking tool"]);
     }
 
     fn exporting(name: &str, dependencies: Vec<usize>) -> Unit {

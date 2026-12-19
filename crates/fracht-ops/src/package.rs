@@ -2,12 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use fracht_core::layout::{self, AngleInclude, Sources};
+use fracht_core::layout::{self, AngleInclude, LayoutError, Rules, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError};
 use fracht_core::plan::{CMakeBuild, Unit};
 use fracht_core::{brand, cmake};
 
 use crate::fsx::{self, IoError};
+use crate::graph::{UPSTREAM_DIR, VENDOR_DIR};
 
 #[derive(Clone, Debug)]
 pub struct Package {
@@ -42,6 +43,8 @@ pub enum PackageError {
         root.display()
     )]
     UnmatchedExclude { name: String, pattern: String, root: PathBuf },
+    #[error("package `{name}`: {source}")]
+    Layout { name: String, source: LayoutError },
     #[error("{}", describe(.0))]
     AngleIncludes(Vec<OwnHeaderInAngles>),
     #[error(transparent)]
@@ -86,7 +89,31 @@ impl Package {
                 let below = fsx::files_below(&root.join(dir))?;
                 files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
             }
-            layout::classify(&files)
+            if !manifest.programs.is_empty() {
+                let skipped = [layout::BUILD_DIR, VENDOR_DIR, UPSTREAM_DIR];
+                let elsewhere = |file: &String| {
+                    let top = file.split_once('/').map(|(top, _)| top);
+                    !top.is_some_and(|top| {
+                        layout::REQUIRED_DIRS.contains(&top) || skipped.contains(&top)
+                    })
+                };
+                files.extend(fsx::files_below(root)?.into_iter().filter(elsewhere));
+            }
+            let rules = Rules {
+                package: &manifest.package.name,
+                exclude: &manifest.build.exclude,
+                programs: &manifest.programs,
+                test_programs: &manifest.test_programs,
+            };
+            layout::arrange(&files, &rules).map_err(|error| {
+                let name = manifest.package.name.to_string();
+                match error {
+                    LayoutError::UnmatchedExclude { pattern } => {
+                        PackageError::UnmatchedExclude { name, pattern, root: root.to_owned() }
+                    }
+                    source => PackageError::Layout { name, source },
+                }
+            })?
         } else {
             Sources::default()
         };
@@ -99,6 +126,9 @@ impl Package {
     /// Points a package that does not follow the fixed layout to its code.
     pub fn with_source(mut self, source_root: &Path) -> Result<Self, PackageError> {
         self.source_root = source_root.to_owned();
+        if self.manifest.uses_fixed_layout() {
+            return Ok(self);
+        }
         if let Some(entries) = &self.manifest.build.sources {
             let files = if entries.iter().any(|entry| layout::is_pattern(entry)) {
                 fsx::files_below(source_root)?
@@ -157,8 +187,9 @@ impl Package {
         }
         let headers =
             self.sources.headers.iter().map(|header| format!("{}/{header}", layout::INCLUDE_DIR));
-        let sources = self.sources.library.iter().chain(&self.sources.main).cloned();
-        self.check_includes(headers.chain(sources))
+        let programs = self.sources.programs.iter().flat_map(|program| &program.sources);
+        let sources = self.sources.library.iter().chain(&self.sources.main).chain(programs);
+        self.check_includes(headers.chain(sources.cloned()))
     }
 
     /// The include rule of [`Package::check_layout`] for the test sources,
@@ -167,7 +198,8 @@ impl Package {
         if !self.manifest.uses_fixed_layout() {
             return Ok(());
         }
-        self.check_includes(self.sources.tests.iter().cloned())
+        let programs = self.sources.test_programs.iter().flat_map(|program| &program.sources);
+        self.check_includes(self.sources.tests.iter().chain(programs).cloned())
     }
 
     fn check_includes(&self, files: impl Iterator<Item = String>) -> Result<(), PackageError> {
@@ -216,7 +248,9 @@ impl Package {
             root: self.source_root.clone(),
             library_sources: self.sources.library.clone(),
             main: self.sources.main.clone(),
+            programs: self.sources.programs.clone(),
             test_sources: self.sources.tests.clone(),
+            test_programs: self.sources.test_programs.clone(),
             include_dirs,
             private_include_dirs,
             quote_own_includes: fixed,
