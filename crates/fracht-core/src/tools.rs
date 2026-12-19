@@ -325,6 +325,7 @@ Error reading /p/.clang-format: Invalid argument
             depfile: None,
             fingerprint: PathBuf::new(),
             needs: Vec::new(),
+            after: Vec::new(),
         }
     }
 

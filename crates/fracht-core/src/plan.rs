@@ -138,6 +138,9 @@ pub struct Action {
     pub fingerprint: PathBuf,
     /// Indices of the actions whose output this one reads.
     pub needs: Vec<usize>,
+    /// Indices of actions that must finish first, but whose running does not
+    /// make this one stale: what it reads of their output, it records itself.
+    pub after: Vec<usize>,
 }
 
 impl Action {
@@ -300,6 +303,7 @@ impl Planner<'_> {
             depfile: None,
             fingerprint: self.fingerprint(index, &format!("lib/{file_name}")),
             needs: objects,
+            after: Vec::new(),
         });
         self.built[index] = Some(Built { libraries: vec![output], action });
     }
@@ -361,6 +365,7 @@ impl Planner<'_> {
             depfile: None,
             fingerprint: self.fingerprint(index, &format!("cmake/{}/configure", unit.label())),
             needs,
+            after: Vec::new(),
         });
 
         let libraries: Vec<PathBuf> =
@@ -376,6 +381,7 @@ impl Planner<'_> {
             depfile: None,
             fingerprint: self.fingerprint(index, &format!("cmake/{}/build", unit.label())),
             needs: vec![configure],
+            after: Vec::new(),
         });
         self.built[index] = Some(Built { libraries, action });
     }
@@ -455,14 +461,15 @@ impl Planner<'_> {
 
         let closure = link_order(input.units, index, is_test);
         let dependencies = closure.iter().filter(|&&other| other != index);
-        // Headers that CMake installs are not there before it has run.
-        let mut needs = Vec::new();
+        // Headers that CMake installs are not there before it has run. Which
+        // of them the source reads, and whether they changed, the depfile says.
+        let mut after = Vec::new();
         for &dependency in dependencies.clone() {
             for dir in self.include_dirs(dependency) {
                 args.extend(["-isystem".to_owned(), path_arg(&dir)]);
             }
             if input.units[dependency].cmake.is_some() {
-                needs.extend(self.built[dependency].as_ref().map(|built| built.action));
+                after.extend(self.built[dependency].as_ref().map(|built| built.action));
             }
         }
         let inherited =
@@ -492,7 +499,8 @@ impl Planner<'_> {
             output: object,
             depfile: Some(depfile),
             fingerprint: self.fingerprint(index, &relative),
-            needs,
+            needs: Vec::new(),
+            after,
         })
     }
 
@@ -553,6 +561,7 @@ impl Planner<'_> {
             depfile: None,
             fingerprint: input.out_dir.join(FINGERPRINT_DIR).join(format!("bin/{file_name}")),
             needs,
+            after: Vec::new(),
         });
     }
 
@@ -1165,7 +1174,8 @@ mod tests {
 
         let compile = plan.actions.iter().find(|a| a.subject == "app src/app.cpp").unwrap();
         assert!(joined(compile).contains(&format!("-isystem {base}/prefix/include")));
-        assert_eq!(compile.needs, [1], "the headers are installed before they are read");
+        assert!(compile.needs.is_empty());
+        assert_eq!(compile.after, [1], "the headers are installed before they are read");
         let link = plan.actions.last().unwrap();
         assert!(joined(link).contains(&format!("libapp.a {base}/prefix/lib/libfmt.a")));
         assert!(link.needs.contains(&1));

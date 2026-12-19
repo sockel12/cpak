@@ -47,6 +47,8 @@ It still resolves dependencies, so it may read the index and download sources.
 
 Every step records a fingerprint: a hash of the command line and the compiler, and the size and modification time of every input, including the headers the compiler reports. A step runs again when its output is missing, its command changed or an input changed. A step whose input steps ran again always runs again. An input that changed in the last two seconds is compared by content.
 
+A package that CMake builds is built again when any of its files outside `build/` changes, or when a file is added or removed. CMake then decides itself what to do. The packages that use it are linked again, but their sources are compiled again only if a header they include changed: the compiler reports the installed headers each source reads.
+
 Steps run in parallel, `-j N` at a time. Warnings of a successful compile are printed under the step. When a step fails, fracht prints its output and the list of failed steps.
 
 Two fracht processes never build in the same `build/` at once. The second prints `Blocking waiting for another build of this directory` and waits. `fracht clean`, and `fracht compdb` and `fracht tidy` while they write `compile_commands.json`, wait the same way.

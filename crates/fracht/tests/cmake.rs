@@ -495,3 +495,37 @@ fn recipe_excludes_some_of_the_sources_it_names() {
         )
         .stderr_has("  patterns are relative to [..]/tiny/upstream, [..]");
 }
+
+#[test]
+fn change_in_a_cmake_dependency_recompiles_only_what_reads_its_headers() {
+    let p = app_using_greet();
+    p.write("src/main.cpp", "#include <greet/greet.h>\nint main() {}\n");
+    p.write("../greet/README.md", "greet\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    let build = || p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
+    build();
+
+    p.write("../greet/README.md", "more\n");
+    build()
+        .stderr_has("Building greet")
+        .stderr_lacks("Compiling")
+        .stderr_lacks("Archiving")
+        .stderr_has("Linking app");
+    build().stderr_lacks("Building greet").stderr_lacks("Linking");
+
+    p.write("../greet/src/greet.cpp", "#include \"greet/greet.h\"\n// changed\n");
+    build().stderr_has("Building greet").stderr_lacks("Compiling").stderr_has("Linking app");
+
+    p.write("../greet/include/greet/greet.h", "#pragma once\nint greet();\n");
+    build()
+        .stderr_has("Building greet")
+        .stderr_has("Compiling app src/main.cpp")
+        .stderr_lacks("Compiling app src/app.cpp")
+        .stderr_has("Linking app");
+
+    p.write("../greet/NOTES.md", "added after the last build\n");
+    build().stderr_has("Building greet").stderr_lacks("Compiling");
+    std::fs::remove_file(p.root().join("../greet/NOTES.md")).unwrap();
+    build().stderr_has("Building greet").stderr_lacks("Compiling");
+}

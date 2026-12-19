@@ -140,7 +140,7 @@ struct Queue {
     running: usize,
     /// True while an action runs that uses all the jobs by itself.
     exclusive: bool,
-    /// Per action: how many of its needs have not finished.
+    /// Per action: how many of the actions it waits for have not finished.
     waiting_for: Vec<usize>,
     /// Per action: whether one of its needs was executed in this run.
     need_executed: Vec<bool>,
@@ -180,13 +180,18 @@ pub fn execute(
     progress: &dyn Progress,
 ) -> Result<Summary, ExecuteError> {
     let actions = &plan.actions;
-    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); actions.len()];
+    // Per action: the actions that wait for it, and whether its running makes them stale.
+    let mut dependents: Vec<Vec<(usize, bool)>> = vec![Vec::new(); actions.len()];
     for (index, action) in actions.iter().enumerate() {
         for &need in &action.needs {
-            dependents[need].push(index);
+            dependents[need].push((index, true));
+        }
+        for &before in &action.after {
+            dependents[before].push((index, false));
         }
     }
-    let waiting_for: Vec<usize> = actions.iter().map(|action| action.needs.len()).collect();
+    let waiting_for: Vec<usize> =
+        actions.iter().map(|action| action.needs.len() + action.after.len()).collect();
     let queue = Mutex::new(Queue {
         ready: (0..actions.len()).filter(|&index| waiting_for[index] == 0).collect(),
         running: 0,
@@ -227,8 +232,8 @@ pub fn execute(
                     } else {
                         queue.summary.fresh += 1;
                     }
-                    for &dependent in &dependents[index] {
-                        queue.need_executed[dependent] |= executed;
+                    for &(dependent, forcing) in &dependents[index] {
+                        queue.need_executed[dependent] |= executed && forcing;
                         queue.waiting_for[dependent] -= 1;
                         if queue.waiting_for[dependent] == 0 {
                             queue.ready.push_back(dependent);
@@ -289,8 +294,15 @@ fn perform(
         _ => &[],
     };
     let written = written.iter().map(|file| file.contents.as_bytes());
+    // So are the files a CMake build watches, so that an added one calls for a build.
+    let watched: &[PathBuf] = if action.step == Step::CMakeBuild { &action.inputs } else { &[] };
+    let watched = watched.iter().map(|path| path.as_os_str().as_encoded_bytes());
     let command_hash = fingerprint::command_hash(
-        parts.into_iter().chain(command.args.iter().map(String::as_bytes)).chain(written),
+        parts
+            .into_iter()
+            .chain(command.args.iter().map(String::as_bytes))
+            .chain(written)
+            .chain(watched),
     );
     let fingerprint_path = &action.fingerprint;
 
