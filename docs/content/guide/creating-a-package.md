@@ -63,7 +63,7 @@ With a `Fracht.toml` present, the package's name comes from it. It accepts the s
 | `src/main.cpp` | Program that prints the greeting. Not created with `--lib`. |
 | `tests/<name>_test.cpp` | A googletest test. |
 | `.clang-format`, `.clang-tidy` | Settings for [`fracht fmt` and `fracht tidy`]({{< relref "guide/formatting-and-linting.md" >}}). |
-| `.gitignore` | Contains `/build` and `/.cache`. |
+| `.gitignore` | Contains `/build` and `/.cache`. `fracht init` appends the entries an existing `.gitignore` lacks and leaves the rest of it as it is. |
 
 Change any of it. Your own [templates]({{< relref "reference/templates.md" >}}) replace the built-in set.
 

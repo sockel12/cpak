@@ -50,7 +50,7 @@ File names and file contents may contain placeholders:
 
 Any other word in double braces, such as `{{author}}`, is an error that names the file and the placeholder. Double braces around anything that is not a single word, as in the C++ `std::array<int, 2> a{{1, 2}};`, are left as they are. A file that is not UTF-8 text, such as an image, is copied as it is, without replacing anything in it; its name is still filled in.
 
-Hidden files such as `.gitignore` are included. `fracht new` refuses a destination that exists and is not empty. `fracht init` keeps existing files and adds the others. Afterwards, fracht makes sure `include/`, `src/` and `tests/` exist.
+Hidden files such as `.gitignore` are included. `fracht new` refuses a destination that exists and is not empty. `fracht init` keeps existing files and adds the others; to an existing `.gitignore` it appends the lines of the template's that it lacks. Afterwards, fracht makes sure `include/`, `src/` and `tests/` exist.
 
 ## License of generated files
 

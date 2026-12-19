@@ -107,6 +107,17 @@ pub fn is_main(path: &str) -> bool {
     ["main.cpp", "main.cc", "main.cxx"].contains(&path)
 }
 
+/// The lines of `wanted` that `existing` lacks, such as the entries of a
+/// template's `.gitignore` that a user's own one does not have yet.
+pub fn missing_lines<'a>(existing: &str, wanted: &'a str) -> Vec<&'a str> {
+    let present: Vec<&str> = existing.lines().map(str::trim).collect();
+    wanted
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !present.contains(line))
+        .collect()
+}
+
 /// The first `{{word}}` in `text` that is not a placeholder. Braces around
 /// anything but a word, as in the C++ `{{1, 2}}`, are no placeholder.
 fn unknown_placeholder(text: &str) -> Option<String> {
@@ -158,6 +169,12 @@ mod tests {
         );
         assert!(!is_code("README.md") && !is_code("Makefile") && !is_code("data.json"));
         assert!(is_main("main.cpp") && !is_main("bin/main.cpp") && !is_main("main.hpp"));
+    }
+
+    #[test]
+    fn missing_lines_keeps_order_and_ignores_what_is_there() {
+        assert_eq!(missing_lines("my ignore\n/.cache\n", "/build\n/.cache\n"), ["/build"]);
+        assert_eq!(missing_lines("/build\n/.cache", "/build\n\n/.cache\n"), Vec::<&str>::new());
     }
 
     #[test]

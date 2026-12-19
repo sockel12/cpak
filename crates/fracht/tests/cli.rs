@@ -278,3 +278,17 @@ fn init_adds_no_code_next_to_existing_code() {
         .stderr_has("note: tests/ already has sources, so the template's tests were left out: tests/tool_test.cpp");
     assert!(q.root().join("tool/src/tool.cpp").is_file());
 }
+
+#[test]
+fn init_adds_the_missing_entries_to_an_existing_gitignore() {
+    let p = project().file("legacy/.gitignore", "my ignore\n/.cache").build();
+    p.fracht("init --vcs none legacy")
+        .assert()
+        .success()
+        .stderr_has("added [..], .gitignore entries /build");
+    assert_eq!(p.read("legacy/.gitignore"), "my ignore\n/.cache\n/build\n");
+    p.fracht("init --vcs none legacy")
+        .assert()
+        .success()
+        .stderr_has("already has every file of the template; nothing was changed");
+}

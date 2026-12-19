@@ -15,6 +15,7 @@ use fracht_ops::vcs::{self, Repository};
 use crate::{Context, templates};
 
 const DEFAULT_STANDARD: CxxStd = CxxStd::Cxx17;
+const GITIGNORE: &str = ".gitignore";
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Vcs {
@@ -105,6 +106,10 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
 
     let values = template::Values { name: &name, cxx_std, license: &options.license };
     let rendered = template::render(&files, &values)?;
+    let gitignore = rendered
+        .iter()
+        .find(|file| file.path == GITIGNORE && dir.join(GITIGNORE).is_file())
+        .map(|file| file.contents.clone());
     let (to_write, left_out): (Vec<TemplateFile>, Vec<TemplateFile>) = rendered
         .into_iter()
         .filter(|file| !dir.join(&file.path).exists())
@@ -113,6 +118,11 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
     let written = scaffold::write(&dir, &to_write, mode)?;
     scaffold::ensure_layout(&dir)?;
     let mut added = written;
+    if let Some(wanted) = gitignore
+        && let Some(entries) = extend_gitignore(&dir, &wanted)?
+    {
+        added.push(format!("{GITIGNORE} entries {entries}"));
+    }
     if options.vcs == Vcs::Git && repository_created(context, &dir) {
         added.push("a git repository".to_owned());
     }
@@ -141,6 +151,29 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         context.shell.note(code.explain(&paths));
     }
     Ok(())
+}
+
+/// Appends what the template's `.gitignore` has and the user's lacks, such
+/// as `/build`, which would otherwise end up in the repository. Returns the
+/// lines added.
+fn extend_gitignore(dir: &Path, wanted: &[u8]) -> crate::Result<Option<String>> {
+    let path = dir.join(GITIGNORE);
+    let existing = fsx::read_to_string(&path)?;
+    let missing =
+        template::missing_lines(&existing, std::str::from_utf8(wanted).unwrap_or_default());
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let mut extended = existing.clone();
+    if !extended.is_empty() && !extended.ends_with('\n') {
+        extended.push('\n');
+    }
+    for line in &missing {
+        extended.push_str(line);
+        extended.push('\n');
+    }
+    fsx::write(&path, extended)?;
+    Ok(Some(missing.join(", ")))
 }
 
 /// The C and C++ files a directory has before `init`. The template's code
