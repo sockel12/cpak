@@ -1,0 +1,117 @@
+//! A plain file host over HTTP that behaves like a git forge serving raw
+//! files: it accepts uploads only below one path, refuses writes elsewhere
+//! with 405, and can hide everything from requests without the right token
+//! by answering 404, as Gitea does for private repositories.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub struct FileHost {
+    url: String,
+    dir: PathBuf,
+}
+
+#[derive(Default)]
+pub struct HostRules {
+    /// Requests without `Authorization: Bearer <token>` see 404 for everything.
+    pub private_token: Option<String>,
+    /// URL path prefix below which `PUT` stores files.
+    pub writable: Option<String>,
+}
+
+impl FileHost {
+    /// Serves `dir` on a free port until the test process ends.
+    pub fn start(dir: &Path, rules: HostRules) -> FileHost {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind file host");
+        let url = format!("http://{}", listener.local_addr().expect("file host address"));
+        let served = Arc::new(Served { dir: dir.to_owned(), rules });
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let served = Arc::clone(&served);
+                std::thread::spawn(move || served.answer(stream));
+            }
+        });
+        FileHost { url, dir: dir.to_owned() }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn write(&self, relative: &str, contents: &str) {
+        let path = self.dir.join(relative);
+        fs::create_dir_all(path.parent().expect("hosted file has a parent"))
+            .expect("create hosted directory");
+        fs::write(path, contents).expect("write hosted file");
+    }
+
+    pub fn read(&self, relative: &str) -> Option<String> {
+        fs::read_to_string(self.dir.join(relative)).ok()
+    }
+}
+
+struct Served {
+    dir: PathBuf,
+    rules: HostRules,
+}
+
+impl Served {
+    fn answer(&self, stream: TcpStream) {
+        let mut reader = BufReader::new(stream.try_clone().expect("clone connection"));
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line).is_err() {
+            return;
+        }
+        let mut words = request_line.split_whitespace();
+        let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or("/"));
+        let (mut length, mut authorization) = (0, None);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                let value = value.trim().to_owned();
+                match name.to_ascii_lowercase().as_str() {
+                    "content-length" => length = value.parse().unwrap_or(0),
+                    "authorization" => authorization = Some(value),
+                    _ => {}
+                }
+            }
+        }
+        let mut body = vec![0; length];
+        if reader.read_exact(&mut body).is_err() {
+            return;
+        }
+
+        let allowed = self
+            .rules
+            .private_token
+            .as_ref()
+            .is_none_or(|token| authorization.as_deref() == Some(&format!("Bearer {token}")));
+        let file = self.dir.join(path.trim_start_matches('/'));
+        let (status, content) = match method {
+            _ if !allowed => ("404 Not Found", b"Not found.".to_vec()),
+            "GET" => match fs::read(&file) {
+                Ok(content) => ("200 OK", content),
+                Err(_) => ("404 Not Found", b"Not found.".to_vec()),
+            },
+            "PUT" if self.rules.writable.as_ref().is_some_and(|dir| path.starts_with(dir)) => {
+                fs::create_dir_all(file.parent().expect("uploaded file has a parent"))
+                    .expect("create upload directory");
+                fs::write(&file, &body).expect("store upload");
+                ("201 Created", Vec::new())
+            }
+            _ => ("405 Method Not Allowed", Vec::new()),
+        };
+        let mut stream = stream;
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            content.len()
+        );
+        let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&content));
+    }
+}

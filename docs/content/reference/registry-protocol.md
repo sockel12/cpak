@@ -7,7 +7,7 @@ A fracht registry is a set of files reachable over HTTP(S), `file://` or as a di
 
 ## Index
 
-The index root is the `index` URL or directory of the registry. fracht adds a trailing `/` if it is missing. A request for a file below it is a `GET` or a file read. A missing file (HTTP 404 or 410, or no such file) means the package does not exist. Any other failing status is an error.
+The index root is the `index` URL or directory of the registry. fracht adds a trailing `/` if it is missing. A request for a file below it is a `GET` or a file read. A missing file (HTTP 404 or 410, or no such file) means the package does not exist. Because some hosts answer 404 for every file of a private repository when a request has no credentials, fracht then also reads `config.json`; if that is missing too, the error says that the registry has no `config.json` instead of reporting the package as not found. Any other failing status is an error.
 
 ### config.json
 
@@ -23,7 +23,7 @@ The index root is the `index` URL or directory of the registry. fracht adds a tr
 | `dl` | Required. Download URL template. fracht replaces `{name}`, `{version}` and `{sha256}`, the last with the 64 hexadecimal digits from the index. It may point to another origin; requests there carry no credentials. |
 | `api` | Base URL of the publish API, without a trailing slash. Leave it out for a static registry. |
 
-A `dl` without `://` that does not start with `/` is relative and joined to the index root. Any other `dl` is used as it is: a full URL or an absolute file path. For an HTTP registry, use a full URL. fracht keeps a copy of `config.json` for offline use. Unknown keys are ignored.
+A `dl` without `://` that does not start with `/` is relative and joined to the index root. Any other `dl` is used as it is: a full URL or an absolute file path. For an HTTP registry, use a full URL. fracht keeps a copy of `config.json` and of every package file it read for offline use, including the answer that a package does not exist. Unknown keys are ignored.
 
 ### Package files
 
@@ -120,4 +120,4 @@ fracht sends one header, chosen by the registry's `auth` setting:
 | `basic` | `Authorization: Basic <base64 of username:password>`. The password may come from `token`. |
 | `header:<Name>` | `<Name>: <token>`, such as `X-JFrog-Art-Api` |
 
-The header goes with every request to the origin of the `index` URL, and not after a redirect to another origin. See [Configuration]({{< relref "reference/configuration.md" >}}).
+The header goes with every request to the origin of the `index` URL, and not after a redirect to another origin. When a request is answered with 401 or 403, the error says whether credentials were sent: none because `auth` is not set or no token is known, none because the request went to another origin, or sent but not accepted. See [Configuration]({{< relref "reference/configuration.md" >}}).

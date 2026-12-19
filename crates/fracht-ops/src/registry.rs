@@ -40,8 +40,8 @@ pub enum RegistryError {
     Http { registry: String, source: HttpError },
     #[error("registry `{registry}`: {source}\n  {reason}")]
     Denied { registry: String, source: HttpError, reason: String },
-    #[error("registry `{registry}` has no {CONFIG_FILE} at {index}")]
-    NoConfig { registry: String, index: String },
+    #[error("registry `{registry}` has no {CONFIG_FILE} at {index}\n  {hint}")]
+    NoConfig { registry: String, index: String, hint: String },
     #[error("registry `{registry}`: {CONFIG_FILE} is invalid: {message}")]
     InvalidConfig { registry: String, message: String },
     #[error("registry `{registry}`: the index of `{package}` is invalid: {source}")]
@@ -105,26 +105,34 @@ impl<'a> RegistryClient<'a> {
         (http::origin(url) == http::origin(&self.index)).then_some(auth)
     }
 
-    /// Why a request to `url` went out without credentials, if it did and the registry has some.
-    fn unauthenticated(&self, url: &str) -> Option<String> {
+    /// What went with a request to `url` that was answered with 401 or 403.
+    fn denied_reason(&self, url: &str) -> String {
         match &self.auth {
-            Err(missing) => Some(missing.to_string()),
-            Ok(Some(_)) if self.auth_for(url).is_none() => Some(format!(
+            Err(missing) => missing.to_string(),
+            Ok(None) => format!(
+                "no credentials were sent: registry `{}` has no `auth` in config.toml",
+                self.name
+            ),
+            Ok(Some(_)) if self.auth_for(url).is_none() => format!(
                 "the credentials of registry `{}` are sent only to {}, where its index is",
                 self.name,
                 http::origin(&self.index)
-            )),
-            Ok(_) => None,
+            ),
+            Ok(Some(_)) => format!(
+                "the credentials of registry `{}` were sent but not accepted; \
+                 check that they are valid and allowed to do this",
+                self.name
+            ),
         }
     }
 
     fn http_error<'u>(&'u self, url: &'u str) -> impl Fn(HttpError) -> RegistryError + 'u {
         move |source| {
             let registry = self.name.clone();
-            let denied = matches!(source, HttpError::Status { status: 401 | 403, .. });
-            match self.unauthenticated(url).filter(|_| denied) {
-                Some(reason) => RegistryError::Denied { registry, source, reason },
-                None => RegistryError::Http { registry, source },
+            if matches!(source, HttpError::Status { status: 401 | 403, .. }) {
+                RegistryError::Denied { registry, source, reason: self.denied_reason(url) }
+            } else {
+                RegistryError::Http { registry, source }
             }
         }
     }
@@ -158,7 +166,13 @@ impl<'a> RegistryClient<'a> {
         }
 
         let url = format!("{}{relative}", self.index);
-        let Some(body) = self.get(&url)? else { return Ok(Vec::new()) };
+        let Some(body) = self.get(&url)? else {
+            // A host that hides private files answers 404 for everything, which
+            // would otherwise read as "no such package".
+            self.config()?;
+            fsx::write(&cache_file, b"")?;
+            return Ok(Vec::new());
+        };
         let text = String::from_utf8_lossy(&body);
         let entries = parse(&text)?;
         fsx::write(&cache_file, text.as_bytes())?;
@@ -180,6 +194,7 @@ impl<'a> RegistryClient<'a> {
                 return Err(RegistryError::NoConfig {
                     registry: self.name.clone(),
                     index: self.index.clone(),
+                    hint: self.no_config_hint(),
                 });
             }
             Err(HttpError::Offline { .. }) if cache_file.is_file() => fsx::read(&cache_file)?,
@@ -189,6 +204,22 @@ impl<'a> RegistryClient<'a> {
             RegistryError::InvalidConfig { registry: self.name.clone(), message: error.to_string() }
         })?;
         Ok(self.config.get_or_init(|| config))
+    }
+
+    fn no_config_hint(&self) -> String {
+        let check = format!("check `index` under [registries.{}] in config.toml", self.name);
+        match &self.auth {
+            _ if http::local_path(&self.index).is_some() => format!(
+                "write it once by hand, as described under \"Registry hosting\" in the documentation, or {check}"
+            ),
+            Err(missing) => format!(
+                "{check}; a private registry can also look empty to requests without credentials, and none were sent:\n  {missing}"
+            ),
+            Ok(None) => format!(
+                "{check}; if the registry is private, also set `auth` there and give it a token"
+            ),
+            Ok(Some(_)) => format!("{check}, and that its token may read the index"),
+        }
     }
 
     /// The archive of one version, from the cache or the registry, checked against the index.
@@ -261,8 +292,25 @@ impl<'a> RegistryClient<'a> {
             let detail = "this version is already published and versions are immutable";
             return Err(self.refused(name, version, 409, detail.to_owned()));
         }
-        self.send("PUT", &self.archive_url(entry)?, archive, name, version)?;
-        self.write_index(published.into_iter().chain([entry.clone()]), name, version)
+        let archive_url = self.archive_url(entry)?;
+        self.send("PUT", &archive_url, archive, name, version)?;
+        self.write_index(published.into_iter().chain([entry.clone()]), name, version).map_err(
+            |error| match error {
+                RegistryError::Refused { registry, package, version, status, detail } => {
+                    RegistryError::Refused {
+                        detail: format!(
+                            "{detail}\n  the archive is uploaded to {archive_url}, but no index line points to it yet\n  \
+                             to finish, add the line that `fracht package --index-line` prints to the package's index file"
+                        ),
+                        registry,
+                        package,
+                        version,
+                        status,
+                    }
+                }
+                other => other,
+            },
+        )
     }
 
     /// Marks a version as one that new resolutions pass over, or takes the mark back.
@@ -322,8 +370,16 @@ impl<'a> RegistryClient<'a> {
             200 | 201 | 204 => Ok(()),
             status => {
                 let mut detail = String::from_utf8_lossy(&response.body).trim().to_owned();
-                if let (401 | 403, Some(reason)) = (status, self.unauthenticated(url)) {
-                    detail = format!("{detail}\n  {reason}");
+                if status == 405 {
+                    detail = format!(
+                        "{url} does not accept {method}, so fracht cannot write this registry itself\n  \
+                         change the index by hand, as described under \"Registry hosting\" in the documentation"
+                    );
+                } else if detail.is_empty() {
+                    detail = format!("{method} {url} was refused without a reason");
+                }
+                if matches!(status, 401 | 403) {
+                    detail = format!("{detail}\n  {}", self.denied_reason(url));
                 }
                 Err(self.refused(name, version, status, detail))
             }
