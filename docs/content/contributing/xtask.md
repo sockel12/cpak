@@ -8,7 +8,7 @@ Developer commands run as `cargo xtask <command>`.
 | Command | What it does | Needs |
 |---|---|---|
 | `ci` | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo xtask third-party --check`, and `cargo deny check` if `cargo-deny` is installed | Rust |
-| `dist` | Static `i686-unknown-linux-musl` and `x86_64-unknown-linux-musl` binaries in `target/dist/<target>/`: `fracht`, `fracht-registry`, helper programs, test executables in `tests/`, and the three license files. Refuses to start if `LICENSE_THIRD_PARTY.txt` is out of date. Checks that each `fracht` is a static ELF executable of the right machine type. | Docker |
+| `dist` | Static `i686-unknown-linux-musl`, `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries in `target/dist/<target>/`: `fracht`, `fracht-registry`, helper programs, test executables in `tests/`, and the three license files. Refuses to start if `LICENSE_THIRD_PARTY.txt` is out of date. Checks that each `fracht` is a static ELF executable of the right machine type. | Docker |
 | `centos6` | Runs `fracht self-test` and the test executables with the i686 binaries in an `i386/centos:6` container. Then builds the image `fracht-centos6-gcc` from `docker/centos6-gcc.Dockerfile` (CentOS 6 i386 with GCC 4.4.7 from the CentOS vault; the first build needs network access) and runs `fracht new`, `fracht test` and `fracht run` for a default project (C++98 is chosen automatically), and `fracht test` for a project created with `--cxx-std 11` and `googletest = "~1.8"`. | Docker, `dist` |
 | `kernel-smoke` | Boots the CentOS 6.10 kernel (2.6.32) in QEMU with the i686 binaries as its whole userland and runs the same checks. Downloads the kernel image once from `vault.centos.org` and checks it against a pinned SHA-256. Time limit: 10 minutes. | Docker or `qemu-system-i386`, `dist` |
 | `vendor-googletest <version>` | Rebuilds an embedded googletest archive from the upstream release and adds it to the built-in packages. | Network |
@@ -22,10 +22,10 @@ The workflows in `.github/workflows/` call the same commands.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | Push to `main`, every pull request | `cargo xtask ci` on Linux and macOS, `cargo xtask dist`, the documentation build. For pull requests to `main`, also `centos6` and `kernel-smoke`. |
+| `ci.yml` | Push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6` and `kernel-smoke`; the static arm64 binaries on an arm64 machine; the documentation build. |
 | `docs.yml` | Push to `main` that changes `docs/` | Publishes the documentation to GitHub Pages. |
 | `audit.yml` | Weekly | `cargo deny check advisories` |
-| `release.yml` | A tag `v<version>` | All checks, then archives for Linux (i686, x86_64) and macOS (Apple silicon, Intel) with checksums, as a draft release. |
+| `release.yml` | A tag `v<version>` | All checks, then archives for Linux (i686, x86_64, arm64) and macOS (Apple silicon, Intel) with checksums and a build attestation, as a draft release. |
 
 Dependabot proposes updates of crates and actions every week. After a crate update, run `cargo xtask third-party` on its branch.
 
@@ -41,6 +41,7 @@ The release holds one archive per target, named `fracht-<version>-<target>.tar.g
 |---|---|
 | `i686-unknown-linux-musl` | Linux, 32-bit x86, static |
 | `x86_64-unknown-linux-musl` | Linux, 64-bit x86, static |
+| `aarch64-unknown-linux-musl` | Linux, 64-bit Arm, static |
 | `aarch64-apple-darwin` | macOS on Apple silicon |
 | `x86_64-apple-darwin` | macOS on Intel |
 

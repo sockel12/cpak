@@ -10,6 +10,7 @@ use crate::shell::Result;
 pub enum Machine {
     X86,
     X86_64,
+    Aarch64,
 }
 
 const PT_INTERP: u32 = 3;
@@ -44,6 +45,7 @@ fn inspect(bytes: &[u8]) -> Option<(Machine, bool)> {
     let machine = match u16_at(bytes, 18)? {
         3 => Machine::X86,
         62 => Machine::X86_64,
+        183 => Machine::Aarch64,
         _ => return None,
     };
     // Program header table: offset, entry size and count sit at class-specific positions.
