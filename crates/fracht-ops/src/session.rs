@@ -59,6 +59,13 @@ pub enum UrlSourceError {
     #[error("{url}: {source}")]
     Archive { url: String, source: archive::ArchiveError },
     #[error(
+        "{url} is {kind}, not a gzip-compressed tar archive (.tar.gz)\n  \
+         the file is not damaged, but {tool} unpacks only .tar.gz; point `url` to a .tar.gz of \
+         the same code and update `sha256`, or repack the file as .tar.gz and use a file:// URL",
+        tool = brand::TOOL_NAME
+    )]
+    Format { url: String, kind: &'static str },
+    #[error(
         "{url} is not a package: it has no {manifest}, neither at its top nor in a single top-level directory\n  a `url` dependency must be a package archive, as `{tool} package` writes it",
         manifest = brand::MANIFEST_FILE,
         tool = brand::TOOL_NAME
@@ -167,7 +174,7 @@ impl Session {
         if destination.is_dir() {
             return Ok(destination);
         }
-        let entries = self.download(url, expected, archive::unpack)?;
+        let entries = self.download(url, expected, archive::unpack_pinned)?;
         let has_manifest = entries.iter().any(|entry| entry.path == brand::MANIFEST_FILE);
         let entries = if has_manifest { entries } else { archive::without_wrapping_dir(entries) };
         if !entries.iter().any(|entry| entry.path == brand::MANIFEST_FILE) {
@@ -215,7 +222,12 @@ impl Session {
                 actual,
             });
         }
-        unpack(&bytes).map_err(|source| UrlSourceError::Archive { url: url.to_owned(), source })
+        unpack(&bytes).map_err(|source| match source {
+            archive::ArchiveError::NotGzip(kind) => {
+                UrlSourceError::Format { url: url.to_owned(), kind }
+            }
+            source => UrlSourceError::Archive { url: url.to_owned(), source },
+        })
     }
 }
 

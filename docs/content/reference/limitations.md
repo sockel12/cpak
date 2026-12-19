@@ -22,7 +22,7 @@ This page lists what fracht does not do.
 - **No generated headers.** There is no `configure_file`: a package learns its name, version and directory only through the [placeholders]({{< relref "reference/manifest.md#placeholders" >}}) in its defines and flags.
 - **The tests of a test program share one process.** fracht runs each test program once; googletest runs its tests one after the other in that process.
 - **Tests cannot find a built program.** fracht tells a test program nothing about where the package's programs are. A test that runs one has to know the path `build/<profile>/bin/<name>` itself.
-- **No C++20 modules.** Only `.c`, `.cc`, `.cpp` and `.cxx` files are compiled.
+- **No C++20 modules.** Only `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` and `.CPP` files are compiled.
 - **Conditions know four systems and four processors.** `os` is Linux, macOS, Windows or FreeBSD, `arch` is x86, x86_64, ARM or AArch64. On any other target only negations such as `not(windows)` hold.
 - **Flags are not translated.** `flags` and `link-flags` reach the compiler as written. fracht does not check whether the compiler accepts them.
 - **No `[patch]` or override** for the requirements of a dependency. If a dependency asks for a version that does not fit, use another version of it, a path dependency of your own, or a recipe.
@@ -31,7 +31,8 @@ This page lists what fracht does not do.
 
 - **One version per package.** Conflicts are errors.
 - **No shared builds.** Every package compiles its dependencies, including googletest, in its own `build/`. Only downloads and unpacked sources are shared.
-- **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`.
+- **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`. A `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.zip` or plain `.tar` is reported by its format.
+- **Archives are unpacked in memory.** A package archive from a registry may unpack to 512 MiB. The upstream archive of a recipe and the archive of a `url` dependency, both pinned by `sha256`, may unpack to 4 GiB, but fracht holds the download and its unpacked files in memory at once, so on a 32-bit system the real limit is lower.
 - **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
 - **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
 - **In a CMake build, an exported flag or a flag of the profile cannot contain a space.** fracht joins `exports.flags`, `exports.link-flags` and the profile's lists with spaces into the toolchain file, so `${package-dir}` of a package in a directory with a space breaks there. See [Recipes]({{< relref "reference/recipes.md" >}}).

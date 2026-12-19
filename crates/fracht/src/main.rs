@@ -45,7 +45,7 @@ enum Command {
     Run(build::RunArgs),
     /// Build and run the package's tests
     Test(build::TestArgs),
-    /// Remove the build directory
+    /// Remove the build output in build/
     Clean,
     /// Write build/compile_commands.json without compiling
     Compdb(build::CompdbArgs),

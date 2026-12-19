@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use fracht_core::cxx_std::CxxStd;
-use fracht_core::toolchain::{self, CompilerId, Driver, Toolchain};
+use fracht_core::toolchain::{self, CompilerId, Driver, Toolchain, Vendor};
 
 const CXX_NAMES: [&str; 3] = ["c++", "g++", "clang++"];
 const CC_NAMES: [&str; 3] = ["cc", "gcc", "clang"];
@@ -169,9 +169,20 @@ pub fn detect(env: &Env, required: CxxStd) -> Result<Toolchain, DetectError> {
                 .unwrap_or_else(|| PathBuf::from(cc_name)),
         ),
     };
+    // A launched driver may be named without its directory.
+    let driver_path = match launched {
+        Some(_) if driver.components().count() == 1 => {
+            env.find(driver.as_os_str()).unwrap_or_else(|| driver.to_owned())
+        }
+        _ => driver.to_owned(),
+    };
+    let sibling = |name: &String| Some(driver_path.with_file_name(name)).filter(|p| p.is_file());
     let ar = match env.chosen("AR", env.ar.as_ref())? {
         Some(ar) => ar,
-        None => sibling_or_on_path(env, driver, &ar_name)
+        None => own_archivers(&driver_path, id.vendor)
+            .iter()
+            .find_map(sibling)
+            .or_else(|| sibling_or_on_path(env, &driver_path, &ar_name))
             .or_else(|| env.find(OsStr::new("ar")))
             .unwrap_or_else(|| PathBuf::from("ar")),
     };
@@ -287,6 +298,29 @@ fn companions(cxx: &Path) -> Option<(String, String)> {
     })
 }
 
+/// Archivers of the compiler's own toolchain, looked for next to it before
+/// `ar`. A `clang++` that is not Apple's may sit next to `llvm-ar` without an
+/// `ar`, and another `ar` in PATH may not understand its objects. A cross
+/// GCC's `<triple>-ar` comes first, and its `<triple>-gcc-ar` next; a native
+/// GCC's `gcc-ar` may hand its plugin to an `ar` that does not take one.
+fn own_archivers(driver: &Path, vendor: Vendor) -> Vec<String> {
+    let name = driver.file_name().unwrap_or_default().to_string_lossy();
+    let parts = DRIVER_PAIRS.into_iter().find_map(|(cxx_driver, _)| {
+        let position = name.rfind(cxx_driver)?;
+        Some((&name[..position], &name[position + cxx_driver.len()..]))
+    });
+    let (prefix, suffix) = parts.unwrap_or_default();
+    let mut names = match vendor {
+        Vendor::Clang => vec![format!("{prefix}llvm-ar{suffix}"), format!("{prefix}llvm-ar")],
+        Vendor::Gcc if !prefix.is_empty() => {
+            vec![format!("{prefix}ar"), format!("{prefix}gcc-ar{suffix}")]
+        }
+        Vendor::Gcc | Vendor::AppleClang => Vec::new(),
+    };
+    names.dedup();
+    names
+}
+
 fn sibling_or_on_path(env: &Env, cxx: &Path, name: &str) -> Option<PathBuf> {
     let sibling = cxx.with_file_name(name);
     if sibling.is_file() { Some(sibling) } else { env.find(OsStr::new(name)) }
@@ -306,5 +340,18 @@ mod tests {
             names("/x/i686-linux-musl-g++"),
             ("i686-linux-musl-gcc".to_owned(), "i686-linux-musl-ar".to_owned())
         );
+    }
+
+    #[test]
+    fn archivers_of_the_compilers_own_toolchain() {
+        let names = |cxx: &str, vendor| own_archivers(Path::new(cxx), vendor);
+        assert!(names("/usr/bin/g++", Vendor::Gcc).is_empty());
+        assert!(names("/usr/bin/c++", Vendor::AppleClang).is_empty());
+        assert_eq!(names("/opt/llvm/bin/clang++-18", Vendor::Clang), ["llvm-ar-18", "llvm-ar"]);
+        assert_eq!(
+            names("/x/i686-linux-musl-g++", Vendor::Gcc),
+            ["i686-linux-musl-ar", "i686-linux-musl-gcc-ar"]
+        );
+        assert_eq!(names("/x/wrapper", Vendor::Clang), ["llvm-ar"]);
     }
 }

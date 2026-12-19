@@ -2,16 +2,17 @@
 //! find the compiler, plan, write the compilation database, build.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use fracht_core::manifest::{Profile, ProfileKind};
-use fracht_core::plan::{self, BuildPlan, PlanInput, Unit};
+use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::target::{CompilerKind, Target};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, layout};
 use fracht_ops::detect::{self, Env};
-use fracht_ops::execute::{self, ExecuteError, Options};
+use fracht_ops::execute::{self, BuildLock, ExecuteError, Options, Progress};
 use fracht_ops::graph::{self, Graph, GraphError, Locking, VENDOR_DIR};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package};
@@ -19,9 +20,8 @@ use fracht_ops::session::Session;
 use fracht_ops::vendor::{self, Stale};
 use fracht_ops::{fsx, tools};
 
-use crate::{Context, shell};
-
-const COMPILE_COMMANDS: &str = "compile_commands.json";
+use crate::Context;
+use crate::shell::{self, Shell};
 
 #[derive(clap::Args)]
 pub struct BuildOptions {
@@ -169,6 +169,9 @@ impl Workspace {
         // The identity names the target and the compiler, so a dependency's
         // directory also stands for the target tables that applied to it.
         let target = Target::from_triple(&toolchain.target);
+        if let Some(problem) = profile.unsupported_on(&target, profile_kind) {
+            return Err(problem.into());
+        }
         let compiler = CompilerKind::from(toolchain.id.vendor);
         let units = graph.units(&target, compiler, |node, fixed_inputs| {
             let package = &node.package.manifest.package;
@@ -209,7 +212,7 @@ impl Workspace {
     /// Writes `build/compile_commands.json`, covering the tests as well so
     /// that editors understand every file of the package.
     pub fn write_compile_commands(&self) -> crate::Result<PathBuf> {
-        let path = self.build_dir().join(COMPILE_COMMANDS);
+        let path = self.build_dir().join(layout::COMPILE_COMMANDS_FILE);
         let contents = compdb::compile_commands(&self.plan(true));
         // Rewriting an unchanged file would make editors reload it for nothing.
         if fsx::read_to_string(&path).ok().as_ref() != Some(&contents) {
@@ -218,19 +221,34 @@ impl Workspace {
         Ok(path)
     }
 
+    /// Waits until no other command uses the build directory.
+    pub fn lock(&self, context: &Context) -> crate::Result<BuildLock> {
+        Ok(execute::lock_build_dir(&self.build_dir(), || waiting(context))?)
+    }
+
     pub fn build(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
         let started = Instant::now();
         let shell = &context.shell;
-        let waiting = || shell.status("Blocking", "waiting for another build of this directory");
-        let _lock = execute::lock_build_dir(&self.build_dir(), waiting)?;
+        let _lock = self.lock(context)?;
         self.write_compile_commands()?;
 
         let identity = self.toolchain.identity();
         let options = Options { jobs: self.jobs, salt: &identity };
-        let executed = execute::execute(plan, &options, shell);
+        let progress = Watching { shell, cmake_builds: Mutex::new(Vec::new()) };
+        let executed = execute::execute(plan, &options, &progress);
         if let Err(ExecuteError::Failed(failures)) = &executed {
             for failure in failures {
                 shell::stderr(&failure.output);
+            }
+        }
+        // Also after a failure, which a library nothing links can be the cause of.
+        let cmake_builds =
+            progress.cmake_builds.into_inner().unwrap_or_else(PoisonError::into_inner);
+        for (package, prefix, libs) in cmake_builds {
+            let installed = fsx::files_below(&prefix.join("lib"))?;
+            let unnamed = cmake::unnamed_libraries(&installed, &libs);
+            if !unnamed.is_empty() {
+                shell.warn(unnamed_libraries(&package, &unnamed, &libs));
             }
         }
         executed?;
@@ -240,6 +258,40 @@ impl Workspace {
         shell.status("Finished", format!("{profile} profile in {seconds:.2}s"));
         Ok(())
     }
+}
+
+/// Passes the progress on to the shell and notes which CMake builds ran.
+struct Watching<'a> {
+    shell: &'a Shell,
+    /// The package, the install prefix and `[exports] libs` of each.
+    cmake_builds: Mutex<Vec<(String, PathBuf, Vec<String>)>>,
+}
+
+impl Progress for Watching<'_> {
+    fn started(&self, action: &Action) {
+        if let Step::CMakeBuild { prefix, libs } = &action.step {
+            let mut builds = self.cmake_builds.lock().unwrap_or_else(PoisonError::into_inner);
+            builds.push((action.subject.clone(), prefix.clone(), libs.clone()));
+        }
+        self.shell.started(action);
+    }
+
+    fn diagnostics(&self, action: &Action, output: &str) {
+        self.shell.diagnostics(action, output);
+    }
+}
+
+fn unnamed_libraries(package: &str, unnamed: &[String], libs: &[String]) -> String {
+    let files: Vec<String> = unnamed.iter().map(|name| format!("lib{name}.a")).collect();
+    let all: Vec<String> = libs.iter().chain(unnamed).map(|name| format!("{name:?}")).collect();
+    format!(
+        "package `{package}` installed {}, which `libs` under [exports] does not name, \
+         so nothing links it\n  \
+         add it to its {}: libs = [{}], in link order",
+        files.join(", "),
+        brand::MANIFEST_FILE,
+        all.join(", ")
+    )
 }
 
 pub fn check_build_dir(dir: &Path) -> crate::Result<()> {
@@ -302,6 +354,10 @@ fn find_cmake(graph: &Graph, env: &Env) -> crate::Result<PathBuf> {
         .into());
     }
     Ok(program)
+}
+
+pub fn waiting(context: &Context) {
+    context.shell.status("Blocking", "waiting for another build of this directory");
 }
 
 pub fn missing_target(package: &Package, what: &str, file: &str) -> String {

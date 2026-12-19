@@ -46,6 +46,16 @@ pub fn remove_dir_all(path: &Path) -> Result<(), IoError> {
     }
 }
 
+/// Succeeds if the file is already gone. A symlink is removed, not what it points to.
+pub fn remove_file(path: &Path) -> Result<(), IoError> {
+    match fs::remove_file(path) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            Err(error("remove", path)(source))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Copies a directory with everything in it, hidden files included.
 pub fn copy_dir(from: &Path, to: &Path) -> Result<(), IoError> {
     create_dir_all(to)?;
@@ -64,33 +74,78 @@ pub fn copy_dir(from: &Path, to: &Path) -> Result<(), IoError> {
 /// All files below `dir`, relative to it with `/` separators, sorted.
 /// Hidden entries are skipped. A missing directory has no files.
 pub fn files_below(dir: &Path) -> Result<Vec<String>, IoError> {
+    files_below_except(dir, &[])
+}
+
+/// [`files_below`] without the entries directly below `dir` that `skipped` names.
+/// A symbolic link that leads nowhere is skipped, and so is one that leads
+/// to a directory the walk is already inside.
+pub fn files_below_except(dir: &Path, skipped: &[&str]) -> Result<Vec<String>, IoError> {
     let mut files = Vec::new();
     if dir.is_dir() {
-        collect(dir, "", &mut files)?;
+        let canonical = fs::canonicalize(dir).map_err(error("inspect", dir))?;
+        let mut walk = Walk { skipped, inside: vec![canonical], files: &mut files };
+        walk.collect(dir, "")?;
     }
     files.sort();
     Ok(files)
 }
 
-fn collect(dir: &Path, prefix: &str, files: &mut Vec<String>) -> Result<(), IoError> {
-    for entry in fs::read_dir(dir).map_err(error("list", dir))? {
-        let entry = entry.map_err(error("list", dir))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        let path = entry.path();
-        let relative = format!("{prefix}{name}");
-        // `metadata` follows symlinks, so a linked file counts as a file.
-        let metadata = fs::metadata(&path).map_err(error("inspect", &path))?;
-        if metadata.is_file() {
-            files.push(relative);
-        } else if metadata.is_dir() {
-            collect(&path, &format!("{relative}/"), files)?;
-        }
-    }
-    Ok(())
+struct Walk<'a> {
+    skipped: &'a [&'a str],
+    /// The canonical paths of the directories being walked, outermost first.
+    inside: Vec<PathBuf>,
+    files: &'a mut Vec<String>,
 }
+
+impl Walk<'_> {
+    fn collect(&mut self, dir: &Path, prefix: &str) -> Result<(), IoError> {
+        for entry in fs::read_dir(dir).map_err(error("list", dir))? {
+            let entry = entry.map_err(error("list", dir))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || (prefix.is_empty() && self.skipped.contains(&name.as_str()))
+            {
+                continue;
+            }
+            let path = entry.path();
+            let relative = format!("{prefix}{name}");
+            // `metadata` follows symlinks, so a linked file counts as a file.
+            let metadata = match fs::metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(source) if is_unresolvable_link(&entry, &source) => continue,
+                Err(source) => return Err(error("inspect", &path)(source)),
+            };
+            if metadata.is_file() {
+                self.files.push(relative);
+            } else if metadata.is_dir() {
+                let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+                let canonical = match (is_link, self.inside.last()) {
+                    (false, Some(parent)) => parent.join(&name),
+                    _ => fs::canonicalize(&path).map_err(error("inspect", &path))?,
+                };
+                if self.inside.contains(&canonical) {
+                    continue;
+                }
+                self.inside.push(canonical);
+                self.collect(&path, &format!("{relative}/"))?;
+                self.inside.pop();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A link to nothing, or one of a cycle of links that never reaches a file.
+fn is_unresolvable_link(entry: &fs::DirEntry, error: &io::Error) -> bool {
+    let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+    is_link && (error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(ELOOP))
+}
+
+/// "Too many levels of symbolic links", which `io::ErrorKind` names only on nightly.
+#[cfg(target_os = "linux")]
+const ELOOP: i32 = 40;
+#[cfg(not(target_os = "linux"))]
+const ELOOP: i32 = 62;
 
 /// Whether anyone may run the file. Always false where files have no such bit.
 pub fn is_executable(path: &Path) -> Result<bool, IoError> {
@@ -104,5 +159,29 @@ pub fn is_executable(path: &Path) -> Result<bool, IoError> {
     {
         let _ = path;
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn walk_skips_links_to_nothing_and_does_not_go_round_in_circles() {
+        let root = std::env::temp_dir().join(format!("fracht-fsx-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        write(&root.join("src/a.cpp"), "").unwrap();
+        write(&root.join("build/dev/obj.o"), "").unwrap();
+        symlink("build/compile_commands.json", root.join("compile_commands.json")).unwrap();
+        symlink("itself", root.join("src/itself")).unwrap();
+        symlink("../src", root.join("src/loop")).unwrap();
+        symlink("a.cpp", root.join("src/b.cpp")).unwrap();
+
+        assert_eq!(files_below(&root).unwrap(), ["build/dev/obj.o", "src/a.cpp", "src/b.cpp"]);
+        assert_eq!(files_below_except(&root, &["build"]).unwrap(), ["src/a.cpp", "src/b.cpp"]);
+        assert_eq!(files_below_except(&root.join("src"), &["build"]).unwrap(), ["a.cpp", "b.cpp"]);
+        fs::remove_dir_all(&root).unwrap();
     }
 }

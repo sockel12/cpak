@@ -71,7 +71,7 @@ $ clangd --query-driver=/opt/gcc-13/bin/*
 $ fracht clean
 ```
 
-This removes `build/`. It does not touch `Fracht.lock` or `vendor/`.
+This removes the build output in `build/`, and `build/` itself if nothing of yours is in it. It does not touch `Fracht.lock` or `vendor/`.
 
 ## See also
 
