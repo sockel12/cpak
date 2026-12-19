@@ -64,7 +64,7 @@ pub enum Origin {
 
 impl Origin {
     /// As recorded in the lockfile.
-    fn source(&self) -> Option<String> {
+    pub fn source(&self) -> Option<String> {
         match self {
             Self::Root | Self::Path => None,
             Self::Registry(registry) => Some(registry.clone()),

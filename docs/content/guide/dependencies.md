@@ -97,8 +97,11 @@ $ fracht update fmt zlib
 `fracht update` moves dependencies to the newest versions their requirements allow and prints what changed:
 
 ```text
-    Updating a 1.2.0 -> 1.0.0
+    Updating a 1.2.0 -> 1.3.0
+    Updating mylib: 44e018d -> ea776df
 ```
+
+The second line is a git dependency whose branch moved to another commit without a new version.
 
 Without names it updates everything. A name that is not a dependency is an error.
 

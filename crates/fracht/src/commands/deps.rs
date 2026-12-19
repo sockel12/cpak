@@ -1,5 +1,5 @@
 use fracht_core::brand;
-use fracht_core::lockfile::{LockedPackage, Lockfile};
+use fracht_core::lockfile::{GitSource, LockedPackage, Lockfile};
 use fracht_core::manifest_edit::{self, DEPENDENCIES, DEV_DEPENDENCIES, NewDependency};
 use fracht_core::name::PackageName;
 use fracht_core::version::Version;
@@ -243,37 +243,64 @@ fn rewrite_manifest(
     }
 }
 
-fn versions(graph: &Graph) -> Vec<(String, String)> {
+/// A package as `update` compares it: name, version, and where it came from.
+struct Locked {
+    name: String,
+    version: String,
+    /// The commit for git, else the lockfile's source.
+    source: String,
+}
+
+impl Locked {
+    fn new(name: &PackageName, version: &Version, source: Option<&str>) -> Self {
+        let source = match source.map(|source| (source, GitSource::parse(source))) {
+            Some((_, Some(git))) => git.commit.chars().take(7).collect(),
+            Some((source, None)) => source.to_owned(),
+            None => "path".to_owned(),
+        };
+        Self { name: name.to_string(), version: version.to_string(), source }
+    }
+}
+
+fn versions(graph: &Graph) -> Vec<Locked> {
     let package = |node: &Node| {
         let package = &node.package.manifest.package;
-        (package.name.to_string(), package.version.to_string())
+        Locked::new(&package.name, &package.version, node.origin.source().as_deref())
     };
     graph.nodes.iter().skip(1).map(package).collect()
 }
 
-fn locked(lockfile: &Lockfile) -> Vec<(String, String)> {
-    let package = |package: &LockedPackage| (package.name.to_string(), package.version.to_string());
+fn locked(lockfile: &Lockfile) -> Vec<Locked> {
+    let package = |package: &LockedPackage| {
+        Locked::new(&package.name, &package.version, package.source.as_deref())
+    };
     lockfile.packages.iter().map(package).collect()
 }
 
 /// Says what differs between two resolutions; false if nothing does.
-fn report_changes(
-    context: &Context,
-    before: &[(String, String)],
-    after: &[(String, String)],
-) -> bool {
+fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> bool {
     let mut changed = false;
-    for (name, new) in after {
-        match before.iter().find(|(old_name, _)| old_name == name) {
-            Some((_, old)) if old == new => continue,
-            Some((_, old)) => context.shell.status("Updating", format!("{name} {old} -> {new}")),
-            None => context.shell.status("Adding", format!("{name} {new}")),
+    for new in after {
+        let name = &new.name;
+        match before.iter().find(|old| old.name == new.name) {
+            Some(old) => {
+                let moved = format!("{} -> {}", old.source, new.source);
+                let text = match (old.version == new.version, old.source == new.source) {
+                    (true, true) => continue,
+                    (true, false) => format!("{name}: {moved}"),
+                    (false, true) => format!("{name} {} -> {}", old.version, new.version),
+                    (false, false) => {
+                        format!("{name} {} -> {} ({moved})", old.version, new.version)
+                    }
+                };
+                context.shell.status("Updating", text);
+            }
+            None => context.shell.status("Adding", format!("{name} {}", new.version)),
         }
         changed = true;
     }
-    for (name, old) in before.iter().filter(|(name, _)| after.iter().all(|(kept, _)| kept != name))
-    {
-        context.shell.status("Removing", format!("{name} {old}"));
+    for old in before.iter().filter(|old| after.iter().all(|kept| kept.name != old.name)) {
+        context.shell.status("Removing", format!("{} {}", old.name, old.version));
         changed = true;
     }
     changed

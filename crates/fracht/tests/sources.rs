@@ -287,7 +287,8 @@ fn changed_git_reference_takes_effect_and_locked_names_both() {
 #[test]
 fn update_works_and_reports_when_the_lockfile_no_longer_fits() {
     let p = app("").build();
-    let Some(_git) = git_repository(&p) else { return };
+    let Some(git) = git_repository(&p) else { return };
+    let gcc = p.install(fakecc::gcc("13.2.0"));
     let url = p.root().with_file_name("g");
     let set = |reference: &str| {
         p.write(
@@ -301,5 +302,22 @@ fn update_works_and_reports_when_the_lockfile_no_longer_fits() {
     set("tag = \"v1.0.0\"");
     p.fracht("fetch").assert().success();
     set("tag = \"v2.0.0\", version = \"2\"");
-    p.fracht("update g").assert().success().stderr_has("Updating g 1.0.0 -> 2.0.0");
+    p.fracht("update g").assert().success().stderr_has("Updating g 1.0.0 -> 2.0.0 ([..] -> [..])");
+
+    set("branch = \"dev\"");
+    p.fracht("update").assert().success().stderr_has("Updating g 2.0.0 -> 3.0.0 ([..])");
+    let before = locked_source(&p);
+    git("commit --quiet --allow-empty -m moved");
+    p.fracht("build --dry-run").toolchain(&gcc).assert().success();
+    assert_eq!(locked_source(&p), before, "a branch moves only on update");
+    let short = |source: &str| source.rsplit('#').next().unwrap_or_default()[..7].to_owned();
+    p.fracht("update")
+        .assert()
+        .success()
+        .stderr_has(&format!("Updating g: {} -> {}", short(&before), short(&locked_source(&p))))
+        .stderr_lacks("already at the newest version");
+    p.fracht("update")
+        .assert()
+        .success()
+        .stderr_has("note: every dependency is already at the newest version");
 }
