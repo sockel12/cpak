@@ -59,6 +59,35 @@ system-libs = ["m"]
 
 `cxx-std` is the oldest standard the upstream code builds with. A recipe without `sources` and without `system = "cmake"` provides headers only.
 
+### A library that needs frameworks or system switches
+
+A library that its users can link only with extra linker arguments says so in `[exports]`. Every program that contains the library, directly or through other packages, gets them:
+
+```toml
+[package]
+name = "window"
+version = "0.3.0"
+cxx-std = "11"
+
+[source]
+url = "https://example.com/window-0.3.tar.gz"
+sha256 = "..."
+
+[build]
+sources = ["src/*.c"]
+
+[exports]
+flags = ["-funsigned-char"]
+link-flags = ["-framework", "Cocoa", "-framework", "IOKit"]
+system-libs = ["m"]
+```
+
+- `system-libs` is for libraries that are linked as `-l<name>`. `"framework Cocoa"` there is an error.
+- `link-flags` holds every other linker argument, one argument per entry: `-framework Cocoa` is two entries.
+- `flags` are compiler flags for the library and for every package that uses it. Use them for settings that the library and its users must agree on, such as whether `char` is signed.
+
+The same keys work in a native package that is not a recipe. The flags are passed as written and are specific to the compiler. A recipe whose library needs different flags on different systems cannot say so yet; see [Limitations]({{< relref "reference/limitations.md" >}}).
+
 ## CMake recipes
 
 ```toml
@@ -90,7 +119,7 @@ fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then
 
 - `libs` names the static libraries in link order, without `lib` and `.a`. They must match what the project installs. An empty list is allowed for a library of headers only.
 - `include-dirs` are directories below the install prefix. The default is `include`. Dependents get them as system include directories.
-- `defines` and `system-libs` work as for native packages.
+- `defines`, `flags`, `link-flags` and `system-libs` reach the packages that depend on it as for a native package.
 
 ### What fracht sets
 
@@ -98,7 +127,9 @@ fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then
 |---|---|
 | `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, `CMAKE_AR` | The compiler and archiver fracht found. |
 | `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The package's `cxx-std`, `ON`, `OFF`. |
-| `CMAKE_CXX_FLAGS` | The `-std=` flag, which CMake older than 3.1 needs. |
+| `CMAKE_CXX_FLAGS` | The `-std=` flag, which CMake older than 3.1 needs, followed by the exported flags described below. |
+| `CMAKE_C_FLAGS` | The exported flags, if there are any. |
+| `CMAKE_C_STANDARD_LIBRARIES`, `CMAKE_CXX_STANDARD_LIBRARIES` | The exported link flags, if there are any. CMake appends them to every link command. |
 | `CMAKE_BUILD_TYPE` | Always `Release`. |
 | `CMAKE_C_FLAGS_RELEASE`, `CMAKE_CXX_FLAGS_RELEASE` | The flags of the profile: `-O0 -g` for dev, `-O2 -DNDEBUG` for release. |
 | `CMAKE_INSTALL_LIBDIR` | `lib` |
@@ -107,6 +138,10 @@ fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then
 | `FETCHCONTENT_FULLY_DISCONNECTED` | `ON` |
 
 The build type is always Release because many projects derive library file names from it. The profile's flags carry what the profile asks for.
+
+The exported flags are the `exports.flags` of every package the CMake package depends on, directly or not, deepest first, followed by its own. The exported link flags are the `exports.link-flags` of the package and of everything it depends on, in link order. They are in the toolchain file and not in the targets that `find_package` provides, so they apply to every target of the project. CMake removes repeated flags from a target's options and would break pairs such as `-include config.h`; the strings of the toolchain file reach the compiler as written. fracht joins the flags with spaces, so an entry cannot contain a space there.
+
+The `[build]` keys `defines`, `flags` and `link-flags` do not apply to a CMake build. Set CMake options in `[build.cmake]` instead.
 
 The build does not download anything at configure time. A project that uses `FetchContent` needs its dependencies provided as fracht dependencies.
 
@@ -123,7 +158,7 @@ A dependency that CMake built is found through its installed package files. Its 
 
 A dependency that fracht built, native or recipe, has a package file that fracht writes. `find_package(<name>)` provides:
 
-- the imported target `<name>::<name>`, with the include directories, defines and link libraries of the package and its dependencies;
+- the imported target `<name>::<name>`, with the include directories, defines, libraries and `system-libs` of the package and its dependencies. Their exported flags and link flags are in the toolchain file instead;
 - the variables `<name>_INCLUDE_DIRS` and `<name>_LIBRARIES`.
 
 ```cmake
