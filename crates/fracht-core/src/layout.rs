@@ -364,6 +364,22 @@ fn extension(path: &str) -> Option<&str> {
     path.rsplit('/').next()?.rsplit_once('.').map(|(_, extension)| extension)
 }
 
+/// The directories below which the `sources` of `programs` can match: of
+/// each pattern, what comes before its first `*`. Relative to the package
+/// root, which is the empty string.
+pub fn program_dirs(programs: &[ProgramTable]) -> BTreeSet<String> {
+    let sources = programs.iter().flat_map(|program| &program.sources);
+    sources
+        .map(|pattern| {
+            let parts: Vec<&str> =
+                pattern.as_str().split('/').filter(|part| *part != ".").collect();
+            let file = parts.len().saturating_sub(1);
+            let fixed = parts.iter().position(|part| is_pattern(part)).unwrap_or(file);
+            parts[..fixed].join("/")
+        })
+        .collect()
+}
+
 pub fn is_pattern(entry: &str) -> bool {
     entry.contains('*')
 }
@@ -472,6 +488,16 @@ mod tests {
             test_programs: &manifest.test_programs,
         };
         arrange(&files(paths), &rules)
+    }
+
+    #[test]
+    fn programs_are_looked_for_below_the_fixed_part_of_their_patterns() {
+        let text = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\
+                    [[bin]]\nname = \"a\"\nsources = [\"tools/a/**\", \"./tools/x/*.cpp\"]\n\
+                    [[bin]]\nname = \"b\"\nsources = [\"gen/b.cpp\", \"top.cpp\"]\n";
+        let manifest = crate::manifest::Manifest::parse(text).unwrap();
+        let dirs: Vec<String> = program_dirs(&manifest.programs).into_iter().collect();
+        assert_eq!(dirs, ["", "gen", "tools/a", "tools/x"]);
     }
 
     fn classify(paths: &[&str]) -> Sources {

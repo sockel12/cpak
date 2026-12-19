@@ -15,7 +15,7 @@ A package has a fixed layout. There is no list of source files in `Fracht.toml`;
 
 All three directories must exist. `fracht new` and `fracht init` create them.
 
-Sources end in `.cpp`, `.cc`, `.cxx` or `.c`. New files are found on the next build, and the manifest does not change when you add, rename or remove one.
+Sources end in `.cpp`, `.cc`, `.cxx` or `.c`. New files are found on the next build, and the manifest does not change when you add, rename or remove one. Names that start with `.` are skipped, and so are symbolic links that lead nowhere or back into a directory they are in.
 
 ## What is built
 
@@ -64,6 +64,8 @@ sources = ["tools/pack/**"]
 name = "long"
 sources = ["tests/long/**"]
 ```
+
+fracht looks for the files of a `[[bin]]` only in the directory its pattern names before the first `*`, here `tools/pack/`. A pattern such as `"*.cpp"` makes it look through the whole package, except `build/`, `vendor/` and the directories of the layout.
 
 `fracht build` builds the library and every program. `fracht run --bin <name>` runs one; with only one program, `fracht run` runs it. `fracht test` builds and runs every test program. Only the package you build gets its programs built: the programs of dependencies are not compiled.
 

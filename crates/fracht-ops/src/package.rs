@@ -101,16 +101,20 @@ impl Package {
                 let below = fsx::files_below(&root.join(dir))?;
                 files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
             }
-            if !manifest.programs.is_empty() {
-                let skipped = [layout::BUILD_DIR, VENDOR_DIR, UPSTREAM_DIR];
-                let elsewhere = |file: &String| {
-                    let top = file.split_once('/').map(|(top, _)| top);
-                    !top.is_some_and(|top| {
-                        layout::REQUIRED_DIRS.contains(&top) || skipped.contains(&top)
-                    })
-                };
-                files.extend(fsx::files_below(root)?.into_iter().filter(elsewhere));
+            // Only where a `[[bin]]` pattern can match, and never into what fracht writes.
+            let skipped = [layout::BUILD_DIR, VENDOR_DIR, UPSTREAM_DIR];
+            let skipped: Vec<&str> = layout::REQUIRED_DIRS.into_iter().chain(skipped).collect();
+            for dir in layout::program_dirs(&manifest.programs) {
+                let top = dir.split('/').next().unwrap_or_default();
+                if dir.is_empty() {
+                    files.extend(fsx::files_below_except(root, &skipped)?);
+                } else if !skipped.contains(&top) {
+                    let below = fsx::files_below(&root.join(&dir))?;
+                    files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
+                }
             }
+            files.sort();
+            files.dedup();
             let rules = Rules {
                 package: &manifest.package.name,
                 exclude: &manifest.build.exclude,
@@ -155,7 +159,10 @@ impl Package {
         let conditional = tables.iter().flat_map(|table| &table.build.sources);
         let needs_files = conditional.clone().next().is_some()
             || manifest.build.sources.iter().flatten().any(|entry| layout::is_pattern(entry));
-        let files = if needs_files { fsx::files_below(source_root)? } else { Vec::new() };
+        // The `build/` of a package fracht does not download holds what fracht wrote.
+        let skipped: &[&str] = if manifest.source.is_none() { &[layout::BUILD_DIR] } else { &[] };
+        let files =
+            if needs_files { fsx::files_below_except(source_root, skipped)? } else { Vec::new() };
         if let Some(entries) = &manifest.build.sources {
             self.sources.library = layout::select(entries, &files);
         }
@@ -240,14 +247,17 @@ impl Package {
     /// The files whose change calls for building again, for a package that
     /// another build system compiles. Relative to the source root.
     pub fn tracked_files(&self) -> Result<Vec<String>, IoError> {
-        let own_output = format!("{}/", layout::BUILD_DIR);
+        let mut files = fsx::files_below_except(&self.source_root, &[layout::BUILD_DIR])?;
         // A CMake project may lie below `build/`, as zstd's does in `build/cmake`.
         let source_dir = self.cmake_source_dir();
-        let source_dir = source_dir.strip_prefix(&self.source_root).unwrap_or(&source_dir);
-        let project = format!("{}/", source_dir.to_string_lossy());
-        let files = fsx::files_below(&self.source_root)?;
-        let tracked = |file: &String| !file.starts_with(&own_output) || file.starts_with(&project);
-        Ok(files.into_iter().filter(tracked).collect())
+        let project = source_dir.strip_prefix(&self.source_root).unwrap_or(&source_dir);
+        if project.starts_with(layout::BUILD_DIR) {
+            let project = project.to_string_lossy();
+            let below = fsx::files_below(&source_dir)?;
+            files.extend(below.into_iter().map(|file| format!("{project}/{file}")));
+            files.sort();
+        }
+        Ok(files)
     }
 
     /// The rules for a package under development, for its headers, library
