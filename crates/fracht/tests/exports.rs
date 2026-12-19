@@ -175,3 +175,16 @@ fn system_libs_are_linked_in_the_order_they_are_written() {
     let link = joined(&gcc.link_of("bin/app"));
     assert!(link.contains("libtls.a -lpng -lssl -lcrypto -lz -o "), "{link}");
 }
+
+#[test]
+fn own_defines_override_what_dependencies_export() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dependencies]\nmid = { path = \"../mid\" }\n\n\
+                    [build]\ndefines = [\"LOG_LEVEL=2\"]\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    library(&p, "mid", "[exports]\ndefines = [\"LOG_LEVEL=0\", \"MID_API\"]\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let app = joined(&gcc.compilation_of("src/app.cpp"));
+    assert!(app.contains(" -DLOG_LEVEL=0 -DMID_API -DLOG_LEVEL=2 "), "{app}");
+}

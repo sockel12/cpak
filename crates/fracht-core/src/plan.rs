@@ -398,8 +398,11 @@ impl Planner<'_> {
         links.extend(system_lib_flags(units, &closure));
         let include_dirs: Vec<PathBuf> =
             closure.iter().flat_map(|&unit| self.include_dirs(unit)).collect();
-        let defines: Vec<String> =
-            closure.iter().flat_map(|&unit| units[unit].exported_defines.iter().cloned()).collect();
+        let defines: Vec<String> = closure
+            .iter()
+            .rev()
+            .flat_map(|&unit| units[unit].exported_defines.iter().cloned())
+            .collect();
         ImportedPackage {
             name: units[index].label(),
             library: own.map(PathBuf::as_path),
@@ -464,7 +467,7 @@ impl Planner<'_> {
         // Headers that CMake installs are not there before it has run. Which
         // of them the source reads, and whether they changed, the depfile says.
         let mut after = Vec::new();
-        for &dependency in dependencies.clone() {
+        for &dependency in dependencies {
             for dir in self.include_dirs(dependency) {
                 args.extend(["-isystem".to_owned(), path_arg(&dir)]);
             }
@@ -472,13 +475,13 @@ impl Planner<'_> {
                 after.extend(self.built[dependency].as_ref().map(|built| built.action));
             }
         }
-        let inherited =
-            dependencies.flat_map(|&dependency| &input.units[dependency].exported_defines);
         let none: &[String] = &[];
         let (test_defines, test_flags) =
             if is_test { (&unit.test_defines[..], &unit.test_flags[..]) } else { (none, none) };
-        let defines = profile.defines.iter().chain(&unit.defines).chain(test_defines);
-        for define in defines.chain(&unit.exported_defines).chain(inherited) {
+        // As flags: what the package inherits first, so that its own come last and win.
+        let exported = closure.iter().rev().flat_map(|&unit| &input.units[unit].exported_defines);
+        let defines = profile.defines.iter().chain(exported).chain(&unit.defines);
+        for define in defines.chain(test_defines) {
             args.push(format!("-D{define}"));
         }
         if closure.iter().any(|&unit| uses_threads(&input.units[unit])) {
@@ -957,6 +960,28 @@ mod tests {
     }
 
     #[test]
+    fn defines_come_deepest_first_and_the_packages_own_last() {
+        let level = |name: &str| vec![format!("LEVEL={name}")];
+        let t = Unit {
+            dependencies: vec![1, 2],
+            exported_defines: level("t-exported"),
+            defines: level("t"),
+            ..native("t")
+        };
+        let a = Unit { dependencies: vec![3], exported_defines: level("a"), ..native("a") };
+        let b = Unit { dependencies: vec![3], exported_defines: level("b"), ..native("b") };
+        let d = Unit { exported_defines: level("d"), ..native("d") };
+        let plan = planned(&[t, a, b, d], false);
+        let compile = plan.actions.iter().find(|a| a.subject == "t src/t.cpp").unwrap();
+        assert!(
+            joined(compile)
+                .contains("-DLEVEL=d -DLEVEL=a -DLEVEL=b -DLEVEL=t-exported -DLEVEL=t -MD"),
+            "{}",
+            joined(compile)
+        );
+    }
+
+    #[test]
     fn system_libs_keep_the_order_they_are_written_in_and_their_last_place() {
         let libs = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
         let app = Unit {
@@ -991,6 +1016,7 @@ mod tests {
             test_sources: vec!["tests/t.cpp".to_owned()],
             test_programs: vec![program("long", &["tests/long.cpp"])],
             defines: vec!["OWN".to_owned()],
+            exported_defines: vec!["APP_API".to_owned()],
             test_defines: vec!["DATA=\"/work/app/tests/data\"".to_owned()],
             flags: vec!["-fown".to_owned()],
             test_flags: vec!["-ftest".to_owned()],
@@ -1020,7 +1046,7 @@ mod tests {
         );
         assert_eq!(
             from(library, "-DCHECKED"),
-            "-DCHECKED -DOWN -DLOW -fsanitize=address -flow -include low.h -fapp -include app.h \
+            "-DCHECKED -DLOW -DAPP_API -DOWN -fsanitize=address -flow -include low.h -fapp -include app.h \
              -fown -MD -MF /work/app/build/dev/obj/app/src/app.cpp.d \
              -c /work/app/src/app.cpp -o /work/app/build/dev/obj/app/src/app.cpp.o"
         );
@@ -1035,7 +1061,7 @@ mod tests {
             let tail = from(test, "-DCHECKED");
             assert!(
                 tail.starts_with(
-                    "-DCHECKED -DOWN -DDATA=\"/work/app/tests/data\" -DLOW -fsanitize=address \
+                    "-DCHECKED -DLOW -DAPP_API -DOWN -DDATA=\"/work/app/tests/data\" -fsanitize=address \
                      -flow -include low.h -fapp -include app.h -fown -ftest -MD"
                 ),
                 "{tail}"

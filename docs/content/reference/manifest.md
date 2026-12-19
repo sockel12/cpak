@@ -220,14 +220,14 @@ A compile command lists, in this order:
 2. `-Wall -Wextra` for the package you build, `-w` for a dependency;
 3. the package's own include directories with `-iquote`, `include/` then `src/`, and for a test source `tests/` after them;
 4. the include directories of the dependencies with `-isystem`;
-5. the defines: the profile's `defines`, `[build] defines`, for a test source `[build.test] defines`, the package's own `[exports] defines`, then those of its dependencies;
+5. the defines: the profile's `defines`, the exported defines of the dependencies, deepest first, the package's own `[exports] defines`, `[build] defines`, then for a test source `[build.test] defines`;
 6. `-pthread`, if a package of the build has `"pthread"` in `system-libs`;
 7. the profile's `flags`;
 8. the exported flags of the dependencies, deepest first, then the package's own `[exports] flags`;
 9. `[build] flags`, then for a test source `[build.test] flags`;
 10. `-MD -MF <file> -c <source> -o <object>`.
 
-Where two flags contradict each other the compiler takes the later one, so a package's own flags override the profile's and what it inherits, and the test settings override those of `[build]`. A macro defined twice with different values gives a warning, and the later definition counts.
+Where two flags contradict each other the compiler takes the later one, so a package's own flags override the profile's and what it inherits, and the test settings override those of `[build]`. Defines follow the same rule: a macro defined twice with different values gives a warning, and the later definition counts, so `[build] defines = ["SPDLOG_ACTIVE_LEVEL=0"]` overrides the value a dependency exports. A profile define comes first and is overridden by any package that defines the same macro.
 
 A link command lists the objects and libraries, the exported `link-flags` in link order, the profile's `link-flags`, the root's `[build] link-flags`, the flags of the profile's `link` setting and the `system-libs`; see [`[exports]`](#exports).
 
