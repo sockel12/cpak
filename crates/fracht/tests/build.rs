@@ -558,3 +558,20 @@ fn upper_case_and_plus_extensions_are_compiled_as_cpp() {
     }
     assert!(gcc.compilation_of("src/plain.c").program.ends_with("gcc"));
 }
+
+#[test]
+fn static_runtime_is_refused_when_building_for_macos() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [profile.release]\nlink = \"static-runtime\"\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    let mac = p.install(fakecc::clang("17.0.0").target("arm64-apple-darwin25.1.0"));
+    p.fracht("build").toolchain(&mac).assert().success();
+    p.fracht("build --release").toolchain(&mac).assert().failure().stderr_has(
+        "error: `link = \"static-runtime\"` under [profile.release] is for GNU toolchains, \
+             but this build is for macOS",
+    );
+
+    let linux = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build --release").toolchain(&linux).assert().success();
+    assert!(linux.link_of("bin/app").has("-static-libstdc++"));
+}

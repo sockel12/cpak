@@ -53,7 +53,7 @@ Settings of the two build profiles. `fracht build` uses `dev`; `--release` uses 
 |---|---|---|---|---|
 | `opt-level` | `0`, `1`, `2`, `3` or `"s"` | `0` | `2` | Passes `-O0`, `-O1`, `-O2`, `-O3` or `-Os`. Any level above 0 also defines `NDEBUG`. |
 | `debug` | bool | `true` | `false` | Adds `-g`. |
-| `link` | string | `"dynamic"` | `"dynamic"` | `"dynamic"` links as usual. `"static-runtime"` adds `-static-libstdc++ -static-libgcc`. `"static"` adds `-static` and works reliably only with musl. |
+| `link` | string | `"dynamic"` | `"dynamic"` | `"dynamic"` links as usual. `"static-runtime"` adds `-static-libstdc++ -static-libgcc`, for GNU toolchains such as GCC on Linux; on macOS it is an error, because there is no static C++ runtime to link. `"static"` adds `-static` and works reliably only with musl. |
 | `defines` | list of strings | `[]` | `[]` | Macros for compiling every package of the build, such as `"_GLIBCXX_ASSERTIONS"`. |
 | `flags` | list of strings | `[]` | `[]` | Compiler flags for every package of the build. |
 | `link-flags` | list of strings | `[]` | `[]` | Linker flags for every program and test program. |

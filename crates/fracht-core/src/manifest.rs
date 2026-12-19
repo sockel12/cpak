@@ -12,7 +12,7 @@ use crate::cxx_std::CxxStd;
 use crate::layout;
 use crate::name::PackageName;
 use crate::placeholder::Expandable;
-use crate::target::{Cfg, CompilerKind, Target};
+use crate::target::{Cfg, CompilerKind, Os, Target};
 use crate::version::{Version, VersionReq};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -861,6 +861,21 @@ impl TryFrom<toml::Value> for OptLevel {
     }
 }
 
+impl Profile {
+    /// Why the profile's settings cannot be used for `target`, if they cannot.
+    pub fn unsupported_on(&self, target: &Target, kind: ProfileKind) -> Option<String> {
+        (self.link == LinkMode::StaticRuntime && target.os == Some(Os::Macos)).then(|| {
+            format!(
+                "`link = \"static-runtime\"` under [profile.{}] is for GNU toolchains, \
+                 but this build is for macOS\n  \
+                 macOS has no static C++ runtime to link; remove the setting, \
+                 or build with it on Linux",
+                kind.dir_name()
+            )
+        })
+    }
+}
+
 /// How much of the C and C++ runtime is linked into executables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -906,6 +921,19 @@ mod tests {
             (release.link, release.opt_level, release.debug),
             (LinkMode::Static, OptLevel::Size, false)
         );
+    }
+
+    #[test]
+    fn static_runtime_is_refused_for_macos_only() {
+        let manifest = parse_with("[profile.release]\nlink = \"static-runtime\"\n").unwrap();
+        let release = manifest.profile(ProfileKind::Release);
+        let macos = Target::from_triple("arm64-apple-darwin25.1.0");
+        let problem = release.unsupported_on(&macos, ProfileKind::Release).unwrap();
+        assert!(problem.starts_with("`link = \"static-runtime\"` under [profile.release]"));
+        let linux = Target::from_triple("x86_64-pc-linux-gnu");
+        assert_eq!(release.unsupported_on(&linux, ProfileKind::Release), None);
+        let dev = manifest.profile(ProfileKind::Dev);
+        assert_eq!(dev.unsupported_on(&macos, ProfileKind::Dev), None);
     }
 
     #[test]
