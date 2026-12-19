@@ -81,6 +81,12 @@ fn package_in_a_git_work_tree_holds_what_git_does_not_ignore_and_keeps_executabl
         "error: notes/rc is a symbolic link to [..]/outside.txt, which lies outside the package",
     );
     fs::remove_file(p.root().join("notes/rc")).unwrap();
+    std::os::unix::fs::symlink("nowhere.txt", p.root().join("notes/gone")).unwrap();
+    p.fracht("package --list")
+        .assert()
+        .failure()
+        .stderr_has("error: notes/gone is a symbolic link to nowhere.txt, which does not exist");
+    fs::remove_file(p.root().join("notes/gone")).unwrap();
     std::os::unix::fs::symlink("..", p.root().join("notes/up")).unwrap();
     p.fracht("package --list")
         .assert()
@@ -171,4 +177,17 @@ fn registry_server_refuses_a_name_that_differs_only_by_dash_and_underscore() {
     );
     first.write("Fracht.toml", &first.read("Fracht.toml").replace("0.1.0", "0.2.0"));
     publish(&first).success().stderr_has("Published a-b 0.2.0[..]");
+}
+
+#[test]
+fn cmake_project_below_build_is_packaged_without_what_fracht_writes_there() {
+    let manifest = format!("{CMAKE_MANIFEST}\n[build.cmake]\nsource-dir = \"build/cmake\"\n");
+    let p = project()
+        .file("Fracht.toml", &manifest)
+        .file("build/cmake/CMakeLists.txt", "project(pk CXX)\n")
+        .file("build/dev/obj.o", "")
+        .file("build/package/pk-0.9.0.fracht", "")
+        .file("lib/pk.c", "")
+        .build();
+    assert_eq!(listed(&p), ["Fracht.toml", "build/cmake/CMakeLists.txt", "lib/pk.c"]);
 }

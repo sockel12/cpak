@@ -18,8 +18,8 @@ use crate::package::Package;
 
 /// Top-level files that travel with the sources if present.
 const DOCUMENT_PREFIXES: [&str; 4] = ["LICENSE", "COPYING", "NOTICE", "README"];
-/// Top-level directories that fracht writes or fills itself.
-const OWN_DIRS: [&str; 3] = [layout::BUILD_DIR, VENDOR_DIR, UPSTREAM_DIR];
+/// Top-level directories that fracht fills itself, besides `build/`.
+const OWN_DIRS: [&str; 2] = [VENDOR_DIR, UPSTREAM_DIR];
 
 pub struct Packed {
     pub archive: Vec<u8>,
@@ -50,7 +50,15 @@ pub enum PackError {
 
 pub fn pack(package: &Package) -> Result<Packed, PackError> {
     let (ignored_by_git, notes) = git_files(&package.root)?;
-    let all = collect(&package.root, ignored_by_git.as_ref())?;
+    // A CMake project may lie below `build/`, as zstd's does in `build/cmake`;
+    // then only what fracht itself writes there stays out.
+    let cmake_dir = package.cmake_source_dir();
+    let keeps_build = package.manifest.source.is_none()
+        && package.is_built_by_cmake()
+        && cmake_dir
+            .strip_prefix(&package.root)
+            .is_ok_and(|dir| dir.starts_with(layout::BUILD_DIR));
+    let all = collect(&package.root, ignored_by_git.as_ref(), keeps_build)?;
     let is_document = |name: &str| DOCUMENT_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
     let in_dir = |file: &str, dirs: &[&str]| {
         file.split_once('/').is_some_and(|(top, _)| dirs.contains(&top))
@@ -147,10 +155,15 @@ struct Found {
 /// Hidden files, what fracht keeps in the package itself and what git
 /// ignores are left out. A symbolic link is packed as what it points to,
 /// which must lie inside the package.
-fn collect(root: &Path, git: Option<&BTreeSet<String>>) -> Result<Vec<Found>, PackError> {
+fn collect(
+    root: &Path,
+    git: Option<&BTreeSet<String>>,
+    keeps_build: bool,
+) -> Result<Vec<Found>, PackError> {
     let real_root = root.canonicalize().map_err(fsx::error("resolve", root))?;
     let mut found = Vec::new();
-    let mut walk = Walk { real_root: &real_root, git, found: &mut found, ancestors: Vec::new() };
+    let mut walk =
+        Walk { real_root: &real_root, git, keeps_build, found: &mut found, ancestors: Vec::new() };
     walk.dir(&real_root, "")?;
     found.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(found)
@@ -159,6 +172,8 @@ fn collect(root: &Path, git: Option<&BTreeSet<String>>) -> Result<Vec<Found>, Pa
 struct Walk<'a> {
     real_root: &'a Path,
     git: Option<&'a BTreeSet<String>>,
+    /// Whether `build/` is walked, without what fracht writes there.
+    keeps_build: bool,
     found: &'a mut Vec<Found>,
     /// The resolved directories being walked, to notice a link back to one of them.
     ancestors: Vec<PathBuf>,
@@ -175,8 +190,13 @@ impl Walk<'_> {
         for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
             let relative = format!("{prefix}{name}");
-            let own = prefix.is_empty()
-                && (OWN_DIRS.contains(&name.as_str()) || name == brand::LOCK_FILE);
+            let build_output = format!("{}/", layout::BUILD_DIR) == prefix
+                && layout::BUILD_OUTPUTS.contains(&name.as_str());
+            let own = build_output
+                || prefix.is_empty()
+                    && (OWN_DIRS.contains(&name.as_str())
+                        || name == brand::LOCK_FILE
+                        || (name == layout::BUILD_DIR && !self.keeps_build));
             if name.starts_with('.') || own {
                 continue;
             }
@@ -241,6 +261,7 @@ mod tests {
         let walk = Walk {
             real_root: Path::new("/"),
             git: Some(&files),
+            keeps_build: false,
             found: &mut found,
             ancestors: vec![],
         };
@@ -252,8 +273,13 @@ mod tests {
         assert!(walk.allowed_by_git("link/inner.h", false));
         assert!(!walk.allowed_by_git("cmake-build-debug", true));
         let mut found = Vec::new();
-        let outside =
-            Walk { real_root: Path::new("/"), git: None, found: &mut found, ancestors: vec![] };
+        let outside = Walk {
+            real_root: Path::new("/"),
+            git: None,
+            keeps_build: false,
+            found: &mut found,
+            ancestors: vec![],
+        };
         assert!(outside.allowed_by_git("anything", false));
     }
 }
