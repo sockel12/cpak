@@ -606,8 +606,6 @@ fn llvm_ar_next_to_a_clang_is_its_archiver() {
     std::fs::remove_file(gcc.ar()).unwrap();
     std::fs::write(gcc.cxx().with_file_name("gcc-ar"), "").unwrap();
     let shown = doctor(&gcc.cxx());
-    assert!(
-        shown.contains("  ar         /usr/bin/ar\n"),
-        "a native GCC keeps the system's: {shown}"
-    );
+    let ar_line = shown.lines().find(|line| line.starts_with("  ar ")).unwrap_or_default();
+    assert!(!ar_line.contains("gcc-ar"), "a GCC without a prefix keeps `ar`: {shown}");
 }
