@@ -52,7 +52,12 @@ pub fn checkout(
     let offline = session.http.offline();
     let git = |args: &[&str]| run(url, &repository, args);
     store::remove_partials(&repository)?;
-    if repository.exists() && git(&["rev-parse", "--git-dir"]).is_err() {
+    let usable = || {
+        repository.join("HEAD").is_file()
+            && repository.join("objects").is_dir()
+            && git(&["rev-parse", "--git-dir"]).is_ok()
+    };
+    if repository.exists() && !usable() {
         // Left by a clone that was interrupted before fracht cloned beside it.
         fsx::remove_dir_all(&repository)?;
     }
