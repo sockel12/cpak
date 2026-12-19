@@ -40,12 +40,13 @@ pub fn checkout(
 ) -> Result<Checkout, GitError> {
     let fetch_url = session.settings.mirrored(url);
     let key = store::key(url);
-    let tree = |commit: &str| session.home.sources().join("git").join(format!("{key}-{commit}"));
+    let trees = session.home.sources()?.join("git");
+    let tree = |commit: &str| trees.join(format!("{key}-{commit}"));
     if let Some(commit) = locked_commit.filter(|commit| tree(commit).is_dir()) {
         return Ok(Checkout { dir: tree(commit), commit: commit.to_owned() });
     }
 
-    let repository = session.home.git().join(&key);
+    let repository = session.home.git()?.join(&key);
     let offline = session.http.offline();
     let git = |args: &[&str]| run(url, &repository, args);
     if !repository.is_dir() {

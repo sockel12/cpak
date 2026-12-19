@@ -74,6 +74,8 @@ Path dependencies and vendored packages are built directly in `build/<profile>/`
 | `src/git/<key>-<commit>/` | Exported trees of git dependencies. |
 | `git/<key>/` | Bare clones of git repositories. |
 
+Each of `registry/`, `src/` and `git/` holds a file `.fracht-cache`, written when fracht created the directory. [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes only directories that have it or that it recognizes as made by fracht 0.1.
+
 The home directory holds no build output. A build reads the unpacked sources and never changes them: objects, libraries and the build trees of CMake are written to the package's `build/`.
 
 ## Cleaning up

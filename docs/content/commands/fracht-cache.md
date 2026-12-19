@@ -22,7 +22,11 @@ fracht cache clean [OPTIONS]
 | `git/` | Bare clones of git repositories. |
 | `built/` | Builds of dependencies, left by older versions of fracht. |
 
-It does not touch `config.toml`, `credentials.toml`, `templates/` or any other file or directory. The home directory is `~/.fracht`, or the directory named by `FRACHT_HOME`. If that is your own home directory or the root of the file system, the command refuses, also with `--dry-run`, because a `src/` or `git/` there is most likely not fracht's.
+It does not touch `config.toml`, `credentials.toml`, `templates/` or any other file or directory. The home directory is `~/.fracht`, or the directory named by `FRACHT_HOME`.
+
+fracht removes only directories it can tell are its own. When it creates one of the directories above, it writes a file `.fracht-cache` into it, and `fracht cache clean` removes a directory only if that file is there. Directories that fracht 0.1 created have no such file. fracht recognizes them by their contents, which no project of yours has: `registry/` holds one directory per registry with nothing but `config.json`, `index/` and `archives/`; `src/` holds nothing but unpacked sources, each a package whose `Fracht.toml` names the version its directory is named after or a directory named after a checksum or commit; `git/` holds bare repositories named by 16 hexadecimal digits; `built/` holds directories named `<name>-<version>-<16 hexadecimal digits>`. An empty directory counts as fracht's, since removing it loses nothing. Such a directory is removed, and the next command that uses it writes `.fracht-cache` into it. Any other directory is left alone with a warning, which says how to delete it by hand if it is fracht's after all.
+
+The command refuses to run, also with `--dry-run`, if the home directory is your own home directory or the root of the file system, if it holds a `Fracht.toml` or lies inside a directory that does, or if it holds `.git`. Any of these means that `FRACHT_HOME` names a project, not a directory of fracht's.
 
 The command works outside a package and needs no network. It prints how much it removed, counted as the sizes of the files. A directory that does not exist is skipped. A directory that is a symbolic link is unlinked, and what it points to stays.
 
@@ -60,6 +64,12 @@ Removes the downloads, the unpacked sources and the git clones.
 ```console
 $ fracht cache clean
 note: there is nothing to remove in /home/you/.fracht
+```
+
+```console
+$ FRACHT_HOME=. fracht cache clean
+error: refusing to clean .: it holds Fracht.toml, not fracht's
+  FRACHT_HOME should name a directory of its own such as ~/.fracht; check what it is set to
 ```
 
 ## See also

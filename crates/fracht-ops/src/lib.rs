@@ -8,6 +8,7 @@ pub mod git;
 pub mod graph;
 pub mod home;
 pub mod http;
+mod legacy;
 pub mod package;
 pub mod publish;
 pub mod registry;

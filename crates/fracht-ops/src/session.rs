@@ -96,7 +96,7 @@ impl Session {
 
     /// Makes the package archive behind a `url` dependency available on disk.
     pub fn url_source(&self, url: &str, expected: &Sha256) -> Result<PathBuf, UrlSourceError> {
-        let destination = self.home.sources().join("url").join(expected.as_str());
+        let destination = self.home.sources()?.join("url").join(expected.as_str());
         if destination.is_dir() {
             return Ok(destination);
         }
@@ -115,7 +115,7 @@ impl Session {
         let Source { url, sha256, strip_prefix } = source;
         let variant = strip_prefix.as_deref().map(|prefix| format!("-{}", store::key(prefix)));
         let name = format!("{sha256}{}", variant.unwrap_or_default());
-        let destination = self.home.sources().join("upstream").join(name);
+        let destination = self.home.sources()?.join("upstream").join(name);
         if destination.is_dir() {
             return Ok(destination);
         }
