@@ -1,8 +1,10 @@
-//! Registry credentials never show up in what fracht prints.
+//! Where registry credentials go: never to a mirror on another host, and
+//! never into what fracht prints.
 
 use fracht_testkit::{FileHost, Flavor, HostRules, Project, fakecc, package, registry};
 
 const TOKEN: &str = "s3cret-company-token";
+const PROJECT_SETTINGS: &str = ".fracht/config.toml";
 
 fn app() -> Project {
     let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
@@ -28,6 +30,59 @@ fn bearer_registry(url: &str) -> String {
 
 fn token_file(extra: &str) -> String {
     format!("[registries.company]\ntoken = \"{TOKEN}\"\n{extra}")
+}
+
+#[track_caller]
+fn never_authorized(host: &FileHost) {
+    let requests = host.requests();
+    assert!(requests.iter().all(|request| request.authorization.is_none()), "{requests:?}");
+}
+
+#[test]
+fn a_mirror_on_another_host_gets_no_credentials_and_errors_name_it() {
+    let p = app();
+    let (company, _) = company_and_elsewhere(&p, private());
+    let mirror_dir = p.root().with_file_name("mirror");
+    let mirror = FileHost::start(&mirror_dir, private());
+    let registry = bearer_registry(company.url());
+    let mirrors = format!("[mirrors]\n\"{}/\" = \"{}/\"\n", company.url(), mirror.url());
+    p.write_home("config.toml", &format!("{registry}{mirrors}"));
+    p.write_home("credentials.toml", &token_file(""));
+
+    p.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: [..]registry `company` has no config.json at {}/ (the mirror of {}/)",
+            mirror.url(),
+            company.url()
+        ))
+        .stderr_has("[..]credentials are not sent to mirrors on other hosts")
+        .stderr_has("  to use a mirror of a private registry, configure the mirror as the registry's `index`");
+    never_authorized(&mirror);
+    assert!(company.requests().is_empty());
+
+    // The same through a mirror in the project's settings.
+    let artifactory =
+        FileHost::start(&mirror_dir, HostRules { flavor: Flavor::Artifactory, ..private() });
+    p.write_home("config.toml", &registry);
+    p.write(
+        PROJECT_SETTINGS,
+        &format!("[mirrors]\n\"{}/\" = \"{}/\"\n", company.url(), artifactory.url()),
+    );
+    p.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: [..]registry `company`: {}/se/cr/secretlib: the server answered 401: Authentication is required",
+            artifactory.url()
+        ))
+        .stderr_has(&format!(
+            "  the credentials of registry `company` are sent only to {}, where its index is, and not to mirrors on other hosts",
+            company.url()
+        ));
+    never_authorized(&artifactory);
+    assert!(company.requests().is_empty());
 }
 
 #[test]

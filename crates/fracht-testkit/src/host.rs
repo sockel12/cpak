@@ -9,11 +9,20 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct FileHost {
     url: String,
     dir: PathBuf,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+/// What the host saw of one request.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub authorization: Option<String>,
 }
 
 #[derive(Default)]
@@ -45,14 +54,21 @@ impl FileHost {
     pub fn start(dir: &Path, rules: HostRules) -> FileHost {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind file host");
         let url = format!("http://{}", listener.local_addr().expect("file host address"));
-        let served = Arc::new(Served { dir: dir.to_owned(), rules });
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let served =
+            Arc::new(Served { dir: dir.to_owned(), rules, requests: Arc::clone(&requests) });
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let served = Arc::clone(&served);
                 std::thread::spawn(move || served.answer(stream));
             }
         });
-        FileHost { url, dir: dir.to_owned() }
+        FileHost { url, dir: dir.to_owned(), requests }
+    }
+
+    /// Every request answered so far, in order.
+    pub fn requests(&self) -> Vec<Request> {
+        self.requests.lock().expect("request log").clone()
     }
 
     pub fn url(&self) -> &str {
@@ -74,6 +90,7 @@ impl FileHost {
 struct Served {
     dir: PathBuf,
     rules: HostRules,
+    requests: Arc<Mutex<Vec<Request>>>,
 }
 
 impl Served {
@@ -105,6 +122,11 @@ impl Served {
             return;
         }
 
+        self.requests.lock().expect("request log").push(Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            authorization: authorization.clone(),
+        });
         let allowed = self
             .rules
             .private_token
