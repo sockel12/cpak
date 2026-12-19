@@ -15,7 +15,7 @@ env:
 
 jobs:
   linux:
-    name: Linux (static, i686 and x86_64)
+    name: Linux (static, i686, x86_64 and arm64)
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -42,7 +42,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          for target in i686-unknown-linux-musl x86_64-unknown-linux-musl; do
+          for target in i686-unknown-linux-musl x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
             .github/scripts/package-release.sh "$VERSION" "$target" "target/dist/$target"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -50,6 +50,25 @@ jobs:
           name: release-linux
           path: release/*.tar.gz
           if-no-files-found: error
+      # An artifact does not keep the executable bit; a tar file does.
+      - run: tar --directory target/dist --create --file arm64.tar aarch64-unknown-linux-musl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-with-tests
+          path: arm64.tar
+          retention-days: 1
+
+  arm64:
+    name: Static arm64 binaries on arm64
+    needs: linux
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: arm64-with-tests
+      - run: tar --extract --file arm64.tar
+      - run: .github/scripts/smoke.sh aarch64-unknown-linux-musl
 
   macos:
     name: macOS (Apple silicon and Intel)
@@ -76,16 +95,23 @@ jobs:
 
   draft:
     name: Draft release
-    needs: [linux, macos]
+    needs: [linux, arm64, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: release
           merge-multiple: true
+      # Lets anyone check that an archive was built by this workflow from this commit:
+      # gh attestation verify <archive> --repo <owner>/<repository>
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*.tar.gz
       - name: Create the draft with the archives and their checksums
         working-directory: release
         env:

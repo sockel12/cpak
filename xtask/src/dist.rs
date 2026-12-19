@@ -14,8 +14,11 @@ use crate::third_party;
 /// The oldest machines fracht supports run this target.
 pub const BASELINE: &str = "i686-unknown-linux-musl";
 
-const TARGETS: &[(&str, Machine)] =
-    &[(BASELINE, Machine::X86), ("x86_64-unknown-linux-musl", Machine::X86_64)];
+const TARGETS: &[(&str, Machine)] = &[
+    (BASELINE, Machine::X86),
+    ("x86_64-unknown-linux-musl", Machine::X86_64),
+    ("aarch64-unknown-linux-musl", Machine::Aarch64),
+];
 const IN_CONTAINER: &str = "--in-container";
 /// Whoever gets the binaries has to get these with them.
 const LICENSE_FILES: [&str; 3] =
