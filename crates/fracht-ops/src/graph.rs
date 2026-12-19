@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
+use fracht_core::cycle;
 use fracht_core::index::IndexEntry;
 use fracht_core::lockfile::{LockedPackage, Lockfile, LockfileError};
 use fracht_core::manifest::{Dependency, Manifest};
@@ -115,6 +116,14 @@ pub enum GraphError {
         by = want.by
     )]
     IndexNamesUnknownRegistry { name: PackageName, want: Want },
+    #[error(
+        "the dependencies form a cycle: {}\n  \
+         a package cannot depend on itself, not even through others; remove one of these dependencies",
+        .0.join(" → ")
+    )]
+    Cycle(Vec<String>),
+    #[error("`{0}` depends on itself\n  remove `{0}` from the dependencies in its {file}", file = brand::MANIFEST_FILE)]
+    DependsOnItself(PackageName),
     #[error(transparent)]
     Resolve(#[from] ResolveError),
     #[error(
@@ -311,6 +320,7 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
         node.dependencies = dependencies;
         node.dev_dependencies = dev_dependencies;
     }
+    refuse_cycles(&nodes)?;
 
     let lockfile = Lockfile::new(lock_entries);
     if recorded.as_ref() != Some(&lockfile) {
@@ -320,6 +330,22 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
         fsx::write(&lock_path, lockfile.render())?;
     }
     Ok(Graph { nodes })
+}
+
+/// Development dependencies count too: a static library that the root's
+/// tests link cannot itself need the root, whose library comes first.
+fn refuse_cycles(nodes: &[Node]) -> Result<(), GraphError> {
+    let successors: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|node| node.dependencies.iter().chain(&node.dev_dependencies).copied().collect())
+        .collect();
+    let Some(cycle) = cycle::find(&successors) else { return Ok(()) };
+    let names: Vec<&PackageName> =
+        cycle.iter().map(|&index| &nodes[index].package.manifest.package.name).collect();
+    match names.as_slice() {
+        [name, _] => Err(GraphError::DependsOnItself((*name).clone())),
+        _ => Err(GraphError::Cycle(names.iter().map(ToString::to_string).collect())),
+    }
 }
 
 impl Graph {

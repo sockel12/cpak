@@ -30,6 +30,7 @@ Rules:
 - `url` needs `sha256` and nothing else. The archive is a `.tar.gz` that contains a fracht package: a `Fracht.toml` at its top level or in a single top-level directory. Upstream source archives belong in a [recipe]({{< relref "reference/recipes.md" >}}).
 - A `version` next to `path` or `git` is checked against the package found there. Without one, any version is accepted.
 - A published package may depend only on registry packages.
+- No package may depend on itself, directly or through others. fracht names the cycle, such as `cy1 → cy2 → cy1`. Unlike Cargo, this includes a development dependency that depends on your package: the libraries of a test program are linked in one order, so such a library would come before the one it needs.
 
 ## Requirements
 

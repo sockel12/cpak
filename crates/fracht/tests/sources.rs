@@ -161,3 +161,43 @@ fn publishing_to_a_second_registry_names_where_dependencies_come_from() {
         .stdout_has("── secretlib 1.0.0 (company)")
         .stdout_has("── zlib 1.3.1 (default)");
 }
+
+#[test]
+fn dependency_cycles_are_refused_by_name() {
+    let library = |name: &str, dependency: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n[dependencies]\n{dependency} = {{ path = \"../{dependency}\" }}\n"
+        )
+    };
+    let p = app("cy1 = { path = \"../cy1\" }\n")
+        .file("../cy1/Fracht.toml", &library("cy1", "cy2"))
+        .file("../cy2/Fracht.toml", &library("cy2", "cy1"))
+        .build();
+    for command in ["tree", "build", "fetch"] {
+        p.fracht(command)
+            .assert()
+            .failure()
+            .stderr_has("error: the dependencies form a cycle: cy1 → cy2 → cy1")
+            .stderr_has("  a package cannot depend on itself, not even through others; remove one of these dependencies");
+    }
+
+    let p = app("app = { path = \".\" }\n").build();
+    p.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has("error: `app` depends on itself")
+        .stderr_has("  remove `app` from the dependencies in its Fracht.toml");
+
+    let p = package("app")
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n[dev-dependencies]\nhelper = { path = \"../helper\" }\n",
+        )
+        .file("../helper/Fracht.toml", &library("helper", "app").replace("../app", "../project"))
+        .build();
+    p.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has("error: the dependencies form a cycle: app → helper → app");
+    assert!(!p.root().join("Fracht.lock").exists());
+}
