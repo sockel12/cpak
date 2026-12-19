@@ -56,6 +56,17 @@ fn settle() -> Duration {
     SETTLE + jitter()
 }
 
+/// Whether `answered` is `index` with https instead of http, on any port.
+fn moved_to_https(index: &str, answered: &str) -> bool {
+    let host = |origin: &str| {
+        let authority = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+        authority.rsplit_once(':').map_or(authority, |(host, _)| host).to_owned()
+    };
+    index.starts_with("http://")
+        && answered.starts_with("https://")
+        && host(index) == host(answered)
+}
+
 pub struct RegistryClient<'a> {
     name: String,
     /// Ends with `/`.
@@ -143,19 +154,25 @@ impl<'a> RegistryClient<'a> {
         (http::origin(url) == http::origin(&self.index)).then_some(auth)
     }
 
-    /// What went with a request that was answered with 401 or 403.
-    fn denied_reason(&self, authenticated: bool) -> String {
+    /// What went with a request to `url` that was answered with 401 or 403.
+    fn denied_reason(&self, authenticated: bool, url: &str) -> String {
         match &self.auth {
             Err(missing) => missing.to_string(),
             Ok(None) => format!(
                 "no credentials were sent: registry `{}` has no `auth` in config.toml",
                 self.name
             ),
-            Ok(Some(_)) if !authenticated => format!(
-                "the credentials of registry `{}` are sent only to {}, where its index is",
-                self.name,
-                http::origin(&self.index)
-            ),
+            Ok(Some(_)) if !authenticated => {
+                let index = http::origin(&self.index);
+                let mut reason = format!(
+                    "the credentials of registry `{}` are sent only to {index}, where its index is",
+                    self.name
+                );
+                if moved_to_https(index, http::origin(url)) {
+                    reason.push_str("\n  if the registry moved to https, use https in its `index`");
+                }
+                reason
+            }
             Ok(Some(_)) => format!(
                 "the credentials of registry `{}` were sent but not accepted; \
                  check that they are valid and allowed to do this",
@@ -168,8 +185,8 @@ impl<'a> RegistryClient<'a> {
         move |source| {
             let registry = self.name.clone();
             match source {
-                HttpError::Status { status: 401 | 403, authenticated, .. } => {
-                    let reason = self.denied_reason(authenticated);
+                HttpError::Status { ref url, status: 401 | 403, authenticated, .. } => {
+                    let reason = self.denied_reason(authenticated, url);
                     RegistryError::Denied { registry, source, reason }
                 }
                 source => RegistryError::Http { registry, source },
@@ -544,7 +561,8 @@ impl<'a> RegistryClient<'a> {
                     detail = format!("{method} {url} was refused without a reason");
                 }
                 if matches!(status, 401 | 403) {
-                    detail = format!("{detail}\n  {}", self.denied_reason(response.authenticated));
+                    detail =
+                        format!("{detail}\n  {}", self.denied_reason(response.authenticated, url));
                 }
                 Err(self.refused(name, version, status, detail))
             }
@@ -565,5 +583,19 @@ impl<'a> RegistryClient<'a> {
             status,
             detail,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_to_https;
+
+    #[test]
+    fn an_https_answer_from_the_host_of_an_http_index_is_a_move() {
+        assert!(moved_to_https("http://registry.example", "https://registry.example"));
+        assert!(moved_to_https("http://127.0.0.1:8080", "https://127.0.0.1:8443"));
+        assert!(!moved_to_https("http://registry.example", "https://cdn.example"));
+        assert!(!moved_to_https("https://registry.example", "https://registry.example"));
+        assert!(!moved_to_https("http://registry.example", "http://registry.example:81"));
     }
 }
