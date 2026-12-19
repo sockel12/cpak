@@ -105,15 +105,15 @@ impl<'a> RegistryClient<'a> {
         (http::origin(url) == http::origin(&self.index)).then_some(auth)
     }
 
-    /// What went with a request to `url` that was answered with 401 or 403.
-    fn denied_reason(&self, url: &str) -> String {
+    /// What went with a request that was answered with 401 or 403.
+    fn denied_reason(&self, authenticated: bool) -> String {
         match &self.auth {
             Err(missing) => missing.to_string(),
             Ok(None) => format!(
                 "no credentials were sent: registry `{}` has no `auth` in config.toml",
                 self.name
             ),
-            Ok(Some(_)) if self.auth_for(url).is_none() => format!(
+            Ok(Some(_)) if !authenticated => format!(
                 "the credentials of registry `{}` are sent only to {}, where its index is",
                 self.name,
                 http::origin(&self.index)
@@ -126,19 +126,21 @@ impl<'a> RegistryClient<'a> {
         }
     }
 
-    fn http_error<'u>(&'u self, url: &'u str) -> impl Fn(HttpError) -> RegistryError + 'u {
+    fn http_error(&self) -> impl Fn(HttpError) -> RegistryError + '_ {
         move |source| {
             let registry = self.name.clone();
-            if matches!(source, HttpError::Status { status: 401 | 403, .. }) {
-                RegistryError::Denied { registry, source, reason: self.denied_reason(url) }
-            } else {
-                RegistryError::Http { registry, source }
+            match source {
+                HttpError::Status { status: 401 | 403, authenticated, .. } => {
+                    let reason = self.denied_reason(authenticated);
+                    RegistryError::Denied { registry, source, reason }
+                }
+                source => RegistryError::Http { registry, source },
             }
         }
     }
 
     fn get(&self, url: &str) -> Result<Option<Vec<u8>>, RegistryError> {
-        self.session.http.get(url, self.auth_for(url)).map_err(self.http_error(url))
+        self.session.http.get(url, self.auth_for(url)).map_err(self.http_error())
     }
 
     /// Every published version of a package; empty if the registry does not
@@ -198,7 +200,7 @@ impl<'a> RegistryClient<'a> {
                 });
             }
             Err(HttpError::Offline { .. }) if cache_file.is_file() => fsx::read(&cache_file)?,
-            Err(error) => return Err(self.http_error(&url)(error)),
+            Err(error) => return Err(self.http_error()(error)),
         };
         let config: RegistryConfig = serde_json::from_slice(&body).map_err(|error| {
             RegistryError::InvalidConfig { registry: self.name.clone(), message: error.to_string() }
@@ -365,11 +367,12 @@ impl<'a> RegistryClient<'a> {
         }
         let auth = self.auth_for(url);
         let response =
-            self.session.http.send(method, url, auth, body).map_err(self.http_error(url))?;
+            self.session.http.send(method, url, auth, body).map_err(self.http_error())?;
         match response.status {
             200 | 201 | 204 => Ok(()),
             status => {
-                let mut detail = String::from_utf8_lossy(&response.body).trim().to_owned();
+                let mut detail = http::server_message(&response.body)
+                    .unwrap_or_else(|| String::from_utf8_lossy(&response.body).trim().to_owned());
                 if status == 405 {
                     detail = format!(
                         "{url} does not accept {method}, so fracht cannot write this registry itself\n  \
@@ -379,7 +382,7 @@ impl<'a> RegistryClient<'a> {
                     detail = format!("{method} {url} was refused without a reason");
                 }
                 if matches!(status, 401 | 403) {
-                    detail = format!("{detail}\n  {}", self.denied_reason(url));
+                    detail = format!("{detail}\n  {}", self.denied_reason(response.authenticated));
                 }
                 Err(self.refused(name, version, status, detail))
             }

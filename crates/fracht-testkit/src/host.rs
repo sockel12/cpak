@@ -1,7 +1,9 @@
-//! A plain file host over HTTP that behaves like a git forge serving raw
-//! files: it accepts uploads only below one path, refuses writes elsewhere
-//! with 405, and can hide everything from requests without the right token
-//! by answering 404, as Gitea does for private repositories.
+//! A plain file host over HTTP. By default it behaves like a git forge
+//! serving raw files: it accepts uploads only below one path, refuses writes
+//! elsewhere with 405, and can hide everything from requests without the
+//! right token by answering 404, as Gitea does for private repositories.
+//! As [`Flavor::Artifactory`] it behaves like a generic repository of JFrog
+//! Artifactory instead.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,7 +22,23 @@ pub struct HostRules {
     pub private_token: Option<String>,
     /// URL path prefix below which `PUT` stores files.
     pub writable: Option<String>,
+    pub flavor: Flavor,
+    /// A URL path prefix and the origin that requests below it are sent to
+    /// with 302, as Artifactory sends folder URLs to its custom base URL.
+    pub redirect: Option<(String, String)>,
 }
+
+#[derive(Default, PartialEq, Eq)]
+pub enum Flavor {
+    #[default]
+    Forge,
+    /// `PUT` stores and replaces files anywhere, a request without the
+    /// token gets 401 with an error body in JSON, and `.` and `..` in a path
+    /// are taken literally.
+    Artifactory,
+}
+
+const ARTIFACTORY_401: &str = "{\n  \"errors\" : [ {\n    \"status\" : 401,\n    \"message\" : \"Authentication is required\"\n  } ]\n}";
 
 impl FileHost {
     /// Serves `dir` on a free port until the test process ends.
@@ -92,14 +110,29 @@ impl Served {
             .private_token
             .as_ref()
             .is_none_or(|token| authorization.as_deref() == Some(&format!("Bearer {token}")));
+        let artifactory = self.rules.flavor == Flavor::Artifactory;
         let file = self.dir.join(path.trim_start_matches('/'));
+        let redirect =
+            self.rules.redirect.as_ref().filter(|(prefix, _)| path.starts_with(prefix.as_str()));
+        let location = redirect
+            .map_or_else(String::new, |(_, origin)| format!("Location: {origin}{path}\r\n"));
         let (status, content) = match method {
+            _ if !allowed && artifactory => {
+                ("401 Unauthorized", ARTIFACTORY_401.as_bytes().to_vec())
+            }
             _ if !allowed => ("404 Not Found", b"Not found.".to_vec()),
+            _ if redirect.is_some() => ("302 Found", Vec::new()),
+            _ if artifactory && path.split('/').any(|segment| matches!(segment, "." | "..")) => {
+                ("404 Not Found", b"{}".to_vec())
+            }
             "GET" => match fs::read(&file) {
                 Ok(content) => ("200 OK", content),
                 Err(_) => ("404 Not Found", b"Not found.".to_vec()),
             },
-            "PUT" if self.rules.writable.as_ref().is_some_and(|dir| path.starts_with(dir)) => {
+            "PUT"
+                if artifactory
+                    || self.rules.writable.as_ref().is_some_and(|dir| path.starts_with(dir)) =>
+            {
                 fs::create_dir_all(file.parent().expect("uploaded file has a parent"))
                     .expect("create upload directory");
                 fs::write(&file, &body).expect("store upload");
@@ -109,7 +142,7 @@ impl Served {
         };
         let mut stream = stream;
         let head = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n",
             content.len()
         );
         let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&content));
