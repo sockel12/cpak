@@ -44,6 +44,8 @@ pub struct Unit {
 
 #[derive(Clone, Debug, Default)]
 pub struct CMakeBuild {
+    /// The directory with the top-level `CMakeLists.txt`: the unit's root or one below it.
+    pub source_dir: PathBuf,
     /// Cache entries, passed as `-D<name>=<value>`.
     pub options: Vec<(String, String)>,
     /// Names of the static libraries the build installs into `lib/`, in link order.
@@ -310,7 +312,7 @@ impl Planner<'_> {
         files.push(GeneratedFile { path: toolchain_file.clone(), contents });
 
         let mut args = vec![
-            path_arg(&unit.root),
+            path_arg(&build.source_dir),
             format!("-DCMAKE_TOOLCHAIN_FILE={}", path_arg(&toolchain_file)),
             format!("-DCMAKE_INSTALL_PREFIX={}", path_arg(&prefix)),
             "-DCMAKE_BUILD_TYPE=Release".to_owned(),
@@ -321,7 +323,7 @@ impl Planner<'_> {
             step: Step::CMakeConfigure { dir: base, files },
             subject: unit.label().to_owned(),
             command: CommandSpec { program: program.clone(), args, cwd: build_dir.clone() },
-            inputs: vec![unit.root.join(cmake::LISTS_FILE)],
+            inputs: vec![build.source_dir.join(cmake::LISTS_FILE)],
             output: build_dir.join(cmake::CACHE_FILE),
             depfile: None,
             fingerprint: self.fingerprint(index, &format!("cmake/{}/configure", unit.label())),
@@ -776,6 +778,7 @@ mod tests {
             name: Some(name.parse().unwrap()),
             root: format!("/src/{name}").into(),
             cmake: Some(CMakeBuild {
+                source_dir: format!("/src/{name}").into(),
                 options: vec![("FMT_DOC".to_owned(), "OFF".to_owned())],
                 libs: libs.iter().map(|&lib| lib.to_owned()).collect(),
                 include_dirs: vec!["include".to_owned()],
@@ -825,6 +828,18 @@ mod tests {
         let link = plan.actions.last().unwrap();
         assert!(joined(link).contains(&format!("libapp.a {base}/prefix/lib/libfmt.a")));
         assert!(link.needs.contains(&1));
+    }
+
+    #[test]
+    fn cmake_project_in_a_subdirectory_is_configured_from_there() {
+        let mut zstd = built_by_cmake("zstd", &["zstd"]);
+        if let Some(build) = &mut zstd.cmake {
+            build.source_dir = "/src/zstd/build/cmake".into();
+        }
+        let plan = planned(&[zstd], false);
+        let configure = &plan.actions[0];
+        assert_eq!(configure.command.args[0], "/src/zstd/build/cmake");
+        assert_eq!(configure.inputs, [Path::new("/src/zstd/build/cmake/CMakeLists.txt")]);
     }
 
     #[test]

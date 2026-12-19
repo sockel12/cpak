@@ -370,3 +370,87 @@ fn recipe_builds_code_that_it_fetches() {
         "error: the source of `tiny`: file://[..] has the checksum [..], but the manifest expects 0000[..]",
     );
 }
+
+#[test]
+fn cmake_project_in_a_subdirectory_is_configured_from_there() {
+    let p = app_using_greet();
+    let manifest =
+        GREET_MANIFEST.replace("[build.cmake]\n", "[build.cmake]\nsource-dir = \"build/cmake\"\n");
+    p.write("../greet/Fracht.toml", &manifest);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .failure()
+        .stderr_has("error: package `greet` is built with CMake, but it has no CMakeLists.txt")
+        .stderr_has(
+            "  looked in [..]/greet/build/cmake; `source-dir` under [build.cmake] is `build/cmake`",
+        );
+    assert!(cmake.configurations().is_empty());
+
+    p.write("../greet/build/cmake/CMakeLists.txt", GREET_LISTS);
+    p.write("../greet/build/cmake/greet.cmake", "\n");
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .success()
+        .stderr_has("Configuring greet");
+    let configure = &cmake.configurations()[0];
+    assert!(configure.args[0].ends_with("/greet/build/cmake"), "{:?}", configure.args);
+    p.write("../greet/build/cmake/greet.cmake", "# changed\n");
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .success()
+        .stderr_has("Building greet")
+        .stderr_lacks("Configuring greet");
+
+    p.write("../greet/Fracht.toml", &manifest.replace("build/cmake", "../greet"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .failure()
+        .stderr_has("`../greet` leaves the package through `..`");
+}
+
+#[test]
+fn recipe_excludes_some_of_the_sources_it_names() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dependencies]\ntiny = { path = \"../tiny\" }\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    let recipe = format!(
+        "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\ncxx-std = \"98\"\n\n\
+         [source]\nurl = \"https://example.com/tiny-1.0.tar.gz\"\nsha256 = \"{}\"\n\n\
+         [build]\nsources = [\"src/**/*.c\"]\nexclude = [\"src/win32/*.c\"]\ninclude-dirs = [\".\"]\n",
+        "0".repeat(64)
+    );
+    p.write("../tiny/Fracht.toml", &recipe);
+    p.write("../tiny/upstream/tiny.h", "int tiny(void);\n");
+    p.write("../tiny/upstream/src/tiny.c", "#include \"tiny.h\"\n");
+    p.write("../tiny/upstream/src/unix/io.c", "#include \"tiny.h\"\n");
+    p.write("../tiny/upstream/src/win32/io.c", "#error not on this platform\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("Compiling tiny src/tiny.c")
+        .stderr_has("Compiling tiny src/unix/io.c")
+        .stderr_lacks("win32");
+
+    p.write("../tiny/Fracht.toml", &recipe.replace("src/win32/*.c", "src/win32/*.cpp"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has(
+            "error: `exclude` under [build] of package `tiny` has the pattern `src/win32/*.cpp`, \
+         which matches none of its sources",
+        )
+        .stderr_has("  patterns are relative to [..]/tiny/upstream, [..]");
+}

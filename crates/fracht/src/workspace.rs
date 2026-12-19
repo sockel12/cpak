@@ -186,13 +186,19 @@ fn find_cmake(graph: &Graph, env: &Env) -> crate::Result<PathBuf> {
     let program = tools::require(&CMAKE, env, required)
         .map_err(|error| format!("{}, but {error}", needing(first)))?;
     let version = tools::version(&program)?.map(|version| version.to_string());
-    let lists = |package: &Package| package.source_root.join(cmake::LISTS_FILE);
+    let lists = |package: &Package| package.cmake_source_dir().join(cmake::LISTS_FILE);
     if let Some(package) = built_by_cmake.clone().find(|package| !lists(package).is_file()) {
+        let advice = match package.manifest.build.cmake.source_dir.as_ref() {
+            Some(dir) => format!("`source-dir` under [build.cmake] is `{}`", dir.as_str()),
+            None => {
+                "name a subdirectory that has one with `source-dir` under [build.cmake]".to_owned()
+            }
+        };
         return Err(format!(
-            "{}, but it has no {}\n  looked in {}",
+            "{}, but it has no {}\n  looked in {}; {advice}",
             needing(package),
             cmake::LISTS_FILE,
-            package.source_root.display()
+            package.cmake_source_dir().display()
         )
         .into());
     }
