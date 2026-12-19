@@ -3,7 +3,7 @@ title: Package layout
 weight: 20
 summary: The fixed layout and the include rule.
 ---
-A package has a fixed layout. There is no list of source files in `Fracht.toml`; fracht builds what is there.
+A package has a fixed layout. There is no list of source files in `Fracht.toml`; fracht builds what is there, except for the files that `exclude` in `[build]` leaves out.
 
 | Path | Role |
 |---|---|
@@ -23,6 +23,17 @@ Sources end in `.cpp`, `.cc`, `.cxx` or `.c`. New files are found on the next bu
 - A `main.cpp` in a subdirectory of `src/` is ordinary library code.
 - Everything in `tests/` is linked with the library and the dependencies, including `[dev-dependencies]`, into `build/dev/bin/<name>-tests`.
 - A package with headers only has no library.
+
+## Leaving files out
+
+Files that belong to the package but must not be compiled, such as the sources of another platform or old code kept for reference, can stay where they are. `exclude` in `[build]` names them, as paths or patterns relative to the package root:
+
+```toml
+[build]
+exclude = ["src/legacy/**", "tests/slow_test.cpp"]
+```
+
+The package keeps the fixed layout. Excluded files are not compiled and not checked, but `fracht fmt` formats them and `fracht package` includes them. Each entry must match a file that would otherwise be compiled. See [the manifest]({{< relref "reference/manifest.md#leaving-files-out" >}}).
 
 ## Include rule
 

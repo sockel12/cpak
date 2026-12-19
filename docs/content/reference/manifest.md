@@ -82,6 +82,7 @@ Controls how a package is compiled. Every key is optional.
 |---|---|---|---|
 | `system` | `"native"` or `"cmake"` | `"native"` | `"cmake"` builds the package with CMake. |
 | `sources` | list of strings | none | Source files, relative to the package or, for a recipe, to the downloaded code. Entries may contain `*` and `**`. Setting it ends the fixed layout. |
+| `exclude` | list of strings | `[]` | Source files not to compile, as paths or patterns like those of `sources`. Applies to the fixed layout and to `sources`. Not for `system = "cmake"`. |
 | `include-dirs` | list of strings | `["include"]` | Public include directories that dependents get. Recipes only. |
 | `private-include-dirs` | list of strings | `[]` | Include directories used only to compile this package. Recipes only. |
 | `defines` | list of strings | `[]` | Macros for compiling this package, such as `"FOO"` or `"FOO=1"`. |
@@ -96,18 +97,40 @@ A package has the fixed layout when it has no `[source]` table, `system` is `"na
 
 Packages without the fixed layout pass their include directories with `-I`.
 
+### Leaving files out
+
+`exclude` takes files out of what fracht compiles: in the fixed layout out of `src/` and `tests/`, otherwise out of what `sources` names. It does not end the fixed layout.
+
+```toml
+[build]
+exclude = ["src/legacy/**", "tests/slow_test.cpp"]
+```
+
+- Entries are relative to the package root, or for a recipe to the downloaded code, and use `/`. An entry without `*` names one file. In a pattern, `*` matches part of one file or directory name and `**` any number of directories.
+- Only files that would otherwise be compiled can be excluded. An entry that matches none of them is an error that names it, so that a typo does not go unnoticed:
+
+  ```text
+  error: `exclude` under [build] of package `app` has the pattern `src/legasy/**`, which matches none of its sources
+  ```
+
+- An absolute path, a path with `\` or one that leaves the package through `..` is an error.
+- Excluded files are not compiled, not in `build/compile_commands.json`, not checked by `fracht tidy` and not checked for the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}). They are still formatted by `fracht fmt` and still part of the archive that `fracht package` and `fracht publish` make.
+
 ### [build.cmake]
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `options` | table of strings | `{}` | Cache entries, passed to CMake as `-D<name>=<value>`. |
 | `minimum` | string | none | The oldest CMake that can build the package, such as `"3.10"`. fracht refuses an older one and names the `cmake` it found. |
+| `source-dir` | string | `"."` | The directory with the project's top-level `CMakeLists.txt`, relative to the package root or, for a recipe, to the downloaded code. It must lie inside it: an absolute path or `..` is an error. Needs `system = "cmake"`. |
 
 ```toml
 [build.cmake]
 minimum = "3.5"
 options = { FMT_DOC = "OFF", CMAKE_POSITION_INDEPENDENT_CODE = "ON" }
 ```
+
+If `source-dir` has no `CMakeLists.txt`, the build stops before running CMake and names the directory it looked in. See [Recipes]({{< relref "reference/recipes.md" >}}) for an example.
 
 ## [exports]
 

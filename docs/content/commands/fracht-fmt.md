@@ -13,7 +13,7 @@ fracht fmt [OPTIONS]
 
 ## Description
 
-`fracht fmt` runs clang-format on every `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx`, `.ipp`, `.inl` and `.tpp` file below `include/`, `src/` and `tests/`. The style comes from the package's `.clang-format`.
+`fracht fmt` runs clang-format on every `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx`, `.ipp`, `.inl` and `.tpp` file below `include/`, `src/` and `tests/`. The style comes from the package's `.clang-format`. Files left out of the build with `exclude` in `[build]` are formatted too.
 
 With `--check`, the command changes nothing, lists the files that need formatting and fails if there are any.
 

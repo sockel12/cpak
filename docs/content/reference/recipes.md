@@ -55,6 +55,14 @@ system-libs = ["m"]
 - `.c` files are compiled with the C compiler and without `-std=`. The others are compiled with the C++ compiler and the recipe's `cxx-std`.
 - Everything is compiled with `-w`.
 
+`exclude` takes files out of what `sources` selects, such as the sources of another platform. Its entries are relative to the unpacked code as well, and each must match one of the selected files:
+
+```toml
+[build]
+sources = ["src/**/*.c"]
+exclude = ["src/win32/*.c"]
+```
+
 `include-dirs` are the directories dependents get on their include path. The default is `include`. `private-include-dirs` are used only to build the recipe. Both are relative to the unpacked code, and `"."` is its root. `defines`, `flags` and `link-flags` work as in [the manifest]({{< relref "reference/manifest.md" >}}).
 
 `cxx-std` is the oldest standard the upstream code builds with. A recipe without `sources` and without `system = "cmake"` provides headers only.
@@ -84,7 +92,34 @@ libs = ["greet"]
 include-dirs = ["include"]
 ```
 
-fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then builds the `install` target. The upstream project needs a `CMakeLists.txt` at its root and must install its static libraries into `lib/`. The build tree and the install prefix are in the package's `build/` directory, below `build/<profile>/cmake/<name>/` or, for a recipe from a registry, below `build/<profile>/deps/<name>-<version>-<hash>/cmake/<name>/`. See [Build output and caches]({{< relref "reference/build-output.md" >}}).
+fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then builds the `install` target. The upstream project needs a top-level `CMakeLists.txt` and must install its static libraries into `lib/`. The build tree and the install prefix are in the package's `build/` directory, below `build/<profile>/cmake/<name>/` or, for a recipe from a registry, below `build/<profile>/deps/<name>-<version>-<hash>/cmake/<name>/`. See [Build output and caches]({{< relref "reference/build-output.md" >}}).
+
+### A CMake project in a subdirectory
+
+By default the top-level `CMakeLists.txt` is at the root of the unpacked code. Some projects keep it elsewhere. zstd, for instance, has its library sources in `lib/` and its CMake project in `build/cmake/`, whose `CMakeLists.txt` finds the sources two directories up. `source-dir` names that directory, relative to the unpacked code:
+
+```toml
+[build]
+system = "cmake"
+
+[build.cmake]
+source-dir = "build/cmake"
+options = { ZSTD_BUILD_PROGRAMS = "OFF", ZSTD_BUILD_SHARED = "OFF" }
+
+[exports]
+libs = ["zstd"]
+```
+
+fracht passes the directory to CMake as the source directory. The rest of the unpacked code stays where it is, so the project still finds the files it refers to. A directory without `CMakeLists.txt` is an error, reported before CMake runs:
+
+```text
+error: package `zstd` is built with CMake, but it has no CMakeLists.txt
+  looked in /home/you/.fracht/src/upstream/<sha256>/build/cmake; `source-dir` under [build.cmake] is `build/cmake`
+```
+
+`source-dir` cannot leave the unpacked code: an absolute path or `..` is an error.
+
+### What the install produced
 
 `[exports]` tells fracht what the install produced:
 
