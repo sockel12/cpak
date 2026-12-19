@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[exports]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
+Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
 
 ## [package]
 
@@ -54,6 +54,9 @@ Settings of the two build profiles. `fracht build` uses `dev`; `--release` uses 
 | `opt-level` | `0`, `1`, `2`, `3` or `"s"` | `0` | `2` | Passes `-O0`, `-O1`, `-O2`, `-O3` or `-Os`. Any level above 0 also defines `NDEBUG`. |
 | `debug` | bool | `true` | `false` | Adds `-g`. |
 | `link` | string | `"dynamic"` | `"dynamic"` | `"dynamic"` links as usual. `"static-runtime"` adds `-static-libstdc++ -static-libgcc`. `"static"` adds `-static` and works reliably only with musl. |
+| `defines` | list of strings | `[]` | `[]` | Macros for compiling every package of the build, such as `"_GLIBCXX_ASSERTIONS"`. |
+| `flags` | list of strings | `[]` | `[]` | Compiler flags for every package of the build. |
+| `link-flags` | list of strings | `[]` | `[]` | Linker flags for every program and test program. |
 
 ```toml
 [profile.release]
@@ -61,7 +64,18 @@ opt-level = 3
 link = "static-runtime"
 ```
 
-`link` applies when the program and the test program are linked. The other keys apply to every package in the build, dependencies included.
+`link` and `link-flags` apply when the programs and test programs are linked. The other keys apply to every package in the build, dependencies included. Only the profiles of the package you build count; those of its dependencies are ignored. Profiles cannot be made conditional with a [target table](#target), and their lists take no [placeholders](#placeholders): an entry reaches the compiler exactly as written.
+
+A sanitizer or a checking standard library has to reach every package, or the parts of the program disagree about the layout of their objects. That is what the profile's lists are for:
+
+```toml
+[profile.dev]
+defines = ["_GLIBCXX_ASSERTIONS"]
+flags = ["-fsanitize=address", "-fno-omit-frame-pointer"]
+link-flags = ["-fsanitize=address"]
+```
+
+Every setting of the profile, these lists included, is part of the name of a dependency's build directory (see [Build output]({{< relref "reference/build-output.md#dependencies" >}})), so a changed profile builds the dependencies again in a directory of their own instead of mixing objects built with and without the sanitizer. A package that CMake builds gets them through its toolchain file; see [Recipes]({{< relref "reference/recipes.md" >}}). Where the lists go on a command line is described under [Order of flags](#order-of-flags).
 
 ## [tools]
 
@@ -72,7 +86,7 @@ Version requirements for external programs, keyed by program name.
 clang-format = ">=18, <19"
 ```
 
-`clang-format`, `clang-tidy`, `clang-apply-replacements` and `cmake` are enforced. `git` is not. See [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}}).
+`clang-format`, `clang-tidy`, `clang-apply-replacements` and `cmake` are enforced. `git` is not. Any other key is an error that lists these five. See [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}}).
 
 ## [build]
 
@@ -85,9 +99,9 @@ Controls how a package is compiled. Every key is optional.
 | `exclude` | list of strings | `[]` | Source files not to compile, as paths or patterns like those of `sources`. Applies to the fixed layout and to `sources`. Not for `system = "cmake"`. |
 | `include-dirs` | list of strings | `["include"]` | Public include directories that dependents get. Recipes only. |
 | `private-include-dirs` | list of strings | `[]` | Include directories used only to compile this package. Recipes only. |
-| `defines` | list of strings | `[]` | Macros for compiling this package, such as `"FOO"` or `"FOO=1"`. |
-| `flags` | list of strings | `[]` | Extra compiler flags for every compile command of this package. |
-| `link-flags` | list of strings | `[]` | Extra linker flags, used only when this package is the root and its program or test program is linked. A dependency's `[build] link-flags` are ignored; see `link-flags` in [`[exports]`](#exports). |
+| `defines` | list of strings | `[]` | Macros for compiling this package, such as `"FOO"` or `"FOO=1"`. Takes [placeholders](#placeholders). |
+| `flags` | list of strings | `[]` | Extra compiler flags for every compile command of this package. Takes placeholders. |
+| `link-flags` | list of strings | `[]` | Extra linker flags, used only when this package is the root and its program or test program is linked. A dependency's `[build] link-flags` are ignored; see `link-flags` in [`[exports]`](#exports). Takes placeholders. |
 
 A package has the fixed layout when it has no `[source]` table, `system` is `"native"` and `sources` is not set. In that case `include/` is its public include directory and `src/` its private one, and `include-dirs` and `private-include-dirs` are an error:
 
@@ -131,6 +145,91 @@ options = { FMT_DOC = "OFF", CMAKE_POSITION_INDEPENDENT_CODE = "ON" }
 ```
 
 If `source-dir` has no `CMakeLists.txt`, the build stops before running CMake and names the directory it looked in. See [Recipes]({{< relref "reference/recipes.md" >}}) for an example.
+
+### [build.test]
+
+Settings for compiling the package's own test sources: every file of the default test program and of each [`[[test]]`](#bin-and-test). They do not reach the library, the programs or any other package.
+
+```toml
+[build.test]
+defines = ["APP_TEST_DATA=\"${package-dir}/tests/data\""]
+flags = ["-Wno-unused-parameter"]
+```
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `defines` | list of strings | `[]` | Macros for the test sources, after those of `[build]`. Takes [placeholders](#placeholders). |
+| `flags` | list of strings | `[]` | Compiler flags for the test sources, after those of `[build]`. Takes placeholders. |
+
+`[build.test]` needs the fixed layout, as `[[test]]` does: in a recipe, in a package with `sources` under `[build]` and in one that CMake builds it is an error. A change to it compiles the test sources again and nothing else. The test sources also find headers in `tests/` with quotes; see [Testing]({{< relref "guide/testing.md#helpers-and-test-data" >}}).
+
+### Placeholders
+
+The `defines`, `flags` and `link-flags` of `[build]` and `[exports]`, the `defines` and `flags` of `[build.test]` and the same lists in [target tables](#target) can name facts about the package:
+
+| Placeholder | Becomes | Example |
+|---|---|---|
+| `${name}` | The `name` of the package. | `app` |
+| `${version}` | The `version` of the package, as written in `[package]`. | `1.4.2` |
+| `${package-dir}` | The absolute path of the directory with the package's `Fracht.toml`. | `/home/you/app` |
+| `$$` | A single `$`. | `$` |
+
+```toml
+[build]
+defines = ["APP_VERSION=\"${version}\""]
+```
+
+```cpp
+std::cout << "app " << APP_VERSION << '\n';
+```
+
+- The facts are those of the package whose manifest contains the entry. `[exports] defines = ["LIB_VERSION=\"${version}\""]` gives every package that uses the library the library's version, not its own.
+- `${package-dir}` is where the manifest lies: the project, the directory of a path dependency, a vendored copy in `vendor/`, or the unpacked sources of a registry, `url` or `git` package in the [home directory]({{< relref "reference/build-output.md#the-home-directory" >}}). For a recipe it is the directory of the recipe, not of the downloaded code.
+- An unknown placeholder such as `${package_dir}`, or a `${` without its `}`, is an error that names the known ones. It is reported when the manifest is read, also for a target table that does not hold on this system, and by commands that need no compiler, such as `fracht package`:
+
+  ```text
+  unknown placeholder `${package_dir}` in "APP_DIR=${package_dir}"; the placeholders are `${name}`, `${version}` and `${package-dir}`; write `$$` for a `$` of its own
+  ```
+- A `$` that is not followed by `{` or `$` stays as it is, so `"-Wl,-rpath,$ORIGIN"` needs no escaping.
+- fracht starts the compiler without a shell. An entry is one argument, quotes and spaces included, on the command line and in `build/compile_commands.json`. Write the quotes of a string macro into the entry, as above, and nothing else.
+- The archive that `fracht package` makes keeps the placeholders as written; they are replaced where the package is built.
+
+`${package-dir}` puts an absolute path into the compiler's command line and, if the code uses the macro, into the program. Such a program differs between two machines and between two directories on one machine, and it points to a directory that may not exist where the program runs. Use it for tests and tools that run where they were built, not for paths a shipped program reads.
+
+### Relative paths in flags
+
+Flags reach the compiler as written, and the compiler resolves a relative path in them against the directory it runs in. A package's sources are compiled in the package's root (for a recipe, in its downloaded code), each package in its own; every link runs in the root of the package you build. So a relative path means something else wherever a flag travels:
+
+- `[exports] flags` of a dependency are also used to compile its users, in their directories: `"-include", "config.hpp"` finds the user's file, not the library's.
+- `[exports] link-flags` are used in the link of the package you build: `"-L", "prebuilt"` looks in its directory.
+- `[build] flags` are used only in the package's own directory, so `"-iquote", "tests"` there works in a path dependency too.
+
+Write such paths with `${package-dir}`, which is always the declaring package's directory:
+
+```toml
+[exports]
+flags = ["-include", "${package-dir}/include/lib/config.hpp"]
+link-flags = ["-L${package-dir}/prebuilt", "-lextra"]
+```
+
+### Order of flags
+
+A compile command lists, in this order:
+
+1. the standard, such as `-std=c++17` (not for C), and the profile's optimization flags: `-O0 -g`, or `-O2 -DNDEBUG`;
+2. `-Wall -Wextra` for the package you build, `-w` for a dependency;
+3. the package's own include directories with `-iquote`, `include/` then `src/`, and for a test source `tests/` after them;
+4. the include directories of the dependencies with `-isystem`;
+5. the defines: the profile's `defines`, `[build] defines`, for a test source `[build.test] defines`, the package's own `[exports] defines`, then those of its dependencies;
+6. `-pthread`, if a package of the build has `"pthread"` in `system-libs`;
+7. the profile's `flags`;
+8. the exported flags of the dependencies, deepest first, then the package's own `[exports] flags`;
+9. `[build] flags`, then for a test source `[build.test] flags`;
+10. `-MD -MF <file> -c <source> -o <object>`.
+
+Where two flags contradict each other the compiler takes the later one, so a package's own flags override the profile's and what it inherits, and the test settings override those of `[build]`. A macro defined twice with different values gives a warning, and the later definition counts.
+
+A link command lists the objects and libraries, the exported `link-flags` in link order, the profile's `link-flags`, the root's `[build] link-flags`, the flags of the profile's `link` setting and the `system-libs`; see [`[exports]`](#exports).
 
 ## [[bin]] and [[test]]
 
@@ -188,9 +287,9 @@ What dependents get besides headers and library.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `defines` | list of strings | `[]` | Macros defined when compiling this package and everything that depends on it. |
-| `flags` | list of strings | `[]` | Compiler flags for this package and everything that depends on it, directly or through other packages. |
-| `link-flags` | list of strings | `[]` | Linker flags for every program and test program that contains this package. |
+| `defines` | list of strings | `[]` | Macros defined when compiling this package and everything that depends on it. Takes [placeholders](#placeholders). |
+| `flags` | list of strings | `[]` | Compiler flags for this package and everything that depends on it, directly or through other packages. Takes placeholders. |
+| `link-flags` | list of strings | `[]` | Linker flags for every program and test program that contains this package. Takes placeholders. |
 | `system-libs` | list of strings | `[]` | System libraries to link, as `-l<name>`. `"pthread"` becomes `-pthread` for compiling and linking. |
 | `libs` | list of strings | `[]` | CMake builds only. The static libraries the build installs into `lib/`, without `lib` and `.a`, in link order. |
 | `include-dirs` | list of strings | `["include"]` | CMake builds only. Include directories below the install prefix. |
@@ -205,9 +304,9 @@ system-libs = ["dl", "m"]
 
 fracht passes `flags` and `link-flags` to the compiler as written, one entry per argument. A flag and its value are two entries, as in `"-framework", "Cocoa"`. fracht does not check, sort or merge them, and they are specific to the compiler: GCC and Clang accept the same flags for most purposes, but not for all.
 
-A compile command gets the exported flags of the package's dependencies, deepest dependency first, then the package's own `exports.flags`, then its `[build] flags`. The later flag wins where two contradict each other, so a package can override what it inherits.
+A compile command gets the exported flags of the package's dependencies, deepest dependency first, then the package's own `exports.flags`, then its `[build] flags`. The later flag wins where two contradict each other, so a package can override what it inherits. The whole order is under [Order of flags](#order-of-flags).
 
-A link command lists the objects and the static libraries of the program's packages, each package before its dependencies. The exported `link-flags` follow, in the same order of packages, each package's list once. Then come the root's `[build] link-flags`, the flags of the profile's `link` setting and the `system-libs` as `-l<name>`. Two packages that export the same flags both have them on the command line.
+A link command lists the objects and the static libraries of the program's packages, each package before its dependencies. The exported `link-flags` follow, in the same order of packages, each package's list once. Then come the profile's `link-flags`, the root's `[build] link-flags`, the flags of the profile's `link` setting and the `system-libs` as `-l<name>`. Two packages that export the same flags both have them on the command line.
 
 The exports of a `[dev-dependencies]` package apply only to compiling and linking the tests.
 
@@ -308,9 +407,10 @@ One compiler builds the package and all its dependencies, so the target tables o
 |---|---|
 | `[target.'cfg(…)'.build]` | `defines`, `flags`, `link-flags`, `exclude`, `sources` |
 | `[target.'cfg(…)'.build.cmake]` | `options` |
+| `[target.'cfg(…)'.build.test]` | `defines`, `flags` |
 | `[target.'cfg(…)'.exports]` | `defines`, `flags`, `link-flags`, `system-libs`, `libs` |
 
-The keys mean what they mean in `[build]`, `[build.cmake]` and `[exports]`, and are checked the same way. Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]` and the dependencies:
+The keys mean what they mean in `[build]`, `[build.cmake]`, `[build.test]` and `[exports]`, and are checked the same way. [Placeholders](#placeholders) are replaced after the tables that hold have been added. Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]` and the dependencies:
 
 ```text
 `dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build` and `exports`

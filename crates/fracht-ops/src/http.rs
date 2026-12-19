@@ -30,7 +30,7 @@ pub enum HttpError {
     #[error("{url}: {message}")]
     Transport { url: String, message: String },
     #[error("{url}: the server answered {status}{}", if detail.is_empty() { String::new() } else { format!(": {detail}") })]
-    Status { url: String, status: u16, detail: String, authenticated: bool },
+    Status { url: String, status: u16, detail: String, authenticated: bool, mirrored: bool },
     #[error("{url}: more than {MAX_REDIRECTS} redirects")]
     TooManyRedirects { url: String },
     #[error("cannot read {}: {source}", path.display())]
@@ -48,6 +48,8 @@ pub struct Response {
     pub url: String,
     /// Whether the request to that URL carried the credentials.
     pub authenticated: bool,
+    /// Whether `[mirrors]` sent the request to another origin than the one asked for.
+    pub mirrored: bool,
 }
 
 impl Http {
@@ -88,23 +90,23 @@ impl Http {
 
     /// The body, or `None` if the server or directory has no such file.
     pub fn get(&self, url: &str, auth: Option<&AuthHeader>) -> Result<Option<Vec<u8>>, HttpError> {
-        let url = self.settings.mirrored(url);
-        if let Some(path) = local_path(&url) {
+        let target = self.settings.mirrored(url);
+        if let Some(path) = local_path(&target) {
             return match fs::read(&path) {
                 Ok(contents) => Ok(Some(contents)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(source) => Err(HttpError::File { path, source }),
             };
         }
-        let response = self.request("GET", &url, auth, None)?;
+        let response = self.request("GET", url, &target, auth, None)?;
         match response.status {
             200 => Ok(Some(response.body)),
             404 | 410 => Ok(None),
             status => {
                 let detail =
                     server_message(&response.body).unwrap_or_else(|| first_line(&response.body));
-                let Response { url, authenticated, .. } = response;
-                Err(HttpError::Status { url, status, detail, authenticated })
+                let Response { url, authenticated, mirrored, .. } = response;
+                Err(HttpError::Status { url, status, detail, authenticated, mirrored })
             }
         }
     }
@@ -117,12 +119,14 @@ impl Http {
         auth: Option<&AuthHeader>,
         body: &[u8],
     ) -> Result<Response, HttpError> {
-        self.request(method, &self.settings.mirrored(url), auth, Some(body))
+        self.request(method, url, &self.settings.mirrored(url), auth, Some(body))
     }
 
+    /// `auth` belongs to the origin of `requested`; `url` is where `[mirrors]` sends it.
     fn request(
         &self,
         method: &str,
+        requested: &str,
         url: &str,
         auth: Option<&AuthHeader>,
         body: Option<&[u8]>,
@@ -130,6 +134,7 @@ impl Http {
         if self.offline {
             return Err(HttpError::Offline { url: url.to_owned() });
         }
+        let mirrored = !same_origin(url, requested);
         let transport = |url: &str| {
             let url = url.to_owned();
             move |error: ureq::Error| HttpError::Transport { url, message: error.to_string() }
@@ -137,8 +142,9 @@ impl Http {
         let mut current = url.to_owned();
         for _ in 0..=MAX_REDIRECTS {
             let mut request = ureq::http::Request::builder().method(method).uri(&current);
-            // Credentials belong to the host they were issued for and never follow a redirect elsewhere.
-            let credentials = auth.filter(|_| origin(&current) == origin(url));
+            // Credentials belong to the host they were issued for and follow
+            // neither a mirror nor a redirect elsewhere.
+            let credentials = auth.filter(|_| same_origin(&current, requested));
             if let Some((name, value)) = credentials {
                 request = request.header(name, value);
             }
@@ -164,6 +170,7 @@ impl Http {
                 body,
                 url: current,
                 authenticated: credentials.is_some(),
+                mirrored,
             });
         }
         Err(HttpError::TooManyRedirects { url: url.to_owned() })
@@ -200,6 +207,11 @@ pub fn origin(url: &str) -> &str {
     let after_scheme = url.find("://").map_or(0, |at| at + 3);
     let end = url[after_scheme..].find('/').map_or(url.len(), |at| after_scheme + at);
     &url[..end]
+}
+
+/// Host names are case-insensitive, and so is the scheme.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    origin(a).eq_ignore_ascii_case(origin(b))
 }
 
 fn resolve(base: &str, location: &str) -> String {
@@ -272,6 +284,9 @@ mod tests {
     fn origin_is_scheme_host_and_port() {
         assert_eq!(origin("https://a.example:8443/x/y"), "https://a.example:8443");
         assert_eq!(origin("https://a.example"), "https://a.example");
+        assert!(same_origin("https://A.example/x", "HTTPS://a.example/y"));
+        assert!(!same_origin("https://a.example/x", "https://a.example:8443/x"));
+        assert!(!same_origin("https://a.example/x", "http://a.example/x"));
     }
 
     #[test]

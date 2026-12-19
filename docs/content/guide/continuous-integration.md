@@ -29,7 +29,7 @@ clang-format = ">=18, <19"
 clang-tidy = ">=18, <19"
 ```
 
-On a machine that cannot reach the registry, use [`--offline` and `vendor/`]({{< relref "guide/offline.md" >}}). For registry credentials in CI, set `FRACHT_REGISTRY_<NAME>_TOKEN`; see [Configuration]({{< relref "reference/configuration.md" >}}).
+On a machine that cannot reach the registry, use [`--offline` and `vendor/`]({{< relref "guide/offline.md" >}}). For registry credentials in CI, set `FRACHT_REGISTRY_<NAME>_TOKEN`, and if only the package's `.fracht/config.toml` defines the registry, also `FRACHT_REGISTRY_<NAME>_INDEX` to its index; see [Configuration]({{< relref "reference/configuration.md" >}}).
 
 ## See also
 

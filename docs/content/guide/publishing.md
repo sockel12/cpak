@@ -55,6 +55,14 @@ error: registry `default` refused a 1.0.0 (409): this version is already publish
 
 Publishing needs the registry's token. Registries that run the `fracht-registry` server take the archive through their API. For a registry that is plain storage, fracht writes the files itself; two people publishing the same package at the same moment can overwrite each other's index line. A registry whose index is a git repository, such as one on Gitea or GitHub, cannot be written that way: publish and yank there by hand. See [Registry hosting]({{< relref "reference/registry-hosting.md" >}}).
 
+### Publishing to a registry other than `default`
+
+A dependency without `registry` comes from `default` for you, but a dependency in an index line without `registry` comes from the registry that holds the line. So when fracht writes the index line for `--registry company`, it adds `"registry":"default"` to every dependency that does not name a registry, and leaves the name out for dependencies from `company` itself.
+
+Registry names are local to each `config.toml`. Users of the package must know the registry under the same name as you do, here `default`; otherwise fracht tells them which name the index line asks for.
+
+The `fracht-registry` server writes index lines itself, from the `Fracht.toml` in the archive, and does not add these names. `fracht publish` prints a note when this can happen; give such dependencies `registry = "default"` in `Fracht.toml` before you publish there.
+
 ## Yank
 
 ```console

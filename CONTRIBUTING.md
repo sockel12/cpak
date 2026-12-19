@@ -106,7 +106,8 @@ fn fake_compiler_records_what_it_was_asked() {
   placeholder output file, so tests need no real compiler and can simulate any
   version. `.toolchain(&gcc)` on a command hands it to fracht as `CXX` and `CC`.
   A program it "links" prints its name and arguments when run, and exits with
-  3 if its name is in `FAKECC_FAILING_PROGRAMS` (`fakecc::FAILING_PROGRAMS`).
+  3 if its name is in `FAKECC_FAILING_PROGRAMS` (`fakecc::FAILING_PROGRAMS`), and aborts
+  if it is in `FAKECC_ABORTING_PROGRAMS` (`fakecc::ABORTING_PROGRAMS`).
 - `p.install_tools(fakecc::clang_tools(version))` does the same for
   clang-format, clang-tidy and clang-apply-replacements, which react to marker
   words such as `UNFORMATTED` and `TIDY_WARNING` in the files they are given.

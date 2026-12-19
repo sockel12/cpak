@@ -11,6 +11,7 @@ use crate::checksum::Sha256;
 use crate::cxx_std::CxxStd;
 use crate::layout;
 use crate::name::PackageName;
+use crate::placeholder::Expandable;
 use crate::target::{Cfg, CompilerKind, Target};
 use crate::version::{Version, VersionReq};
 
@@ -30,7 +31,7 @@ pub struct Manifest {
     #[serde(default)]
     pub profile: Profiles,
     /// Required versions of external tools such as clang-format, by program name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::tools::requirements")]
     pub tools: BTreeMap<String, VersionReq>,
     /// Programs besides `src/main.cpp` and `src/bin/`, from `[[bin]]`.
     #[serde(default, rename = "bin")]
@@ -123,7 +124,28 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// Why a package does not have the fixed layout.
+    fn layout_reason(&self) -> &'static str {
+        if self.source.is_some() {
+            "is a recipe"
+        } else if self.build.system == BuildSystem::Cmake {
+            "is built with CMake"
+        } else {
+            "names its `sources` under [build]"
+        }
+    }
+
     fn check_targets(&self) -> Result<(), ManifestError> {
+        let conditional_test = self.target.iter().any(|table| {
+            let test = &table.build.test;
+            !test.defines.is_empty() || !test.flags.is_empty()
+        });
+        if (!self.build.test.is_empty() || conditional_test) && !self.uses_fixed_layout() {
+            return Err(ManifestError::ProgramWithoutFixedLayout {
+                table: "[build.test]",
+                reason: self.layout_reason(),
+            });
+        }
         let tables = [
             ("[[bin]]", &self.programs, "tools/<name>/**"),
             ("[[test]]", &self.test_programs, "tests/<name>/**"),
@@ -133,14 +155,10 @@ impl Manifest {
                 continue;
             }
             if !self.uses_fixed_layout() {
-                let reason = if self.source.is_some() {
-                    "is a recipe"
-                } else if self.build.system == BuildSystem::Cmake {
-                    "is built with CMake"
-                } else {
-                    "names its `sources` under [build]"
-                };
-                return Err(ManifestError::ProgramWithoutFixedLayout { table, reason });
+                return Err(ManifestError::ProgramWithoutFixedLayout {
+                    table,
+                    reason: self.layout_reason(),
+                });
             }
             let mut names = BTreeSet::new();
             for target in targets {
@@ -180,6 +198,9 @@ impl Manifest {
             opt_level: overrides.opt_level.unwrap_or(defaults.opt_level),
             debug: overrides.debug.unwrap_or(defaults.debug),
             link: overrides.link.unwrap_or(defaults.link),
+            defines: overrides.defines.clone(),
+            flags: overrides.flags.clone(),
+            link_flags: overrides.link_flags.clone(),
         }
     }
 
@@ -206,6 +227,8 @@ impl Manifest {
                 sources.extend(more.sources.iter().cloned());
             }
             build.cmake.options.extend(more.cmake.options.clone());
+            build.test.defines.extend(more.test.defines.iter().cloned());
+            build.test.flags.extend(more.test.flags.iter().cloned());
             exports.defines.extend(more_exports.defines.iter().cloned());
             exports.flags.extend(more_exports.flags.iter().cloned());
             exports.link_flags.extend(more_exports.link_flags.iter().cloned());
@@ -370,10 +393,25 @@ pub struct Build {
     /// Public include directories. Recipes only; native packages use `include`.
     pub include_dirs: Option<Vec<String>>,
     pub private_include_dirs: Vec<String>,
-    pub defines: Vec<String>,
-    pub flags: Vec<String>,
-    pub link_flags: Vec<String>,
+    pub defines: Vec<Expandable>,
+    pub flags: Vec<Expandable>,
+    pub link_flags: Vec<Expandable>,
     pub cmake: CMake,
+    pub test: BuildTest,
+}
+
+/// Settings for compiling the package's own test sources only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuildTest {
+    pub defines: Vec<Expandable>,
+    pub flags: Vec<Expandable>,
+}
+
+impl BuildTest {
+    fn is_empty(&self) -> bool {
+        self.defines.is_empty() && self.flags.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -441,10 +479,10 @@ impl TryFrom<String> for RelativePath {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Exports {
-    pub defines: Vec<String>,
+    pub defines: Vec<Expandable>,
     pub system_libs: Vec<SystemLib>,
-    pub flags: Vec<String>,
-    pub link_flags: Vec<String>,
+    pub flags: Vec<Expandable>,
+    pub link_flags: Vec<Expandable>,
     /// Names of the libraries a CMake build installs, in link order.
     pub libs: Vec<String>,
     /// Include directories below a CMake build's install prefix.
@@ -511,12 +549,19 @@ pub struct TargetTable {
 /// The keys of `[build]` that can be conditional; all of them add to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetBuild {
-    pub defines: Vec<String>,
-    pub flags: Vec<String>,
-    pub link_flags: Vec<String>,
+    pub defines: Vec<Expandable>,
+    pub flags: Vec<Expandable>,
+    pub link_flags: Vec<Expandable>,
     pub exclude: Vec<RelativePath>,
     pub sources: Vec<String>,
     pub cmake: TargetCMake,
+    pub test: TargetBuildTest,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetBuildTest {
+    pub defines: Vec<Expandable>,
+    pub flags: Vec<Expandable>,
 }
 
 /// Options here replace those of `[build.cmake]` with the same name.
@@ -527,9 +572,9 @@ pub struct TargetCMake {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetExports {
-    pub defines: Vec<String>,
-    pub flags: Vec<String>,
-    pub link_flags: Vec<String>,
+    pub defines: Vec<Expandable>,
+    pub flags: Vec<Expandable>,
+    pub link_flags: Vec<Expandable>,
     pub system_libs: Vec<SystemLib>,
     pub libs: Vec<String>,
 }
@@ -636,7 +681,13 @@ conditional_table!(
         "exclude" => exclude,
         "sources" => sources,
         "cmake" => cmake,
+        "test" => test,
     }
+);
+conditional_table!(
+    TargetBuildTest, ".build.test",
+    unconditional: [],
+    { "defines" => defines, "flags" => flags }
 );
 conditional_table!(
     TargetCMake, ".build.cmake",
@@ -714,16 +765,37 @@ impl ProfileKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The settings of one profile. They come from the root package and apply
+/// to every package of the build, so all of them are part of what names the
+/// build directory of a dependency.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub opt_level: OptLevel,
     pub debug: bool,
     pub link: LinkMode,
+    /// Taken as written: profiles have no placeholders.
+    pub defines: Vec<String>,
+    pub flags: Vec<String>,
+    pub link_flags: Vec<String>,
 }
 
 impl Profile {
-    const DEV: Self = Self { opt_level: OptLevel::O0, debug: true, link: LinkMode::Dynamic };
-    const RELEASE: Self = Self { opt_level: OptLevel::O2, debug: false, link: LinkMode::Dynamic };
+    const DEV: Self = Self {
+        opt_level: OptLevel::O0,
+        debug: true,
+        link: LinkMode::Dynamic,
+        defines: Vec::new(),
+        flags: Vec::new(),
+        link_flags: Vec::new(),
+    };
+    const RELEASE: Self = Self {
+        opt_level: OptLevel::O2,
+        debug: false,
+        link: LinkMode::Dynamic,
+        defines: Vec::new(),
+        flags: Vec::new(),
+        link_flags: Vec::new(),
+    };
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -739,6 +811,9 @@ struct ProfileOverrides {
     opt_level: Option<OptLevel>,
     debug: Option<bool>,
     link: Option<LinkMode>,
+    defines: Vec<String>,
+    flags: Vec<String>,
+    link_flags: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -1182,7 +1257,7 @@ defines = [\"WIN\"]
                 "[target.'cfg(unix)'.build]\nsystem = \"cmake\"\n",
                 6,
                 "`system` cannot be made conditional; [target.'cfg(…)'.build] takes `defines`, \
-                 `flags`, `link-flags`, `exclude`, `sources` and `cmake`",
+                 `flags`, `link-flags`, `exclude`, `sources`, `cmake` and `test`",
             ),
             (
                 "[target.'cfg(unix)'.build]\ninclude-dirs = [\"x\"]\n",
@@ -1231,6 +1306,105 @@ defines = [\"WIN\"]
             assert!(error.contains(&format!("line {line}")), "{toml}: {error}");
             assert!(error.contains(message), "{toml}: {error}");
         }
+    }
+
+    #[test]
+    fn test_settings_are_read_and_made_conditional() {
+        let manifest = parse_with(
+            "[build]\ndefines = [\"A\"]\n\
+             [build.test]\ndefines = [\"DATA=\\\"${package-dir}/tests/data\\\"\"]\nflags = [\"-Wno-unused\"]\n\
+             [target.'cfg(unix)'.build.test]\ndefines = [\"UNIX_TEST\"]\n\
+             [target.'cfg(windows)'.build.test]\nflags = [\"-fwin\"]\n",
+        )
+        .unwrap();
+        assert_eq!(manifest.build.test.defines, ["DATA=\"${package-dir}/tests/data\""]);
+        let linux = on(&manifest, LINUX_GCC);
+        assert_eq!(linux.build.test.defines, ["DATA=\"${package-dir}/tests/data\"", "UNIX_TEST"]);
+        assert_eq!(linux.build.test.flags, ["-Wno-unused"]);
+        assert_eq!(linux.build.defines, ["A"]);
+        assert_eq!(on(&manifest, MINGW_GCC).build.test.flags, ["-Wno-unused", "-fwin"]);
+
+        for (toml, message) in [
+            ("[build.test]\nlink-flags = [\"-x\"]\n", "unknown field `link-flags`"),
+            (
+                "[target.'cfg(unix)'.build.test]\nsources = [\"x\"]\n",
+                "unknown key `sources` under [target.'cfg(…)'.build.test]; it takes `defines` and `flags`",
+            ),
+        ] {
+            let error = parse_with(toml).unwrap_err().to_string();
+            assert!(error.contains(message) && error.contains("line 6"), "{error}");
+        }
+        for (toml, reason) in [
+            (
+                "[build]\nsystem = \"cmake\"\n[build.test]\ndefines = [\"T\"]\n",
+                "is built with CMake",
+            ),
+            (
+                "[build]\nsources = [\"a.cc\"]\n[target.'cfg(unix)'.build.test]\nflags = [\"-x\"]\n",
+                "names its `sources` under [build]",
+            ),
+        ] {
+            let error = parse_with(toml).unwrap_err().to_string();
+            let expected =
+                format!("[build.test] needs the fixed layout, but this package {reason}");
+            assert!(error.starts_with(&expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn placeholders_are_checked_in_every_list_that_takes_them_when_the_manifest_is_read() {
+        let manifest = parse_with(
+            "[build]\ndefines = [\"V=\\\"${version}\\\"\"]\nlink-flags = [\"-L${package-dir}/lib\"]\n\
+             [exports]\nflags = [\"-include\", \"${package-dir}/cfg.h\"]\n",
+        )
+        .unwrap();
+        assert_eq!(manifest.build.defines, ["V=\"${version}\""]);
+        for (table, key) in [
+            ("[build]", "defines"),
+            ("[build]", "flags"),
+            ("[build]", "link-flags"),
+            ("[build.test]", "defines"),
+            ("[build.test]", "flags"),
+            ("[exports]", "defines"),
+            ("[exports]", "flags"),
+            ("[exports]", "link-flags"),
+            ("[target.'cfg(windows)'.build]", "flags"),
+            ("[target.'cfg(windows)'.build.test]", "defines"),
+            ("[target.'cfg(windows)'.exports]", "link-flags"),
+        ] {
+            let error = parse_with(&format!("{table}\n{key} = [\"ok\", \"${{nmae}}\"]\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("line 6"), "{table} {key}: {error}");
+            assert!(
+                error.contains(
+                    "unknown placeholder `${nmae}` in \"${nmae}\"; the placeholders are \
+                     `${name}`, `${version}` and `${package-dir}`"
+                ),
+                "{table} {key}: {error}"
+            );
+        }
+        let error = parse_with("[exports]\ndefines = [\"V=${version\"]\n").unwrap_err();
+        assert!(error.to_string().contains("`${` without a closing `}`"), "{error}");
+        let error = parse_with("[profile.dev]\nflags = [\"-x\"]\nsanitize = true\n").unwrap_err();
+        assert!(error.to_string().contains("unknown field `sanitize`"), "{error}");
+    }
+
+    #[test]
+    fn profiles_take_defines_flags_and_link_flags_as_written() {
+        let manifest = parse_with(
+            "[profile.dev]\ndefines = [\"_GLIBCXX_ASSERTIONS\"]\n\
+             flags = [\"-fsanitize=address\", \"${name}\"]\nlink-flags = [\"-fsanitize=address\"]\n",
+        )
+        .unwrap();
+        let dev = manifest.profile(ProfileKind::Dev);
+        assert_eq!(dev.defines, ["_GLIBCXX_ASSERTIONS"]);
+        assert_eq!(dev.flags, ["-fsanitize=address", "${name}"], "no placeholders in profiles");
+        assert_eq!(dev.link_flags, ["-fsanitize=address"]);
+        assert_eq!((dev.opt_level, dev.debug), (OptLevel::O0, true));
+        let release = manifest.profile(ProfileKind::Release);
+        assert!(release.defines.is_empty() && release.flags.is_empty());
+        assert!(release.link_flags.is_empty());
     }
 
     #[test]

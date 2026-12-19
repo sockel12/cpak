@@ -214,7 +214,8 @@ system-libs = ["ws2_32", "crypt32"]
 | `CMAKE_C_FLAGS` | The exported flags, if there are any. |
 | `CMAKE_C_STANDARD_LIBRARIES`, `CMAKE_CXX_STANDARD_LIBRARIES` | The exported link flags, if there are any. CMake appends them to every link command. |
 | `CMAKE_BUILD_TYPE` | Always `Release`. |
-| `CMAKE_C_FLAGS_RELEASE`, `CMAKE_CXX_FLAGS_RELEASE` | The flags of the profile: `-O0 -g` for dev, `-O2 -DNDEBUG` for release. |
+| `CMAKE_C_FLAGS_RELEASE`, `CMAKE_CXX_FLAGS_RELEASE` | The flags of the profile: `-O0 -g` for dev, `-O2 -DNDEBUG` for release, followed by the profile's `defines` as `-D<define>` and its `flags`. |
+| `CMAKE_EXE_LINKER_FLAGS_RELEASE`, `CMAKE_SHARED_LINKER_FLAGS_RELEASE`, `CMAKE_MODULE_LINKER_FLAGS_RELEASE` | The profile's `link-flags`, if there are any, for what the project links itself. |
 | `CMAKE_INSTALL_LIBDIR` | `lib` |
 | `BUILD_SHARED_LIBS` | `OFF` |
 | `BUILD_TESTING` | `OFF` |
@@ -222,7 +223,7 @@ system-libs = ["ws2_32", "crypt32"]
 
 The build type is always Release because many projects derive library file names from it. The profile's flags carry what the profile asks for.
 
-The exported flags are the `exports.flags` of every package the CMake package depends on, directly or not, deepest first, followed by its own. The exported link flags are the `exports.link-flags` of the package and of everything it depends on, in link order. They are in the toolchain file and not in the targets that `find_package` provides, so they apply to every target of the project. CMake removes repeated flags from a target's options and would break pairs such as `-include config.h`; the strings of the toolchain file reach the compiler as written. fracht joins the flags with spaces, so an entry cannot contain a space there.
+The exported flags are the `exports.flags` of every package the CMake package depends on, directly or not, deepest first, followed by its own. The exported link flags are the `exports.link-flags` of the package and of everything it depends on, in link order. They are in the toolchain file and not in the targets that `find_package` provides, so they apply to every target of the project. CMake removes repeated flags from a target's options and would break pairs such as `-include config.h`; the strings of the toolchain file reach the compiler as written. fracht joins the flags with spaces, so an entry cannot contain a space there. That includes the path of [`${package-dir}`]({{< relref "reference/manifest.md#placeholders" >}}) in a directory whose name has a space, and the profile's lists.
 
 The `[build]` keys `defines`, `flags` and `link-flags` do not apply to a CMake build. Set CMake options in `[build.cmake]` instead.
 

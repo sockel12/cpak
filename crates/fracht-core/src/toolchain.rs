@@ -55,10 +55,51 @@ pub fn identify(preprocessed_probe: &str) -> Option<CompilerId> {
     Some(CompilerId { vendor: Vendor::Gcc, version })
 }
 
+/// A compiler as `CXX` or `CC` name it: a program, and arguments that come
+/// before everything fracht adds, as in `ccache g++` or `clang++ -stdlib=libc++`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Driver {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl Driver {
+    pub fn new(program: PathBuf) -> Self {
+        Self { program, args: Vec::new() }
+    }
+
+    /// A value that `find` resolves as a whole names the program, even with
+    /// spaces in its path. Otherwise the first word is the program and the
+    /// others are its arguments. The error is the word that was not found.
+    pub fn parse(value: &str, find: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, String> {
+        if let Some(program) = find(value) {
+            return Ok(Self::new(program));
+        }
+        let mut words = value.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let args: Vec<String> = words.map(str::to_owned).collect();
+        match find(first) {
+            Some(program) if !args.is_empty() => Ok(Self { program, args }),
+            _ => Err(first.to_owned()),
+        }
+    }
+}
+
+impl fmt::Display for Driver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.program.display())?;
+        self.args.iter().try_for_each(|arg| write!(f, " {arg}"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolchain {
     pub cxx: PathBuf,
+    /// Arguments from `CXX` that come before everything fracht adds.
+    pub cxx_args: Vec<String>,
     pub cc: PathBuf,
+    /// Arguments from `CC` that come before everything fracht adds.
+    pub cc_args: Vec<String>,
     pub ar: PathBuf,
     pub id: CompilerId,
     pub target: String,
@@ -72,13 +113,34 @@ pub struct Toolchain {
 impl Toolchain {
     /// Changes whenever objects built earlier may no longer be compatible.
     pub fn identity(&self) -> String {
-        format!("{} {} {} {}", self.id, self.target, self.cxx.display(), self.std_flag)
+        let mut identity =
+            format!("{} {} {} {}", self.id, self.target, self.cxx.display(), self.std_flag);
+        for arg in self.cxx_args.iter().chain(&self.cc_args) {
+            identity.push(' ');
+            identity.push_str(arg);
+        }
+        identity
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_is_the_whole_value_if_that_exists_and_else_its_first_word() {
+        let find = |name: &str| {
+            ["/opt/my tools/g++", "ccache", "clang++"]
+                .contains(&name)
+                .then(|| PathBuf::from(format!("/bin/{name}")))
+        };
+        let parsed = |value| Driver::parse(value, find).map(|driver| driver.to_string());
+        assert_eq!(parsed("/opt/my tools/g++").as_deref(), Ok("/bin//opt/my tools/g++"));
+        assert_eq!(parsed("ccache  g++").as_deref(), Ok("/bin/ccache g++"));
+        assert_eq!(parsed("clang++ -stdlib=libc++").as_deref(), Ok("/bin/clang++ -stdlib=libc++"));
+        assert_eq!(parsed("distcc g++"), Err("distcc".to_owned()));
+        assert_eq!(parsed("missing"), Err("missing".to_owned()));
+    }
 
     #[test]
     fn gcc_leaves_clang_macros_unexpanded() {

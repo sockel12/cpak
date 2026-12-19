@@ -364,3 +364,54 @@ fn programs_of_src_bin_and_test_programs_of_test_tables_build_and_run() {
         .stdout_has("[  PASSED  ] 1 test.")
         .stdout_lacks("Greeting");
 }
+
+#[test]
+fn program_knows_its_version_and_tests_find_their_helpers_and_data() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project().build();
+    p.fracht("new app").assert().success();
+    p.write(
+        "app/Fracht.toml",
+        &(p.read("app/Fracht.toml").replace("version = \"0.1.0\"", "version = \"1.4.2\"")
+            + "\n[build]\ndefines = [\"APP_VERSION=\\\"${version}\\\"\"]\n"),
+    );
+    p.write(
+        "app/src/main.cpp",
+        "#include <iostream>\nint main() { std::cout << \"app \" << APP_VERSION << '\\n'; }\n",
+    );
+    p.fracht("-C app run").assert().success().stdout_has("app 1.4.2");
+
+    // In a directory with a space, which the path in the define has to survive.
+    let manifest = "[package]\nname = \"reader\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
+                    [dev-dependencies]\ngoogletest = \"1\"\n\n\
+                    [build.test]\ndefines = [\"READER_TEST_DATA=\\\"${package-dir}/tests/data\\\"\"]\n";
+    p.write("with space/reader/Fracht.toml", manifest);
+    p.write(
+        "with space/reader/include/reader/reader.hpp",
+        "#pragma once\n#include <string>\nstd::string first_line(const std::string& path);\n",
+    );
+    p.write(
+        "with space/reader/src/reader.cpp",
+        "#include \"reader/reader.hpp\"\n#include <fstream>\n\
+         std::string first_line(const std::string& path) {\n  std::ifstream in(path.c_str());\n  \
+         std::string line;\n  std::getline(in, line);\n  return line;\n}\n",
+    );
+    p.write("with space/reader/tests/data/greeting.txt", "hello from the data\n");
+    p.write(
+        "with space/reader/tests/support/data_path.hpp",
+        "#pragma once\n#include <string>\n\
+         inline std::string data_path(const char* name) { return std::string(READER_TEST_DATA) + \"/\" + name; }\n",
+    );
+    p.write(
+        "with space/reader/tests/reader_test.cpp",
+        "#include \"reader/reader.hpp\"\n#include \"support/data_path.hpp\"\n#include <gtest/gtest.h>\n\
+         TEST(Reader, ReadsTheData) { EXPECT_EQ(\"hello from the data\", first_line(data_path(\"greeting.txt\"))); }\n",
+    );
+    p.fracht("test")
+        .dir(p.root().join("with space/reader"))
+        .assert()
+        .success()
+        .stdout_has("[       OK ] Reader.ReadsTheData[..]");
+}

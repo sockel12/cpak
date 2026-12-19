@@ -13,7 +13,9 @@ fracht run [OPTIONS] [--bin <NAME>] [-- <ARGS>...]
 
 ## Description
 
-`fracht run` builds the package and all its programs, and runs `build/<profile>/bin/<name>`. Arguments after `--` go to the program. The exit code of the program is the exit code of `fracht run`.
+`fracht run` builds the package and all its programs, and runs `build/<profile>/bin/<name>`. Arguments after `--` go to the program. The exit code of the program is the exit code of `fracht run`; a program ended by a signal gives 128 plus its number (see [exit codes]({{< relref "commands/_index.md#exit-codes" >}})).
+
+The program starts in the directory `fracht run` was started in, or in the one given with `-C`; not in the package's root unless that is where you are. A program that opens files by relative paths finds them there.
 
 With one program, whether it comes from `src/main.cpp`, `src/bin/` or a `[[bin]]`, `fracht run` runs it. With several, `--bin <name>` chooses one; the program of `src/main.cpp` has the package's name. Without `--bin`, the command fails and lists the names:
 

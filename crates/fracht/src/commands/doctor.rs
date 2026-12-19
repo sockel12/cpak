@@ -12,6 +12,6 @@ pub fn doctor(context: &Context) -> ExitCode {
         platform: self_test::platform(),
         start: &context.cwd,
     });
-    shell::stdout(&render(&report));
+    let _ = shell::stdout(&render(&report));
     if report.problems().is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

@@ -18,7 +18,7 @@ use fracht_ops::package::{self, Package};
 use fracht_ops::session::Session;
 use fracht_ops::{fsx, tools};
 
-use crate::Context;
+use crate::{Context, shell};
 
 const COMPILE_COMMANDS: &str = "compile_commands.json";
 
@@ -66,6 +66,13 @@ pub fn open_session(project: Option<&Path>, network: &NetworkOptions) -> crate::
     Ok(Session::open(Home::from_env()?, project, network.offline)?)
 }
 
+/// Reading goes on without them; `publish` and `yank` fail with the same message instead.
+pub fn warn_about_withheld_credentials(context: &Context, session: &Session) {
+    for withheld in session.withheld_credentials() {
+        context.shell.warn(withheld);
+    }
+}
+
 pub fn load_graph(
     context: &Context,
     network: &NetworkOptions,
@@ -73,6 +80,7 @@ pub fn load_graph(
 ) -> crate::Result<(Graph, Session)> {
     let root = root_package(context)?;
     let session = open_session(Some(&root.root), network)?;
+    warn_about_withheld_credentials(context, &session);
     let graph = graph::load(root, &session, locking)?;
     Ok((graph, session))
 }
@@ -81,6 +89,7 @@ impl Workspace {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
         let (graph, _) = load_graph(context, &options.network, &locking)?;
+        check_build_dir(&graph.root().root.join(layout::BUILD_DIR))?;
         let manifest = &graph.root().manifest;
 
         let required = manifest.package.cxx_std;
@@ -98,6 +107,7 @@ impl Workspace {
         let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
         let profile = manifest.profile(profile_kind);
         let identity = toolchain.identity();
+        // Every setting of the profile, its defines and flags included.
         let configuration = format!("{profile:?}");
         let out_dir = graph.root().root.join(layout::BUILD_DIR).join(profile_kind.dir_name());
         // The identity names the target and the compiler, so a dependency's
@@ -134,7 +144,7 @@ impl Workspace {
             toolchain: &self.toolchain,
             cxx_std: self.root().manifest.package.cxx_std,
             cmake: &self.cmake,
-            profile: self.profile,
+            profile: &self.profile,
             out_dir: &self.build_dir().join(self.profile_kind.dir_name()),
             with_tests,
         })
@@ -164,7 +174,7 @@ impl Workspace {
         let executed = execute::execute(plan, &options, shell);
         if let Err(ExecuteError::Failed(failures)) = &executed {
             for failure in failures {
-                eprint!("{}", failure.output);
+                shell::stderr(&failure.output);
             }
         }
         executed?;
@@ -174,6 +184,18 @@ impl Workspace {
         shell.status("Finished", format!("{profile} profile in {seconds:.2}s"));
         Ok(())
     }
+}
+
+pub fn check_build_dir(dir: &Path) -> crate::Result<()> {
+    if dir.exists() && !dir.is_dir() {
+        return Err(format!(
+            "{} is not a directory, but fracht keeps its build output in a directory of that name\n  \
+             move or rename it",
+            dir.display()
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// CMake is only looked for, and only has to be new enough, if a package needs it.
