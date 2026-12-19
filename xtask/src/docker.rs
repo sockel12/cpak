@@ -16,9 +16,9 @@ pub fn require() -> Result<()> {
 pub fn build_image(name: &str) -> Result<String> {
     let tag = format!("fracht-{name}");
     let dockerfile = root().join(format!("docker/{name}.Dockerfile"));
-    shell::run(
+    shell::run_quiet(
         Command::new("docker")
-            .args(["build", "--quiet", "--tag", &tag, "--file"])
+            .args(["build", "--progress", "plain", "--tag", &tag, "--file"])
             .arg(dockerfile)
             .arg(root()),
     )?;
