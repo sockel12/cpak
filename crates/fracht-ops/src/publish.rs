@@ -95,7 +95,8 @@ fn git_files(root: &Path) -> Result<(GitFiles, Vec<String>), PackError> {
         }
         Ok(output) => {
             let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            if !message.contains("not a git repository") {
+            // Git before 1.8 wrote "Not a git repository".
+            if !message.to_lowercase().contains("not a git repository") {
                 return Err(failed(message));
             }
             false
