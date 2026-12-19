@@ -26,7 +26,7 @@ Rules:
 - A table needs `version`, `path`, `git` or `url`. `path`, `git` and `url` exclude each other.
 - `registry` combines only with `version`.
 - `path` combines only with `version`. A relative path starts at the directory of the manifest that names it.
-- `git` needs exactly one of `tag`, `rev` or `branch`, and combines only with `version`. `Fracht.lock` records the commit. A branch moves only on `fracht update`. fracht runs the `git` program and does not fetch submodules.
+- `git` needs exactly one of `tag`, `rev` or `branch`, and combines only with `version`. `Fracht.lock` records the commit together with the reference, as in `git+https://example.com/mylib.git?tag=v1.2.0#<commit>`. A branch moves only on `fracht update`. A changed `tag`, `rev` or `branch` takes effect on the next build, and `--locked` refuses it and names both references. fracht runs the `git` program and does not fetch submodules.
 - `url` needs `sha256` and nothing else. The archive is a `.tar.gz` that contains a fracht package: a `Fracht.toml` at its top level or in a single top-level directory. Upstream source archives belong in a [recipe]({{< relref "reference/recipes.md" >}}).
 - A `version` next to `path` or `git` is checked against the package found there. Without one, any version is accepted.
 - A published package may depend only on registry packages.

@@ -10,8 +10,8 @@ use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::cycle;
 use fracht_core::index::IndexEntry;
-use fracht_core::lockfile::{LockedPackage, Lockfile, LockfileError};
-use fracht_core::manifest::{Dependency, Manifest};
+use fracht_core::lockfile::{self, GitSource, LockedPackage, Lockfile, LockfileError};
+use fracht_core::manifest::{Dependency, GitReference, Manifest};
 use fracht_core::name::PackageName;
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError, SourceError};
@@ -55,6 +55,7 @@ pub enum Origin {
     Url(String),
     Git {
         url: String,
+        reference: GitReference,
         commit: String,
     },
     /// Taken from the project's vendor directory; holds what the lockfile says it came from.
@@ -68,7 +69,14 @@ impl Origin {
             Self::Root | Self::Path => None,
             Self::Registry(registry) => Some(registry.clone()),
             Self::Url(url) => Some(format!("url+{url}")),
-            Self::Git { url, commit } => Some(format!("git+{url}#{commit}")),
+            Self::Git { url, reference, commit } => Some(
+                GitSource {
+                    url: url.clone(),
+                    reference: Some(reference.clone()),
+                    commit: commit.clone(),
+                }
+                .render(),
+            ),
             Self::Vendored(source) => source.clone(),
         }
     }
@@ -131,6 +139,12 @@ pub enum GraphError {
         brand::LOCK_FILE
     )]
     LockOutOfDate,
+    #[error(
+        "the git dependency `{name}` asks for {wanted}, but {} records {recorded}, and `--locked` forbids changing it\n  \
+         run without `--locked` to check out {wanted} and record it",
+        brand::LOCK_FILE
+    )]
+    GitReferenceChanged { name: PackageName, wanted: String, recorded: String },
     #[error("there is no package `{0}` among the dependencies")]
     NotADependency(PackageName),
     #[error(
@@ -324,10 +338,11 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
 
     let lockfile = Lockfile::new(lock_entries);
     if recorded.as_ref() != Some(&lockfile) {
-        if *locking == Locking::Frozen {
+        if *locking != Locking::Frozen {
+            fsx::write(&lock_path, lockfile.render())?;
+        } else if !recorded.as_ref().is_some_and(|recorded| lockfile.agrees_with(recorded)) {
             return Err(GraphError::LockOutOfDate);
         }
-        fsx::write(&lock_path, lockfile.render())?;
     }
     Ok(Graph { nodes })
 }
@@ -437,7 +452,7 @@ pub fn offered(
     loader.list(name)
 }
 
-fn read_lockfile(path: &Path) -> Result<Option<Lockfile>, GraphError> {
+pub fn read_lockfile(path: &Path) -> Result<Option<Lockfile>, GraphError> {
     if !path.is_file() {
         return Ok(None);
     }
@@ -532,7 +547,17 @@ impl<'a> Loader<'a> {
                 }
                 continue;
             }
-            let (dir, origin, checksum) = match (dependency, self.vendored(name)) {
+            let locked_commit = match dependency {
+                Dependency::Git { url, reference, .. } => {
+                    self.locked_commit(name, url, reference)?
+                }
+                _ => None,
+            };
+            let vendored = match dependency {
+                Dependency::Git { .. } if locked_commit.is_none() => None,
+                _ => self.vendored(name),
+            };
+            let (dir, origin, checksum) = match (dependency, vendored) {
                 (Dependency::Registry { .. }, _) => continue,
                 (Dependency::Path { path, .. }, _) => {
                     let path = dependent.root.join(path);
@@ -549,14 +574,11 @@ impl<'a> Loader<'a> {
                     (dir, Origin::Url(url.clone()), Some(sha256.clone()))
                 }
                 (Dependency::Git { url, reference, .. }, None) => {
-                    let prefix = format!("git+{url}#");
-                    let recorded =
-                        self.recorded.get(name).filter(|_| !self.locking.refreshes(name));
-                    let commit =
-                        recorded.and_then(|locked| locked.source.as_deref()?.strip_prefix(&prefix));
-                    let checkout = git::checkout(self.session, url, reference, commit)
-                        .map_err(|source| GraphError::Git { name: name.clone(), source })?;
-                    (checkout.dir, Origin::Git { url: url.clone(), commit: checkout.commit }, None)
+                    let checkout =
+                        git::checkout(self.session, url, reference, locked_commit.as_deref())
+                            .map_err(|source| GraphError::Git { name: name.clone(), source })?;
+                    let (url, reference) = (url.clone(), reference.clone());
+                    (checkout.dir, Origin::Git { url, reference, commit: checkout.commit }, None)
                 }
             };
             if let Some(known) = self.placed.get(name) {
@@ -582,6 +604,35 @@ impl<'a> Loader<'a> {
             self.collect_placed(&package, false)?;
         }
         Ok(())
+    }
+
+    /// The commit that the lockfile records for a git dependency, as long as
+    /// it was recorded for the same repository and reference. A lockfile of
+    /// fracht 0.1 does not say which reference it followed, so its commit
+    /// is looked up again rather than kept on trust.
+    fn locked_commit(
+        &self,
+        name: &PackageName,
+        url: &str,
+        reference: &GitReference,
+    ) -> Result<Option<String>, GraphError> {
+        let recorded = self.recorded.get(name).filter(|_| !self.locking.refreshes(name));
+        let Some(source) = recorded.and_then(|locked| GitSource::parse(locked.source.as_deref()?))
+        else {
+            return Ok(None);
+        };
+        match source.reference {
+            _ if source.url != url => Ok(None),
+            Some(recorded) if recorded == *reference => Ok(Some(source.commit)),
+            Some(recorded) if *self.locking == Locking::Frozen => {
+                Err(GraphError::GitReferenceChanged {
+                    name: name.clone(),
+                    wanted: lockfile::describe(reference),
+                    recorded: lockfile::describe(&recorded),
+                })
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Notes a request; a named registry takes the place of an implied one.

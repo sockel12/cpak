@@ -1,4 +1,5 @@
 use fracht_core::brand;
+use fracht_core::lockfile::{LockedPackage, Lockfile};
 use fracht_core::manifest_edit::{self, DEPENDENCIES, DEV_DEPENDENCIES, NewDependency};
 use fracht_core::name::PackageName;
 use fracht_core::version::Version;
@@ -115,10 +116,16 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
 }
 
 pub fn update(context: &Context, args: &UpdateArgs) -> crate::Result<()> {
-    let (before, _) = workspace::load_graph(context, &args.network, &Locking::Keep)?;
+    // What the lockfile says, not a resolution with it: the manifest may have
+    // moved on, and such a resolution may fail or already be the update.
+    let root = workspace::root_package(context)?;
+    let before = match graph::read_lockfile(&root.root.join(brand::LOCK_FILE))? {
+        Some(lockfile) => locked(&lockfile),
+        None => versions(&workspace::load_graph(context, &args.network, &Locking::Keep)?.0),
+    };
     let locking = Locking::Update(args.packages.clone());
     let (after, _) = workspace::load_graph(context, &args.network, &locking)?;
-    if !report_changes(context, &before, &after) {
+    if !report_changes(context, &before, &versions(&after)) {
         context
             .shell
             .note("every dependency is already at the newest version the requirements allow");
@@ -225,7 +232,7 @@ fn rewrite_manifest(
     match workspace::load_graph(context, network, &Locking::Keep) {
         Ok((after, _)) => {
             if let Some((before, _)) = before {
-                report_changes(context, &before, &after);
+                report_changes(context, &versions(&before), &versions(&after));
             }
             Ok(())
         }
@@ -244,11 +251,19 @@ fn versions(graph: &Graph) -> Vec<(String, String)> {
     graph.nodes.iter().skip(1).map(package).collect()
 }
 
+fn locked(lockfile: &Lockfile) -> Vec<(String, String)> {
+    let package = |package: &LockedPackage| (package.name.to_string(), package.version.to_string());
+    lockfile.packages.iter().map(package).collect()
+}
+
 /// Says what differs between two resolutions; false if nothing does.
-fn report_changes(context: &Context, before: &Graph, after: &Graph) -> bool {
-    let (before, after) = (versions(before), versions(after));
+fn report_changes(
+    context: &Context,
+    before: &[(String, String)],
+    after: &[(String, String)],
+) -> bool {
     let mut changed = false;
-    for (name, new) in &after {
+    for (name, new) in after {
         match before.iter().find(|(old_name, _)| old_name == name) {
             Some((_, old)) if old == new => continue,
             Some((_, old)) => context.shell.status("Updating", format!("{name} {old} -> {new}")),
@@ -273,7 +288,9 @@ fn render(graph: &Graph) -> String {
             Origin::Path => format!(" ({})", node.package.root.display()),
             Origin::Registry(registry) => format!(" ({registry})"),
             Origin::Url(url) => format!(" ({url})"),
-            Origin::Git { url, commit } => format!(" ({url}#{})", &commit[..commit.len().min(10)]),
+            Origin::Git { url, commit, .. } => {
+                format!(" ({url}#{})", &commit[..commit.len().min(10)])
+            }
             Origin::Vendored(_) => format!(" ({VENDOR_DIR})"),
         };
         out.push_str(&format!(

@@ -68,6 +68,17 @@ source = "default"
 checksum = "1306b8a0..."
 ```
 
+A git dependency is locked to a commit, and its `source` also names the tag, branch or rev from `Fracht.toml`:
+
+```toml
+[[package]]
+name = "mylib"
+version = "1.2.0"
+source = "git+https://example.com/mylib.git?tag=v1.2.0#9f2c1ab0e4..."
+```
+
+When you change the tag, branch or rev in `Fracht.toml`, the next build checks out what it now names. Lockfiles written by fracht 0.1 lack the reference; fracht then looks the reference up again and records it, and `--locked` accepts them as long as the commit stays the same.
+
 A locked version stays until you run `fracht update`, as long as it satisfies every requirement. A version that was yanked later stays too. If a registry serves different bytes for a locked version, the build fails.
 
 ```console

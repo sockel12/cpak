@@ -1,6 +1,8 @@
 //! Where dependencies come from, and how `Fracht.lock` follows them.
 
-use fracht_testkit::{Project, ProjectBuilder, RegistryBuilder, package, registry};
+use std::path::Path;
+
+use fracht_testkit::{Project, ProjectBuilder, RegistryBuilder, fakecc, package, registry};
 
 fn app(dependencies: &str) -> ProjectBuilder {
     let manifest = format!(
@@ -200,4 +202,104 @@ fn dependency_cycles_are_refused_by_name() {
         .failure()
         .stderr_has("error: the dependencies form a cycle: app → helper → app");
     assert!(!p.root().join("Fracht.lock").exists());
+}
+
+/// A repository `../g` with tags v1.0.0 and v2.0.0 and a branch `dev` at 3.0.0.
+fn git_repository(p: &Project) -> Option<impl Fn(&str) + '_> {
+    if !Path::new("/usr/bin/git").is_file() {
+        eprintln!("SKIPPED: no git in /usr/bin");
+        return None;
+    }
+    let git = |args: &str| {
+        let command = p
+            .command("/usr/bin/git")
+            .args("-c user.name=t -c user.email=t@example.invalid -C ../g")
+            .args(args);
+        command.assert().success();
+    };
+    let manifest = |version: &str| {
+        format!("[package]\nname = \"g\"\nversion = \"{version}\"\ncxx-std = \"11\"\n")
+    };
+    p.write("../g/include/g/g.hpp", "#pragma once\n");
+    p.write("../g/Fracht.toml", &manifest("1.0.0"));
+    for command in ["init --quiet", "add .", "commit --quiet -m one", "tag v1.0.0"] {
+        git(command);
+    }
+    p.write("../g/Fracht.toml", &manifest("2.0.0"));
+    for command in ["commit --quiet -am two", "tag v2.0.0", "checkout --quiet -b dev"] {
+        git(command);
+    }
+    p.write("../g/Fracht.toml", &manifest("3.0.0"));
+    git("commit --quiet -am three");
+    Some(git)
+}
+
+fn locked_source(p: &Project) -> String {
+    let lock = p.read("Fracht.lock");
+    let line = lock.lines().find(|line| line.starts_with("source = \"git+"));
+    line.unwrap_or_default().to_owned()
+}
+
+#[test]
+fn changed_git_reference_takes_effect_and_locked_names_both() {
+    let p = app("").build();
+    let Some(_git) = git_repository(&p) else { return };
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let url = p.root().with_file_name("g");
+    let set = |reference: &str| {
+        p.write(
+            "Fracht.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n[dependencies]\ng = {{ git = \"{}\", {reference} }}\n",
+                url.display()
+            ),
+        );
+    };
+
+    set("tag = \"v1.0.0\"");
+    p.fracht("tree").assert().success().stdout_has("── g 1.0.0 (");
+    let v1 = locked_source(&p);
+    assert!(v1.contains("?tag=v1.0.0#"), "{v1}");
+
+    set("tag = \"v2.0.0\"");
+    p.fracht("build --locked").assert().failure().stderr_has(
+        "error: the git dependency `g` asks for tag `v2.0.0`, but Fracht.lock records tag `v1.0.0`, and `--locked` forbids changing it",
+    );
+    p.fracht("tree").assert().success().stdout_has("── g 2.0.0 (");
+    assert!(locked_source(&p).contains("?tag=v2.0.0#"));
+
+    set("branch = \"dev\"");
+    p.fracht("tree").assert().success().stdout_has("── g 3.0.0 (");
+    assert!(locked_source(&p).contains("?branch=dev#"));
+
+    // A lockfile of fracht 0.1 does not say which reference it followed.
+    set("tag = \"v1.0.0\"");
+    let old = v1.replace("?tag=v1.0.0", "");
+    p.write(
+        "Fracht.lock",
+        &format!("version = 1\n\n[[package]]\nname = \"g\"\nversion = \"1.0.0\"\n{old}\n"),
+    );
+    p.fracht("build --locked --dry-run").toolchain(&gcc).assert().success();
+    set("tag = \"v2.0.0\"");
+    p.fracht("tree").assert().success().stdout_has("── g 2.0.0 (");
+}
+
+#[test]
+fn update_works_and_reports_when_the_lockfile_no_longer_fits() {
+    let p = app("").build();
+    let Some(_git) = git_repository(&p) else { return };
+    let url = p.root().with_file_name("g");
+    let set = |reference: &str| {
+        p.write(
+            "Fracht.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n[dependencies]\ng = {{ git = \"{}\", {reference} }}\n",
+                url.display()
+            ),
+        );
+    };
+    set("tag = \"v1.0.0\"");
+    p.fracht("fetch").assert().success();
+    set("tag = \"v2.0.0\", version = \"2\"");
+    p.fracht("update g").assert().success().stderr_has("Updating g 1.0.0 -> 2.0.0");
 }
