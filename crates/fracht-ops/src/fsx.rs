@@ -91,3 +91,18 @@ fn collect(dir: &Path, prefix: &str, files: &mut Vec<String>) -> Result<(), IoEr
     }
     Ok(())
 }
+
+/// Whether anyone may run the file. Always false where files have no such bit.
+pub fn is_executable(path: &Path) -> Result<bool, IoError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = fs::metadata(path).map_err(error("inspect", path))?;
+        Ok(metadata.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(false)
+    }
+}

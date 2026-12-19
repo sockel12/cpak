@@ -12,10 +12,11 @@ use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, layout};
 use fracht_ops::detect::{self, Env};
 use fracht_ops::execute::{self, ExecuteError, Options};
-use fracht_ops::graph::{self, Graph, Locking};
+use fracht_ops::graph::{self, Graph, GraphError, Locking, VENDOR_DIR};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package};
 use fracht_ops::session::Session;
+use fracht_ops::vendor::{self, Stale};
 use fracht_ops::{fsx, tools};
 
 use crate::Context;
@@ -71,11 +72,66 @@ pub fn load_graph(
     network: &NetworkOptions,
     locking: &Locking,
 ) -> crate::Result<(Graph, Session)> {
-    let root = root_package(context)?;
-    let session = open_session(Some(&root.root), network)?;
-    let graph = graph::load(root, &session, locking)?;
+    let (graph, session) = load_graph_ignoring_vendor_state(context, network, locking)?;
+    let stale = vendor::stale(&graph.root().root)?;
+    if !stale.is_empty() {
+        context.shell.warn(format!(
+            "{VENDOR_DIR}/ is out of date, so these packages were taken from their sources:\n{}  \
+             run `{} vendor` to bring {VENDOR_DIR}/ up to date, and commit it together with {}",
+            listed(&stale),
+            brand::TOOL_NAME,
+            brand::LOCK_FILE
+        ));
+    }
     Ok((graph, session))
 }
+
+/// Like [`load_graph`], but says nothing about a `vendor/` that is out of
+/// date, for the command that brings it up to date.
+pub fn load_graph_ignoring_vendor_state(
+    context: &Context,
+    network: &NetworkOptions,
+    locking: &Locking,
+) -> crate::Result<(Graph, Session)> {
+    let root = root_package(context)?;
+    let project = root.root.clone();
+    let session = open_session(Some(&project), network)?;
+    let graph = graph::load(root, &session, locking).map_err(|error| -> crate::Error {
+        match vendor::stale(&project) {
+            Ok(stale) if !stale.is_empty() => Box::new(VendorHint { error, stale }),
+            _ => Box::new(error),
+        }
+    })?;
+    Ok((graph, session))
+}
+
+fn listed(stale: &[Stale]) -> String {
+    stale.iter().map(|package| format!("  {package}\n")).collect()
+}
+
+/// A failed load in a project whose `vendor/` might have prevented it.
+#[derive(Debug)]
+struct VendorHint {
+    error: GraphError,
+    stale: Vec<Stale>,
+}
+
+impl std::fmt::Display for VendorHint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\n  {VENDOR_DIR}/ cannot stand in for these packages, which {} records:\n{}  \
+             run `{} vendor` where the network is available, and commit {VENDOR_DIR}/ together with {}",
+            self.error,
+            brand::LOCK_FILE,
+            listed(&self.stale),
+            brand::TOOL_NAME,
+            brand::LOCK_FILE
+        )
+    }
+}
+
+impl std::error::Error for VendorHint {}
 
 impl Workspace {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {

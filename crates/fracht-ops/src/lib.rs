@@ -18,5 +18,6 @@ pub mod session;
 pub mod store;
 pub mod tools;
 pub mod vcs;
+pub mod vendor;
 
 mod fingerprint;

@@ -24,6 +24,7 @@ use crate::git::{self, GitError};
 use crate::package::{Package, PackageError};
 use crate::registry::{RegistryClient, RegistryError};
 use crate::session::{Session, UrlSourceError};
+use crate::vendor::{self, Status};
 
 /// Copies of dependency sources kept inside a project, relative to its root.
 pub const VENDOR_DIR: &str = "vendor";
@@ -382,11 +383,13 @@ impl<'a> Loader<'a> {
         Ok(package.with_source(&dir)?)
     }
 
-    /// The vendored copy of the version the lockfile records, if there is one.
+    /// The vendored copy of the version the lockfile records, if there is
+    /// one and it is what `fracht vendor` copied there.
     fn vendored(&self, name: &PackageName) -> Option<(PathBuf, &LockedPackage)> {
         let locked = self.recorded.get(name).filter(|_| !self.locking.refreshes(name))?;
-        let dir = self.vendor_dir.join(format!("{name}-{}", locked.version));
-        dir.join(brand::MANIFEST_FILE).is_file().then_some((dir, locked))
+        let dir = self.vendor_dir.join(vendor::dir_name(name, &locked.version));
+        let usable = vendor::status(&dir, locked).is_ok_and(|status| status == Status::Matches);
+        usable.then_some((dir, locked))
     }
 
     fn collect_placed(&mut self, dependent: &Package, with_dev: bool) -> Result<(), GraphError> {
