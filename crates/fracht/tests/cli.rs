@@ -102,3 +102,29 @@ fn unknown_key_in_tools_is_an_error_that_lists_the_known_tools() {
         .failure()
         .stderr_has("unknown field `clang_format`, expected one of `clang-format`, `clang-tidy`, `clang-apply-replacements`, `cmake`, `git`");
 }
+
+#[cfg(unix)]
+#[test]
+fn program_ended_by_a_signal_gives_128_plus_its_number_and_names_it() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    for (command, program) in [("run", "app"), ("test", "app-tests")] {
+        let aborted = p
+            .fracht(command)
+            .toolchain(&gcc)
+            .env(fakecc::ABORTING_PROGRAMS, program)
+            .assert()
+            .failure()
+            .stderr_has(&format!(
+                "error: build/dev/bin/{program} was stopped: signal: 6 (SIGABRT)"
+            ));
+        assert_eq!(aborted.code(), Some(128 + 6));
+    }
+}
+
+#[test]
+fn usage_error_exits_with_2() {
+    let p = package("app").build();
+    let usage = p.fracht("build --relase").assert().failure();
+    assert_eq!(usage.code(), Some(2));
+}

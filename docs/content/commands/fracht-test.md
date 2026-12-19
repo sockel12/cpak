@@ -22,7 +22,7 @@ The test programs run one after the other, the default one first, then the `[[te
 
 The test programs start in the directory `fracht test` was started in, or in the one given with `-C`. A test that opens files by relative paths therefore depends on where `fracht test` is run; `fracht -C <package> test` runs it from the package's root wherever you are.
 
-When one test program runs, the exit code is that of the test program, as with a single test program before. When several run, all of them run even if one fails; then the command fails and names those that failed:
+When one test program runs, the exit code is that of the test program, or 128 plus the number of the signal that ended it (see [exit codes]({{< relref "commands/_index.md#exit-codes" >}})). When several run, all of them run even if one fails; then the command fails and names those that failed:
 
 ```text
 error: 1 of 2 test programs failed
