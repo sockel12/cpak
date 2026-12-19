@@ -8,23 +8,36 @@ Build and run the package's tests.
 ## Synopsis
 
 ```text
-fracht test [OPTIONS] [FILTER] [-- <ARGS>...]
+fracht test [OPTIONS] [--test <NAME>] [FILTER] [-- <ARGS>...]
 ```
 
 ## Description
 
-`fracht test` builds every source file in `tests/` into `build/<profile>/bin/<name>-tests`, links it with the package's library and its dependencies including `[dev-dependencies]`, and runs it. The exit code is that of the test program.
+`fracht test` builds the package, its programs and its test programs, and runs the test programs. Each test program is linked with the package's library and its dependencies including `[dev-dependencies]`.
 
-Before compiling, it checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/` as well as in `include/` and `src/`.
+- The sources in `tests/` that no `[[test]]` claims make the default test program `build/<profile>/bin/<name>-tests`. Its name for `--test` is the package's name.
+- Each [`[[test]]`]({{< relref "reference/manifest.md#bin-and-test" >}}) makes `build/<profile>/bin/<name>-<test>-tests`.
 
-`FILTER` is a plain word, which runs the tests whose name contains it, or a googletest filter. A filter containing `*`, `?`, `:` or `-` is passed as given. Arguments after `--` go to the test program.
+The test programs run one after the other, the default one first, then the `[[test]]` tables in the order of the manifest. Each run starts with a `Running build/<profile>/bin/<file>` line, so the output that follows belongs to that program. `--test <name>` runs only one.
+
+When one test program runs, the exit code is that of the test program, as with a single test program before. When several run, all of them run even if one fails; then the command fails and names those that failed:
+
+```text
+error: 1 of 2 test programs failed
+  build/dev/bin/app-tests (exit status: 1)
+```
+
+Before compiling, it checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/` as well as in `include/`, `src/` and the sources of `[[bin]]`.
+
+`FILTER` is a plain word, which runs the tests whose name contains it, or a googletest filter. A filter containing `*`, `?`, `:` or `-` is passed as given. The filter and the arguments after `--` go to every test program that runs.
 
 ## Options
 
 | Option | Description |
 |---|---|
 | `[FILTER]` | Run only the tests whose name contains this, or matches it as a googletest filter |
-| `[ARGS]...` | Arguments for the test program, such as --gtest_repeat=10 |
+| `[ARGS]...` | Arguments for every test program that runs, such as --gtest_repeat=10 |
+| `--test <NAME>` | Run only this test program; the default one has the package's name. |
 | `-C, --directory <DIR>` | Run as if started in this directory. |
 | `--release` | Build with optimizations, into build/release. |
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
@@ -48,6 +61,12 @@ $ fracht test Greeting
 ```
 
 Runs the tests whose name contains `Greeting`.
+
+```console
+$ fracht test --test long
+```
+
+Runs only the test program of `[[test]]` `long`.
 
 ```console
 $ fracht test 'Greeting.*' -- --gtest_repeat=10

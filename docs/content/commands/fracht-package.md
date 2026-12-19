@@ -15,7 +15,7 @@ fracht package [OPTIONS]
 
 `fracht package` writes `build/package/<name>-<version>.fracht`, the archive a registry stores. `--list` prints the files that would be packaged and writes nothing. `--index-line` also prints the line that describes the version in a registry's index.
 
-Files left out of the build with `exclude` in `[build]` are still packaged.
+For a package in the fixed layout, the archive holds `Fracht.toml`, `include/`, `src/` (with `src/bin/`), `tests/`, the top-level `LICENSE`, `COPYING`, `NOTICE` and `README` files, and every file a `[[bin]]` pattern matches, also outside those directories. Files left out of the build with `exclude` in `[build]` are still packaged.
 
 All `[dependencies]` must come from registries.
 

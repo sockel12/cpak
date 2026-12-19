@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[exports]` and `[source]`.
+Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[exports]`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
 
 ## [package]
 
@@ -131,6 +131,56 @@ options = { FMT_DOC = "OFF", CMAKE_POSITION_INDEPENDENT_CODE = "ON" }
 ```
 
 If `source-dir` has no `CMakeLists.txt`, the build stops before running CMake and names the directory it looked in. See [Recipes]({{< relref "reference/recipes.md" >}}) for an example.
+
+## [[bin]] and [[test]]
+
+Programs and test programs besides those the [package layout]({{< relref "guide/package-layout.md#programs" >}}) gives without a manifest entry. `src/main.cpp` and `src/bin/` need no `[[bin]]`. A `[[bin]]` is for a program whose sources lie elsewhere, a `[[test]]` for a second test program.
+
+```toml
+[[bin]]
+name = "pe_pack"
+sources = ["tools/pack/**"]
+
+[[test]]
+name = "long"
+sources = ["tests/long/**"]
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `name` | string | Required. The rules of a package name apply. Unique among the `[[bin]]` tables, or among the `[[test]]` tables. |
+| `sources` | list of strings | Required, at least one entry. Paths or patterns relative to the package root, like those of `exclude` in [`[build]`](#build). |
+
+Both need the fixed layout: in a recipe, in a package with `sources` under `[build]` and in one that CMake builds they are an error.
+
+A `[[bin]]`:
+
+- builds `build/<profile>/bin/<name>` from the `.c`, `.cc`, `.cpp` and `.cxx` files that its patterns match. They may lie anywhere in the package, such as in `tools/`, except in `tests/`.
+- takes the files it names out of the library, if they are in `src/`.
+- compiles its files like those of `src/`: with `-Wall -Wextra`, with `include/` and `src/` on the include path for quoted includes, and under the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}).
+- links the package's library and its `[dependencies]`.
+
+A `[[test]]`:
+
+- takes the files of `tests/` that its patterns match. Every pattern must lie below `tests/`.
+- builds them into `build/<profile>/bin/<package>-<name>-tests`, linked with the library, the `[dependencies]` and the `[dev-dependencies]`.
+- leaves the rest of `tests/` to the default test program `<package>-tests`. If the `[[test]]` tables take every file, there is no default test program.
+
+`exclude` in `[build]` applies first. Every pattern of `sources` must match at least one source file that `exclude` leaves in. These are errors that name both sides:
+
+| Error | Example |
+|---|---|
+| A pattern that matches no file | ``[[bin]] `pe_pack` has the pattern `tool/pack/**`, which matches none of the package's source files`` |
+| A file that two programs claim | ``tools/pack/main.cpp belongs to [[bin]] `pe_pack` and to [[bin]] `tool` `` |
+| Two programs with one name | ``two programs are named `app`: the program `app` of src/main.cpp and [[bin]] `app` `` |
+| A `[[test]]` named like the package | ``[[test]] `app` has the name of the package`` |
+| A program named like a test program | ``the program `app-tests` of src/bin/app-tests.cpp and the default test program `app` both have the output file build/<profile>/bin/app-tests`` |
+| A `[[test]]` pattern outside `tests/` | ``[[test]] `long` has the pattern `slow/**`, which is not below tests/`` |
+| A `[[bin]]` file in `tests/` | ``[[bin]] `tool` names tests/tool.cpp, but tests/ holds test sources`` |
+
+A `[[bin]]` may have the package's name if there is no `src/main.cpp`. A `[[test]]` may not: `fracht test --test <package>` selects the default test program.
+
+Only the programs and test programs of the package you build are built. Those of dependencies are not, whether they come from `src/main.cpp`, `src/bin/` or `[[bin]]`. `fracht package` packs the files a `[[bin]]` names, also those outside `include/`, `src/` and `tests/`, of any kind: write `tools/pack/**` rather than `tools/pack/*.cpp` to pack the headers next to the sources too.
 
 ## [exports]
 

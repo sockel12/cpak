@@ -13,7 +13,7 @@ fracht tidy [OPTIONS] [FILES]...
 
 ## Description
 
-`fracht tidy` writes `build/compile_commands.json` and runs clang-tidy on every source file the package compiles, tests included, or on the files you name. Dependencies and files left out with `exclude` in `[build]` are not checked. The checks come from the package's `.clang-tidy`. Like `fracht test`, it first checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/`.
+`fracht tidy` writes `build/compile_commands.json` and runs clang-tidy on every source file the package compiles, programs and test programs included, or on the files you name. Dependencies and files left out with `exclude` in `[build]` are not checked. The checks come from the package's `.clang-tidy`. Like `fracht test`, it first checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/`.
 
 With `--fix`, fracht applies the suggested fixes with `clang-apply-replacements`. The command needs the dependency graph, so it accepts `--release`, `--locked` and `--offline` like `fracht build`.
 
