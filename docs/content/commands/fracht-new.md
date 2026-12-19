@@ -15,7 +15,7 @@ fracht new [OPTIONS] [PATH]
 
 `fracht new <path>` creates the directory, writes the template into it and creates `include/`, `src/` and `tests/`. It fails if the directory exists and is not empty.
 
-The package name is the name of the directory unless you pass `--name`. Without `--cxx-std`, fracht uses C++17, or the newest standard the compiler knows completely if that is older. `--license` sets the `license` line of the manifest; the default is `MIT`. fracht writes no license file.
+The package name is the name of the directory unless you pass `--name`. A name that is valid in a manifest can still be refused here, because the code generated from it would not compile: a C++ keyword or alternative token such as `class` or `and` (the template puts the code into a namespace of that name, with `-` as `_`), `main`, `std`, and the name of a dependency the template adds, such as `googletest`. `--name` then gives the package another name, whatever its directory is called. Without `--cxx-std`, fracht uses C++17, or the newest standard the compiler knows completely if that is older. `--license` sets the `license` line of the manifest; the default is `MIT`. fracht writes no license file.
 
 fracht then runs `git init` in the new directory, unless the directory lies in a git repository or there is no `git` program. `--vcs none` leaves that out.
 

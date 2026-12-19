@@ -25,7 +25,7 @@ $ fracht new tool --license "MIT OR Apache-2.0"
 | `--template <NAME>` | Uses a [template]({{< relref "reference/templates.md" >}}) from `~/.fracht/templates`. |
 | `--vcs none` | Creates no git repository. |
 
-A package name uses lowercase letters, digits, `-` and `_`, starts with a letter and has at most 64 characters.
+A package name uses lowercase ASCII letters, digits, `-` and `_`, starts with a letter and has at most 64 characters. `fracht new` and `fracht init` also refuse C++ keywords such as `class`, `main`, `std` and `googletest`, because the generated code would not compile; `--name` chooses another name.
 
 Without `--cxx-std`, fracht uses C++17, or the newest standard the compiler knows completely if that is older, and says so.
 

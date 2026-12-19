@@ -155,3 +155,32 @@ fn mistakes_with_files_and_directories_are_named_as_they_are() {
             .stderr_has("build is not a directory, but fracht keeps its build output in a directory of that name");
     }
 }
+
+#[test]
+fn new_refuses_names_whose_generated_code_would_not_compile() {
+    let p = project().build();
+    for (name, reason) in [
+        ("class", "`class` is a C++ keyword and cannot name the namespace `class`"),
+        ("and-eq", "`and_eq` is a C++ keyword"),
+        ("main", "would clash with the program's function `main`"),
+        ("std", "the namespace `std` belongs to the standard library"),
+        ("googletest", "the template makes `googletest` a dependency"),
+    ] {
+        p.fracht(&format!("new {name}"))
+            .assert()
+            .failure()
+            .stderr_has(&format!("the package name `{name}` cannot be used"))
+            .stderr_has(reason)
+            .stderr_has(&format!("`--name` gives the package another name, such as `my-{name}`"));
+        assert!(!p.root().join(name).exists(), "{name}");
+    }
+    p.fracht("new class --name my-class").assert().success();
+    p.fracht("new Hello")
+        .assert()
+        .failure()
+        .stderr_has("`--name hello` keeps the directory `Hello` and names the package `hello`");
+    p.fracht("new über")
+        .assert()
+        .failure()
+        .stderr_has("it must start with a lowercase letter from `a` to `z`");
+}

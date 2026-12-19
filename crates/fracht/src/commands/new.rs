@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::cxx_std::CxxStd;
 use fracht_core::license::{self, License};
+use fracht_core::manifest::Manifest;
 use fracht_core::name::PackageName;
+use fracht_core::template::TemplateFile;
 use fracht_core::{brand, template};
 use fracht_ops::detect::{self, Env};
 use fracht_ops::home::Home;
@@ -88,7 +90,9 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
     let files = templates::load(home.as_ref(), options.template.as_deref(), !options.lib)?;
 
     let values = template::Values { name: &name, cxx_std, license: &options.license };
-    let written = scaffold::write(&dir, &template::render(&files, &values), mode)?;
+    let rendered = template::render(&files, &values);
+    check_name(&name, &rendered)?;
+    let written = scaffold::write(&dir, &rendered, mode)?;
     scaffold::ensure_layout(&dir)?;
     let mut added = written;
     if options.vcs == Vcs::Git && repository_created(context, &dir) {
@@ -125,15 +129,51 @@ fn repository_created(context: &Context, dir: &Path) -> bool {
 
 fn package_name(dir: &Path, explicit: Option<&str>) -> crate::Result<PackageName> {
     if let Some(name) = explicit {
-        return Ok(name.parse()?);
+        return name.parse::<PackageName>().map_err(|error| {
+            let lower = name.to_ascii_lowercase();
+            match lower.parse::<PackageName>() {
+                Ok(_) => format!("{error}\n  `--name {lower}` would be valid").into(),
+                Err(_) => error.into(),
+            }
+        });
     }
     // `.` has no name of its own; the directory it stands for has.
     let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
     let from_dir = resolved.file_name().unwrap_or_default().to_string_lossy();
     from_dir.parse().map_err(|error| {
-        format!("{error}\n  use `--name` to give the package another name than its directory")
-            .into()
+        let lower = from_dir.to_ascii_lowercase();
+        let hint = match lower.parse::<PackageName>() {
+            Ok(_) => format!(
+                "`--name {lower}` keeps the directory `{from_dir}` and names the package `{lower}`"
+            ),
+            Err(_) => "use `--name` to give the package another name than its directory".to_owned(),
+        };
+        format!("{error}\n  {hint}").into()
     })
+}
+
+/// Refuses a name with which the new package would not build.
+fn check_name(name: &PackageName, files: &[TemplateFile]) -> crate::Result<()> {
+    let mut reason = template::unusable_name(name);
+    let manifest = files.iter().find(|file| file.path == brand::MANIFEST_FILE);
+    let manifest = manifest.and_then(|file| Manifest::parse(&file.contents).ok());
+    if let Some(manifest) = manifest
+        && (manifest.dependencies.contains_key(name)
+            || manifest.dev_dependencies.contains_key(name))
+    {
+        reason = Some(format!(
+            "the package name `{name}` cannot be used: the template makes `{name}` a dependency, \
+             and a package cannot depend on itself"
+        ));
+    }
+    match reason {
+        Some(reason) => Err(format!(
+            "{reason}\n  `--name` gives the package another name, such as `my-{name}`, \
+             whatever its directory is called"
+        )
+        .into()),
+        None => Ok(()),
+    }
 }
 
 /// C++17, or less if the compiler on this machine cannot do it, so that a
