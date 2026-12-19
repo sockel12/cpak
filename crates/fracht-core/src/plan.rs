@@ -490,11 +490,14 @@ impl Planner<'_> {
         let objects: Vec<usize> =
             sources.iter().map(|source| self.compile(root, source, role)).collect();
         let path = self.input.out_dir.join("bin").join(file_name);
-        self.link(&objects, units, &path);
+        let c_only = sources.iter().all(|source| layout::is_c_source(source))
+            && units.iter().all(|&unit| is_c_only(&self.input.units[unit]));
+        self.link(&objects, units, &path, c_only);
         Executable { name: name.to_owned(), path }
     }
 
-    fn link(&mut self, objects: &[usize], units: &[usize], output: &Path) {
+    /// A program of C only is linked with the C compiler, which leaves out the C++ runtime.
+    fn link(&mut self, objects: &[usize], units: &[usize], output: &Path, c_only: bool) {
         let input = self.input;
         let root = &input.units[input.root];
         let mut inputs: Vec<PathBuf> =
@@ -512,6 +515,7 @@ impl Planner<'_> {
         args.extend(root.link_flags.iter().cloned());
         match input.profile.link {
             LinkMode::Dynamic => {}
+            LinkMode::StaticRuntime if c_only => args.push("-static-libgcc".to_owned()),
             LinkMode::StaticRuntime => {
                 args.extend(["-static-libstdc++".to_owned(), "-static-libgcc".to_owned()])
             }
@@ -521,11 +525,12 @@ impl Planner<'_> {
         args.extend(["-o".to_owned(), path_arg(output)]);
 
         let file_name = output.file_name().unwrap_or_default().to_string_lossy();
+        let toolchain = input.toolchain;
         self.push(Action {
             step: Step::Link,
             subject: file_name.to_string(),
             command: CommandSpec {
-                program: input.toolchain.cxx.clone(),
+                program: if c_only { toolchain.cc.clone() } else { toolchain.cxx.clone() },
                 args,
                 cwd: root.root.clone(),
             },
@@ -549,6 +554,11 @@ impl Planner<'_> {
         self.plan.actions.push(action);
         self.plan.actions.len() - 1
     }
+}
+
+/// What CMake builds may be C++ even if its project declares only C.
+fn is_c_only(unit: &Unit) -> bool {
+    unit.cmake.is_none() && unit.library_sources.iter().all(|source| layout::is_c_source(source))
 }
 
 /// Deepest dependency first and the unit of `closure[0]` last, so that a
@@ -687,6 +697,26 @@ mod tests {
             plan.programs,
             [Executable { name: "app".to_owned(), path: "/work/app/build/dev/bin/app".into() }]
         );
+    }
+
+    #[test]
+    fn program_of_c_only_is_linked_with_the_c_compiler() {
+        let c_unit = |name: &str, dependencies| Unit {
+            library_sources: vec![format!("src/{name}.c")],
+            dependencies,
+            ..native(name)
+        };
+        let app = Unit { main: Some("src/main.c".to_owned()), ..c_unit("app", vec![1]) };
+        let linker = |units: &[Unit]| {
+            let plan = planned(units, false);
+            let link = plan.actions.iter().find(|a| a.step == Step::Link).unwrap();
+            link.command.program.clone()
+        };
+        assert_eq!(linker(&[app.clone(), c_unit("zlib", vec![])]), Path::new("/tc/gcc"));
+        assert_eq!(linker(&[app.clone(), native("fmt")]), Path::new("/tc/g++"));
+        assert_eq!(linker(&[app.clone(), built_by_cmake("zlib", &["z"])]), Path::new("/tc/g++"));
+        let cpp_main = Unit { main: Some("src/main.cpp".to_owned()), ..app };
+        assert_eq!(linker(&[cpp_main, c_unit("zlib", vec![])]), Path::new("/tc/g++"));
     }
 
     #[test]
