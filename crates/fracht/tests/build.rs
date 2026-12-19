@@ -172,6 +172,31 @@ fn own_header_in_angle_brackets_is_rejected_before_compiling() {
 }
 
 #[test]
+fn own_header_in_angle_brackets_in_a_test_concerns_only_the_commands_that_compile_tests() {
+    let p = package("app").file("tests/app_test.cpp", "#include <app/app.hpp>\n").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    p.fracht("compdb").toolchain(&gcc).assert().success();
+
+    gcc.clear_invocations();
+    p.fracht("test")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("error: headers of the package itself must be included with quotes")
+        .stderr_has(
+            "tests/app_test.cpp:1: write #include \"app/app.hpp\" instead of <app/app.hpp>",
+        );
+    assert!(gcc.compilations().is_empty());
+
+    let tools = p.install_tools(fakecc::clang_tools("18.1.8"));
+    p.fracht("tidy").toolchain(&gcc).clang_tools(&tools).assert().failure().stderr_has(
+        "tests/app_test.cpp:1: write #include \"app/app.hpp\" instead of <app/app.hpp>",
+    );
+    assert!(tools.runs().is_empty());
+}
+
+#[test]
 fn package_without_the_fixed_directories_is_rejected() {
     let p = project()
         .file("Fracht.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n")

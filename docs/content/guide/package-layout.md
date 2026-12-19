@@ -40,6 +40,8 @@ error: headers of the package itself must be included with quotes
   src/main.cpp:1: write #include "hello/hello.hpp" instead of <hello/hello.hpp>
 ```
 
+The headers in `include/` and the sources in `src/` are checked by every command that builds the package. The sources in `tests/` are checked by the commands that compile them: `fracht test` and `fracht tidy`. `fracht package` and `fracht publish` check them as well.
+
 ## Warnings
 
 The package's own sources are compiled with `-Wall -Wextra`. Dependencies are compiled with `-w`.

@@ -69,6 +69,7 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     let workspace = Workspace::open(context, &args.options)?;
+    workspace.root().check_tests()?;
     let plan = workspace.plan(true);
     let Some(executable) = &plan.test_executable else {
         return Err(workspace::missing_target(

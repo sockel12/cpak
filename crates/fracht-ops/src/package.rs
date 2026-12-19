@@ -115,8 +115,8 @@ impl Package {
         Ok(files.into_iter().filter(|file| !file.starts_with(&own_output)).collect())
     }
 
-    /// The rules for a package under development. Packages from a registry
-    /// passed them when they were published.
+    /// The rules for a package under development, for its headers, library
+    /// and program. Packages from a registry passed them when they were published.
     pub fn check_layout(&self) -> Result<(), PackageError> {
         if !self.manifest.uses_fixed_layout() {
             return Ok(());
@@ -127,18 +127,24 @@ impl Package {
                 return Err(PackageError::MissingDirectory { name, dir });
             }
         }
-
         let headers =
             self.sources.headers.iter().map(|header| format!("{}/{header}", layout::INCLUDE_DIR));
-        let sources = self
-            .sources
-            .library
-            .iter()
-            .chain(&self.sources.main)
-            .chain(&self.sources.tests)
-            .cloned();
+        let sources = self.sources.library.iter().chain(&self.sources.main).cloned();
+        self.check_includes(headers.chain(sources))
+    }
+
+    /// The include rule of [`Package::check_layout`] for the test sources,
+    /// for the commands that compile them.
+    pub fn check_tests(&self) -> Result<(), PackageError> {
+        if !self.manifest.uses_fixed_layout() {
+            return Ok(());
+        }
+        self.check_includes(self.sources.tests.iter().cloned())
+    }
+
+    fn check_includes(&self, files: impl Iterator<Item = String>) -> Result<(), PackageError> {
         let mut found = Vec::new();
-        for file in headers.chain(sources) {
+        for file in files {
             // Not every header is text a compiler would accept as UTF-8; such files are skipped.
             let Ok(text) = String::from_utf8(fsx::read(&self.root.join(&file))?) else { continue };
             let includes = layout::angle_includes_of_own_headers(&text, &self.sources.headers);
