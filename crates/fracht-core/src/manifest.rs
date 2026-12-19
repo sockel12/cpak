@@ -53,6 +53,11 @@ pub enum ManifestError {
     )]
     RecipeOnly { key: &'static str },
     #[error(
+        "`{list}` under {table} has an empty entry\n  \
+         on the command line it would take the next argument with it; remove the entry"
+    )]
+    EmptyEntry { list: &'static str, table: String },
+    #[error(
         "`exclude` under [build] chooses among the files fracht compiles, but CMake builds this package\n  \
          leave the files out in its CMakeLists.txt or switch them off through `options` under [build.cmake]"
     )]
@@ -141,7 +146,56 @@ impl Manifest {
             }
         }
         manifest.check_targets()?;
+        manifest.check_empty_entries()?;
         Ok(manifest)
+    }
+
+    /// Defines, flags and link flags are passed one argument per entry, and
+    /// an empty `-D` would swallow the argument after it.
+    fn check_empty_entries(&self) -> Result<(), ManifestError> {
+        let (build, exports) = (&self.build, &self.exports);
+        let mut lists: Vec<(String, &'static str, &[Expandable])> = vec![
+            ("[build]".to_owned(), "defines", &build.defines),
+            ("[build]".to_owned(), "flags", &build.flags),
+            ("[build]".to_owned(), "link-flags", &build.link_flags),
+            ("[build.test]".to_owned(), "defines", &build.test.defines),
+            ("[build.test]".to_owned(), "flags", &build.test.flags),
+            ("[exports]".to_owned(), "defines", &exports.defines),
+            ("[exports]".to_owned(), "flags", &exports.flags),
+            ("[exports]".to_owned(), "link-flags", &exports.link_flags),
+        ];
+        for table in self.target.iter() {
+            let (build, exports) = (&table.build, &table.exports);
+            let name = |below: &str| format!("[target.'{}'.{below}]", table.cfg);
+            lists.extend([
+                (name("build"), "defines", &build.defines[..]),
+                (name("build"), "flags", &build.flags),
+                (name("build"), "link-flags", &build.link_flags),
+                (name("build.test"), "defines", &build.test.defines),
+                (name("build.test"), "flags", &build.test.flags),
+                (name("exports"), "defines", &exports.defines),
+                (name("exports"), "flags", &exports.flags),
+                (name("exports"), "link-flags", &exports.link_flags),
+            ]);
+        }
+        let empty = lists.into_iter().find_map(|(table, list, entries)| {
+            entries.iter().any(|entry| entry.as_str().is_empty()).then_some((table, list))
+        });
+        let profiles = [("dev", &self.profile.dev), ("release", &self.profile.release)];
+        let empty_in_profile = profiles.into_iter().find_map(|(name, profile)| {
+            let lists = [
+                ("defines", &profile.defines),
+                ("flags", &profile.flags),
+                ("link-flags", &profile.link_flags),
+            ];
+            let (list, _) =
+                lists.into_iter().find(|(_, entries)| entries.iter().any(String::is_empty))?;
+            Some((format!("[profile.{name}]"), list))
+        });
+        match empty.or(empty_in_profile) {
+            Some((table, list)) => Err(ManifestError::EmptyEntry { list, table }),
+            None => Ok(()),
+        }
     }
 
     /// Why a package does not have the fixed layout.
@@ -934,6 +988,28 @@ mod tests {
         assert_eq!(release.unsupported_on(&linux, ProfileKind::Release), None);
         let dev = manifest.profile(ProfileKind::Dev);
         assert_eq!(dev.unsupported_on(&macos, ProfileKind::Dev), None);
+    }
+
+    #[test]
+    fn empty_defines_and_flags_are_refused() {
+        for (extra, message) in [
+            ("[build]\ndefines = [\"\"]\n", "`defines` under [build] has an empty entry"),
+            ("[build]\nflags = [\"-O1\", \"\"]\n", "`flags` under [build] has an empty entry"),
+            ("[build.test]\nflags = [\"\"]\n", "`flags` under [build.test] has an empty entry"),
+            ("[exports]\nlink-flags = [\"\"]\n", "`link-flags` under [exports] has an empty"),
+            ("[profile.release]\ndefines = [\"\"]\n", "`defines` under [profile.release] has"),
+            (
+                "[target.'cfg(unix)'.build.test]\ndefines = [\"\"]\n",
+                "`defines` under [target.'cfg(unix)'.build.test] has an empty entry",
+            ),
+            (
+                "[target.'cfg(unix)'.exports]\nflags = [\"\"]\n",
+                "`flags` under [target.'cfg(unix)'.exports] has an empty entry",
+            ),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.starts_with(message), "{extra}: {error}");
+        }
     }
 
     #[test]

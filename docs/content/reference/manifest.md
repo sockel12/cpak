@@ -191,7 +191,7 @@ std::cout << "app " << APP_VERSION << '\n';
   unknown placeholder `${package_dir}` in "APP_DIR=${package_dir}"; the placeholders are `${name}`, `${version}` and `${package-dir}`; write `$$` for a `$` of its own
   ```
 - A `$` that is not followed by `{` or `$` stays as it is, so `"-Wl,-rpath,$ORIGIN"` needs no escaping.
-- fracht starts the compiler without a shell. An entry is one argument, quotes and spaces included, on the command line and in `build/compile_commands.json`. Write the quotes of a string macro into the entry, as above, and nothing else.
+- fracht starts the compiler without a shell. An entry is one argument, quotes and spaces included, on the command line and in `build/compile_commands.json`. Write the quotes of a string macro into the entry, as above, and nothing else. An empty entry in `defines`, `flags` or `link-flags`, in any table including the profiles, is an error that names the list, because an empty `-D` would take the next argument as the macro.
 - The archive that `fracht package` makes keeps the placeholders as written; they are replaced where the package is built.
 
 `${package-dir}` puts an absolute path into the compiler's command line and, if the code uses the macro, into the program. Such a program differs between two machines and between two directories on one machine, and it points to a directory that may not exist where the program runs. Use it for tests and tools that run where they were built, not for paths a shipped program reads.

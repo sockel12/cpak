@@ -575,3 +575,17 @@ fn static_runtime_is_refused_when_building_for_macos() {
     p.fracht("build --release").toolchain(&linux).assert().success();
     assert!(linux.link_of("bin/app").has("-static-libstdc++"));
 }
+
+#[test]
+fn empty_define_is_a_manifest_error() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [build]\ndefines = [\"\"]\nflags = [\"-DFROM_FLAGS\"]\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("`defines` under [build] has an empty entry");
+    assert!(gcc.invocations().is_empty());
+}
