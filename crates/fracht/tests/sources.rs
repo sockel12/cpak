@@ -321,3 +321,37 @@ fn update_works_and_reports_when_the_lockfile_no_longer_fits() {
         .success()
         .stderr_has("note: every dependency is already at the newest version");
 }
+
+#[test]
+fn edited_or_conflicted_lockfile_is_called_what_it_may_be() {
+    let p = app("aaa-pub = \"1\"\n").build();
+    registry()
+        .package("secretlib", "1.9.0")
+        .package("secretlib", "1.8.0")
+        .package("aaa-pub", "1.0.0")
+        .dep("secretlib", "1")
+        .publish(&p);
+    p.fracht("fetch").assert().success();
+    let lock = p.read("Fracht.lock");
+    p.write("Fracht.lock", &lock.replace("version = \"1.9.0\"", "version = \"1.8.0\""));
+    p.fracht("build --locked")
+        .assert()
+        .failure()
+        .stderr_has("error: secretlib 1.8.0 from registry `default` has the checksum [..], but Fracht.lock records [..]")
+        .stderr_has("  either Fracht.lock was edited or merged by hand: `fracht update secretlib` takes the registry's archive")
+        .stderr_has("  or the registry now serves different contents under the same version: [..]");
+
+    // The registry's archive is taken also when the edited lockfile names the newest version.
+    let checksum = lock.lines().filter(|line| line.starts_with("checksum")).nth(1).unwrap();
+    p.write("Fracht.lock", &lock.replace(checksum, &format!("checksum = \"{}\"", "0".repeat(64))));
+    p.fracht("fetch").assert().failure().stderr_has("[..]but Fracht.lock records 0000[..]");
+    p.fracht("update secretlib").assert().success();
+    assert_eq!(p.read("Fracht.lock"), lock);
+
+    let conflicted = lock.replacen("[[package]]", "<<<<<<< HEAD\n[[package]]", 1);
+    p.write("Fracht.lock", &conflicted);
+    p.fracht("build")
+        .assert()
+        .failure()
+        .stderr_has("error: [..]Fracht.lock: line 4 is a merge conflict marker[..]");
+}

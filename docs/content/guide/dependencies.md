@@ -79,7 +79,7 @@ source = "git+https://example.com/mylib.git?tag=v1.2.0#9f2c1ab0e4..."
 
 When you change the tag, branch or rev in `Fracht.toml`, the next build checks out what it now names. Lockfiles written by fracht 0.1 lack the reference; fracht then looks the reference up again and records it, and `--locked` accepts them as long as the commit stays the same.
 
-A locked version stays until you run `fracht update`, as long as it satisfies every requirement. A version that was yanked later stays too. If a registry serves different bytes for a locked version, the build fails.
+A locked version stays until you run `fracht update`, as long as it satisfies every requirement. A version that was yanked later stays too. If the checksum of a locked version disagrees with the registry, the build fails and shows both checksums. Either `Fracht.lock` was edited or merged by hand, and `fracht update <name>` takes the registry's archive, or the registry now serves different contents under the same version, and its operators should explain why before you trust them. A `Fracht.lock` with merge conflict markers is reported with the line of the first marker; take one side of the conflict and build, and fracht adds what the merged `Fracht.toml` needs.
 
 ```console
 $ fracht build --locked

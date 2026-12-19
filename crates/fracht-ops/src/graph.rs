@@ -148,9 +148,12 @@ pub enum GraphError {
     #[error("there is no package `{0}` among the dependencies")]
     NotADependency(PackageName),
     #[error(
-        "{name} {version} in registry `{registry}` has the checksum {found}, but {} recorded {recorded}\n  \
-         the registry now serves different contents under the same version",
-        brand::LOCK_FILE
+        "{name} {version} from registry `{registry}` has the checksum {found}, but {lock} records {recorded}\n  \
+         either {lock} was edited or merged by hand: `{tool} update {name}` takes the registry's archive\n  \
+         or the registry now serves different contents under the same version: ask its operators why, \
+         and keep {lock} until you trust the new contents",
+        lock = brand::LOCK_FILE,
+        tool = brand::TOOL_NAME
     )]
     ChecksumChanged {
         name: PackageName,
@@ -825,7 +828,10 @@ impl<'a> Loader<'a> {
         };
         drop(listings);
 
-        let recorded = self.recorded.get(name).filter(|locked| locked.version == *version);
+        let recorded = self
+            .recorded
+            .get(name)
+            .filter(|locked| locked.version == *version && !self.locking.refreshes(name));
         Ok(match listed {
             Listed::Vendored { dir } => Placed {
                 package: self.package(&dir)?,

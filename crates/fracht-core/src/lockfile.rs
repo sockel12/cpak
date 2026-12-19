@@ -36,6 +36,14 @@ pub struct LockedPackage {
 pub enum LockfileError {
     #[error("{0}")]
     Syntax(#[from] toml::de::Error),
+    #[error(
+        "line {line} is a merge conflict marker, left by a merge that was not finished\n  \
+         take one side, for example with `git checkout --ours {file}`, then build: \
+         {tool} adds what the manifest needs beyond it",
+        file = brand::LOCK_FILE,
+        tool = brand::TOOL_NAME
+    )]
+    MergeConflict { line: usize },
     #[error("it has format version {0}, which this version of {tool} does not know; upgrade {tool}", tool = brand::TOOL_NAME)]
     UnknownFormat(u32),
 }
@@ -47,6 +55,12 @@ impl Lockfile {
     }
 
     pub fn parse(text: &str) -> Result<Self, LockfileError> {
+        let marker = |line: &str| {
+            ["<<<<<<<", "|||||||", "=======", ">>>>>>>"].iter().any(|start| line.starts_with(start))
+        };
+        if let Some(index) = text.lines().position(marker) {
+            return Err(LockfileError::MergeConflict { line: index + 1 });
+        }
         let lockfile: Self = toml::from_str(text)?;
         if lockfile.version == FORMAT {
             Ok(lockfile)
@@ -207,6 +221,13 @@ mod tests {
         assert!(!new.agrees_with(&lock("git+https://example.com/g.git#def")));
         assert!(!new.agrees_with(&lock("git+https://example.com/g.git?tag=v0#abc")));
         assert!(!new.agrees_with(&Lockfile::new(Vec::new())));
+    }
+
+    #[test]
+    fn merge_conflict_is_named_by_its_line() {
+        let text = "version = 1\n<<<<<<< HEAD\n[[package]]\n=======\n>>>>>>> other\n";
+        let error = Lockfile::parse(text).unwrap_err().to_string();
+        assert!(error.starts_with("line 2 is a merge conflict marker"), "{error}");
     }
 
     #[test]
