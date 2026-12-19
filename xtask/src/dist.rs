@@ -3,7 +3,7 @@
 //! standard library of each target, which a plain host install lacks.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::docker;
@@ -117,7 +117,17 @@ fn build(target: &str) -> Result<()> {
             continue;
         };
         let is_test = message["profile"]["test"].as_bool().unwrap_or(false);
-        let destination = if is_test { dir.join("tests").join(name) } else { dir.join(name) };
+        let destination = if is_test {
+            // Two crates may both have a test file of one name, such as `cli`.
+            let manifest = Path::new(message["manifest_path"].as_str().unwrap_or_default());
+            let krate = manifest.parent().and_then(Path::file_name).unwrap_or_default();
+            dir.join("tests").join(format!("{}-{name}", krate.to_string_lossy()))
+        } else {
+            dir.join(name)
+        };
+        if is_test && destination.exists() {
+            return Err(format!("two programs would be {}", destination.display()).into());
+        }
         fs::copy(executable, destination)?;
     }
     for file in LICENSE_FILES {
