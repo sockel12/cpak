@@ -55,7 +55,9 @@ pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
     let plan = workspace.plan(false);
     if args.dry_run {
         for action in &plan.actions {
-            shell::stdout(&format!("{}\n", shell::display(&action.command)));
+            if !shell::stdout(&format!("{}\n", shell::display(&action.command))) {
+                break;
+            }
         }
         return Ok(());
     }

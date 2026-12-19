@@ -18,7 +18,7 @@ pub fn run(args: &Args) -> ExitCode {
     let executable = match std::env::current_exe() {
         Ok(path) => path,
         Err(error) => {
-            eprintln!("error: cannot locate the running executable: {error}");
+            let _ = writeln!(io::stderr(), "error: cannot locate the running executable: {error}");
             return ExitCode::FAILURE;
         }
     };

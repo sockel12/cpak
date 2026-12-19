@@ -6,8 +6,8 @@ use fracht_ops::builtin;
 use fracht_ops::fsx;
 use fracht_ops::graph::{self, Graph, Locking, Node, Origin, UPSTREAM_DIR, VENDOR_DIR};
 
-use crate::Context;
 use crate::workspace::{self, NetworkOptions};
+use crate::{Context, shell};
 
 #[derive(clap::Args)]
 pub struct NetworkArgs {
@@ -68,7 +68,7 @@ pub struct RemoveArgs {
 
 pub fn tree(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let (graph, _) = workspace::load_graph(context, &args.network, &Locking::Keep)?;
-    print!("{}", render(&graph));
+    let _ = shell::stdout(&render(&graph));
     Ok(())
 }
 

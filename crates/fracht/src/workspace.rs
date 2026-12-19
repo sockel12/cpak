@@ -18,7 +18,7 @@ use fracht_ops::package::{self, Package};
 use fracht_ops::session::Session;
 use fracht_ops::{fsx, tools};
 
-use crate::Context;
+use crate::{Context, shell};
 
 const COMPILE_COMMANDS: &str = "compile_commands.json";
 
@@ -164,7 +164,7 @@ impl Workspace {
         let executed = execute::execute(plan, &options, shell);
         if let Err(ExecuteError::Failed(failures)) = &executed {
             for failure in failures {
-                eprint!("{}", failure.output);
+                shell::stderr(&failure.output);
             }
         }
         executed?;
