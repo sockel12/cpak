@@ -7,7 +7,7 @@ use std::process::Command;
 use fracht_core::archive;
 use fracht_core::manifest::GitReference;
 
-use crate::fsx::IoError;
+use crate::fsx::{self, IoError};
 use crate::session::Session;
 use crate::store;
 
@@ -47,14 +47,30 @@ pub fn checkout(
     }
 
     let repository = session.home.git()?.join(&key);
+    // Other fracht processes may clone or fetch the same repository.
+    let _lock = store::lock(&store::lock_file(&repository))?;
     let offline = session.http.offline();
     let git = |args: &[&str]| run(url, &repository, args);
+    store::remove_partials(&repository)?;
+    if repository.exists() && git(&["rev-parse", "--git-dir"]).is_err() {
+        // Left by a clone that was interrupted before fracht cloned beside it.
+        fsx::remove_dir_all(&repository)?;
+    }
     if !repository.is_dir() {
         if offline {
             return Err(GitError::Offline { url: url.to_owned() });
         }
-        let target = repository.to_string_lossy().into_owned();
-        run(url, Path::new("."), &["clone", "--bare", "--quiet", &fetch_url, &target])?;
+        let partial = store::partial(&repository);
+        let target = partial.to_string_lossy().into_owned();
+        let cloned = run(url, Path::new("."), &["clone", "--bare", "--quiet", &fetch_url, &target])
+            .and_then(|_| {
+                std::fs::rename(&partial, &repository)
+                    .map_err(|error| GitError::Io(fsx::error("create", &repository)(error)))
+            });
+        if let Err(error) = cloned {
+            let _ = fsx::remove_dir_all(&partial);
+            return Err(error);
+        }
     } else if !offline
         && !locked_commit.is_some_and(|commit| git(&["cat-file", "-e", commit]).is_ok())
     {
