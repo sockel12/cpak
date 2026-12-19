@@ -194,6 +194,7 @@ fn signal(_: ExitStatus) -> Option<i32> {
 
 pub fn clean(context: &Context) -> crate::Result<()> {
     let build_dir = package::locate(&context.cwd)?.join(layout::BUILD_DIR);
+    workspace::check_build_dir(&build_dir)?;
     fsx::remove_dir_all(&build_dir)?;
     context.shell.status("Removed", build_dir.display());
     Ok(())

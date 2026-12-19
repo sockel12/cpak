@@ -11,6 +11,8 @@ use crate::fsx::{self, IoError};
 pub enum ScaffoldError {
     #[error("{} already exists and is not empty\n  `init` adds a package to an existing directory", .0.display())]
     DestinationNotEmpty(PathBuf),
+    #[error("{} exists and is not a directory\n  choose another path for the package", .0.display())]
+    NotADirectory(PathBuf),
     #[error(transparent)]
     Io(#[from] IoError),
 }
@@ -25,8 +27,11 @@ pub enum Mode {
 
 /// Returns the paths of the files written.
 pub fn write(dir: &Path, files: &[TemplateFile], mode: Mode) -> Result<Vec<String>, ScaffoldError> {
+    if dir.exists() && !dir.is_dir() {
+        return Err(ScaffoldError::NotADirectory(dir.to_owned()));
+    }
     let occupied = dir.read_dir().is_ok_and(|mut entries| entries.next().is_some());
-    if mode == Mode::Create && (occupied || dir.is_file()) {
+    if mode == Mode::Create && occupied {
         return Err(ScaffoldError::DestinationNotEmpty(dir.to_owned()));
     }
     let mut written = Vec::new();

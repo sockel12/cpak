@@ -1,5 +1,5 @@
 use fracht_testkit::fakecc;
-use fracht_testkit::package;
+use fracht_testkit::{package, project};
 
 #[test]
 fn closed_output_neither_hangs_nor_fails_a_build_and_releases_the_build_directory() {
@@ -127,4 +127,31 @@ fn usage_error_exits_with_2() {
     let p = package("app").build();
     let usage = p.fracht("build --relase").assert().failure();
     assert_eq!(usage.code(), Some(2));
+}
+
+#[test]
+fn mistakes_with_files_and_directories_are_named_as_they_are() {
+    let p = project().file("afile", "text\n").file("full/x", "x\n").build();
+    p.fracht("new afile")
+        .assert()
+        .failure()
+        .stderr_has("afile exists and is not a directory")
+        .stderr_lacks("`init`");
+    p.fracht("new --eject-template full")
+        .assert()
+        .failure()
+        .stderr_has("full is not empty")
+        .stderr_has("`--eject-template` writes into a new or empty directory")
+        .stderr_lacks("`init`");
+
+    std::fs::create_dir_all(p.root().join("odd/Fracht.toml")).unwrap();
+    p.fracht("-C odd build").assert().failure().stderr_has("cannot read [..]Fracht.toml: ");
+
+    let app = package("app").file("build", "not a directory\n").build();
+    for command in ["build", "clean"] {
+        app.fracht(command)
+            .assert()
+            .failure()
+            .stderr_has("build is not a directory, but fracht keeps its build output in a directory of that name");
+    }
 }

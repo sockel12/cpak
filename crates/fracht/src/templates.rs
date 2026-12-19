@@ -50,6 +50,15 @@ fn unknown(home: Option<&Home>, name: &str) -> String {
 
 /// Writes the built-in template to `dir`, in the form `load` reads.
 pub fn eject(dir: &Path) -> crate::Result<Vec<String>> {
+    let occupied = dir.read_dir().is_ok_and(|mut entries| entries.next().is_some());
+    if occupied || (dir.exists() && !dir.is_dir()) {
+        let what = if occupied { "is not empty" } else { "is not a directory" };
+        return Err(format!(
+            "{} {what}\n  `--eject-template` writes into a new or empty directory; name another one",
+            dir.display()
+        )
+        .into());
+    }
     let mut files = Vec::new();
     for layer in [BASE_LAYER, BIN_LAYER] {
         for file in builtin(layer) {
