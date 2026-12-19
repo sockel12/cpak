@@ -18,6 +18,8 @@ This page lists what fracht does not do.
 - **No workspaces.** One `Fracht.toml` is one package.
 - **One program per package.** `src/main.cpp` makes one executable. There are no other binaries, examples, benchmarks or build scripts.
 - **No C++20 modules.** Only `.c`, `.cc`, `.cpp` and `.cxx` files are compiled.
+- **No platform-specific settings.** `[build]` and `[exports]` apply on every system. A library that needs `-framework Cocoa` on macOS only cannot say so.
+- **Flags are not translated.** `flags` and `link-flags` reach the compiler as written. fracht does not check whether the compiler accepts them.
 - **No `[patch]` or override** for the requirements of a dependency. If a dependency asks for a version that does not fit, use another version of it, a path dependency of your own, or a recipe.
 
 ## Dependencies and recipes
@@ -27,6 +29,7 @@ This page lists what fracht does not do.
 - **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`.
 - **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
 - **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
+- **In a CMake build, an exported flag cannot contain a space.** fracht joins `exports.flags` and `exports.link-flags` with spaces into the toolchain file. See [Recipes]({{< relref "reference/recipes.md" >}}).
 - **One real CMake library** (fmt 10.2.1) has been built through a recipe.
 - **A published package may depend only on registry packages.**
 

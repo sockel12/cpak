@@ -87,7 +87,7 @@ Controls how a package is compiled. Every key is optional.
 | `private-include-dirs` | list of strings | `[]` | Include directories used only to compile this package. Recipes only. |
 | `defines` | list of strings | `[]` | Macros for compiling this package, such as `"FOO"` or `"FOO=1"`. |
 | `flags` | list of strings | `[]` | Extra compiler flags for every compile command of this package. |
-| `link-flags` | list of strings | `[]` | Extra linker flags, used when this package is the root and its program or test program is linked. |
+| `link-flags` | list of strings | `[]` | Extra linker flags, used only when this package is the root and its program or test program is linked. A dependency's `[build] link-flags` are ignored; see `link-flags` in [`[exports]`](#exports). |
 
 A package has the fixed layout when it has no `[source]` table, `system` is `"native"` and `sources` is not set. In that case `include/` is its public include directory and `src/` its private one, and `include-dirs` and `private-include-dirs` are an error:
 
@@ -139,9 +139,41 @@ What dependents get besides headers and library.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `defines` | list of strings | `[]` | Macros defined when compiling this package and everything that depends on it. |
+| `flags` | list of strings | `[]` | Compiler flags for this package and everything that depends on it, directly or through other packages. |
+| `link-flags` | list of strings | `[]` | Linker flags for every program and test program that contains this package. |
 | `system-libs` | list of strings | `[]` | System libraries to link, as `-l<name>`. `"pthread"` becomes `-pthread` for compiling and linking. |
 | `libs` | list of strings | `[]` | CMake builds only. The static libraries the build installs into `lib/`, without `lib` and `.a`, in link order. |
 | `include-dirs` | list of strings | `["include"]` | CMake builds only. Include directories below the install prefix. |
+
+```toml
+[exports]
+defines = ["GUI_STATIC"]
+flags = ["-ffp-contract=off"]
+link-flags = ["-framework", "Cocoa", "-framework", "IOKit"]
+system-libs = ["dl", "m"]
+```
+
+fracht passes `flags` and `link-flags` to the compiler as written, one entry per argument. A flag and its value are two entries, as in `"-framework", "Cocoa"`. fracht does not check, sort or merge them, and they are specific to the compiler: GCC and Clang accept the same flags for most purposes, but not for all.
+
+A compile command gets the exported flags of the package's dependencies, deepest dependency first, then the package's own `exports.flags`, then its `[build] flags`. The later flag wins where two contradict each other, so a package can override what it inherits.
+
+A link command lists the objects and the static libraries of the program's packages, each package before its dependencies. The exported `link-flags` follow, in the same order of packages, each package's list once. Then come the root's `[build] link-flags`, the flags of the profile's `link` setting and the `system-libs` as `-l<name>`. Two packages that export the same flags both have them on the command line.
+
+The exports of a `[dev-dependencies]` package apply only to compiling and linking the tests.
+
+`[build] link-flags` and `[exports] link-flags` differ in who gets them:
+
+- `[build] link-flags` are for the program of the package you are building. A package's `[build] link-flags` are ignored when it is a dependency.
+- `[exports] link-flags` are for every program that contains the package, including its own. A library that needs a framework or a linker switch puts it here, so its users do not have to.
+
+`system-libs` takes library names only. An entry that is empty, contains whitespace, starts with `-` or contains `/` or `\` is an error. Anything that is not `-l<name>` belongs in `link-flags`:
+
+```text
+the entry "framework Cocoa" of `exports.system-libs` contains whitespace; it takes library names such as "m", which become -l<name>
+  put other linker arguments into `exports.link-flags`, one argument per entry, such as link-flags = ["-framework", "Cocoa"]
+```
+
+`build/compile_commands.json` shows the exported flags as they are used. For what a package built with CMake gets, see [Recipes]({{< relref "reference/recipes.md" >}}).
 
 ## [source]
 

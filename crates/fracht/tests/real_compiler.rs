@@ -103,6 +103,49 @@ fn path_dependency_links_into_the_program() {
 }
 
 #[test]
+fn exported_link_flags_come_after_the_library_that_needs_them() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project().build();
+    // An archive that only the exported link flags bring in. A single-pass
+    // linker finds `extra_value` only if `-lextra` follows libwrapper.a.
+    p.write("prebuilt/extra.cpp", "extern \"C\" int extra_value() { return 21; }\n");
+    let cxx = ["c++", "g++", "clang++"]
+        .into_iter()
+        .map(|program| Path::new("/usr/bin").join(program))
+        .find(|path| path.is_file())
+        .unwrap();
+    p.command(&cxx).args("-c prebuilt/extra.cpp -o prebuilt/extra.o").assert().success();
+    p.command("/usr/bin/ar").args("rcs prebuilt/libextra.a prebuilt/extra.o").assert().success();
+
+    p.fracht("new wrapper --lib").assert().success();
+    let link_flags = format!("[\"-L\", {:?}, \"-lextra\"]", p.root().join("prebuilt").display());
+    p.write(
+        "wrapper/Fracht.toml",
+        &format!("{}\n[exports]\nlink-flags = {link_flags}\n", p.read("wrapper/Fracht.toml")),
+    );
+    p.write("wrapper/include/wrapper/wrapper.hpp", "#pragma once\nint doubled();\n");
+    p.write(
+        "wrapper/src/wrapper.cpp",
+        "#include \"wrapper/wrapper.hpp\"\nextern \"C\" int extra_value();\n\
+         int doubled() { return 2 * extra_value(); }\n",
+    );
+    p.fracht("new app").assert().success();
+    p.write(
+        "app/Fracht.toml",
+        &p.read("app/Fracht.toml")
+            .replace("[dependencies]\n", "[dependencies]\nwrapper = { path = \"../wrapper\" }\n"),
+    );
+    p.write(
+        "app/src/main.cpp",
+        "#include <wrapper/wrapper.hpp>\n#include <iostream>\n\
+         int main() { std::cout << doubled() << '\\n'; }\n",
+    );
+    p.fracht("-C app run").assert().success().stdout_has("42");
+}
+
+#[test]
 fn new_package_is_formatted_the_way_its_own_style_asks() {
     let Some(clang_format) = installed("clang-format") else { return };
     let p = project().build();

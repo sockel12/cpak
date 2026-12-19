@@ -30,7 +30,10 @@ pub struct Unit {
     pub defines: Vec<String>,
     pub exported_defines: Vec<String>,
     pub flags: Vec<String>,
+    pub exported_flags: Vec<String>,
+    /// Used only when the unit is the root of the plan.
     pub link_flags: Vec<String>,
+    pub exported_link_flags: Vec<String>,
     pub system_libs: Vec<String>,
     /// Set if CMake builds the unit instead of the plan's own compile commands.
     pub cmake: Option<CMakeBuild>,
@@ -291,7 +294,8 @@ impl Planner<'_> {
         let mut needs = Vec::new();
         let mut prefix_path = vec![described.clone()];
         let mut files = Vec::new();
-        for &dependency in &link_order(input.units, index, false)[1..] {
+        let closure = link_order(input.units, index, false);
+        for &dependency in &closure[1..] {
             needs.extend(self.built[dependency].as_ref().map(|built| built.action));
             if input.units[dependency].cmake.is_some() {
                 prefix_path.push(self.cmake_dir(dependency).join("prefix"));
@@ -306,6 +310,8 @@ impl Planner<'_> {
             toolchain: input.toolchain,
             cxx_std: input.cxx_std,
             flags: &profile_flags(input.profile),
+            exported_flags: &exported_flags(input.units, &closure),
+            exported_link_flags: &exported_link_flags(input.units, &closure),
             prefix_path: &prefix_path,
         }
         .render();
@@ -435,6 +441,7 @@ impl Planner<'_> {
         if closure.iter().any(|&unit| uses_threads(&input.units[unit])) {
             args.push("-pthread".to_owned());
         }
+        args.extend(exported_flags(input.units, &closure));
         args.extend(unit.flags.iter().cloned());
         args.extend(["-MD".to_owned(), "-MF".to_owned(), path_arg(&depfile)]);
         args.extend(["-c".to_owned(), path_arg(&source_path), "-o".to_owned(), path_arg(&object)]);
@@ -466,6 +473,7 @@ impl Planner<'_> {
         }
 
         let mut args: Vec<String> = inputs.iter().map(|input| path_arg(input)).collect();
+        args.extend(exported_link_flags(input.units, units));
         args.extend(root.link_flags.iter().cloned());
         match input.profile.link {
             LinkMode::Dynamic => {}
@@ -506,6 +514,18 @@ impl Planner<'_> {
         self.plan.actions.push(action);
         self.plan.actions.len() - 1
     }
+}
+
+/// Deepest dependency first and the unit of `closure[0]` last, so that a
+/// package's own flags come after, and can override, what it inherits.
+fn exported_flags(units: &[Unit], closure: &[usize]) -> Vec<String> {
+    closure.iter().rev().flat_map(|&unit| units[unit].exported_flags.iter().cloned()).collect()
+}
+
+/// In link order and not de-duplicated, because flags may come in pairs
+/// such as `-framework Cocoa`.
+fn exported_link_flags(units: &[Unit], linked: &[usize]) -> Vec<String> {
+    linked.iter().flat_map(|&unit| units[unit].exported_link_flags.iter().cloned()).collect()
 }
 
 fn uses_threads(unit: &Unit) -> bool {
@@ -687,6 +707,67 @@ mod tests {
         assert!(with.test_executable.unwrap().ends_with("bin/app-tests"));
     }
 
+    fn exporting(name: &str, dependencies: Vec<usize>) -> Unit {
+        Unit {
+            exported_flags: vec![format!("-f{name}"), "-include".to_owned(), format!("{name}.h")],
+            exported_link_flags: vec!["-framework".to_owned(), format!("{name}Kit")],
+            dependencies,
+            ..native(name)
+        }
+    }
+
+    #[test]
+    fn exported_flags_come_deepest_first_and_link_flags_in_link_order() {
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            test_sources: vec!["tests/t.cpp".to_owned()],
+            dev_dependencies: vec![3],
+            flags: vec!["-fown".to_owned()],
+            link_flags: vec!["-rdynamic".to_owned()],
+            system_libs: vec!["m".to_owned()],
+            ..exporting("app", vec![1])
+        };
+        let units =
+            [app, exporting("mid", vec![2]), exporting("low", vec![]), exporting("gt", vec![])];
+        let plan = planned(&units, true);
+        let args = |subject: &str| {
+            let action = plan.actions.iter().find(|a| a.subject == subject).unwrap();
+            joined(action)
+        };
+        let tail = |args: String, from: &str| args[args.find(from).unwrap()..].to_owned();
+
+        let own = tail(args("app src/app.cpp"), "-flow");
+        assert!(
+            own.starts_with(
+                "-flow -include low.h -fmid -include mid.h -fapp -include app.h -fown -MD"
+            ),
+            "{own}"
+        );
+        assert!(!own.contains("-fgt"), "development dependencies are for tests only: {own}");
+        let mid = tail(args("mid src/mid.cpp"), "-flow");
+        assert!(mid.starts_with("-flow -include low.h -fmid -include mid.h -MD"), "{mid}");
+        let test = tail(args("app tests/t.cpp"), "-flow");
+        assert!(
+            test.starts_with("-flow -include low.h -fmid -include mid.h -fgt -include gt.h -fapp"),
+            "{test}"
+        );
+
+        let link_of = |name: &str| {
+            let action = plan.actions.iter().find(|a| a.subject == name).unwrap();
+            tail(joined(action), "-framework")
+        };
+        assert_eq!(
+            link_of("app"),
+            "-framework appKit -framework midKit -framework lowKit -rdynamic -lm \
+             -o /work/app/build/dev/bin/app"
+        );
+        assert_eq!(
+            link_of("app-tests"),
+            "-framework appKit -framework gtKit -framework midKit -framework lowKit -rdynamic -lm \
+             -o /work/app/build/dev/bin/app-tests"
+        );
+    }
+
     #[test]
     fn release_static_build_and_c_sources() {
         let toolchain = toolchain();
@@ -845,12 +926,19 @@ mod tests {
     #[test]
     fn cmake_package_finds_its_dependencies() {
         let app = Unit { dependencies: vec![1], ..native("app") };
-        let spdlog = Unit { dependencies: vec![2, 3], ..built_by_cmake("spdlog", &["spdlog"]) };
+        let spdlog = Unit {
+            dependencies: vec![2, 3],
+            exported_flags: vec!["-fspdlog".to_owned()],
+            exported_link_flags: vec!["-framework".to_owned(), "spdlogKit".to_owned()],
+            ..built_by_cmake("spdlog", &["spdlog"])
+        };
         let fmt_dir = "/work/app/build/dev/deps/fmt-10.2.1-0123456789abcdef";
         let fmt = Unit { out_dir: Some(fmt_dir.into()), ..built_by_cmake("fmt", &[]) };
         let zlib = Unit {
             system_libs: vec!["m".to_owned()],
             exported_defines: vec!["ZLIB_CONST".to_owned()],
+            exported_flags: vec!["-fzlib".to_owned()],
+            exported_link_flags: vec!["-framework".to_owned(), "zlibKit".to_owned()],
             ..native("zlib")
         };
         let plan = planned(&[app, spdlog, fmt, zlib], false);
@@ -876,6 +964,20 @@ mod tests {
                 described.contents
             );
         }
+
+        assert!(
+            toolchain.contents.contains("set(CMAKE_CXX_FLAGS \"-std=c++17 -fzlib -fspdlog\""),
+            "{}",
+            toolchain.contents
+        );
+        let link_flags = "\"-framework spdlogKit -framework zlibKit\" CACHE STRING \"\")";
+        assert!(
+            toolchain.contents.contains(&format!("CMAKE_CXX_STANDARD_LIBRARIES {link_flags}")),
+            "{}",
+            toolchain.contents
+        );
+        let compile = plan.actions.iter().find(|a| a.subject == "app src/app.cpp").unwrap();
+        assert!(joined(compile).contains(" -fzlib -fspdlog -MD "), "{}", joined(compile));
 
         let needed: Vec<String> =
             configure.needs.iter().map(|&need| plan.actions[need].title()).collect();
