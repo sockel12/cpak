@@ -4,6 +4,7 @@
 //! A reader that has gone away, such as `head`, is no reason to fail: what
 //! fracht says is then lost, and the command goes on as if it had been read.
 
+use std::ffi::OsStr;
 use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
 
@@ -23,9 +24,11 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(verbose: bool) -> Self {
-        let dumb = std::env::var_os("TERM").is_some_and(|term| term == "dumb");
-        let color =
-            std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() && !dumb;
+        let color = colored(
+            io::stderr().is_terminal(),
+            std::env::var_os("NO_COLOR").as_deref(),
+            std::env::var_os("TERM").as_deref(),
+        );
         Self { verbose, color }
     }
 
@@ -56,6 +59,12 @@ impl Shell {
     fn paint(&self, color: &str, text: &str) -> String {
         if self.color { format!("{color}{text}{RESET}") } else { text.to_owned() }
     }
+}
+
+/// <https://no-color.org>: an empty `NO_COLOR` counts as not set.
+fn colored(terminal: bool, no_color: Option<&OsStr>, term: Option<&OsStr>) -> bool {
+    let no_color = no_color.is_some_and(|value| !value.is_empty());
+    terminal && !no_color && term.is_none_or(|term| term != "dumb")
 }
 
 /// Writes output meant for other tools to stdout. Returns false once the
@@ -101,6 +110,16 @@ impl Progress for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_needs_a_terminal_and_no_non_empty_no_color_or_dumb_term() {
+        let some = |text| Some(OsStr::new(text));
+        assert!(colored(true, None, some("xterm")));
+        assert!(colored(true, some(""), None));
+        assert!(!colored(true, some("1"), None));
+        assert!(!colored(true, None, some("dumb")));
+        assert!(!colored(false, None, None));
+    }
 
     #[test]
     fn displayed_command_quotes_what_a_shell_would_split() {

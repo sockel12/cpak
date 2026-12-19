@@ -23,7 +23,7 @@ This page lists the environment variables fracht reads. An empty value counts as
 | `FRACHT_REGISTRY_<NAME>_TOKEN` | The token of registry `<NAME>`, instead of `credentials.toml`. `<NAME>` is upper case, and every character that is not a letter or digit becomes `_`. |
 | `SSL_CERT_FILE` | PEM bundle of trusted certificate authorities, if `ca-bundle` is not set. Replaces the built-in roots. |
 | `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | Proxy settings, also in lower case, used when `proxy` is not set in `config.toml`. |
-| `NO_COLOR` | If set, messages use no color. Color is used only when standard error is a terminal and `TERM` is not `dumb`. |
+| `NO_COLOR` | If set to a value that is not empty, messages use no color. Color is used only when standard error is a terminal and `TERM` is not `dumb`. |
 | `TERM` | `dumb` switches color off. |
 
 ## Read by fracht-registry
