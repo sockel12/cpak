@@ -146,6 +146,31 @@ fn exported_link_flags_come_after_the_library_that_needs_them() {
 }
 
 #[test]
+fn target_tables_follow_the_machine_the_compiler_builds_for() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project().build();
+    p.fracht("new app").assert().success();
+    let tables = "\n[target.'cfg(os = \"macos\")'.build]\ndefines = [\"APP_SYSTEM=\\\"macos\\\"\"]\n\
+                  [target.'cfg(os = \"macos\")'.exports]\nlink-flags = [\"-framework\", \"CoreFoundation\"]\n\
+                  [target.'cfg(os = \"linux\")'.build]\ndefines = [\"APP_SYSTEM=\\\"linux\\\"\"]\n\
+                  [target.'cfg(os = \"linux\")'.exports]\nsystem-libs = [\"m\", \"dl\"]\n\
+                  [target.'cfg(not(any(os = \"macos\", os = \"linux\")))'.build]\n\
+                  defines = [\"APP_SYSTEM=\\\"other\\\"\"]\n";
+    p.write("app/Fracht.toml", &(p.read("app/Fracht.toml") + tables));
+    p.write(
+        "app/src/main.cpp",
+        "#include <iostream>\nint main() { std::cout << \"built for \" << APP_SYSTEM << '\\n'; }\n",
+    );
+    let expected = match std::env::consts::OS {
+        os @ ("macos" | "linux") => os,
+        _ => "other",
+    };
+    p.fracht("-C app run").assert().success().stdout_has(&format!("built for {expected}"));
+}
+
+#[test]
 fn new_package_is_formatted_the_way_its_own_style_asks() {
     let Some(clang_format) = installed("clang-format") else { return };
     let p = project().build();

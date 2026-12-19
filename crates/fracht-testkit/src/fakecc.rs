@@ -58,6 +58,14 @@ pub fn clang(version: &str) -> Identity {
     }
 }
 
+impl Identity {
+    /// The triple the compiler prints for `-dumpmachine`, such as `x86_64-w64-mingw32`.
+    pub fn target(mut self, triple: &str) -> Self {
+        triple.clone_into(&mut self.target);
+        self
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invocation {
     pub program: String,
@@ -180,7 +188,15 @@ impl Identity {
             Vendor::Gcc => "gcc",
             Vendor::Clang => "clang",
         };
-        format!("{vendor}-{}", self.version)
+        let default = match self.vendor {
+            Vendor::Gcc => gcc(&self.version),
+            Vendor::Clang => clang(&self.version),
+        };
+        if self.target == default.target {
+            format!("{vendor}-{}", self.version)
+        } else {
+            format!("{vendor}-{}-{}", self.version, self.target)
+        }
     }
 
     fn driver_names(&self) -> (&'static str, &'static str) {
@@ -467,6 +483,13 @@ mod tests {
     fn clang_banner_includes_the_target() {
         let banner = reply(&clang("18.1.0"), "clang++", "--version").stdout;
         assert_eq!(banner, "clang version 18.1.0\nTarget: x86_64-unknown-linux-gnu\n");
+    }
+
+    #[test]
+    fn target_can_be_chosen() {
+        let mingw = gcc("13.2.0").target("x86_64-w64-mingw32");
+        assert_eq!(reply(&mingw, "g++", "-dumpmachine").stdout, "x86_64-w64-mingw32\n");
+        assert_ne!(mingw.dir_name(), gcc("13.2.0").dir_name());
     }
 
     #[test]

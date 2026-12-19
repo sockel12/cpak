@@ -2,12 +2,15 @@
 //! package; one with a `[source]` table is a recipe for someone else's code.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::Deserialize;
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 use crate::checksum::Sha256;
 use crate::cxx_std::CxxStd;
 use crate::name::PackageName;
+use crate::target::{Cfg, CompilerKind, Target};
 use crate::version::{Version, VersionReq};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -28,6 +31,8 @@ pub struct Manifest {
     /// Required versions of external tools such as clang-format, by program name.
     #[serde(default)]
     pub tools: BTreeMap<String, VersionReq>,
+    #[serde(default)]
+    pub target: Targets,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -49,14 +54,28 @@ pub enum ManifestError {
          it names the directory with the top-level CMakeLists.txt of a package that CMake builds"
     )]
     SourceDirWithoutCMake,
+    #[error(
+        "`sources` under [target.'{cfg}'.build] adds to `sources` under [build], which this package does not have\n  \
+         a package in the fixed layout compiles what is in src/ and tests/; \
+         leave files out on some systems with `exclude` under [target.'cfg(…)'.build]"
+    )]
+    TargetSourcesWithoutSources { cfg: String },
 }
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
         let manifest: Self = toml::from_str(text)?;
         let build = &manifest.build;
-        if build.system == BuildSystem::Cmake && !build.exclude.is_empty() {
+        let conditional = manifest.target.iter().map(|table| &table.build);
+        let excludes = conditional.clone().any(|build| !build.exclude.is_empty());
+        if build.system == BuildSystem::Cmake && (!build.exclude.is_empty() || excludes) {
             return Err(ManifestError::ExcludeWithCMake);
+        }
+        if build.sources.is_none()
+            && let Some(table) =
+                manifest.target.iter().find(|table| !table.build.sources.is_empty())
+        {
+            return Err(ManifestError::TargetSourcesWithoutSources { cfg: table.cfg.to_string() });
         }
         if build.system != BuildSystem::Cmake && build.cmake.source_dir.is_some() {
             return Err(ManifestError::SourceDirWithoutCMake);
@@ -83,6 +102,32 @@ impl Manifest {
             debug: overrides.debug.unwrap_or(defaults.debug),
             link: overrides.link.unwrap_or(defaults.link),
         }
+    }
+
+    /// The manifest as it reads on `target` with a compiler of the kind
+    /// `compiler`: the lists of the target tables that apply are appended to
+    /// the unconditional ones, in file order, and no target table is left.
+    pub fn for_target(&self, target: &Target, compiler: CompilerKind) -> Self {
+        let mut manifest = self.clone();
+        manifest.target = Targets::default();
+        let (build, exports) = (&mut manifest.build, &mut manifest.exports);
+        for table in self.target.iter().filter(|table| table.cfg.matches(target, compiler)) {
+            let (more, more_exports) = (&table.build, &table.exports);
+            build.defines.extend(more.defines.iter().cloned());
+            build.flags.extend(more.flags.iter().cloned());
+            build.link_flags.extend(more.link_flags.iter().cloned());
+            build.exclude.extend(more.exclude.iter().cloned());
+            if let Some(sources) = &mut build.sources {
+                sources.extend(more.sources.iter().cloned());
+            }
+            build.cmake.options.extend(more.cmake.options.clone());
+            exports.defines.extend(more_exports.defines.iter().cloned());
+            exports.flags.extend(more_exports.flags.iter().cloned());
+            exports.link_flags.extend(more_exports.link_flags.iter().cloned());
+            exports.system_libs.extend(more_exports.system_libs.iter().cloned());
+            exports.libs.extend(more_exports.libs.iter().cloned());
+        }
+        manifest
     }
 
     /// A native package follows the fixed `include/`, `src/`, `tests/` layout.
@@ -351,6 +396,206 @@ impl TryFrom<String> for SystemLib {
     }
 }
 
+/// The `[target.'cfg(…)']` tables, in the order in which their conditions
+/// first appear in the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Targets(Vec<TargetTable>);
+
+impl Targets {
+    pub fn iter(&self) -> std::slice::Iter<'_, TargetTable> {
+        self.0.iter()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetTable {
+    pub cfg: Cfg,
+    pub build: TargetBuild,
+    pub exports: TargetExports,
+}
+
+/// The keys of `[build]` that can be conditional; all of them add to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetBuild {
+    pub defines: Vec<String>,
+    pub flags: Vec<String>,
+    pub link_flags: Vec<String>,
+    pub exclude: Vec<RelativePath>,
+    pub sources: Vec<String>,
+    pub cmake: TargetCMake,
+}
+
+/// Options here replace those of `[build.cmake]` with the same name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetCMake {
+    pub options: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetExports {
+    pub defines: Vec<String>,
+    pub flags: Vec<String>,
+    pub link_flags: Vec<String>,
+    pub system_libs: Vec<SystemLib>,
+    pub libs: Vec<String>,
+}
+
+#[derive(Default)]
+struct TargetSettings {
+    build: TargetBuild,
+    exports: TargetExports,
+}
+
+/// A key of a table below `[target.'cfg(…)']`. Anything not in `allowed`
+/// is refused with the reason, at the key's line.
+#[derive(Clone, Copy)]
+struct ConditionalKey {
+    table: &'static str,
+    allowed: &'static [&'static str],
+    /// Keys that the unconditional table has.
+    unconditional: &'static [&'static str],
+}
+
+impl<'de> DeserializeSeed<'de> for ConditionalKey {
+    type Value = &'static str;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        if let Some(allowed) = self.allowed.iter().find(|allowed| **allowed == key) {
+            return Ok(allowed);
+        }
+        let table = format!("[target.'cfg(…)'{}]", self.table);
+        let keys: Vec<String> = self.allowed.iter().map(|key| format!("`{key}`")).collect();
+        let keys = match keys.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => keys.concat(),
+        };
+        let mut message = if self.unconditional.contains(&key.as_str()) {
+            format!("`{key}` cannot be made conditional; {table} takes {keys}")
+        } else {
+            format!("unknown key `{key}` under {table}; it takes {keys}")
+        };
+        if key.ends_with("dependencies") {
+            message.push_str(&format!(
+                "\n  dependencies are the same on every system; declare them under [{key}]"
+            ));
+        }
+        Err(de::Error::custom(message))
+    }
+}
+
+/// Deserializes a table below `[target.'cfg(…)']` key by key.
+macro_rules! conditional_table {
+    (
+        $type:ty, $table:literal,
+        unconditional: [$($unconditional:literal),*],
+        { $($key:literal => $field:ident),* $(,)? }
+    ) => {
+        impl<'de> Deserialize<'de> for $type {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Fields;
+                impl<'de> Visitor<'de> for Fields {
+                    type Value = $type;
+
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str(concat!("the table [target.'cfg(…)'", $table, "]"))
+                    }
+
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<$type, A::Error> {
+                        let mut table = <$type>::default();
+                        let seed = ConditionalKey {
+                            table: $table,
+                            allowed: &[$($key),*],
+                            unconditional: &[$($unconditional),*],
+                        };
+                        while let Some(key) = map.next_key_seed(seed)? {
+                            match key {
+                                $($key => table.$field = map.next_value()?,)*
+                                _ => {
+                                    map.next_value::<IgnoredAny>()?;
+                                }
+                            }
+                        }
+                        Ok(table)
+                    }
+                }
+                deserializer.deserialize_map(Fields)
+            }
+        }
+    };
+}
+
+conditional_table!(
+    TargetSettings, "",
+    unconditional: [
+        "package", "dependencies", "dev-dependencies", "profile", "tools", "source", "target"
+    ],
+    { "build" => build, "exports" => exports }
+);
+conditional_table!(
+    TargetBuild, ".build",
+    unconditional: ["system", "include-dirs", "private-include-dirs"],
+    {
+        "defines" => defines,
+        "flags" => flags,
+        "link-flags" => link_flags,
+        "exclude" => exclude,
+        "sources" => sources,
+        "cmake" => cmake,
+    }
+);
+conditional_table!(
+    TargetCMake, ".build.cmake",
+    unconditional: ["minimum", "source-dir"],
+    { "options" => options }
+);
+conditional_table!(
+    TargetExports, ".exports",
+    unconditional: ["include-dirs"],
+    {
+        "defines" => defines,
+        "flags" => flags,
+        "link-flags" => link_flags,
+        "system-libs" => system_libs,
+        "libs" => libs,
+    }
+);
+
+struct Condition;
+
+impl<'de> DeserializeSeed<'de> for Condition {
+    type Value = Cfg;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Cfg, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for Targets {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Tables;
+        impl<'de> Visitor<'de> for Tables {
+            type Value = Targets;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("tables such as [target.'cfg(unix)'.build]")
+            }
+
+            // In file order: the `preserve_order` feature of `toml` keeps it.
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Targets, A::Error> {
+                let mut tables = Vec::new();
+                while let Some(cfg) = map.next_key_seed(Condition)? {
+                    let TargetSettings { build, exports } = map.next_value()?;
+                    tables.push(TargetTable { cfg, build, exports });
+                }
+                Ok(Targets(tables))
+            }
+        }
+        deserializer.deserialize_map(Tables)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Source {
@@ -614,5 +859,219 @@ mod tests {
             let error = parse_with(&format!("[build]\n{key} = [\"extra\"]\n")).unwrap_err();
             assert!(error.to_string().starts_with(&format!("`{key}` under [build]")), "{error}");
         }
+    }
+
+    const LINUX_GCC: (&str, CompilerKind) = ("x86_64-pc-linux-gnu", CompilerKind::Gcc);
+    const MAC_CLANG: (&str, CompilerKind) = ("arm64-apple-darwin25.1.0", CompilerKind::Clang);
+    const MINGW_GCC: (&str, CompilerKind) = ("x86_64-w64-mingw32", CompilerKind::Gcc);
+
+    fn on(manifest: &Manifest, (triple, compiler): (&str, CompilerKind)) -> Manifest {
+        manifest.for_target(&Target::from_triple(triple), compiler)
+    }
+
+    const PER_PLATFORM: &str = "\
+[build]
+defines = [\"ALWAYS\"]
+flags = [\"-fall\"]
+
+[target.'cfg(windows)'.build]
+defines = [\"NOMINMAX\"]
+
+[target.'cfg(os = \"macos\")'.exports]
+link-flags = [\"-framework\", \"Cocoa\"]
+
+[target.'cfg(unix)'.build]
+flags = [\"-funix\"]
+link-flags = [\"-rdynamic\"]
+
+[target.'cfg(os = \"linux\")'.exports]
+system-libs = [\"dl\", \"m\"]
+
+[target.'cfg(all(unix, compiler = \"gcc\"))'.build]
+flags = [\"-fgcc-unix\"]
+defines = [\"GCC_UNIX\"]
+
+[target.'cfg(not(windows))'.build]
+exclude = [\"src/**/*_win32.cpp\"]
+
+[target.'cfg(windows)'.exports]
+system-libs = [\"ws2_32\"]
+defines = [\"WIN\"]
+";
+
+    #[test]
+    fn target_tables_apply_where_their_condition_holds_in_file_order() {
+        let manifest = parse_with(PER_PLATFORM).unwrap();
+        let conditions: Vec<&str> =
+            manifest.target.iter().map(|table| table.cfg.as_str()).collect();
+        assert_eq!(
+            conditions,
+            [
+                "cfg(windows)",
+                "cfg(os = \"macos\")",
+                "cfg(unix)",
+                "cfg(os = \"linux\")",
+                "cfg(all(unix, compiler = \"gcc\"))",
+                "cfg(not(windows))",
+            ],
+            "tables of one condition are one table, in the order it first appears"
+        );
+
+        let linux = on(&manifest, LINUX_GCC);
+        assert!(linux.target.iter().next().is_none());
+        assert_eq!(linux.build.defines, ["ALWAYS", "GCC_UNIX"]);
+        assert_eq!(linux.build.flags, ["-fall", "-funix", "-fgcc-unix"]);
+        assert_eq!(linux.build.link_flags, ["-rdynamic"]);
+        let exclude: Vec<&str> = linux.build.exclude.iter().map(RelativePath::as_str).collect();
+        assert_eq!(exclude, ["src/**/*_win32.cpp"]);
+        let libs: Vec<&str> = linux.exports.system_libs.iter().map(SystemLib::as_str).collect();
+        assert_eq!(libs, ["dl", "m"]);
+        assert!(linux.exports.link_flags.is_empty());
+
+        let mac = on(&manifest, MAC_CLANG);
+        assert_eq!(mac.build.defines, ["ALWAYS"]);
+        assert_eq!(mac.build.flags, ["-fall", "-funix"]);
+        assert_eq!(mac.exports.link_flags, ["-framework", "Cocoa"]);
+        assert!(mac.exports.system_libs.is_empty());
+
+        let windows = on(&manifest, MINGW_GCC);
+        assert_eq!(windows.build.defines, ["ALWAYS", "NOMINMAX"]);
+        assert_eq!(windows.build.flags, ["-fall"]);
+        assert!(windows.build.exclude.is_empty() && windows.build.link_flags.is_empty());
+        assert_eq!(windows.exports.defines, ["WIN"]);
+        assert_eq!(windows.exports.system_libs[0].as_str(), "ws2_32");
+
+        let unknown = on(&manifest, ("riscv64-unknown-elf", CompilerKind::Gcc));
+        assert_eq!(unknown.build.flags, ["-fall"]);
+        assert_eq!(unknown.build.exclude.len(), 1, "only `not(…)` holds on an unknown target");
+    }
+
+    #[test]
+    fn conditional_cmake_options_override_in_file_order() {
+        let manifest = parse_with(
+            "[build]\nsystem = \"cmake\"\n[build.cmake]\noptions = { A = \"base\", B = \"base\" }\n\
+             [target.'cfg(unix)'.build.cmake]\noptions = { A = \"unix\", C = \"unix\" }\n\
+             [target.'cfg(os = \"linux\")'.build.cmake]\noptions = { C = \"linux\" }\n\
+             [target.'cfg(unix)'.exports]\nlibs = [\"extra\"]\n",
+        )
+        .unwrap();
+        let options = |manifest: &Manifest| {
+            let options = manifest.build.cmake.options.iter();
+            options.map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>()
+        };
+        assert_eq!(options(&on(&manifest, LINUX_GCC)), ["A=unix", "B=base", "C=linux"]);
+        assert_eq!(options(&on(&manifest, MAC_CLANG)), ["A=unix", "B=base", "C=unix"]);
+        assert_eq!(options(&on(&manifest, MINGW_GCC)), ["A=base", "B=base"]);
+        assert_eq!(on(&manifest, MAC_CLANG).exports.libs, ["extra"]);
+    }
+
+    #[test]
+    fn conditional_sources_add_to_the_sources_of_a_recipe() {
+        let manifest = parse_with(
+            "[build]\nsources = [\"src/*.c\"]\n\
+             [target.'cfg(windows)'.build]\nsources = [\"src/win/*.c\"]\n\
+             [target.'cfg(unix)'.build]\nsources = [\"src/unix/*.c\"]\n",
+        )
+        .unwrap();
+        assert_eq!(on(&manifest, MINGW_GCC).build.sources.unwrap(), ["src/*.c", "src/win/*.c"]);
+        assert_eq!(on(&manifest, LINUX_GCC).build.sources.unwrap(), ["src/*.c", "src/unix/*.c"]);
+
+        let error = parse_with("[target.'cfg(windows)'.build]\nsources = [\"src/w.c\"]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with(
+                "`sources` under [target.'cfg(windows)'.build] adds to `sources` under [build], \
+                 which this package does not have"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn conditional_exclude_is_refused_for_cmake_like_the_unconditional_one() {
+        let error = parse_with(
+            "[build]\nsystem = \"cmake\"\n[target.'cfg(unix)'.build]\nexclude = [\"a.c\"]\n",
+        )
+        .unwrap_err();
+        assert!(error.to_string().starts_with("`exclude` under [build]"), "{error}");
+        let error = parse_with("[target.'cfg(unix)'.build]\nexclude = [\"../a.c\"]\n").unwrap_err();
+        assert!(error.to_string().contains("leaves the package through `..`"), "{error}");
+    }
+
+    #[test]
+    fn what_cannot_be_conditional_is_named_at_its_line() {
+        for (toml, line, message) in [
+            (
+                "[target.'cfg(unix)'.dependencies]\nfmt = \"10\"\n",
+                5,
+                "`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build` and `exports`\n  \
+                 dependencies are the same on every system; declare them under [dependencies]",
+            ),
+            ("[target.'cfg(unix)'.dev-dependencies]\n", 5, "declare them under [dev-dependencies]"),
+            (
+                "[target.'cfg(unix)'.profile.release]\nopt-level = 3\n",
+                5,
+                "`profile` cannot be made conditional; [target.'cfg(…)'] takes `build` and `exports`",
+            ),
+            (
+                "[target.'cfg(unix)'.build]\nsystem = \"cmake\"\n",
+                6,
+                "`system` cannot be made conditional; [target.'cfg(…)'.build] takes `defines`, \
+                 `flags`, `link-flags`, `exclude`, `sources` and `cmake`",
+            ),
+            (
+                "[target.'cfg(unix)'.build]\ninclude-dirs = [\"x\"]\n",
+                6,
+                "`include-dirs` cannot be made conditional",
+            ),
+            (
+                "[target.'cfg(unix)'.build.cmake]\nsource-dir = \"x\"\n",
+                6,
+                "`source-dir` cannot be made conditional; [target.'cfg(…)'.build.cmake] takes `options`",
+            ),
+            (
+                "[target.'cfg(unix)'.build.cmake]\nminimum = \"3.5\"\n",
+                6,
+                "`minimum` cannot be made conditional",
+            ),
+            (
+                "[target.'cfg(unix)'.exports]\ninclude-dirs = [\"x\"]\n",
+                6,
+                "`include-dirs` cannot be made conditional; [target.'cfg(…)'.exports] takes \
+                 `defines`, `flags`, `link-flags`, `system-libs` and `libs`",
+            ),
+            (
+                "[target.'cfg(unix)'.build]\ndefine = [\"X\"]\n",
+                6,
+                "unknown key `define` under [target.'cfg(…)'.build]; it takes `defines`",
+            ),
+            (
+                "[target.'cfg(unix)'.export]\n",
+                5,
+                "unknown key `export` under [target.'cfg(…)']; it takes `build` and `exports`",
+            ),
+            (
+                "[target.'cfg(os = \"mac\")'.build]\n",
+                5,
+                "unknown value \"mac\" for `os`; the values are \"linux\", \"macos\", \"windows\" and \"freebsd\"",
+            ),
+            ("[target.x86_64-pc-linux-gnu.build]\n", 5, "`x86_64-pc-linux-gnu` is not a condition"),
+            (
+                "[target.'cfg(unix)'.exports]\nsystem-libs = [\"-ldl\"]\n",
+                6,
+                "write \"dl\" for -ldl",
+            ),
+        ] {
+            let error = parse_with(toml).unwrap_err().to_string();
+            assert!(error.contains(&format!("line {line}")), "{toml}: {error}");
+            assert!(error.contains(message), "{toml}: {error}");
+        }
+    }
+
+    #[test]
+    fn target_tables_survive_a_package_without_them_unchanged() {
+        let manifest = parse_with("[build]\ndefines = [\"A\"]\n").unwrap();
+        assert_eq!(on(&manifest, LINUX_GCC), manifest);
     }
 }
