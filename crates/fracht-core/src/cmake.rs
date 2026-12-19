@@ -21,6 +21,10 @@ pub struct ToolchainFile<'a> {
     pub cxx_std: CxxStd,
     /// Optimization and debug flags of the profile.
     pub flags: &'a [String],
+    /// `exports.flags` of the package and everything it depends on.
+    pub exported_flags: &'a [String],
+    /// `exports.link-flags` of the package and everything it depends on.
+    pub exported_link_flags: &'a [String],
     /// Install prefixes of the dependencies. Packages are searched nowhere else.
     pub prefix_path: &'a [PathBuf],
 }
@@ -42,7 +46,21 @@ impl ToolchainFile<'_> {
         set("CMAKE_CXX_STANDARD_REQUIRED", "ON", "");
         set("CMAKE_CXX_EXTENSIONS", "OFF", "");
         // CMake before 3.1 ignores the three settings above; the flag reaches every version.
-        set("CMAKE_CXX_FLAGS", &quoted(&self.toolchain.std_flag), "STRING");
+        // Exported flags go into these strings and not into target properties,
+        // because CMake de-duplicates those and so breaks pairs such as `-include x.h`.
+        let exported = self.exported_flags.join(" ");
+        let cxx_flags = [self.toolchain.std_flag.as_str(), &exported].join(" ");
+        set("CMAKE_CXX_FLAGS", &quoted(cxx_flags.trim_end()), "STRING");
+        if !exported.is_empty() {
+            set("CMAKE_C_FLAGS", &quoted(&exported), "STRING");
+        }
+        // Appended to every link line after the libraries, as for a native build.
+        if !self.exported_link_flags.is_empty() {
+            let link_flags = quoted(&self.exported_link_flags.join(" "));
+            for language in ["C", "CXX"] {
+                set(&format!("CMAKE_{language}_STANDARD_LIBRARIES"), &link_flags, "STRING");
+            }
+        }
         // The build type is always Release, because projects derive file names
         // from it (`libfmtd.a`). What the profile asks for is in these flags.
         set("CMAKE_C_FLAGS_RELEASE", &flags, "STRING");
@@ -165,6 +183,8 @@ mod tests {
             toolchain: &toolchain,
             cxx_std: CxxStd::Cxx17,
             flags: &["-O2".to_owned(), "-DNDEBUG".to_owned()],
+            exported_flags: &[],
+            exported_link_flags: &[],
             prefix_path: &["/a/deps".into(), "/b/prefix".into()],
         }
         .render();
@@ -176,6 +196,27 @@ mod tests {
             "set(CMAKE_CXX_FLAGS_RELEASE \"-O2 -DNDEBUG\" CACHE STRING \"\")",
             "set(CMAKE_PREFIX_PATH \"/a/deps;/b/prefix\")",
             "set(BUILD_SHARED_LIBS OFF CACHE BOOL \"\")",
+        ] {
+            assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
+        }
+        assert!(!text.contains("CMAKE_C_FLAGS ") && !text.contains("STANDARD_LIBRARIES"), "{text}");
+
+        let exported = ["-include", "/a/cfg.h", "-include", "/b/x.h"].map(str::to_owned);
+        let link_flags = ["-framework", "Cocoa"].map(str::to_owned);
+        let text = ToolchainFile {
+            toolchain: &toolchain,
+            cxx_std: CxxStd::Cxx17,
+            flags: &[],
+            exported_flags: &exported,
+            exported_link_flags: &link_flags,
+            prefix_path: &[],
+        }
+        .render();
+        for line in [
+            "set(CMAKE_CXX_FLAGS \"-std=c++17 -include /a/cfg.h -include /b/x.h\" CACHE STRING \"\")",
+            "set(CMAKE_C_FLAGS \"-include /a/cfg.h -include /b/x.h\" CACHE STRING \"\")",
+            "set(CMAKE_C_STANDARD_LIBRARIES \"-framework Cocoa\" CACHE STRING \"\")",
+            "set(CMAKE_CXX_STANDARD_LIBRARIES \"-framework Cocoa\" CACHE STRING \"\")",
         ] {
             assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
         }

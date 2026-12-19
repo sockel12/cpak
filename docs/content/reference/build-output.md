@@ -13,7 +13,7 @@ Everything fracht writes into a package is in `build/`, except `Fracht.lock` and
 build/
 ├── compile_commands.json
 ├── dev/             # or release/
-│   ├── bin/         # <name>, <name>-tests
+│   ├── bin/         # programs and test programs
 │   ├── lib/         # lib<name>.a
 │   ├── obj/         # <package>/<path>.o and .d files
 │   ├── cmake/       # <package>/: build tree and install prefix of a CMake package
@@ -24,8 +24,8 @@ build/
 
 | Path below `build/<profile>/` | Contents |
 |---|---|
-| `bin/` | The program `<name>` and the test program `<name>-tests`. |
-| `lib/`, `obj/`, `cmake/`, `fingerprint/` | The output of the package itself, of path dependencies and of vendored packages. |
+| `bin/` | The programs: `<name>` of `src/main.cpp`, and one named after each program of `src/bin/` and each `[[bin]]`. The test programs: `<name>-tests` of the tests that no `[[test]]` claims, and `<name>-<test>-tests` for each `[[test]]`. |
+| `lib/`, `obj/`, `cmake/`, `fingerprint/` | The output of the package itself, of path dependencies and of vendored packages. An object file is named after its source, `obj/<package>/<path>.o`, so two programs with a `util.cpp` each in their own directory get two objects. |
 | `deps/<name>-<version>-<hash>/` | The output of one dependency whose source cannot change, with its own `lib/`, `obj/`, `cmake/` and `fingerprint/`. |
 
 The `dev` profile uses `-O0 -g`. `--release` uses `-O2 -DNDEBUG` and no `-g`. Change either in [the manifest]({{< relref "reference/manifest.md" >}}).

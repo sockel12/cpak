@@ -15,6 +15,10 @@ fracht build [OPTIONS]
 
 `fracht build` resolves the dependencies, writes `Fracht.lock` if it changed, then compiles, archives and links what is out of date. An unchanged package compiles nothing.
 
+`fracht build` builds the library and every program, not the tests. The programs are `src/main.cpp`, those of `src/bin/` and those of `[[bin]]` tables; see [Programs]({{< relref "guide/package-layout.md#programs" >}}). Each goes to `build/<profile>/bin/<name>`. The programs of dependencies are not built.
+
+It checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `include/`, `src/` and the sources of `[[bin]]`; the tests are checked by `fracht test`. `build/compile_commands.json` describes the tests as well.
+
 The dev profile builds into `build/dev`. `--release` builds into `build/release`. `--dry-run` prints every command of a full build and runs none. With `--locked`, the command fails if `Fracht.lock` would change. With `--offline`, it uses only what is already on the machine.
 
 ## Options

@@ -1,9 +1,10 @@
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, ExitStatus};
 
-use fracht_core::layout;
+use fracht_core::plan::Executable;
+use fracht_core::{brand, layout};
 use fracht_ops::fsx;
-use fracht_ops::package;
+use fracht_ops::package::{self, Package};
 
 use crate::workspace::{self, BuildOptions, Workspace};
 use crate::{Context, shell};
@@ -25,6 +26,9 @@ pub struct CompdbArgs {
 
 #[derive(clap::Args)]
 pub struct RunArgs {
+    /// The program to run, if the package has several
+    #[arg(long, value_name = "NAME")]
+    bin: Option<String>,
     #[command(flatten)]
     options: BuildOptions,
     /// Arguments for the program
@@ -36,9 +40,12 @@ pub struct RunArgs {
 pub struct TestArgs {
     /// Run only the tests whose name contains this, or matches it as a googletest filter
     filter: Option<String>,
+    /// Run only this test program; the default one has the package's name
+    #[arg(long, value_name = "NAME")]
+    test: Option<String>,
     #[command(flatten)]
     options: BuildOptions,
-    /// Arguments for the test program, such as --gtest_repeat=10
+    /// Arguments for every test program that runs, such as --gtest_repeat=10
     #[arg(last = true)]
     args: Vec<String>,
 }
@@ -58,25 +65,39 @@ pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
 pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
     let workspace = Workspace::open(context, &args.options)?;
     let plan = workspace.plan(false);
-    let Some(executable) = &plan.executable else {
-        return Err(
-            workspace::missing_target(workspace.root(), "program to run", "src/main.cpp").into()
-        );
+    let package = workspace.root();
+    let program = match (&plan.programs[..], &args.bin) {
+        ([], _) => {
+            let missing = "src/main.cpp or src/bin/<name>.cpp";
+            return Err(workspace::missing_target(package, "program to run", missing).into());
+        }
+        (programs, Some(name)) => chosen(package, programs, name, "program")?,
+        ([program], None) => program,
+        (programs, None) => {
+            return Err(format!(
+                "package `{}` has several programs: {}\n  choose one with `{} run --bin <name>`",
+                package.manifest.package.name,
+                names(programs),
+                brand::TOOL_NAME
+            )
+            .into());
+        }
     };
     workspace.build(context, &plan)?;
-    execute(context, executable, &args.args)
+    exit_code(shown(context, &program.path), execute(context, &program.path, &args.args)?)
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     let workspace = Workspace::open(context, &args.options)?;
+    let package = workspace.root();
+    package.check_tests()?;
     let plan = workspace.plan(true);
-    let Some(executable) = &plan.test_executable else {
-        return Err(workspace::missing_target(
-            workspace.root(),
-            "tests",
-            "a source file to tests/",
-        )
-        .into());
+    if plan.tests.is_empty() {
+        return Err(workspace::missing_target(package, "tests", "a source file to tests/").into());
+    }
+    let selected = match &args.test {
+        Some(name) => std::slice::from_ref(chosen(package, &plan.tests, name, "test program")?),
+        None => &plan.tests[..],
     };
     workspace.build(context, &plan)?;
 
@@ -85,7 +106,49 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         test_args.push(format!("--gtest_filter={}", gtest_filter(filter)));
     }
     test_args.extend(args.args.iter().cloned());
-    execute(context, executable, &test_args)
+    if let [only] = selected {
+        return exit_code(shown(context, &only.path), execute(context, &only.path, &test_args)?);
+    }
+    let mut failed = Vec::new();
+    for test in selected {
+        let status = execute(context, &test.path, &test_args)?;
+        if !status.success() {
+            failed.push(format!("{} ({status})", shown(context, &test.path).display()));
+        }
+    }
+    if failed.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    Err(format!(
+        "{} of {} test programs failed\n  {}",
+        failed.len(),
+        selected.len(),
+        failed.join("\n  ")
+    )
+    .into())
+}
+
+/// The program or test program called `name`.
+fn chosen<'a>(
+    package: &Package,
+    executables: &'a [Executable],
+    name: &str,
+    what: &str,
+) -> crate::Result<&'a Executable> {
+    executables.iter().find(|executable| executable.name == name).ok_or_else(|| {
+        let plural = if executables.len() == 1 { "" } else { "s" };
+        format!(
+            "package `{}` has no {what} `{name}`\n  its {what}{plural}: {}",
+            package.manifest.package.name,
+            names(executables)
+        )
+        .into()
+    })
+}
+
+fn names(executables: &[Executable]) -> String {
+    let names: Vec<&str> = executables.iter().map(|executable| executable.name.as_str()).collect();
+    names.join(", ")
 }
 
 /// A plain word selects every test containing it; anything that already uses
@@ -95,13 +158,20 @@ fn gtest_filter(filter: &str) -> String {
     if is_pattern { filter.to_owned() } else { format!("*{filter}*") }
 }
 
-fn execute(context: &Context, executable: &Path, args: &[String]) -> crate::Result<ExitCode> {
-    let shown = executable.strip_prefix(&context.cwd).unwrap_or(executable);
-    context.shell.status("Running", shown.display());
-    let status = Command::new(executable)
+fn shown<'a>(context: &Context, executable: &'a Path) -> &'a Path {
+    executable.strip_prefix(&context.cwd).unwrap_or(executable)
+}
+
+fn execute(context: &Context, executable: &Path, args: &[String]) -> crate::Result<ExitStatus> {
+    context.shell.status("Running", shown(context, executable).display());
+    Ok(Command::new(executable)
         .args(args)
         .status()
-        .map_err(|error| format!("cannot run {}: {error}", executable.display()))?;
+        .map_err(|error| format!("cannot run {}: {error}", executable.display()))?)
+}
+
+/// The exit code of a program that was run, as that of the command.
+fn exit_code(shown: &Path, status: ExitStatus) -> crate::Result<ExitCode> {
     match status.code() {
         Some(code) => Ok(ExitCode::from(u8::try_from(code).unwrap_or(1))),
         None => Err(format!("{} was stopped: {status}", shown.display()).into()),

@@ -25,7 +25,9 @@ pub fn fmt(context: &Context, args: &FmtArgs) -> crate::Result<()> {
     let env = Env::from_process();
     let clang_format = tools::require(&tool::CLANG_FORMAT, &env, &package.manifest.tools)?;
 
-    let files = tools::package_files(&root)?;
+    let mut files = tools::package_files(&root)?;
+    let elsewhere = package.sources.elsewhere.iter().filter(|file| tool::is_c_family(file));
+    files.extend(elsewhere.cloned());
     if files.is_empty() {
         context.shell.note(format!(
             "package `{}` has no C or C++ files in include/, src/ or tests/",

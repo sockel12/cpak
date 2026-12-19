@@ -52,6 +52,7 @@ pub struct YankArgs {
 
 pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
+    root.check_tests()?;
     let packed = publish::pack(&root)?;
     if args.list {
         packed.files.iter().for_each(|file| println!("{file}"));
@@ -80,6 +81,7 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
 
 pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
+    root.check_tests()?;
     let Packed { archive, entry, .. } = publish::pack(&root)?;
     let session = workspace::open_session(Some(&root.root), &args.network)?;
     let registry =

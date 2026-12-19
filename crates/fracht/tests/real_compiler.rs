@@ -103,6 +103,74 @@ fn path_dependency_links_into_the_program() {
 }
 
 #[test]
+fn exported_link_flags_come_after_the_library_that_needs_them() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project().build();
+    // An archive that only the exported link flags bring in. A single-pass
+    // linker finds `extra_value` only if `-lextra` follows libwrapper.a.
+    p.write("prebuilt/extra.cpp", "extern \"C\" int extra_value() { return 21; }\n");
+    let cxx = ["c++", "g++", "clang++"]
+        .into_iter()
+        .map(|program| Path::new("/usr/bin").join(program))
+        .find(|path| path.is_file())
+        .unwrap();
+    p.command(&cxx).args("-c prebuilt/extra.cpp -o prebuilt/extra.o").assert().success();
+    p.command("/usr/bin/ar").args("rcs prebuilt/libextra.a prebuilt/extra.o").assert().success();
+
+    p.fracht("new wrapper --lib").assert().success();
+    let link_flags = format!("[\"-L\", {:?}, \"-lextra\"]", p.root().join("prebuilt").display());
+    p.write(
+        "wrapper/Fracht.toml",
+        &format!("{}\n[exports]\nlink-flags = {link_flags}\n", p.read("wrapper/Fracht.toml")),
+    );
+    p.write("wrapper/include/wrapper/wrapper.hpp", "#pragma once\nint doubled();\n");
+    p.write(
+        "wrapper/src/wrapper.cpp",
+        "#include \"wrapper/wrapper.hpp\"\nextern \"C\" int extra_value();\n\
+         int doubled() { return 2 * extra_value(); }\n",
+    );
+    p.fracht("new app").assert().success();
+    p.write(
+        "app/Fracht.toml",
+        &p.read("app/Fracht.toml")
+            .replace("[dependencies]\n", "[dependencies]\nwrapper = { path = \"../wrapper\" }\n"),
+    );
+    p.write(
+        "app/src/main.cpp",
+        "#include <wrapper/wrapper.hpp>\n#include <iostream>\n\
+         int main() { std::cout << doubled() << '\\n'; }\n",
+    );
+    p.fracht("-C app run").assert().success().stdout_has("42");
+}
+
+#[test]
+fn target_tables_follow_the_machine_the_compiler_builds_for() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project().build();
+    p.fracht("new app").assert().success();
+    let tables = "\n[target.'cfg(os = \"macos\")'.build]\ndefines = [\"APP_SYSTEM=\\\"macos\\\"\"]\n\
+                  [target.'cfg(os = \"macos\")'.exports]\nlink-flags = [\"-framework\", \"CoreFoundation\"]\n\
+                  [target.'cfg(os = \"linux\")'.build]\ndefines = [\"APP_SYSTEM=\\\"linux\\\"\"]\n\
+                  [target.'cfg(os = \"linux\")'.exports]\nsystem-libs = [\"m\", \"dl\"]\n\
+                  [target.'cfg(not(any(os = \"macos\", os = \"linux\")))'.build]\n\
+                  defines = [\"APP_SYSTEM=\\\"other\\\"\"]\n";
+    p.write("app/Fracht.toml", &(p.read("app/Fracht.toml") + tables));
+    p.write(
+        "app/src/main.cpp",
+        "#include <iostream>\nint main() { std::cout << \"built for \" << APP_SYSTEM << '\\n'; }\n",
+    );
+    let expected = match std::env::consts::OS {
+        os @ ("macos" | "linux") => os,
+        _ => "other",
+    };
+    p.fracht("-C app run").assert().success().stdout_has(&format!("built for {expected}"));
+}
+
+#[test]
 fn new_package_is_formatted_the_way_its_own_style_asks() {
     let Some(clang_format) = installed("clang-format") else { return };
     let p = project().build();
@@ -168,6 +236,32 @@ fn library_built_by_cmake_links_into_the_program() {
         .stderr_has("Configuring greet")
         .stdout_has("Hello from base!!");
     p.fracht("-C app build").env("CMAKE", &cmake).assert().success().stderr_lacks("greet");
+
+    // As in zstd, whose CMake project lies in build/cmake.
+    std::fs::remove_file(p.root().join("greet/CMakeLists.txt")).unwrap();
+    p.write(
+        "greet/build/cmake/CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.5)\nproject(greet CXX)\n\
+         set(ROOT ${PROJECT_SOURCE_DIR}/../..)\n\
+         find_package(base REQUIRED)\n\
+         add_library(greet ${ROOT}/src/greet.cpp)\n\
+         target_include_directories(greet PUBLIC ${ROOT}/include)\n\
+         target_link_libraries(greet PRIVATE base::base)\n\
+         target_compile_definitions(greet PRIVATE GREET_MARK=\"${GREET_MARK}\")\n\
+         install(TARGETS greet ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})\n\
+         install(DIRECTORY ${ROOT}/include/ DESTINATION include)\n",
+    );
+    p.write(
+        "greet/Fracht.toml",
+        &p.read("greet/Fracht.toml")
+            .replace("[build.cmake]\n", "[build.cmake]\nsource-dir = \"build/cmake\"\n"),
+    );
+    p.fracht("-C app run")
+        .env("CMAKE", &cmake)
+        .assert()
+        .success()
+        .stderr_has("Configuring greet")
+        .stdout_has("Hello from base!!");
 }
 
 #[test]
@@ -222,4 +316,51 @@ fn building_dependencies_changes_nothing_in_the_home_directory() {
         .stderr_has("Configuring greet")
         .stderr_has("Compiling googletest [..]");
     assert_eq!(p.home_files(), fetched);
+}
+
+#[test]
+fn programs_of_src_bin_and_test_programs_of_test_tables_build_and_run() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project().build();
+    p.fracht("new app").assert().success();
+    p.write(
+        "app/Fracht.toml",
+        &(p.read("app/Fracht.toml")
+            + "\n[[test]]\nname = \"long\"\nsources = [\"tests/long/**\"]\n"),
+    );
+    p.write("app/src/twice.hpp", "#pragma once\nint twice(int value);\n");
+    p.write(
+        "app/src/twice.cpp",
+        "#include \"twice.hpp\"\nint twice(int value) { return 2 * value; }\n",
+    );
+    p.write(
+        "app/src/bin/twice.cpp",
+        "#include \"twice.hpp\"\n#include <iostream>\nint main() { std::cout << twice(21) << '\\n'; }\n",
+    );
+    p.write(
+        "app/tests/long/twice_test.cpp",
+        "#include \"twice.hpp\"\n#include <gtest/gtest.h>\nTEST(Twice, Doubles) { EXPECT_EQ(42, twice(21)); }\n",
+    );
+
+    p.fracht("-C app build").assert().success().stderr_has("Linking twice");
+    p.fracht("-C app run")
+        .assert()
+        .failure()
+        .stderr_has("error: package `app` has several programs: app, twice");
+    p.fracht("-C app run --bin twice").assert().success().stdout_has("42");
+    p.fracht("-C app run --bin app").assert().success().stdout_has("Hello from app!");
+    p.fracht("-C app test")
+        .assert()
+        .success()
+        .stderr_has("Running build/dev/bin/app-tests")
+        .stderr_has("Running build/dev/bin/app-long-tests")
+        .stdout_has("[       OK ] Greeting.NamesThePackage[..]")
+        .stdout_has("[       OK ] Twice.Doubles[..]");
+    p.fracht("-C app test --test long Twice")
+        .assert()
+        .success()
+        .stdout_has("[  PASSED  ] 1 test.")
+        .stdout_lacks("Greeting");
 }

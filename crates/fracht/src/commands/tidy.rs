@@ -24,6 +24,7 @@ pub struct TidyArgs {
 pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
     let workspace = Workspace::open(context, &args.options)?;
     let package = workspace.root();
+    package.check_tests()?;
     let env = Env::from_process();
     let required = &package.manifest.tools;
     let clang_tidy = tools::require(&tool::CLANG_TIDY, &env, required)?;

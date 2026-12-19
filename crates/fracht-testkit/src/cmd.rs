@@ -123,6 +123,10 @@ impl Assert {
         &self.stdout
     }
 
+    pub fn code(&self) -> Option<i32> {
+        self.status.code()
+    }
+
     fn report(&self) -> String {
         format!(
             "command: {}\nstatus: {}\n--- stdout\n{}--- stderr\n{}",

@@ -34,7 +34,7 @@ Copy `fracht` to a directory on your `PATH`. The Linux binaries are static and n
 
 ## Build from source
 
-You need a Rust toolchain. The repository pins one in `rust-toolchain.toml`, so `rustup` selects it.
+You need Rust 1.92 or newer. With `rustup`, the repository's `rust-toolchain.toml` selects the version the releases are built with.
 
 ```console
 $ cargo build --release

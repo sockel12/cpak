@@ -6,7 +6,8 @@
 //! A source file is "compiled" by looking at its preprocessor lines only:
 //! `#error` fails, `#warning` warns, and quoted includes that resolve end up
 //! in the dependency file. A "linked" program is a copy of this executable,
-//! which prints its name and arguments when run.
+//! which prints its name and arguments when run, and fails if its name is
+//! in the comma-separated list of [`FAILING_PROGRAMS`].
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -23,6 +24,9 @@ mod cmake;
 
 pub use clang_tools::{ClangTools, ToolsIdentity, clang_tools};
 pub use cmake::{CMake, CMakeIdentity, cmake};
+
+/// The environment variable that names the "linked" programs that fail.
+pub const FAILING_PROGRAMS: &str = "FAKECC_FAILING_PROGRAMS";
 
 const IDENTITY_FILE: &str = "fakecc.json";
 const LOG_FILE: &str = "invocations.jsonl";
@@ -55,6 +59,14 @@ pub fn clang(version: &str) -> Identity {
         vendor: Vendor::Clang,
         version: version.to_owned(),
         target: "x86_64-unknown-linux-gnu".to_owned(),
+    }
+}
+
+impl Identity {
+    /// The triple the compiler prints for `-dumpmachine`, such as `x86_64-w64-mingw32`.
+    pub fn target(mut self, triple: &str) -> Self {
+        triple.clone_into(&mut self.target);
+        self
     }
 }
 
@@ -180,7 +192,15 @@ impl Identity {
             Vendor::Gcc => "gcc",
             Vendor::Clang => "clang",
         };
-        format!("{vendor}-{}", self.version)
+        let default = match self.vendor {
+            Vendor::Gcc => gcc(&self.version),
+            Vendor::Clang => clang(&self.version),
+        };
+        if self.target == default.target {
+            format!("{vendor}-{}", self.version)
+        } else {
+            format!("{vendor}-{}-{}", self.version, self.target)
+        }
     }
 
     fn driver_names(&self) -> (&'static str, &'static str) {
@@ -417,7 +437,9 @@ pub fn main() -> ExitCode {
     // Without an identity this is a program that the fake compiler "linked".
     let Ok(identity) = fs::read_to_string(dir.join(IDENTITY_FILE)) else {
         println!("fake program {program} {}", args.join(" "));
-        return ExitCode::SUCCESS;
+        let failing = std::env::var(FAILING_PROGRAMS).unwrap_or_default();
+        let fails = failing.split(',').any(|name| name == program);
+        return if fails { ExitCode::from(3) } else { ExitCode::SUCCESS };
     };
     let identity: Identity = serde_json::from_str(&identity).expect("parse identity file");
 
@@ -467,6 +489,13 @@ mod tests {
     fn clang_banner_includes_the_target() {
         let banner = reply(&clang("18.1.0"), "clang++", "--version").stdout;
         assert_eq!(banner, "clang version 18.1.0\nTarget: x86_64-unknown-linux-gnu\n");
+    }
+
+    #[test]
+    fn target_can_be_chosen() {
+        let mingw = gcc("13.2.0").target("x86_64-w64-mingw32");
+        assert_eq!(reply(&mingw, "g++", "-dumpmachine").stdout, "x86_64-w64-mingw32\n");
+        assert_ne!(mingw.dir_name(), gcc("13.2.0").dir_name());
     }
 
     #[test]

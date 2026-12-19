@@ -14,10 +14,15 @@ This page lists what fracht does not do.
 
 ## Manifest
 
-- **No features.** There is no `[features]` table, no optional dependency and no platform-specific dependency.
+- **No features.** There is no `[features]` table and no optional dependency.
+- **Dependencies cannot be conditional.** `[target.'cfg(…)']` tables change `[build]` and `[exports]`, not `[dependencies]` or `[dev-dependencies]`. A dependency is resolved, locked and built on every system.
 - **No workspaces.** One `Fracht.toml` is one package.
-- **One program per package.** `src/main.cpp` makes one executable. There are no other binaries, examples, benchmarks or build scripts.
+- **No examples, benchmarks or build scripts.** A package has programs (`src/main.cpp`, `src/bin/`, `[[bin]]`) and test programs (`tests/`, `[[test]]`), nothing else.
+- **No dependencies per program.** Every program links the whole library and all `[dependencies]`; every test program also all `[dev-dependencies]`.
+- **Tests cannot find a built program.** fracht tells a test program nothing about where the package's programs are. A test that runs one has to know the path `build/<profile>/bin/<name>` itself.
 - **No C++20 modules.** Only `.c`, `.cc`, `.cpp` and `.cxx` files are compiled.
+- **Conditions know four systems and four processors.** `os` is Linux, macOS, Windows or FreeBSD, `arch` is x86, x86_64, ARM or AArch64. On any other target only negations such as `not(windows)` hold.
+- **Flags are not translated.** `flags` and `link-flags` reach the compiler as written. fracht does not check whether the compiler accepts them.
 - **No `[patch]` or override** for the requirements of a dependency. If a dependency asks for a version that does not fit, use another version of it, a path dependency of your own, or a recipe.
 
 ## Dependencies and recipes
@@ -27,6 +32,7 @@ This page lists what fracht does not do.
 - **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`.
 - **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
 - **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
+- **In a CMake build, an exported flag cannot contain a space.** fracht joins `exports.flags` and `exports.link-flags` with spaces into the toolchain file. See [Recipes]({{< relref "reference/recipes.md" >}}).
 - **One real CMake library** (fmt 10.2.1) has been built through a recipe.
 - **A published package may depend only on registry packages.**
 

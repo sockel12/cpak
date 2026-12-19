@@ -15,6 +15,7 @@ use fracht_core::name::PackageName;
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError, SourceError};
 use fracht_core::settings::DEFAULT_REGISTRY;
+use fracht_core::target::{CompilerKind, Target};
 use fracht_core::version::{Version, VersionReq};
 
 use crate::builtin::{self, Builtin, BuiltinError};
@@ -240,10 +241,16 @@ impl Graph {
         &self.nodes[0].package
     }
 
-    /// The packages as the build planner sees them. `own_dir` names the
+    /// The packages as the build planner sees them, all with the settings
+    /// for one target, since one compiler builds them all. `own_dir` names the
     /// output directory of a package that is built from sources that cannot
     /// change; it is given the package and what [`Graph::fixed_inputs`] says.
-    pub fn units(&self, own_dir: impl Fn(&Node, &str) -> PathBuf) -> Result<Vec<Unit>, IoError> {
+    pub fn units(
+        &self,
+        target: &Target,
+        compiler: CompilerKind,
+        own_dir: impl Fn(&Node, &str) -> PathBuf,
+    ) -> Result<Vec<Unit>, IoError> {
         let mut units = Vec::new();
         for (index, node) in self.nodes.iter().enumerate() {
             let fixed = self.fixed_inputs(index);
@@ -251,7 +258,7 @@ impl Graph {
                 dependencies: node.dependencies.clone(),
                 dev_dependencies: node.dev_dependencies.clone(),
                 out_dir: fixed.map(|inputs| own_dir(node, &inputs)),
-                ..node.package.unit()
+                ..node.package.for_target(target, compiler).unit()
             };
             if let (Some(cmake), None) = (&mut unit.cmake, &unit.out_dir) {
                 cmake.inputs = node.package.tracked_files()?;

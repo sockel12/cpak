@@ -1,13 +1,17 @@
 //! The contents of `Fracht.toml`. A manifest in a project describes a native
 //! package; one with a `[source]` table is a recipe for someone else's code.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use serde::Deserialize;
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 use crate::checksum::Sha256;
 use crate::cxx_std::CxxStd;
+use crate::layout;
 use crate::name::PackageName;
+use crate::target::{Cfg, CompilerKind, Target};
 use crate::version::{Version, VersionReq};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -28,6 +32,14 @@ pub struct Manifest {
     /// Required versions of external tools such as clang-format, by program name.
     #[serde(default)]
     pub tools: BTreeMap<String, VersionReq>,
+    /// Programs besides `src/main.cpp` and `src/bin/`, from `[[bin]]`.
+    #[serde(default, rename = "bin")]
+    pub programs: Vec<ProgramTable>,
+    /// Test programs besides the default one, from `[[test]]`.
+    #[serde(default, rename = "test")]
+    pub test_programs: Vec<ProgramTable>,
+    #[serde(default)]
+    pub target: Targets,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -39,13 +51,66 @@ pub enum ManifestError {
          its public headers belong in include/, private ones next to the sources in src/"
     )]
     RecipeOnly { key: &'static str },
+    #[error(
+        "`exclude` under [build] chooses among the files fracht compiles, but CMake builds this package\n  \
+         leave the files out in its CMakeLists.txt or switch them off through `options` under [build.cmake]"
+    )]
+    ExcludeWithCMake,
+    #[error(
+        "`source-dir` under [build.cmake] needs `system = \"cmake\"` under [build]\n  \
+         it names the directory with the top-level CMakeLists.txt of a package that CMake builds"
+    )]
+    SourceDirWithoutCMake,
+    #[error(
+        "{table} needs the fixed layout, but this package {reason}\n  \
+         programs and test programs are built only for a package in include/, src/ and tests/"
+    )]
+    ProgramWithoutFixedLayout { table: &'static str, reason: &'static str },
+    #[error(
+        "{table} `{name}` has no `sources`\n  name its files, such as sources = [\"{example}\"]"
+    )]
+    ProgramWithoutSources { table: &'static str, name: String, example: &'static str },
+    #[error("two {table} tables are named `{name}`\n  every program needs a name of its own")]
+    DuplicateProgram { table: &'static str, name: String },
+    #[error(
+        "[[test]] `{name}` has the name of the package\n  \
+         that is the name of the default test program, made from the tests no [[test]] claims; \
+         choose another name"
+    )]
+    TestNamedLikePackage { name: String },
+    #[error(
+        "[[test]] `{name}` has the pattern `{pattern}`, which is not below tests/\n  \
+         test sources live in tests/; write the pattern relative to the package root, \
+         such as `tests/{name}/**`"
+    )]
+    TestOutsideTests { name: String, pattern: String },
+    #[error(
+        "`sources` under [target.'{cfg}'.build] adds to `sources` under [build], which this package does not have\n  \
+         a package in the fixed layout compiles what is in src/ and tests/; \
+         leave files out on some systems with `exclude` under [target.'cfg(…)'.build]"
+    )]
+    TargetSourcesWithoutSources { cfg: String },
 }
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
         let manifest: Self = toml::from_str(text)?;
+        let build = &manifest.build;
+        let conditional = manifest.target.iter().map(|table| &table.build);
+        let excludes = conditional.clone().any(|build| !build.exclude.is_empty());
+        if build.system == BuildSystem::Cmake && (!build.exclude.is_empty() || excludes) {
+            return Err(ManifestError::ExcludeWithCMake);
+        }
+        if build.sources.is_none()
+            && let Some(table) =
+                manifest.target.iter().find(|table| !table.build.sources.is_empty())
+        {
+            return Err(ManifestError::TargetSourcesWithoutSources { cfg: table.cfg.to_string() });
+        }
+        if build.system != BuildSystem::Cmake && build.cmake.source_dir.is_some() {
+            return Err(ManifestError::SourceDirWithoutCMake);
+        }
         if manifest.uses_fixed_layout() {
-            let build = &manifest.build;
             let set = [
                 ("include-dirs", build.include_dirs.is_some()),
                 ("private-include-dirs", !build.private_include_dirs.is_empty()),
@@ -54,7 +119,56 @@ impl Manifest {
                 return Err(ManifestError::RecipeOnly { key });
             }
         }
+        manifest.check_targets()?;
         Ok(manifest)
+    }
+
+    fn check_targets(&self) -> Result<(), ManifestError> {
+        let tables = [
+            ("[[bin]]", &self.programs, "tools/<name>/**"),
+            ("[[test]]", &self.test_programs, "tests/<name>/**"),
+        ];
+        for (table, targets, example) in tables {
+            if targets.is_empty() {
+                continue;
+            }
+            if !self.uses_fixed_layout() {
+                let reason = if self.source.is_some() {
+                    "is a recipe"
+                } else if self.build.system == BuildSystem::Cmake {
+                    "is built with CMake"
+                } else {
+                    "names its `sources` under [build]"
+                };
+                return Err(ManifestError::ProgramWithoutFixedLayout { table, reason });
+            }
+            let mut names = BTreeSet::new();
+            for target in targets {
+                let name = target.name.to_string();
+                if target.sources.is_empty() {
+                    return Err(ManifestError::ProgramWithoutSources { table, name, example });
+                }
+                if !names.insert(&target.name) {
+                    return Err(ManifestError::DuplicateProgram { table, name });
+                }
+            }
+        }
+        for target in &self.test_programs {
+            let name = target.name.to_string();
+            if target.name == self.package.name {
+                return Err(ManifestError::TestNamedLikePackage { name });
+            }
+            let outside = target.sources.iter().find(|pattern| {
+                pattern.as_str().split('/').find(|part| *part != ".") != Some(layout::TEST_DIR)
+            });
+            if let Some(pattern) = outside {
+                return Err(ManifestError::TestOutsideTests {
+                    name,
+                    pattern: pattern.as_str().to_owned(),
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn profile(&self, kind: ProfileKind) -> Profile {
@@ -67,6 +181,38 @@ impl Manifest {
             debug: overrides.debug.unwrap_or(defaults.debug),
             link: overrides.link.unwrap_or(defaults.link),
         }
+    }
+
+    /// The manifest as it reads on `target` with a compiler of the kind
+    /// `compiler`: the lists of the target tables that apply are appended to
+    /// the unconditional ones, in file order, and no target table is left.
+    /// The `exclude` lists of the target tables, each with the name of its table.
+    pub fn conditional_excludes(&self) -> Vec<(String, &[RelativePath])> {
+        let named = |table: &'_ TargetTable| format!("[target.'{}'.build]", table.cfg);
+        self.target.iter().map(|table| (named(table), &table.build.exclude[..])).collect()
+    }
+
+    pub fn for_target(&self, target: &Target, compiler: CompilerKind) -> Self {
+        let mut manifest = self.clone();
+        manifest.target = Targets::default();
+        let (build, exports) = (&mut manifest.build, &mut manifest.exports);
+        for table in self.target.iter().filter(|table| table.cfg.matches(target, compiler)) {
+            let (more, more_exports) = (&table.build, &table.exports);
+            build.defines.extend(more.defines.iter().cloned());
+            build.flags.extend(more.flags.iter().cloned());
+            build.link_flags.extend(more.link_flags.iter().cloned());
+            build.exclude.extend(more.exclude.iter().cloned());
+            if let Some(sources) = &mut build.sources {
+                sources.extend(more.sources.iter().cloned());
+            }
+            build.cmake.options.extend(more.cmake.options.clone());
+            exports.defines.extend(more_exports.defines.iter().cloned());
+            exports.flags.extend(more_exports.flags.iter().cloned());
+            exports.link_flags.extend(more_exports.link_flags.iter().cloned());
+            exports.system_libs.extend(more_exports.system_libs.iter().cloned());
+            exports.libs.extend(more_exports.libs.iter().cloned());
+        }
+        manifest
     }
 
     /// A native package follows the fixed `include/`, `src/`, `tests/` layout.
@@ -219,6 +365,8 @@ pub struct Build {
     pub system: BuildSystem,
     /// Source files relative to the package root. Recipes only.
     pub sources: Option<Vec<String>>,
+    /// Patterns of sources not to compile, relative to where `sources` are.
+    pub exclude: Vec<RelativePath>,
     /// Public include directories. Recipes only; native packages use `include`.
     pub include_dirs: Option<Vec<String>>,
     pub private_include_dirs: Vec<String>,
@@ -233,6 +381,60 @@ pub struct Build {
 pub struct CMake {
     pub options: BTreeMap<String, String>,
     pub minimum: Option<String>,
+    /// The directory with the top-level `CMakeLists.txt`, if not the root.
+    pub source_dir: Option<RelativePath>,
+}
+
+impl CMake {
+    pub fn source_dir(&self) -> &str {
+        self.source_dir.as_ref().map_or(".", RelativePath::as_str)
+    }
+}
+
+/// A program or test program named in `[[bin]]` or `[[test]]`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramTable {
+    pub name: PackageName,
+    /// Paths and patterns relative to the package root.
+    pub sources: Vec<RelativePath>,
+}
+
+/// A path or pattern inside the package, with `/` separators.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct RelativePath(String);
+
+impl RelativePath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for RelativePath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for RelativePath {
+    type Error = String;
+
+    fn try_from(path: String) -> Result<Self, Self::Error> {
+        if path.is_empty() {
+            return Err("an empty path names nothing; write `.` for the package root".to_owned());
+        }
+        if path.starts_with('/') || path.contains('\\') {
+            return Err(format!(
+                "`{path}` is not a relative path with `/` separators; \
+                 write it relative to the package root, such as `build/cmake`"
+            ));
+        }
+        if path.split('/').any(|part| part == "..") {
+            return Err(format!("`{path}` leaves the package through `..`"));
+        }
+        Ok(Self(path))
+    }
 }
 
 /// What packages depending on this one get, beyond its headers and library.
@@ -240,11 +442,252 @@ pub struct CMake {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Exports {
     pub defines: Vec<String>,
-    pub system_libs: Vec<String>,
+    pub system_libs: Vec<SystemLib>,
+    pub flags: Vec<String>,
+    pub link_flags: Vec<String>,
     /// Names of the libraries a CMake build installs, in link order.
     pub libs: Vec<String>,
     /// Include directories below a CMake build's install prefix.
     pub include_dirs: Option<Vec<String>>,
+}
+
+/// A library that is linked as `-l<name>`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct SystemLib(String);
+
+impl SystemLib {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for SystemLib {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let problem = if name.is_empty() {
+            "is empty"
+        } else if name.chars().any(char::is_whitespace) {
+            "contains whitespace"
+        } else if name.starts_with('-') {
+            "starts with `-`"
+        } else if name.contains(['/', '\\']) {
+            "contains a path separator"
+        } else {
+            return Ok(Self(name));
+        };
+        let instead = match name.strip_prefix("-l").map(|lib| Self::try_from(lib.to_owned())) {
+            Some(Ok(lib)) => format!("write {:?} for -l{}", lib.0, lib.0),
+            _ => "put other linker arguments into `exports.link-flags`, one argument per entry, \
+                  such as link-flags = [\"-framework\", \"Cocoa\"]"
+                .to_owned(),
+        };
+        Err(format!(
+            "the entry {name:?} of `exports.system-libs` {problem}; \
+             it takes library names such as \"m\", which become -l<name>\n  {instead}"
+        ))
+    }
+}
+
+/// The `[target.'cfg(…)']` tables, in the order in which their conditions
+/// first appear in the file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Targets(Vec<TargetTable>);
+
+impl Targets {
+    pub fn iter(&self) -> std::slice::Iter<'_, TargetTable> {
+        self.0.iter()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetTable {
+    pub cfg: Cfg,
+    pub build: TargetBuild,
+    pub exports: TargetExports,
+}
+
+/// The keys of `[build]` that can be conditional; all of them add to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetBuild {
+    pub defines: Vec<String>,
+    pub flags: Vec<String>,
+    pub link_flags: Vec<String>,
+    pub exclude: Vec<RelativePath>,
+    pub sources: Vec<String>,
+    pub cmake: TargetCMake,
+}
+
+/// Options here replace those of `[build.cmake]` with the same name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetCMake {
+    pub options: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetExports {
+    pub defines: Vec<String>,
+    pub flags: Vec<String>,
+    pub link_flags: Vec<String>,
+    pub system_libs: Vec<SystemLib>,
+    pub libs: Vec<String>,
+}
+
+#[derive(Default)]
+struct TargetSettings {
+    build: TargetBuild,
+    exports: TargetExports,
+}
+
+/// A key of a table below `[target.'cfg(…)']`. Anything not in `allowed`
+/// is refused with the reason, at the key's line.
+#[derive(Clone, Copy)]
+struct ConditionalKey {
+    table: &'static str,
+    allowed: &'static [&'static str],
+    /// Keys that the unconditional table has.
+    unconditional: &'static [&'static str],
+}
+
+impl<'de> DeserializeSeed<'de> for ConditionalKey {
+    type Value = &'static str;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        if let Some(allowed) = self.allowed.iter().find(|allowed| **allowed == key) {
+            return Ok(allowed);
+        }
+        let table = format!("[target.'cfg(…)'{}]", self.table);
+        let keys: Vec<String> = self.allowed.iter().map(|key| format!("`{key}`")).collect();
+        let keys = match keys.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => keys.concat(),
+        };
+        let mut message = if self.unconditional.contains(&key.as_str()) {
+            format!("`{key}` cannot be made conditional; {table} takes {keys}")
+        } else {
+            format!("unknown key `{key}` under {table}; it takes {keys}")
+        };
+        if key.ends_with("dependencies") {
+            message.push_str(&format!(
+                "\n  dependencies are the same on every system; declare them under [{key}]"
+            ));
+        }
+        Err(de::Error::custom(message))
+    }
+}
+
+/// Deserializes a table below `[target.'cfg(…)']` key by key.
+macro_rules! conditional_table {
+    (
+        $type:ty, $table:literal,
+        unconditional: [$($unconditional:literal),*],
+        { $($key:literal => $field:ident),* $(,)? }
+    ) => {
+        impl<'de> Deserialize<'de> for $type {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Fields;
+                impl<'de> Visitor<'de> for Fields {
+                    type Value = $type;
+
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str(concat!("the table [target.'cfg(…)'", $table, "]"))
+                    }
+
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<$type, A::Error> {
+                        let mut table = <$type>::default();
+                        let seed = ConditionalKey {
+                            table: $table,
+                            allowed: &[$($key),*],
+                            unconditional: &[$($unconditional),*],
+                        };
+                        while let Some(key) = map.next_key_seed(seed)? {
+                            match key {
+                                $($key => table.$field = map.next_value()?,)*
+                                _ => {
+                                    map.next_value::<IgnoredAny>()?;
+                                }
+                            }
+                        }
+                        Ok(table)
+                    }
+                }
+                deserializer.deserialize_map(Fields)
+            }
+        }
+    };
+}
+
+conditional_table!(
+    TargetSettings, "",
+    unconditional: [
+        "package", "dependencies", "dev-dependencies", "profile", "tools", "source", "target"
+    ],
+    { "build" => build, "exports" => exports }
+);
+conditional_table!(
+    TargetBuild, ".build",
+    unconditional: ["system", "include-dirs", "private-include-dirs"],
+    {
+        "defines" => defines,
+        "flags" => flags,
+        "link-flags" => link_flags,
+        "exclude" => exclude,
+        "sources" => sources,
+        "cmake" => cmake,
+    }
+);
+conditional_table!(
+    TargetCMake, ".build.cmake",
+    unconditional: ["minimum", "source-dir"],
+    { "options" => options }
+);
+conditional_table!(
+    TargetExports, ".exports",
+    unconditional: ["include-dirs"],
+    {
+        "defines" => defines,
+        "flags" => flags,
+        "link-flags" => link_flags,
+        "system-libs" => system_libs,
+        "libs" => libs,
+    }
+);
+
+struct Condition;
+
+impl<'de> DeserializeSeed<'de> for Condition {
+    type Value = Cfg;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Cfg, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for Targets {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Tables;
+        impl<'de> Visitor<'de> for Tables {
+            type Value = Targets;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("tables such as [target.'cfg(unix)'.build]")
+            }
+
+            // In file order: the `preserve_order` feature of `toml` keeps it.
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Targets, A::Error> {
+                let mut tables = Vec::new();
+                while let Some(cfg) = map.next_key_seed(Condition)? {
+                    let TargetSettings { build, exports } = map.next_value()?;
+                    tables.push(TargetTable { cfg, build, exports });
+                }
+                Ok(Targets(tables))
+            }
+        }
+        deserializer.deserialize_map(Tables)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -422,10 +865,377 @@ mod tests {
     }
 
     #[test]
+    fn exclude_keeps_the_fixed_layout() {
+        let manifest =
+            parse_with("[build]\nexclude = [\"src/legacy/**\", \"tests/slow_test.cpp\"]\n")
+                .unwrap();
+        assert!(manifest.uses_fixed_layout());
+        let exclude: Vec<&str> = manifest.build.exclude.iter().map(RelativePath::as_str).collect();
+        assert_eq!(exclude, ["src/legacy/**", "tests/slow_test.cpp"]);
+    }
+
+    #[test]
+    fn cmake_source_dir_defaults_to_the_root() {
+        let cmake = "[build]\nsystem = \"cmake\"\n";
+        assert_eq!(parse_with(cmake).unwrap().build.cmake.source_dir(), ".");
+        let manifest =
+            parse_with(&format!("{cmake}[build.cmake]\nsource-dir = \"build/cmake\"\n")).unwrap();
+        assert_eq!(manifest.build.cmake.source_dir(), "build/cmake");
+    }
+
+    #[test]
+    fn paths_outside_the_package_are_refused() {
+        for (path, reason) in [
+            ("", "an empty path names nothing"),
+            ("/opt/zstd", "`/opt/zstd` is not a relative path"),
+            ("build\\\\cmake", "is not a relative path with `/` separators"),
+            ("../zstd", "`../zstd` leaves the package through `..`"),
+            ("build/../../x", "leaves the package"),
+        ] {
+            let source_dir =
+                format!("[build]\nsystem = \"cmake\"\n[build.cmake]\nsource-dir = \"{path}\"\n");
+            let exclude = format!("[build]\nexclude = [\"{path}\"]\n");
+            for extra in [source_dir, exclude] {
+                let error = parse_with(&extra).unwrap_err().to_string();
+                assert!(error.contains(reason) && error.contains("line "), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn source_choices_are_refused_where_they_would_be_ignored() {
+        let error =
+            parse_with("[build]\nsystem = \"cmake\"\nexclude = [\"src/a.cpp\"]\n").unwrap_err();
+        assert!(error.to_string().starts_with("`exclude` under [build]"), "{error}");
+        let error = parse_with("[build.cmake]\nsource-dir = \"build/cmake\"\n").unwrap_err();
+        assert!(error.to_string().starts_with("`source-dir` under [build.cmake]"), "{error}");
+    }
+
+    #[test]
+    fn exports_take_flags_and_link_flags_verbatim_and_in_order() {
+        let manifest = parse_with(
+            "[exports]\nflags = [\"-ffp-contract=off\", \"-include\", \"cfg.h\"]\n\
+             link-flags = [\"-framework\", \"Cocoa\", \"-framework\", \"Cocoa\"]\n\
+             system-libs = [\"dl\", \"m\", \"stdc++fs\", \"pthread\"]\n",
+        )
+        .unwrap();
+        let exports = manifest.exports;
+        assert_eq!(exports.flags, ["-ffp-contract=off", "-include", "cfg.h"]);
+        assert_eq!(exports.link_flags, ["-framework", "Cocoa", "-framework", "Cocoa"]);
+        let libs: Vec<&str> = exports.system_libs.iter().map(SystemLib::as_str).collect();
+        assert_eq!(libs, ["dl", "m", "stdc++fs", "pthread"]);
+        assert!(parse_with("").unwrap().exports.link_flags.is_empty());
+    }
+
+    #[test]
+    fn system_lib_that_is_not_a_library_name_points_to_link_flags() {
+        for (entry, problem) in [
+            ("framework Cocoa", "contains whitespace"),
+            ("", "is empty"),
+            ("-pthread", "starts with `-`"),
+            ("/usr/lib/libz.a", "contains a path separator"),
+            ("a\\b", "contains a path separator"),
+        ] {
+            let toml = format!("[exports]\nsystem-libs = [\"m\", {entry:?}]\n");
+            let error = parse_with(&toml).unwrap_err().to_string();
+            let expected = format!("the entry {entry:?} of `exports.system-libs` {problem}");
+            assert!(error.contains(&expected), "{error}");
+            assert!(error.contains("line 6"), "{error}");
+            assert!(error.contains("`exports.link-flags`"), "{error}");
+        }
+        let error = parse_with("[exports]\nsystem-libs = [\"-lz\"]\n").unwrap_err().to_string();
+        assert!(error.contains("write \"z\" for -lz"), "{error}");
+    }
+
+    #[test]
     fn include_dirs_are_refused_where_they_would_be_ignored() {
         for key in ["include-dirs", "private-include-dirs"] {
             let error = parse_with(&format!("[build]\n{key} = [\"extra\"]\n")).unwrap_err();
             assert!(error.to_string().starts_with(&format!("`{key}` under [build]")), "{error}");
         }
+    }
+
+    #[test]
+    fn bin_and_test_tables_are_read_in_order() {
+        let manifest = parse_with(
+            "[[bin]]\nname = \"pe_pack\"\nsources = [\"tools/pack/**\"]\n\
+             [[test]]\nname = \"long\"\nsources = [\"tests/long/**\"]\n\
+             [[test]]\nname = \"io\"\nsources = [\"./tests/io.cpp\"]\n",
+        )
+        .unwrap();
+        assert_eq!(manifest.programs.len(), 1);
+        assert_eq!(manifest.programs[0].name.as_str(), "pe_pack");
+        assert_eq!(manifest.programs[0].sources[0].as_str(), "tools/pack/**");
+        let tests: Vec<&str> = manifest.test_programs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tests, ["long", "io"]);
+        assert!(parse_with("").unwrap().programs.is_empty());
+    }
+
+    #[test]
+    fn bad_bin_and_test_tables_are_refused_with_a_reason() {
+        for (extra, expected) in [
+            (
+                "[[bin]]\nname = \"Tool\"\nsources = [\"a.cpp\"]\n",
+                "must start with a lowercase letter",
+            ),
+            ("[[bin]]\nname = \"tool\"\n", "missing field `sources`"),
+            (
+                "[[bin]]\nname = \"tool\"\nsources = [\"a.cpp\"]\nmain = \"a.cpp\"\n",
+                "unknown field `main`",
+            ),
+            ("[[bin]]\nname = \"tool\"\nsources = [\"../a.cpp\"]\n", "leaves the package"),
+            ("[[test]]\nname = \"long\"\nsources = [\"/abs/**\"]\n", "is not a relative path"),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.contains(expected) && error.contains("line "), "{error}");
+        }
+        for (extra, expected) in [
+            ("[[bin]]\nname = \"tool\"\nsources = []\n", "[[bin]] `tool` has no `sources`"),
+            (
+                "[[bin]]\nname = \"t\"\nsources = [\"a.cpp\"]\n[[bin]]\nname = \"t\"\nsources = [\"b.cpp\"]\n",
+                "two [[bin]] tables are named `t`",
+            ),
+            (
+                "[[test]]\nname = \"t\"\nsources = [\"tests/a.cpp\"]\n[[test]]\nname = \"t\"\nsources = [\"tests/b.cpp\"]\n",
+                "two [[test]] tables are named `t`",
+            ),
+            (
+                "[[test]]\nname = \"hello\"\nsources = [\"tests/a.cpp\"]\n",
+                "[[test]] `hello` has the name of the package",
+            ),
+            (
+                "[[test]]\nname = \"long\"\nsources = [\"tests/long/**\", \"slow/**\"]\n",
+                "[[test]] `long` has the pattern `slow/**`, which is not below tests/",
+            ),
+            (
+                "[[test]]\nname = \"long\"\nsources = [\"**/*_long.cpp\"]\n",
+                "[[test]] `long` has the pattern `**/*_long.cpp`, which is not below tests/",
+            ),
+            (
+                "[build]\nsources = [\"a.cc\"]\n[[bin]]\nname = \"t\"\nsources = [\"t.cc\"]\n",
+                "[[bin]] needs the fixed layout, but this package names its `sources` under [build]",
+            ),
+            (
+                "[build]\nsystem = \"cmake\"\n[[test]]\nname = \"t\"\nsources = [\"tests/t.cc\"]\n",
+                "[[test]] needs the fixed layout, but this package is built with CMake",
+            ),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.starts_with(expected), "{error}");
+        }
+    }
+
+    const LINUX_GCC: (&str, CompilerKind) = ("x86_64-pc-linux-gnu", CompilerKind::Gcc);
+    const MAC_CLANG: (&str, CompilerKind) = ("arm64-apple-darwin25.1.0", CompilerKind::Clang);
+    const MINGW_GCC: (&str, CompilerKind) = ("x86_64-w64-mingw32", CompilerKind::Gcc);
+
+    fn on(manifest: &Manifest, (triple, compiler): (&str, CompilerKind)) -> Manifest {
+        manifest.for_target(&Target::from_triple(triple), compiler)
+    }
+
+    const PER_PLATFORM: &str = "\
+[build]
+defines = [\"ALWAYS\"]
+flags = [\"-fall\"]
+
+[target.'cfg(windows)'.build]
+defines = [\"NOMINMAX\"]
+
+[target.'cfg(os = \"macos\")'.exports]
+link-flags = [\"-framework\", \"Cocoa\"]
+
+[target.'cfg(unix)'.build]
+flags = [\"-funix\"]
+link-flags = [\"-rdynamic\"]
+
+[target.'cfg(os = \"linux\")'.exports]
+system-libs = [\"dl\", \"m\"]
+
+[target.'cfg(all(unix, compiler = \"gcc\"))'.build]
+flags = [\"-fgcc-unix\"]
+defines = [\"GCC_UNIX\"]
+
+[target.'cfg(not(windows))'.build]
+exclude = [\"src/**/*_win32.cpp\"]
+
+[target.'cfg(windows)'.exports]
+system-libs = [\"ws2_32\"]
+defines = [\"WIN\"]
+";
+
+    #[test]
+    fn target_tables_apply_where_their_condition_holds_in_file_order() {
+        let manifest = parse_with(PER_PLATFORM).unwrap();
+        let conditions: Vec<&str> =
+            manifest.target.iter().map(|table| table.cfg.as_str()).collect();
+        assert_eq!(
+            conditions,
+            [
+                "cfg(windows)",
+                "cfg(os = \"macos\")",
+                "cfg(unix)",
+                "cfg(os = \"linux\")",
+                "cfg(all(unix, compiler = \"gcc\"))",
+                "cfg(not(windows))",
+            ],
+            "tables of one condition are one table, in the order it first appears"
+        );
+
+        let linux = on(&manifest, LINUX_GCC);
+        assert!(linux.target.iter().next().is_none());
+        assert_eq!(linux.build.defines, ["ALWAYS", "GCC_UNIX"]);
+        assert_eq!(linux.build.flags, ["-fall", "-funix", "-fgcc-unix"]);
+        assert_eq!(linux.build.link_flags, ["-rdynamic"]);
+        let exclude: Vec<&str> = linux.build.exclude.iter().map(RelativePath::as_str).collect();
+        assert_eq!(exclude, ["src/**/*_win32.cpp"]);
+        let libs: Vec<&str> = linux.exports.system_libs.iter().map(SystemLib::as_str).collect();
+        assert_eq!(libs, ["dl", "m"]);
+        assert!(linux.exports.link_flags.is_empty());
+
+        let mac = on(&manifest, MAC_CLANG);
+        assert_eq!(mac.build.defines, ["ALWAYS"]);
+        assert_eq!(mac.build.flags, ["-fall", "-funix"]);
+        assert_eq!(mac.exports.link_flags, ["-framework", "Cocoa"]);
+        assert!(mac.exports.system_libs.is_empty());
+
+        let windows = on(&manifest, MINGW_GCC);
+        assert_eq!(windows.build.defines, ["ALWAYS", "NOMINMAX"]);
+        assert_eq!(windows.build.flags, ["-fall"]);
+        assert!(windows.build.exclude.is_empty() && windows.build.link_flags.is_empty());
+        assert_eq!(windows.exports.defines, ["WIN"]);
+        assert_eq!(windows.exports.system_libs[0].as_str(), "ws2_32");
+
+        let unknown = on(&manifest, ("riscv64-unknown-elf", CompilerKind::Gcc));
+        assert_eq!(unknown.build.flags, ["-fall"]);
+        assert_eq!(unknown.build.exclude.len(), 1, "only `not(…)` holds on an unknown target");
+    }
+
+    #[test]
+    fn conditional_cmake_options_override_in_file_order() {
+        let manifest = parse_with(
+            "[build]\nsystem = \"cmake\"\n[build.cmake]\noptions = { A = \"base\", B = \"base\" }\n\
+             [target.'cfg(unix)'.build.cmake]\noptions = { A = \"unix\", C = \"unix\" }\n\
+             [target.'cfg(os = \"linux\")'.build.cmake]\noptions = { C = \"linux\" }\n\
+             [target.'cfg(unix)'.exports]\nlibs = [\"extra\"]\n",
+        )
+        .unwrap();
+        let options = |manifest: &Manifest| {
+            let options = manifest.build.cmake.options.iter();
+            options.map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>()
+        };
+        assert_eq!(options(&on(&manifest, LINUX_GCC)), ["A=unix", "B=base", "C=linux"]);
+        assert_eq!(options(&on(&manifest, MAC_CLANG)), ["A=unix", "B=base", "C=unix"]);
+        assert_eq!(options(&on(&manifest, MINGW_GCC)), ["A=base", "B=base"]);
+        assert_eq!(on(&manifest, MAC_CLANG).exports.libs, ["extra"]);
+    }
+
+    #[test]
+    fn conditional_sources_add_to_the_sources_of_a_recipe() {
+        let manifest = parse_with(
+            "[build]\nsources = [\"src/*.c\"]\n\
+             [target.'cfg(windows)'.build]\nsources = [\"src/win/*.c\"]\n\
+             [target.'cfg(unix)'.build]\nsources = [\"src/unix/*.c\"]\n",
+        )
+        .unwrap();
+        assert_eq!(on(&manifest, MINGW_GCC).build.sources.unwrap(), ["src/*.c", "src/win/*.c"]);
+        assert_eq!(on(&manifest, LINUX_GCC).build.sources.unwrap(), ["src/*.c", "src/unix/*.c"]);
+
+        let error = parse_with("[target.'cfg(windows)'.build]\nsources = [\"src/w.c\"]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with(
+                "`sources` under [target.'cfg(windows)'.build] adds to `sources` under [build], \
+                 which this package does not have"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn conditional_exclude_is_refused_for_cmake_like_the_unconditional_one() {
+        let error = parse_with(
+            "[build]\nsystem = \"cmake\"\n[target.'cfg(unix)'.build]\nexclude = [\"a.c\"]\n",
+        )
+        .unwrap_err();
+        assert!(error.to_string().starts_with("`exclude` under [build]"), "{error}");
+        let error = parse_with("[target.'cfg(unix)'.build]\nexclude = [\"../a.c\"]\n").unwrap_err();
+        assert!(error.to_string().contains("leaves the package through `..`"), "{error}");
+    }
+
+    #[test]
+    fn what_cannot_be_conditional_is_named_at_its_line() {
+        for (toml, line, message) in [
+            (
+                "[target.'cfg(unix)'.dependencies]\nfmt = \"10\"\n",
+                5,
+                "`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build` and `exports`\n  \
+                 dependencies are the same on every system; declare them under [dependencies]",
+            ),
+            ("[target.'cfg(unix)'.dev-dependencies]\n", 5, "declare them under [dev-dependencies]"),
+            (
+                "[target.'cfg(unix)'.profile.release]\nopt-level = 3\n",
+                5,
+                "`profile` cannot be made conditional; [target.'cfg(…)'] takes `build` and `exports`",
+            ),
+            (
+                "[target.'cfg(unix)'.build]\nsystem = \"cmake\"\n",
+                6,
+                "`system` cannot be made conditional; [target.'cfg(…)'.build] takes `defines`, \
+                 `flags`, `link-flags`, `exclude`, `sources` and `cmake`",
+            ),
+            (
+                "[target.'cfg(unix)'.build]\ninclude-dirs = [\"x\"]\n",
+                6,
+                "`include-dirs` cannot be made conditional",
+            ),
+            (
+                "[target.'cfg(unix)'.build.cmake]\nsource-dir = \"x\"\n",
+                6,
+                "`source-dir` cannot be made conditional; [target.'cfg(…)'.build.cmake] takes `options`",
+            ),
+            (
+                "[target.'cfg(unix)'.build.cmake]\nminimum = \"3.5\"\n",
+                6,
+                "`minimum` cannot be made conditional",
+            ),
+            (
+                "[target.'cfg(unix)'.exports]\ninclude-dirs = [\"x\"]\n",
+                6,
+                "`include-dirs` cannot be made conditional; [target.'cfg(…)'.exports] takes \
+                 `defines`, `flags`, `link-flags`, `system-libs` and `libs`",
+            ),
+            (
+                "[target.'cfg(unix)'.build]\ndefine = [\"X\"]\n",
+                6,
+                "unknown key `define` under [target.'cfg(…)'.build]; it takes `defines`",
+            ),
+            (
+                "[target.'cfg(unix)'.export]\n",
+                5,
+                "unknown key `export` under [target.'cfg(…)']; it takes `build` and `exports`",
+            ),
+            (
+                "[target.'cfg(os = \"mac\")'.build]\n",
+                5,
+                "unknown value \"mac\" for `os`; the values are \"linux\", \"macos\", \"windows\" and \"freebsd\"",
+            ),
+            ("[target.x86_64-pc-linux-gnu.build]\n", 5, "`x86_64-pc-linux-gnu` is not a condition"),
+            (
+                "[target.'cfg(unix)'.exports]\nsystem-libs = [\"-ldl\"]\n",
+                6,
+                "write \"dl\" for -ldl",
+            ),
+        ] {
+            let error = parse_with(toml).unwrap_err().to_string();
+            assert!(error.contains(&format!("line {line}")), "{toml}: {error}");
+            assert!(error.contains(message), "{toml}: {error}");
+        }
+    }
+
+    #[test]
+    fn target_tables_survive_a_package_without_them_unchanged() {
+        let manifest = parse_with("[build]\ndefines = [\"A\"]\n").unwrap();
+        assert_eq!(on(&manifest, LINUX_GCC), manifest);
     }
 }

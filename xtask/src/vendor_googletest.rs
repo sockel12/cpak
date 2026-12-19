@@ -234,7 +234,9 @@ mod tests {
             assert_eq!(manifest.package.version.to_string(), release.version);
             assert_eq!(manifest.package.cxx_std.year(), release.cxx_std);
             assert_eq!(manifest.build.sources.unwrap(), SOURCES);
-            assert_eq!(manifest.exports.system_libs, ["pthread"]);
+            let system_libs: Vec<&str> =
+                manifest.exports.system_libs.iter().map(|lib| lib.as_str()).collect();
+            assert_eq!(system_libs, ["pthread"]);
             assert_eq!(manifest.exports.defines, release.defines);
         }
     }

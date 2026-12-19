@@ -13,7 +13,7 @@ $ fracht run
 $ fracht run -- --verbose input.txt
 ```
 
-`fracht build` compiles what is out of date. A build of an unchanged package prints only `Finished`. `fracht run` builds and starts `build/dev/bin/<name>`. Arguments after `--` go to the program, and its exit code becomes the exit code of `fracht run`. A package without `src/main.cpp` has no program.
+`fracht build` compiles what is out of date. A build of an unchanged package prints only `Finished`. `fracht run` builds and starts `build/dev/bin/<name>`. Arguments after `--` go to the program, and its exit code becomes the exit code of `fracht run`. A package without `src/main.cpp`, `src/bin/` and `[[bin]]` has no program. With several programs, `fracht run --bin <name>` chooses one; see [Programs]({{< relref "guide/package-layout.md#programs" >}}).
 
 ```console
 $ fracht build -j 4

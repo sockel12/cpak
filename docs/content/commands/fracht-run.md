@@ -1,27 +1,35 @@
 ---
 title: fracht run
 weight: 4
-summary: Build and run the package's program.
+summary: Build and run one of the package's programs.
 ---
-Build and run the package's program.
+Build and run one of the package's programs.
 
 ## Synopsis
 
 ```text
-fracht run [OPTIONS] [-- <ARGS>...]
+fracht run [OPTIONS] [--bin <NAME>] [-- <ARGS>...]
 ```
 
 ## Description
 
-`fracht run` builds the package and runs `build/<profile>/bin/<name>`. Arguments after `--` go to the program. The exit code of the program is the exit code of `fracht run`.
+`fracht run` builds the package and all its programs, and runs `build/<profile>/bin/<name>`. Arguments after `--` go to the program. The exit code of the program is the exit code of `fracht run`.
 
-A package without `src/main.cpp` has no program, and the command fails.
+With one program, whether it comes from `src/main.cpp`, `src/bin/` or a `[[bin]]`, `fracht run` runs it. With several, `--bin <name>` chooses one; the program of `src/main.cpp` has the package's name. Without `--bin`, the command fails and lists the names:
+
+```text
+error: package `app` has several programs: app, pack, zip, pe_pack
+  choose one with `fracht run --bin <name>`
+```
+
+A package without any program has nothing to run, and the command fails.
 
 ## Options
 
 | Option | Description |
 |---|---|
 | `[ARGS]...` | Arguments for the program |
+| `--bin <NAME>` | The program to run, if the package has several. |
 | `-C, --directory <DIR>` | Run as if started in this directory. |
 | `--release` | Build with optimizations, into build/release. |
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
@@ -39,6 +47,12 @@ $ fracht run
 ```
 
 Builds and runs the program.
+
+```console
+$ fracht run --bin zip -- archive.zip
+```
+
+Runs the program `zip`, from `src/bin/zip.cpp`.
 
 ```console
 $ fracht run --release -- --input data.txt

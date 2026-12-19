@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::brand;
 use crate::cxx_std::CxxStd;
+use crate::target::{CompilerKind, Os, Target};
 use crate::toolchain::{CompilerId, Vendor};
 use crate::tools::Tool;
 use crate::version::{Version, VersionReq};
@@ -196,6 +197,23 @@ pub fn hints(facts: &Facts<'_>) -> Vec<String> {
             compiler.id
         ));
     }
+
+    if let Some(compiler) = facts.compiler {
+        let target = Target::from_triple(&compiler.target);
+        let unknown: Vec<&str> = [("os", target.os.is_none()), ("arch", target.arch.is_none())]
+            .into_iter()
+            .filter_map(|(fact, unknown)| unknown.then_some(fact))
+            .collect();
+        if !unknown.is_empty() {
+            hints.push(format!(
+                "the target `{}` of {} was not recognized: fracht does not know its {}\n  \
+                 in [target.'cfg(…)'] tables, a condition on it never holds and only `not(…)` of it does",
+                compiler.target,
+                compiler.id,
+                unknown.join(" or ")
+            ));
+        }
+    }
     hints
 }
 
@@ -272,10 +290,27 @@ fn compiler_rows(compiler: &Compiler) -> Vec<Vec<String>> {
         row(["c++", &compiler.cxx.display().to_string()]),
         row(["identity", &compiler.id.to_string()]),
         row(["target", &compiler.target]),
+        row(["cfg", &cfg_facts(compiler)]),
         row(["standards", &standards]),
         row(["cc", &compiler.cc.display().to_string()]),
         row(["ar", &compiler.ar.display().to_string()]),
     ]
+}
+
+/// What the conditions of `[target.'cfg(…)']` tables are evaluated against.
+fn cfg_facts(compiler: &Compiler) -> String {
+    let target = Target::from_triple(&compiler.target);
+    let mut facts = vec![
+        target.os.map_or("os unknown".to_owned(), |os| format!("os = \"{os}\"")),
+        target.arch.map_or("arch unknown".to_owned(), |arch| format!("arch = \"{arch}\"")),
+        format!("compiler = \"{}\"", CompilerKind::from(compiler.id.vendor)),
+    ];
+    match target.os {
+        Some(Os::Windows) => facts.push("windows".to_owned()),
+        Some(os) if os.is_unix() => facts.push("unix".to_owned()),
+        _ => {}
+    }
+    facts.join(", ")
 }
 
 fn tool_row(tool: &Tool, lookup: &Lookup) -> Vec<String> {
@@ -405,6 +440,7 @@ Compiler
   c++        /usr/bin/g++
   identity   GCC 4.4.7
   target     x86_64-redhat-linux
+  cfg        os = \"linux\", arch = \"x86_64\", compiler = \"gcc\", unix
   standards  C++98, C++11 (draft only, -std=c++0x)
   cc         /usr/bin/gcc
   ar         /usr/bin/ar
@@ -586,6 +622,51 @@ Problems
             ..old_gcc("/opt/llvm/bin")
         };
         assert!(hints(&facts("linux", "6.8.0", 256, Some(&clang))).is_empty());
+    }
+
+    #[test]
+    fn cfg_facts_follow_the_target_and_the_compiler() {
+        let compiler = |vendor, target: &str| Compiler {
+            id: CompilerId { vendor, version: [17, 0, 0] },
+            target: target.to_owned(),
+            ..old_gcc("/usr/bin")
+        };
+        for (vendor, target, facts) in [
+            (
+                Vendor::AppleClang,
+                "arm64-apple-darwin25.1.0",
+                "os = \"macos\", arch = \"aarch64\", compiler = \"clang\", unix",
+            ),
+            (
+                Vendor::Gcc,
+                "x86_64-w64-mingw32",
+                "os = \"windows\", arch = \"x86_64\", compiler = \"gcc\", windows",
+            ),
+            (
+                Vendor::Clang,
+                "riscv64-unknown-netbsd",
+                "os unknown, arch unknown, compiler = \"clang\"",
+            ),
+        ] {
+            let report = Report { compiler: Ok(compiler(vendor, target)), ..report() };
+            assert!(
+                render(&report).contains(&format!("\n  cfg        {facts}\n")),
+                "{}",
+                render(&report)
+            );
+        }
+
+        let unknown = compiler(Vendor::Gcc, "riscv64-linux-gnu");
+        let found = hints(&facts("linux", "6.8.0", 256, Some(&unknown)));
+        assert_eq!(
+            found,
+            [
+                "the target `riscv64-linux-gnu` of GCC 17.0.0 was not recognized: fracht does not know its arch\n  \
+                 in [target.'cfg(…)'] tables, a condition on it never holds and only `not(…)` of it does"
+            ]
+        );
+        let empty = compiler(Vendor::Gcc, "");
+        assert!(hints(&facts("linux", "6.8.0", 256, Some(&empty)))[0].contains("its os or arch"));
     }
 
     #[test]

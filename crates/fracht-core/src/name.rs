@@ -17,6 +17,12 @@ pub struct InvalidName {
     reason: &'static str,
 }
 
+impl InvalidName {
+    pub fn reason(&self) -> &'static str {
+        self.reason
+    }
+}
+
 impl PackageName {
     pub fn as_str(&self) -> &str {
         &self.0

@@ -55,9 +55,64 @@ system-libs = ["m"]
 - `.c` files are compiled with the C compiler and without `-std=`. The others are compiled with the C++ compiler and the recipe's `cxx-std`.
 - Everything is compiled with `-w`.
 
+`exclude` takes files out of what `sources` selects, such as the sources of another platform. Its entries are relative to the unpacked code as well, and each must match one of the selected files:
+
+```toml
+[build]
+sources = ["src/**/*.c"]
+exclude = ["src/win32/*.c"]
+```
+
 `include-dirs` are the directories dependents get on their include path. The default is `include`. `private-include-dirs` are used only to build the recipe. Both are relative to the unpacked code, and `"."` is its root. `defines`, `flags` and `link-flags` work as in [the manifest]({{< relref "reference/manifest.md" >}}).
 
 `cxx-std` is the oldest standard the upstream code builds with. A recipe without `sources` and without `system = "cmake"` provides headers only.
+
+### A library that needs frameworks or system switches
+
+A library that its users can link only with extra linker arguments says so in `[exports]`. Every program that contains the library, directly or through other packages, gets them. What differs between systems goes into `[target.'cfg(…)']` tables:
+
+```toml
+[package]
+name = "window"
+version = "0.3.0"
+cxx-std = "11"
+
+[source]
+url = "https://example.com/window-0.3.tar.gz"
+sha256 = "..."
+
+[build]
+sources = ["src/*.c"]
+
+[exports]
+flags = ["-funsigned-char"]
+
+[target.'cfg(os = "macos")'.build]
+sources = ["src/cocoa/*.c"]
+
+[target.'cfg(os = "macos")'.exports]
+link-flags = ["-framework", "Cocoa", "-framework", "IOKit"]
+
+[target.'cfg(os = "linux")'.build]
+sources = ["src/x11/*.c"]
+
+[target.'cfg(os = "linux")'.exports]
+system-libs = ["X11", "dl", "m"]
+
+[target.'cfg(windows)'.build]
+sources = ["src/win32/*.c"]
+defines = ["WIN32_LEAN_AND_MEAN", "NOMINMAX"]
+
+[target.'cfg(windows)'.exports]
+system-libs = ["gdi32", "user32", "ws2_32"]
+```
+
+- `system-libs` is for libraries that are linked as `-l<name>`. `"framework Cocoa"` there is an error.
+- `link-flags` holds every other linker argument, one argument per entry: `-framework Cocoa` is two entries.
+- `flags` are compiler flags for the library and for every package that uses it. Use them for settings that the library and its users must agree on, such as whether `char` is signed.
+- The `sources` of a target table add to those of `[build]`. Each entry must match a file of the downloaded code on every system, so a typo shows wherever the recipe is built.
+
+The same keys work in a native package that is not a recipe; there `exclude` in a target table leaves out the files of the other systems. The conditions are evaluated against the target of the compiler, and one compiler builds the recipe and the package that uses it. The flags are passed as written and are specific to the compiler. See [`[target]`]({{< relref "reference/manifest.md#target" >}}) for the conditions and what can be conditional.
 
 ## CMake recipes
 
@@ -84,13 +139,69 @@ libs = ["greet"]
 include-dirs = ["include"]
 ```
 
-fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then builds the `install` target. The upstream project needs a `CMakeLists.txt` at its root and must install its static libraries into `lib/`. The build tree and the install prefix are in the package's `build/` directory, below `build/<profile>/cmake/<name>/` or, for a recipe from a registry, below `build/<profile>/deps/<name>-<version>-<hash>/cmake/<name>/`. See [Build output and caches]({{< relref "reference/build-output.md" >}}).
+fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then builds the `install` target. The upstream project needs a top-level `CMakeLists.txt` and must install its static libraries into `lib/`. The build tree and the install prefix are in the package's `build/` directory, below `build/<profile>/cmake/<name>/` or, for a recipe from a registry, below `build/<profile>/deps/<name>-<version>-<hash>/cmake/<name>/`. See [Build output and caches]({{< relref "reference/build-output.md" >}}).
+
+### A CMake project in a subdirectory
+
+By default the top-level `CMakeLists.txt` is at the root of the unpacked code. Some projects keep it elsewhere. zstd, for instance, has its library sources in `lib/` and its CMake project in `build/cmake/`, whose `CMakeLists.txt` finds the sources two directories up. `source-dir` names that directory, relative to the unpacked code:
+
+```toml
+[build]
+system = "cmake"
+
+[build.cmake]
+source-dir = "build/cmake"
+options = { ZSTD_BUILD_PROGRAMS = "OFF", ZSTD_BUILD_SHARED = "OFF" }
+
+[exports]
+libs = ["zstd"]
+```
+
+fracht passes the directory to CMake as the source directory. The rest of the unpacked code stays where it is, so the project still finds the files it refers to. A directory without `CMakeLists.txt` is an error, reported before CMake runs:
+
+```text
+error: package `zstd` is built with CMake, but it has no CMakeLists.txt
+  looked in /home/you/.fracht/src/upstream/<sha256>/build/cmake; `source-dir` under [build.cmake] is `build/cmake`
+```
+
+`source-dir` cannot leave the unpacked code: an absolute path or `..` is an error.
+
+### Options per system
+
+CMake options that differ between systems go into `[target.'cfg(…)'.build.cmake]`. An option there replaces the one of the same name in `[build.cmake]`; where several tables that hold set it, the one later in the file wins. The `[exports]` keys can be conditional too, for libraries or system libraries that exist on one system only:
+
+```toml
+[build]
+system = "cmake"
+
+[build.cmake]
+options = { CURL_USE_OPENSSL = "ON", BUILD_CURL_EXE = "OFF" }
+
+[target.'cfg(os = "macos")'.build.cmake]
+options = { CURL_USE_OPENSSL = "OFF", CURL_USE_SECTRANSP = "ON" }
+
+[target.'cfg(windows)'.build.cmake]
+options = { CURL_USE_OPENSSL = "OFF", CURL_USE_SCHANNEL = "ON" }
+
+[exports]
+libs = ["curl"]
+
+[target.'cfg(os = "macos")'.exports]
+link-flags = ["-framework", "CoreFoundation", "-framework", "Security"]
+
+[target.'cfg(windows)'.exports]
+system-libs = ["ws2_32", "crypt32"]
+```
+
+`minimum` and `source-dir` cannot be conditional. As in `[build]`, `exclude` in a target table is an error for a CMake build, and `defines`, `flags`, `link-flags` and `sources` there do not apply to it.
+
+### What the install produced
 
 `[exports]` tells fracht what the install produced:
 
 - `libs` names the static libraries in link order, without `lib` and `.a`. They must match what the project installs. An empty list is allowed for a library of headers only.
 - `include-dirs` are directories below the install prefix. The default is `include`. Dependents get them as system include directories.
-- `defines` and `system-libs` work as for native packages.
+- `defines`, `flags`, `link-flags` and `system-libs` reach the packages that depend on it as for a native package.
 
 ### What fracht sets
 
@@ -98,7 +209,9 @@ fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then
 |---|---|
 | `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, `CMAKE_AR` | The compiler and archiver fracht found. |
 | `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The package's `cxx-std`, `ON`, `OFF`. |
-| `CMAKE_CXX_FLAGS` | The `-std=` flag, which CMake older than 3.1 needs. |
+| `CMAKE_CXX_FLAGS` | The `-std=` flag, which CMake older than 3.1 needs, followed by the exported flags described below. |
+| `CMAKE_C_FLAGS` | The exported flags, if there are any. |
+| `CMAKE_C_STANDARD_LIBRARIES`, `CMAKE_CXX_STANDARD_LIBRARIES` | The exported link flags, if there are any. CMake appends them to every link command. |
 | `CMAKE_BUILD_TYPE` | Always `Release`. |
 | `CMAKE_C_FLAGS_RELEASE`, `CMAKE_CXX_FLAGS_RELEASE` | The flags of the profile: `-O0 -g` for dev, `-O2 -DNDEBUG` for release. |
 | `CMAKE_INSTALL_LIBDIR` | `lib` |
@@ -107,6 +220,10 @@ fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then
 | `FETCHCONTENT_FULLY_DISCONNECTED` | `ON` |
 
 The build type is always Release because many projects derive library file names from it. The profile's flags carry what the profile asks for.
+
+The exported flags are the `exports.flags` of every package the CMake package depends on, directly or not, deepest first, followed by its own. The exported link flags are the `exports.link-flags` of the package and of everything it depends on, in link order. They are in the toolchain file and not in the targets that `find_package` provides, so they apply to every target of the project. CMake removes repeated flags from a target's options and would break pairs such as `-include config.h`; the strings of the toolchain file reach the compiler as written. fracht joins the flags with spaces, so an entry cannot contain a space there.
+
+The `[build]` keys `defines`, `flags` and `link-flags` do not apply to a CMake build. Set CMake options in `[build.cmake]` instead.
 
 The build does not download anything at configure time. A project that uses `FetchContent` needs its dependencies provided as fracht dependencies.
 
@@ -123,7 +240,7 @@ A dependency that CMake built is found through its installed package files. Its 
 
 A dependency that fracht built, native or recipe, has a package file that fracht writes. `find_package(<name>)` provides:
 
-- the imported target `<name>::<name>`, with the include directories, defines and link libraries of the package and its dependencies;
+- the imported target `<name>::<name>`, with the include directories, defines, libraries and `system-libs` of the package and its dependencies. Their exported flags and link flags are in the toolchain file instead;
 - the variables `<name>_INCLUDE_DIRS` and `<name>_LIBRARIES`.
 
 ```cmake

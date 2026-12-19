@@ -2,12 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use fracht_core::layout::{self, AngleInclude, Sources};
+use fracht_core::layout::{self, AngleInclude, LayoutError, Rules, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError};
 use fracht_core::plan::{CMakeBuild, Unit};
+use fracht_core::target::{CompilerKind, Target};
 use fracht_core::{brand, cmake};
 
 use crate::fsx::{self, IoError};
+use crate::graph::{UPSTREAM_DIR, VENDOR_DIR};
 
 #[derive(Clone, Debug)]
 pub struct Package {
@@ -16,7 +18,10 @@ pub struct Package {
     /// The directory of the code: `root`, or what a recipe's `[source]` unpacks to.
     pub source_root: PathBuf,
     pub manifest: Manifest,
+    /// What is compiled on every system.
     pub sources: Sources,
+    /// The files that the `sources` of each target table name, in the order of the tables.
+    conditional_sources: Vec<Vec<String>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -35,6 +40,22 @@ pub enum PackageError {
         tool = brand::TOOL_NAME
     )]
     MissingDirectory { name: String, dir: &'static str },
+    #[error(
+        "`exclude` under {table} of package `{name}` has the pattern `{pattern}`, which matches none of its sources\n  \
+         patterns are relative to {}, and only files that would be compiled on some system can be excluded; \
+         correct the pattern or remove it",
+        root.display()
+    )]
+    UnmatchedExclude { table: String, name: String, pattern: String, root: PathBuf },
+    #[error("package `{name}`: {source}")]
+    Layout { name: String, source: LayoutError },
+    #[error(
+        "`sources` under [target.'{cfg}'.build] of package `{name}` has the entry `{entry}`, which matches no file\n  \
+         entries are relative to {}, and must match a file on every system, so that a typo shows; \
+         correct the entry or remove it",
+        root.display()
+    )]
+    UnmatchedConditionalSource { cfg: String, name: String, entry: String, root: PathBuf },
     #[error("{}", describe(.0))]
     AngleIncludes(Vec<OwnHeaderInAngles>),
     #[error(transparent)]
@@ -79,12 +100,43 @@ impl Package {
                 let below = fsx::files_below(&root.join(dir))?;
                 files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
             }
-            layout::classify(&files)
+            if !manifest.programs.is_empty() {
+                let skipped = [layout::BUILD_DIR, VENDOR_DIR, UPSTREAM_DIR];
+                let elsewhere = |file: &String| {
+                    let top = file.split_once('/').map(|(top, _)| top);
+                    !top.is_some_and(|top| {
+                        layout::REQUIRED_DIRS.contains(&top) || skipped.contains(&top)
+                    })
+                };
+                files.extend(fsx::files_below(root)?.into_iter().filter(elsewhere));
+            }
+            let rules = Rules {
+                package: &manifest.package.name,
+                exclude: &manifest.build.exclude,
+                conditional_exclude: manifest.conditional_excludes(),
+                programs: &manifest.programs,
+                test_programs: &manifest.test_programs,
+            };
+            layout::arrange(&files, &rules).map_err(|error| {
+                let name = manifest.package.name.to_string();
+                match error {
+                    LayoutError::UnmatchedExclude { table, pattern } => {
+                        let root = root.to_owned();
+                        PackageError::UnmatchedExclude { table, name, pattern, root }
+                    }
+                    source => PackageError::Layout { name, source },
+                }
+            })?
         } else {
             Sources::default()
         };
-        let package =
-            Self { root: root.to_owned(), source_root: root.to_owned(), manifest, sources };
+        let package = Self {
+            root: root.to_owned(),
+            source_root: root.to_owned(),
+            manifest,
+            sources,
+            conditional_sources: Vec::new(),
+        };
         // The sources of a recipe are known once its code has been fetched.
         if package.manifest.source.is_some() { Ok(package) } else { package.with_source(root) }
     }
@@ -92,31 +144,113 @@ impl Package {
     /// Points a package that does not follow the fixed layout to its code.
     pub fn with_source(mut self, source_root: &Path) -> Result<Self, PackageError> {
         self.source_root = source_root.to_owned();
-        if let Some(entries) = &self.manifest.build.sources {
-            let files = if entries.iter().any(|entry| layout::is_pattern(entry)) {
-                fsx::files_below(source_root)?
-            } else {
-                Vec::new()
-            };
+        // A package in the fixed layout was arranged when it was loaded.
+        if self.manifest.uses_fixed_layout() {
+            return Ok(self);
+        }
+        let manifest = &self.manifest;
+        let name = || manifest.package.name.to_string();
+        let tables: Vec<_> = manifest.target.iter().collect();
+        let conditional = tables.iter().flat_map(|table| &table.build.sources);
+        let needs_files = conditional.clone().next().is_some()
+            || manifest.build.sources.iter().flatten().any(|entry| layout::is_pattern(entry));
+        let files = if needs_files { fsx::files_below(source_root)? } else { Vec::new() };
+        if let Some(entries) = &manifest.build.sources {
             self.sources.library = layout::select(entries, &files);
         }
+        for table in &tables {
+            let unmatched = table.build.sources.iter().find(|entry| {
+                if layout::is_pattern(entry) {
+                    layout::select(std::slice::from_ref(entry), &files).is_empty()
+                } else {
+                    !files.contains(entry)
+                }
+            });
+            if let Some(entry) = unmatched {
+                return Err(PackageError::UnmatchedConditionalSource {
+                    cfg: table.cfg.to_string(),
+                    name: name(),
+                    entry: entry.clone(),
+                    root: self.source_root.clone(),
+                });
+            }
+        }
+        let conditional_sources: Vec<Vec<String>> =
+            tables.iter().map(|table| layout::select(&table.build.sources, &files)).collect();
+
+        // Every pattern is checked against what any system compiles, so that a
+        // typo shows on every system.
+        let compiled: Vec<&str> = self
+            .sources
+            .compiled()
+            .chain(conditional_sources.iter().flatten())
+            .map(String::as_str)
+            .collect();
+        let unconditional = (layout::UNCONDITIONAL.to_owned(), &manifest.build.exclude[..]);
+        let excludes = std::iter::once(unconditional).chain(manifest.conditional_excludes());
+        for (table, exclude) in excludes {
+            if let Some(pattern) = layout::unmatched(exclude, &compiled) {
+                return Err(PackageError::UnmatchedExclude {
+                    table,
+                    name: name(),
+                    pattern: pattern.to_owned(),
+                    root: self.source_root.clone(),
+                });
+            }
+        }
+        self.sources.exclude(&manifest.build.exclude);
+        self.conditional_sources = conditional_sources;
         Ok(self)
+    }
+
+    /// The package as it is built for `target` by a compiler of the kind
+    /// `compiler`: with the settings and sources of the target tables that apply.
+    pub fn for_target(&self, target: &Target, compiler: CompilerKind) -> Self {
+        let manifest = self.manifest.for_target(target, compiler);
+        let mut sources = self.sources.clone();
+        let tables = self.manifest.target.iter().zip(&self.conditional_sources);
+        for (_, files) in tables.filter(|(table, _)| table.cfg.matches(target, compiler)) {
+            sources.library.extend(files.iter().cloned());
+        }
+        if sources.library.len() > self.sources.library.len() {
+            sources.library.sort();
+            sources.library.dedup();
+        }
+        sources.exclude(&manifest.build.exclude);
+        Self {
+            root: self.root.clone(),
+            source_root: self.source_root.clone(),
+            manifest,
+            sources,
+            conditional_sources: Vec::new(),
+        }
     }
 
     pub fn is_built_by_cmake(&self) -> bool {
         self.manifest.build.system == BuildSystem::Cmake
     }
 
+    /// Where CMake finds the top-level `CMakeLists.txt` of a package it builds.
+    pub fn cmake_source_dir(&self) -> PathBuf {
+        // Collecting the components drops the `.` of a directory that is the root itself.
+        self.source_root.join(self.manifest.build.cmake.source_dir()).components().collect()
+    }
+
     /// The files whose change calls for building again, for a package that
     /// another build system compiles. Relative to the source root.
     pub fn tracked_files(&self) -> Result<Vec<String>, IoError> {
         let own_output = format!("{}/", layout::BUILD_DIR);
+        // A CMake project may lie below `build/`, as zstd's does in `build/cmake`.
+        let source_dir = self.cmake_source_dir();
+        let source_dir = source_dir.strip_prefix(&self.source_root).unwrap_or(&source_dir);
+        let project = format!("{}/", source_dir.to_string_lossy());
         let files = fsx::files_below(&self.source_root)?;
-        Ok(files.into_iter().filter(|file| !file.starts_with(&own_output)).collect())
+        let tracked = |file: &String| !file.starts_with(&own_output) || file.starts_with(&project);
+        Ok(files.into_iter().filter(tracked).collect())
     }
 
-    /// The rules for a package under development. Packages from a registry
-    /// passed them when they were published.
+    /// The rules for a package under development, for its headers, library
+    /// and program. Packages from a registry passed them when they were published.
     pub fn check_layout(&self) -> Result<(), PackageError> {
         if !self.manifest.uses_fixed_layout() {
             return Ok(());
@@ -127,18 +261,26 @@ impl Package {
                 return Err(PackageError::MissingDirectory { name, dir });
             }
         }
-
         let headers =
             self.sources.headers.iter().map(|header| format!("{}/{header}", layout::INCLUDE_DIR));
-        let sources = self
-            .sources
-            .library
-            .iter()
-            .chain(&self.sources.main)
-            .chain(&self.sources.tests)
-            .cloned();
+        let programs = self.sources.programs.iter().flat_map(|program| &program.sources);
+        let sources = self.sources.library.iter().chain(&self.sources.main).chain(programs);
+        self.check_includes(headers.chain(sources.cloned()))
+    }
+
+    /// The include rule of [`Package::check_layout`] for the test sources,
+    /// for the commands that compile them.
+    pub fn check_tests(&self) -> Result<(), PackageError> {
+        if !self.manifest.uses_fixed_layout() {
+            return Ok(());
+        }
+        let programs = self.sources.test_programs.iter().flat_map(|program| &program.sources);
+        self.check_includes(self.sources.tests.iter().chain(programs).cloned())
+    }
+
+    fn check_includes(&self, files: impl Iterator<Item = String>) -> Result<(), PackageError> {
         let mut found = Vec::new();
-        for file in headers.chain(sources) {
+        for file in files {
             // Not every header is text a compiler would accept as UTF-8; such files are skipped.
             let Ok(text) = String::from_utf8(fsx::read(&self.root.join(&file))?) else { continue };
             let includes = layout::angle_includes_of_own_headers(&text, &self.sources.headers);
@@ -160,11 +302,14 @@ impl Package {
         let fixed = self.manifest.uses_fixed_layout();
         let exports = &self.manifest.exports;
         let default_include = || vec![layout::INCLUDE_DIR.to_owned()];
+        let lists = self.cmake_source_dir().join(cmake::LISTS_FILE);
+        let cmake_lists = lists.strip_prefix(&self.source_root).unwrap_or(&lists);
         let cmake = self.is_built_by_cmake().then(|| CMakeBuild {
+            source_dir: self.cmake_source_dir(),
             options: build.cmake.options.clone().into_iter().collect(),
             libs: exports.libs.clone(),
             include_dirs: exports.include_dirs.clone().unwrap_or_else(default_include),
-            inputs: vec![cmake::LISTS_FILE.to_owned()],
+            inputs: vec![cmake_lists.to_string_lossy().into_owned()],
         });
         let (include_dirs, private_include_dirs) = if cmake.is_some() {
             (Vec::new(), Vec::new())
@@ -179,15 +324,19 @@ impl Package {
             root: self.source_root.clone(),
             library_sources: self.sources.library.clone(),
             main: self.sources.main.clone(),
+            programs: self.sources.programs.clone(),
             test_sources: self.sources.tests.clone(),
+            test_programs: self.sources.test_programs.clone(),
             include_dirs,
             private_include_dirs,
             quote_own_includes: fixed,
             defines: build.defines.clone(),
             exported_defines: exports.defines.clone(),
             flags: build.flags.clone(),
+            exported_flags: exports.flags.clone(),
             link_flags: build.link_flags.clone(),
-            system_libs: exports.system_libs.clone(),
+            exported_link_flags: exports.link_flags.clone(),
+            system_libs: exports.system_libs.iter().map(|lib| lib.as_str().to_owned()).collect(),
             cmake,
             out_dir: None,
             dependencies: Vec::new(),
