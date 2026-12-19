@@ -70,7 +70,7 @@ fn collect(dir: &Path, prefix: &str, files: &mut Vec<TemplateFile>) -> Result<()
         if path.is_dir() {
             collect(&path, &format!("{relative}/"), files)?;
         } else {
-            files.push(TemplateFile { path: relative, contents: fsx::read_to_string(&path)? });
+            files.push(TemplateFile { path: relative, contents: fsx::read(&path)? });
         }
     }
     Ok(())

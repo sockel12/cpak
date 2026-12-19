@@ -1,5 +1,6 @@
-//! Project templates: plain files whose names and contents may contain
-//! `{{name}}`, `{{ident}}`, `{{cxx_std}}` and `{{license}}`.
+//! Project templates: files whose names and contents may contain
+//! `{{name}}`, `{{ident}}`, `{{cxx_std}}` and `{{license}}`. A file that is
+//! not UTF-8 text, such as an image, is copied as it is.
 
 use crate::cxx_std::CxxStd;
 use crate::license::License;
@@ -9,7 +10,19 @@ use crate::name::PackageName;
 pub struct TemplateFile {
     /// Relative path with `/` separators.
     pub path: String,
-    pub contents: String,
+    pub contents: Vec<u8>,
+}
+
+const PLACEHOLDERS: [&str; 4] = ["name", "ident", "cxx_std", "license"];
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "template file `{file}` uses the placeholder `{{{{{placeholder}}}}}`, which fracht does not know\n  \
+     the placeholders are {{{{name}}}}, {{{{ident}}}}, {{{{cxx_std}}}} and {{{{license}}}}"
+)]
+pub struct UnknownPlaceholder {
+    pub file: String,
+    pub placeholder: String,
 }
 
 /// What the placeholders stand for.
@@ -51,7 +64,18 @@ pub fn unusable_name(name: &PackageName) -> Option<String> {
     Some(format!("the package name `{name}` cannot be used for new code: {reason}"))
 }
 
-pub fn render(files: &[TemplateFile], values: &Values) -> Vec<TemplateFile> {
+pub fn render(
+    files: &[TemplateFile],
+    values: &Values,
+) -> Result<Vec<TemplateFile>, UnknownPlaceholder> {
+    for file in files {
+        let text = std::str::from_utf8(&file.contents).unwrap_or_default();
+        if let Some(placeholder) =
+            [file.path.as_str(), text].into_iter().find_map(unknown_placeholder)
+        {
+            return Err(UnknownPlaceholder { file: file.path.clone(), placeholder });
+        }
+    }
     let fill = |text: &str| {
         text.replace("{{name}}", values.name.as_str())
             // A package name may contain `-`, which C++ identifiers may not.
@@ -59,10 +83,31 @@ pub fn render(files: &[TemplateFile], values: &Values) -> Vec<TemplateFile> {
             .replace("{{cxx_std}}", values.cxx_std.year())
             .replace("{{license}}", values.license.as_str())
     };
-    files
-        .iter()
-        .map(|file| TemplateFile { path: fill(&file.path), contents: fill(&file.contents) })
-        .collect()
+    let rendered = files.iter().map(|file| {
+        let contents = match std::str::from_utf8(&file.contents) {
+            Ok(text) => fill(text).into_bytes(),
+            Err(_) => file.contents.clone(),
+        };
+        TemplateFile { path: fill(&file.path), contents }
+    });
+    Ok(rendered.collect())
+}
+
+/// The first `{{word}}` in `text` that is not a placeholder. Braces around
+/// anything but a word, as in the C++ `{{1, 2}}`, are no placeholder.
+fn unknown_placeholder(text: &str) -> Option<String> {
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        rest = &rest[start + 2..];
+        let Some(end) = rest.find("}}") else { break };
+        let word = &rest[..end];
+        let is_word = word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if is_word && !PLACEHOLDERS.contains(&word) {
+            return Some(word.to_owned());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -83,12 +128,28 @@ mod tests {
     fn placeholders_are_filled_in_paths_and_contents() {
         let files = [TemplateFile {
             path: "include/{{name}}/{{name}}.hpp".to_owned(),
-            contents: "namespace {{ident}} {} // C++{{cxx_std}}, {{license}}".to_owned(),
+            contents: b"namespace {{ident}} {} // C++{{cxx_std}}, {{license}} {{1, 2}}".to_vec(),
         }];
         let (name, license) = ("my-lib".parse().unwrap(), "ISC".parse().unwrap());
         let values = Values { name: &name, cxx_std: CxxStd::Cxx14, license: &license };
-        let rendered = render(&files, &values);
+        let rendered = render(&files, &values).unwrap();
         assert_eq!(rendered[0].path, "include/my-lib/my-lib.hpp");
-        assert_eq!(rendered[0].contents, "namespace my_lib {} // C++14, ISC");
+        assert_eq!(rendered[0].contents, b"namespace my_lib {} // C++14, ISC {{1, 2}}");
+    }
+
+    #[test]
+    fn binary_file_is_copied_unchanged_and_unknown_placeholder_is_named() {
+        let (name, license) = ("app".parse().unwrap(), "MIT".parse().unwrap());
+        let values = Values { name: &name, cxx_std: CxxStd::Cxx17, license: &license };
+        let image = vec![0x89, b'P', b'N', b'G', 0xff, b'{', b'{', b'x', b'}', b'}'];
+        let binary = TemplateFile { path: "{{name}}.png".to_owned(), contents: image.clone() };
+        let rendered = render(std::slice::from_ref(&binary), &values).unwrap();
+        assert_eq!((rendered[0].path.as_str(), &rendered[0].contents), ("app.png", &image));
+
+        let typo = TemplateFile { path: "README.md".to_owned(), contents: b"# {{nmae}}".to_vec() };
+        let error = render(&[binary, typo], &values).unwrap_err();
+        assert_eq!(error.file, "README.md");
+        assert_eq!(error.placeholder, "nmae");
+        assert!(error.to_string().contains("placeholder `{{nmae}}`"), "{error}");
     }
 }

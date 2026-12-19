@@ -126,7 +126,11 @@ fn own_template_replaces_the_built_in_one() {
     assert_eq!(p.read("my-app/README.md"), "# my-app\nNamespace `my_app`, C++17.\n");
     assert!(p.root().join("my-app/src/main.cpp").is_file());
 
-    p.fracht("new tiny --template minimal").assert().success();
+    p.fracht("new tiny --template minimal")
+        .assert()
+        .failure()
+        .stderr_has("has no `bin/src/main.cpp`, which an application needs");
+    p.fracht("new tiny --template minimal --lib").assert().success();
     assert_eq!(p.read("tiny/Fracht.toml"), "# tiny\n");
     assert!(p.root().join("tiny/include").is_dir() && p.root().join("tiny/tests").is_dir());
 

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use fracht_core::template::TemplateFile;
+use fracht_core::{brand, layout};
 use fracht_ops::fsx;
 use fracht_ops::home::Home;
 use fracht_ops::scaffold;
@@ -25,8 +26,14 @@ pub fn load(
     with_executable: bool,
 ) -> crate::Result<Vec<TemplateFile>> {
     let name = name.unwrap_or(DEFAULT);
+    if name.contains(['/', '\\']) || name == "." || name == ".." {
+        return Err(not_a_name(home, name).into());
+    }
     let layers: &[&str] = if with_executable { &[BASE_LAYER, BIN_LAYER] } else { &[BASE_LAYER] };
     let user_dir = home.map(|home| home.templates().join(name)).filter(|dir| dir.is_dir());
+    if let Some(dir) = &user_dir {
+        check_layout(dir, with_executable)?;
+    }
 
     // A later layer replaces files of an earlier one.
     let mut files = BTreeMap::new();
@@ -39,6 +46,44 @@ pub fn load(
         files.extend(layer_files.into_iter().map(|file| (file.path.clone(), file)));
     }
     Ok(files.into_values().collect())
+}
+
+/// A template on disk must have the layers `load` reads, or it would
+/// silently yield a package without files.
+fn check_layout(dir: &Path, with_executable: bool) -> crate::Result<()> {
+    let missing = if !dir.join(BASE_LAYER).is_dir() {
+        format!("has no directory `{BASE_LAYER}/`")
+    } else if with_executable && !has_main(&dir.join(BIN_LAYER).join(layout::SOURCE_DIR)) {
+        format!(
+            "has no `{BIN_LAYER}/src/main.cpp`, which an application needs; `--lib` creates a library"
+        )
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "the template in {} {missing}\n  a template is laid out as\n    \
+         {BASE_LAYER}/            files every package gets, such as {}\n    \
+         {BIN_LAYER}/src/main.cpp  the program of an application\n  \
+         `new --eject-template <dir>` writes the built-in template in this layout",
+        dir.display(),
+        brand::MANIFEST_FILE
+    )
+    .into())
+}
+
+fn has_main(src: &Path) -> bool {
+    let entries = src.read_dir().into_iter().flatten().flatten();
+    entries.into_iter().any(|entry| entry.file_name().to_string_lossy().starts_with("main."))
+}
+
+fn not_a_name(home: Option<&Home>, name: &str) -> String {
+    let place = home
+        .map(|home| format!(" and names a directory in {}", home.templates().display()))
+        .unwrap_or_default();
+    format!(
+        "`--template {name}` is a path, but a template is chosen by name{place}\n  \
+         copy or link the template there and pass its name"
+    )
 }
 
 fn unknown(home: Option<&Home>, name: &str) -> String {
@@ -78,7 +123,7 @@ fn builtin(layer: &str) -> Vec<TemplateFile> {
                 DirEntry::File(file) => {
                     let path = file.path().strip_prefix(layer).unwrap_or(file.path());
                     let path = path.to_string_lossy().replace('\\', "/");
-                    let contents = file.contents_utf8().unwrap_or_default().to_owned();
+                    let contents = file.contents().to_vec();
                     files.push(TemplateFile { path, contents });
                 }
             }

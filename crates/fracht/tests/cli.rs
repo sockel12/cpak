@@ -184,3 +184,47 @@ fn new_refuses_names_whose_generated_code_would_not_compile() {
         .failure()
         .stderr_has("it must start with a lowercase letter from `a` to `z`");
 }
+
+#[test]
+fn template_must_have_its_layout_and_be_chosen_by_name() {
+    let p = project().build();
+    let templates = p.home().join(".fracht/templates");
+    std::fs::create_dir_all(templates.join("flat/src")).unwrap();
+    std::fs::write(templates.join("flat/Fracht.toml"), "[package]\n").unwrap();
+    p.fracht("new m7 --template flat")
+        .assert()
+        .failure()
+        .stderr_has("the template in [..]flat has no directory `base/`")
+        .stderr_has("bin/src/main.cpp  the program of an application");
+    assert!(!p.root().join("m7").exists());
+
+    for path in ["/etc", "../x", "flat/base"] {
+        p.fracht(&format!("new m8 --template {path}"))
+            .assert()
+            .failure()
+            .stderr_has(&format!("`--template {path}` is a path, but a template is chosen by name"))
+            .stderr_has("names a directory in [..]templates");
+    }
+}
+
+#[test]
+fn template_copies_files_that_are_not_text_and_refuses_unknown_placeholders() {
+    let p = project().build();
+    let template = p.home().join(".fracht/templates/pictures");
+    std::fs::create_dir_all(template.join("base")).unwrap();
+    std::fs::create_dir_all(template.join("bin/src")).unwrap();
+    std::fs::write(template.join("base/Fracht.toml"), "# {{name}}\n").unwrap();
+    std::fs::write(template.join("bin/src/main.cpp"), "int main() {}\n").unwrap();
+    let image =
+        [0x89, b'P', b'N', b'G', 0xff, 0xfe, b'{', b'{', b'n', b'a', b'm', b'e', b'}', b'}'];
+    std::fs::write(template.join("base/logo.png"), image).unwrap();
+    p.fracht("new pic --template pictures").assert().success();
+    assert_eq!(std::fs::read(p.root().join("pic/logo.png")).unwrap(), image);
+    assert_eq!(p.read("pic/Fracht.toml"), "# pic\n");
+
+    std::fs::write(template.join("base/README.md"), "# {{name}} by {{author}}\n").unwrap();
+    p.fracht("new other --template pictures").assert().failure().stderr_has(
+        "template file `README.md` uses the placeholder `{{author}}`, which fracht does not know",
+    );
+    assert!(!p.root().join("other").exists());
+}

@@ -90,7 +90,7 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
     let files = templates::load(home.as_ref(), options.template.as_deref(), !options.lib)?;
 
     let values = template::Values { name: &name, cxx_std, license: &options.license };
-    let rendered = template::render(&files, &values);
+    let rendered = template::render(&files, &values)?;
     check_name(&name, &rendered)?;
     let written = scaffold::write(&dir, &rendered, mode)?;
     scaffold::ensure_layout(&dir)?;
@@ -156,7 +156,8 @@ fn package_name(dir: &Path, explicit: Option<&str>) -> crate::Result<PackageName
 fn check_name(name: &PackageName, files: &[TemplateFile]) -> crate::Result<()> {
     let mut reason = template::unusable_name(name);
     let manifest = files.iter().find(|file| file.path == brand::MANIFEST_FILE);
-    let manifest = manifest.and_then(|file| Manifest::parse(&file.contents).ok());
+    let text = manifest.and_then(|file| std::str::from_utf8(&file.contents).ok());
+    let manifest = text.and_then(|text| Manifest::parse(text).ok());
     if let Some(manifest) = manifest
         && (manifest.dependencies.contains_key(name)
             || manifest.dev_dependencies.contains_key(name))
