@@ -13,7 +13,7 @@ fracht update [OPTIONS] [PACKAGES]...
 
 ## Description
 
-`fracht update` forgets the locked versions of the named packages, or of all dependencies if none is named, and resolves to the newest versions the requirements allow. It prints what changed. A name that is not a dependency is an error.
+`fracht update` forgets the locked versions of the named packages, or of all dependencies if none is named, and resolves to the newest versions the requirements allow. A git dependency on a branch moves to the branch's newest commit. The command prints what changed compared with `Fracht.lock`, also when only the commit of a git dependency changed, and works even if `Fracht.lock` no longer fits `Fracht.toml`. A name that is not a dependency is an error.
 
 ## Options
 

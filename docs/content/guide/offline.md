@@ -47,7 +47,7 @@ If the machine reaches the outside only through an internal copy, map URL prefix
 "https://github.com/" = "https://mirror.example.com/github/"
 ```
 
-See [Configuration]({{< relref "reference/configuration.md" >}}).
+Registry credentials are not sent to a mirror on another host. To use a mirror of a private registry, configure the mirror as the registry's `index`. See [Configuration]({{< relref "reference/configuration.md" >}}).
 
 ## See also
 

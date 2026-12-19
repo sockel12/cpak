@@ -19,6 +19,8 @@ This page lists what fracht does not do.
 - **No workspaces.** One `Fracht.toml` is one package.
 - **No examples, benchmarks or build scripts.** A package has programs (`src/main.cpp`, `src/bin/`, `[[bin]]`) and test programs (`tests/`, `[[test]]`), nothing else.
 - **No dependencies per program.** Every program links the whole library and all `[dependencies]`; every test program also all `[dev-dependencies]`.
+- **No generated headers.** There is no `configure_file`: a package learns its name, version and directory only through the [placeholders]({{< relref "reference/manifest.md#placeholders" >}}) in its defines and flags.
+- **The tests of a test program share one process.** fracht runs each test program once; googletest runs its tests one after the other in that process.
 - **Tests cannot find a built program.** fracht tells a test program nothing about where the package's programs are. A test that runs one has to know the path `build/<profile>/bin/<name>` itself.
 - **No C++20 modules.** Only `.c`, `.cc`, `.cpp` and `.cxx` files are compiled.
 - **Conditions know four systems and four processors.** `os` is Linux, macOS, Windows or FreeBSD, `arch` is x86, x86_64, ARM or AArch64. On any other target only negations such as `not(windows)` hold.
@@ -32,7 +34,7 @@ This page lists what fracht does not do.
 - **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`.
 - **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
 - **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
-- **In a CMake build, an exported flag cannot contain a space.** fracht joins `exports.flags` and `exports.link-flags` with spaces into the toolchain file. See [Recipes]({{< relref "reference/recipes.md" >}}).
+- **In a CMake build, an exported flag or a flag of the profile cannot contain a space.** fracht joins `exports.flags`, `exports.link-flags` and the profile's lists with spaces into the toolchain file, so `${package-dir}` of a package in a directory with a space breaks there. See [Recipes]({{< relref "reference/recipes.md" >}}).
 - **One real CMake library** (fmt 10.2.1) has been built through a recipe.
 - **A published package may depend only on registry packages.**
 
@@ -44,7 +46,7 @@ This page lists what fracht does not do.
 - **The registry server speaks plain HTTP with bearer tokens only.** It has no accounts and no per-package permissions: every token can publish and yank everything.
 - **Artifactory, Gitea and GitHub hosting are not tested** against real installations. See [Registry hosting]({{< relref "reference/registry-hosting.md" >}}).
 - **`ca-bundle` replaces** the built-in root certificates. It does not add to them.
-- **Credentials go only to the origin of the registry's `index`.** Archives that need credentials must be on that origin.
+- **Credentials go only to the origin of the registry's `index`,** and only if you named that origin in `credentials.toml`, `FRACHT_REGISTRY_<NAME>_INDEX` or your own `config.toml`. Archives that need credentials must be on that origin, and a mirror of a private registry must be configured as its `index`.
 
 ## Commands
 

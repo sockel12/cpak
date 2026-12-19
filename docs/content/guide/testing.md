@@ -42,6 +42,30 @@ TEST(Greeting, NamesThePackage) {
 
 Include the package's own headers with quotes and `<gtest/gtest.h>` with angle brackets. Tests need no `main`; the googletest library provides `gmock_main`.
 
+## Helpers and test data
+
+Test sources find headers in `tests/` with quotes, after `include/` and `src/`. Helpers shared by several tests go there, such as `tests/support/temp_dir.hpp`:
+
+```cpp
+#include "support/temp_dir.hpp"
+```
+
+A header in `tests/` is not compiled on its own and not seen by the library, the programs or packages that depend on this one. This holds for every test program, including those of `[[test]]`.
+
+`[build.test]` sets macros and flags for the test sources only. With the [placeholder]({{< relref "reference/manifest.md#placeholders" >}}) `${package-dir}`, a test knows where its data lies, wherever the package is and from whatever directory the test program is started:
+
+```toml
+[build.test]
+defines = ["APP_TEST_DATA=\"${package-dir}/tests/data\""]
+flags = ["-Wno-unused-parameter"]
+```
+
+```cpp
+std::ifstream in(std::string(APP_TEST_DATA) + "/greeting.txt");
+```
+
+A change in `[build.test]` compiles the tests again, not the library. See [`[build.test]`]({{< relref "reference/manifest.md#buildtest" >}}).
+
 ## Filters
 
 | Argument | Runs |

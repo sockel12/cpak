@@ -12,7 +12,9 @@ fracht uses the first match:
 1. `CXX`, if set and not empty. A name is searched in `PATH`; a path is used as it is. A `CXX` that does not exist is an error.
 2. The first of `c++`, `g++` and `clang++` in `PATH`.
 
-The C compiler for `.c` files comes from `CC`. Otherwise it is the sibling of the C++ driver (`g++` gives `gcc`, `clang++-18` gives `clang-18`, and a cross prefix is kept), else `cc`, `gcc` or `clang` in `PATH`. The archiver comes from `AR`, else `ar` next to the compiler, else `ar` in `PATH`.
+As in make, `CXX` and `CC` may hold a command with arguments, such as `ccache g++` or `clang++ -stdlib=libc++`. If the whole value names a program, as a path with spaces in it may, it is that program. Otherwise the value is split at whitespace: the first word is the program, and the others are arguments that come before everything fracht adds. They are part of every compile and link command, of the commands that identify the compiler, of `compile_commands.json`, and of the compiler's identity, so changing them rebuilds everything; CMake receives them as part of `CMAKE_CXX_COMPILER` and `CMAKE_C_COMPILER`. Quoting is not understood: an argument cannot contain a space.
+
+The C compiler for `.c` files comes from `CC`. Otherwise it is the sibling of the C++ driver (`g++` gives `gcc`, `clang++-18` gives `clang-18`, and a cross prefix is kept), else `cc`, `gcc` or `clang` in `PATH`. With a launcher such as `CXX="ccache g++"`, the same launcher runs the sibling, `ccache gcc`; other arguments of `CXX` do not carry over to the C compiler. The archiver comes from `AR`, else `ar` next to the compiler, else `ar` in `PATH`.
 
 fracht recognizes GCC, Clang and Apple Clang. Any other program is rejected as not behaving like a C++ compiler. It finds the supported standards by asking the compiler which `-std=` flags it accepts.
 

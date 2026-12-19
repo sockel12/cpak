@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fracht_core::archive::{self, Entry};
+use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::index::{self, IndexEntry};
 use fracht_core::manifest::Manifest;
@@ -22,7 +23,8 @@ struct Published {
     name: String,
     version: String,
     cxx_std: String,
-    dependencies: Vec<(String, String)>,
+    /// Name, requirement and, if named, registry.
+    dependencies: Vec<(String, String, Option<String>)>,
     files: Vec<(String, String)>,
     manifest_tables: String,
     yanked: bool,
@@ -64,7 +66,14 @@ impl RegistryBuilder {
     }
 
     pub fn dep(mut self, name: &str, requirement: &str) -> Self {
-        self.last().dependencies.push((name.to_owned(), requirement.to_owned()));
+        self.last().dependencies.push((name.to_owned(), requirement.to_owned(), None));
+        self
+    }
+
+    /// A dependency that names its registry, so its index line does too.
+    pub fn dep_from(mut self, name: &str, requirement: &str, registry: &str) -> Self {
+        let dependency = (name.to_owned(), requirement.to_owned(), Some(registry.to_owned()));
+        self.last().dependencies.push(dependency);
         self
     }
 
@@ -87,13 +96,30 @@ impl RegistryBuilder {
     /// Writes the registry into the project's sandbox and makes it the
     /// project's default registry.
     pub fn publish(self, project: &Project) -> Registry {
-        let registry = Registry { dir: project.root().with_file_name("registry") };
+        let registry = self.write_to(project.root().with_file_name("registry"));
+        let settings = format!("[registries.default]\nindex = \"{}\"\n", registry.dir.display());
+        project.write_home("config.toml", &settings);
+        registry
+    }
+
+    /// Writes the registry next to the one of [`RegistryBuilder::publish`]
+    /// and adds it to the project's home configuration under `name`.
+    pub fn publish_as(self, project: &Project, name: &str) -> Registry {
+        let registry = self.write_to(project.root().with_file_name(format!("registry-{name}")));
+        let config = project.home().join(brand::HOME_DIR_NAME).join("config.toml");
+        let mut settings = fs::read_to_string(&config).unwrap_or_default();
+        settings
+            .push_str(&format!("\n[registries.{name}]\nindex = \"{}\"\n", registry.dir.display()));
+        project.write_home("config.toml", &settings);
+        registry
+    }
+
+    fn write_to(self, dir: PathBuf) -> Registry {
+        let registry = Registry { dir };
         registry.write("config.json", br#"{"dl": "archives/{name}-{version}.fracht"}"#);
         for package in &self.packages {
             registry.add(package);
         }
-        let settings = format!("[registries.default]\nindex = \"{}\"\n", registry.dir.display());
-        project.write_home("config.toml", &settings);
         registry
     }
 }
@@ -123,8 +149,13 @@ impl Registry {
         let mut manifest = format!(
             "[package]\nname = \"{name}\"\nversion = \"{version}\"\ncxx-std = \"{cxx_std}\"\n\n[dependencies]\n"
         );
-        for (dependency, requirement) in &package.dependencies {
-            manifest.push_str(&format!("{dependency} = \"{requirement}\"\n"));
+        for (dependency, requirement, registry) in &package.dependencies {
+            match registry {
+                Some(registry) => manifest.push_str(&format!(
+                    "{dependency} = {{ version = \"{requirement}\", registry = \"{registry}\" }}\n"
+                )),
+                None => manifest.push_str(&format!("{dependency} = \"{requirement}\"\n")),
+            }
         }
         manifest.push_str(&package.manifest_tables);
         let mut entries: Vec<Entry> = package

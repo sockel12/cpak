@@ -28,7 +28,7 @@ build/
 | `lib/`, `obj/`, `cmake/`, `fingerprint/` | The output of the package itself, of path dependencies and of vendored packages. An object file is named after its source, `obj/<package>/<path>.o`, so two programs with a `util.cpp` each in their own directory get two objects. |
 | `deps/<name>-<version>-<hash>/` | The output of one dependency whose source cannot change, with its own `lib/`, `obj/`, `cmake/` and `fingerprint/`. |
 
-The `dev` profile uses `-O0 -g`. `--release` uses `-O2 -DNDEBUG` and no `-g`. Change either in [the manifest]({{< relref "reference/manifest.md" >}}).
+The `dev` profile uses `-O0 -g`. `--release` uses `-O2 -DNDEBUG` and no `-g`. Change either, or add defines, flags and link flags such as a sanitizer, in [the manifest]({{< relref "reference/manifest.md#profiledev-and-profilerelease" >}}).
 
 `fracht build --dry-run` prints the commands of a full build, whether or not it is up to date:
 
@@ -54,7 +54,7 @@ Two fracht processes never build in the same `build/` at once. The second prints
 
 Every package compiles its dependencies itself, once per profile. Nothing that is compiled is shared between packages, so the built-in googletest is compiled in every package that has tests. Only the downloads and the unpacked sources are shared, in [the home directory](#the-home-directory).
 
-A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings and the exact dependencies with the place each comes from. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
+A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings, including the profile's `defines`, `flags` and `link-flags`, and the exact dependencies with the place each comes from. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
 
 Path dependencies and vendored packages are built directly in `build/<profile>/`, because their source can change. No two packages of a build have the same name, so `obj/<package>/` and `cmake/<package>/` are unambiguous.
 
