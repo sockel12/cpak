@@ -7,6 +7,7 @@ use fracht_core::name::PackageName;
 use fracht_core::template::TemplateFile;
 use fracht_core::{brand, template};
 use fracht_ops::detect::{self, Env};
+use fracht_ops::fsx;
 use fracht_ops::home::Home;
 use fracht_ops::scaffold::{self, Mode};
 use fracht_ops::vcs::{self, Repository};
@@ -84,8 +85,16 @@ pub fn init(context: &Context, args: &InitArgs) -> crate::Result<()> {
 
 fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crate::Result<()> {
     let dir = context.cwd.join(path);
-    let name = package_name(&dir, options.name.as_deref())?;
-    let cxx_std = options.cxx_std.unwrap_or_else(|| default_standard(context));
+    let existing = match mode {
+        Mode::Create => None,
+        Mode::AddMissing => existing_manifest(&dir)?,
+    };
+    let name = match &existing {
+        Some(manifest) => manifest_name(manifest, options.name.as_deref())?,
+        None => package_name(&dir, options.name.as_deref())?,
+    };
+    let known_std = options.cxx_std.or(existing.as_ref().map(|manifest| manifest.package.cxx_std));
+    let cxx_std = known_std.unwrap_or_else(|| default_standard(context));
     let home = Home::from_env().ok();
     let files = templates::load(home.as_ref(), options.template.as_deref(), !options.lib)?;
 
@@ -150,6 +159,31 @@ fn package_name(dir: &Path, explicit: Option<&str>) -> crate::Result<PackageName
         };
         format!("{error}\n  {hint}").into()
     })
+}
+
+fn existing_manifest(dir: &Path) -> crate::Result<Option<Manifest>> {
+    let path = dir.join(brand::MANIFEST_FILE);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let manifest = Manifest::parse(&fsx::read_to_string(&path)?)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some(manifest))
+}
+
+/// The manifest that exists is what names the package.
+fn manifest_name(manifest: &Manifest, explicit: Option<&str>) -> crate::Result<PackageName> {
+    let name = &manifest.package.name;
+    match explicit {
+        Some(explicit) if explicit != name.as_str() => Err(format!(
+            "{} names the package `{name}`, but `--name {explicit}` was given\n  \
+             leave out `--name`, or change `name` in {} first",
+            brand::MANIFEST_FILE,
+            brand::MANIFEST_FILE
+        )
+        .into()),
+        _ => Ok(name.clone()),
+    }
 }
 
 /// Refuses a name with which the new package would not build.

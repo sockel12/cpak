@@ -13,7 +13,7 @@ fracht init [OPTIONS] [PATH]
 
 ## Description
 
-`fracht init` turns an existing directory into a package. It adds the files of the template that are missing and keeps the ones that exist. It also creates a git repository, under the same conditions as `fracht new`. If nothing is missing, it says so and changes nothing.
+`fracht init` turns an existing directory into a package. It adds the files of the template that are missing and keeps the ones that exist. In a directory that already has a `Fracht.toml`, the package's name and standard come from it, so `fracht init` can restore a deleted file of the template; a `--name` that differs from the manifest is an error. It also creates a git repository, under the same conditions as `fracht new`. If nothing is missing, it says so and changes nothing.
 
 The options are those of `fracht new`, except `--eject-template`.
 

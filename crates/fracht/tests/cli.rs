@@ -228,3 +228,26 @@ fn template_copies_files_that_are_not_text_and_refuses_unknown_placeholders() {
     );
     assert!(!p.root().join("other").exists());
 }
+
+#[test]
+fn init_in_a_package_takes_the_name_from_its_manifest() {
+    let p = project().build();
+    p.fracht("new --vcs none w --name widget").assert().success();
+    std::fs::remove_file(p.root().join("w/.clang-tidy")).unwrap();
+    p.fracht("init --vcs none w")
+        .assert()
+        .success()
+        .stderr_has("Created application `widget`; added .clang-tidy")
+        .stderr_lacks("src/");
+    for stray in ["include/w", "src/w.cpp", "tests/w_test.cpp"] {
+        assert!(!p.root().join("w").join(stray).exists(), "{stray}");
+    }
+    p.fracht("init --vcs none w --name other")
+        .assert()
+        .failure()
+        .stderr_has("Fracht.toml names the package `widget`, but `--name other` was given");
+    p.fracht("init --vcs none w --name widget")
+        .assert()
+        .success()
+        .stderr_has("`widget` already has every file of the template");
+}
