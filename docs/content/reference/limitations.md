@@ -42,9 +42,9 @@ This page lists what fracht does not do.
 
 - **No signing** of packages or index files. Integrity rests on the SHA-256 checksums in the index and in `Fracht.lock`.
 - **`fracht publish` does not build or test** the package. It packs it and checks the manifest.
-- **Direct-storage publishing is unprotected** against two simultaneous publishes of one package. The last write of the index file wins.
+- **Direct-storage publishing narrows, but does not close,** the window in which two simultaneous publishes or yanks of one package lose an index line, on hosts that ignore conditional writes. See [several publishers]({{< relref "reference/registry-hosting.md#several-publishers" >}}).
 - **The registry server speaks plain HTTP with bearer tokens only.** It has no accounts and no per-package permissions: every token can publish and yank everything.
-- **Artifactory, Gitea and GitHub hosting are not tested** against real installations. See [Registry hosting]({{< relref "reference/registry-hosting.md" >}}).
+- **GitHub hosting is not tested** against a real installation; Artifactory OSS and Gitea are, in one version each. See [Registry hosting]({{< relref "reference/registry-hosting.md" >}}).
 - **`ca-bundle` replaces** the built-in root certificates. It does not add to them.
 - **Credentials go only to the origin of the registry's `index`,** and only if you named that origin in `credentials.toml`, `FRACHT_REGISTRY_<NAME>_INDEX` or your own `config.toml`. Archives that need credentials must be on that origin, and a mirror of a private registry must be configured as its `index`.
 

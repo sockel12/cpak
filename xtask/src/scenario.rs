@@ -67,10 +67,12 @@ pub fn stdout_of(command: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&result.stdout).into_owned())
 }
 
+#[derive(Clone)]
 pub struct Fracht {
     program: PathBuf,
     pub home: PathBuf,
     token: Option<String>,
+    env: Vec<(String, String)>,
 }
 
 pub struct Ran {
@@ -90,21 +92,25 @@ impl Ran {
 
 impl Fracht {
     pub fn new(program: &Path, home: &Path) -> Fracht {
-        Fracht { program: program.to_owned(), home: home.to_owned(), token: None }
+        Fracht { program: program.to_owned(), home: home.to_owned(), token: None, env: Vec::new() }
     }
 
     pub fn with_token(&self, token: &str) -> Fracht {
-        Fracht {
-            program: self.program.clone(),
-            home: self.home.clone(),
-            token: Some(token.to_owned()),
-        }
+        Fracht { token: Some(token.to_owned()), ..self.clone() }
     }
 
-    fn run(&self, dir: &Path, args: &[&str]) -> Result<(bool, Ran, String)> {
+    pub fn with_env(&self, name: &str, value: &str) -> Fracht {
+        let mut env = self.env.clone();
+        env.push((name.to_owned(), value.to_owned()));
+        Fracht { env, ..self.clone() }
+    }
+
+    /// The command line of one run, to start several at once.
+    pub fn command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("FRACHT_") {
+            let name_text = name.to_string_lossy();
+            if name_text.starts_with("FRACHT_") || name_text == "SSL_CERT_FILE" {
                 command.env_remove(name);
             }
         }
@@ -112,7 +118,12 @@ impl Fracht {
         if let Some(token) = &self.token {
             command.env("FRACHT_REGISTRY_DEFAULT_TOKEN", token);
         }
-        let result = output(&mut command)?;
+        command.envs(self.env.iter().map(|(name, value)| (name, value)));
+        command
+    }
+
+    fn run(&self, dir: &Path, args: &[&str]) -> Result<(bool, Ran, String)> {
+        let result = output(&mut self.command(dir, args))?;
         let ran = Ran {
             stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&result.stderr).into_owned(),

@@ -84,20 +84,13 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     fracht.ok(scratch, &["new", "base", "--lib", "--vcs", "none"])?;
     publish_by_hand(&fracht, gitea, &index, &base, USER, "base", "0.1.0")?;
 
-    step(
-        "greeter 0.1.0 depends on base; `fracht publish` uploads the archive and stops at the index",
-    );
+    step("greeter 0.1.0 depends on base; `fracht publish` stops at the index and uploads nothing");
     fracht.ok(scratch, &["new", "greeter", "--lib", "--vcs", "none"])?;
     fracht.ok(&greeter, &["add", "base@0.1"])?;
     write(&greeter.join("src/greeter.cpp"), GREETER_CPP)?;
     write(&greeter.join("tests/greeter_test.cpp"), GREETER_TEST)?;
     fracht.ok(&greeter, &["test"])?;
     let archive_url = gitea.archive_url(USER, "greeter", "0.1.0");
-    fracht.fails(
-        &greeter,
-        &["publish"],
-        &["refused greeter 0.1.0 (401): reqPackageAccess", "were sent but not accepted"],
-    )?;
     let upload_only = gitea.token("upload-only", "write:package")?;
     fracht.with_token(&upload_only).fails(
         &greeter,
@@ -107,16 +100,11 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     fracht.with_token(&gitea.package_token).fails(
         &greeter,
         &["publish"],
-        &[
-            "refused greeter 0.1.0 (405): ",
-            "/raw/branch/main/gr/ee/greeter does not accept PUT",
-            &format!(
-                "the archive is uploaded to {archive_url}, but no index line points to it yet"
-            ),
-        ],
+        &["refused greeter 0.1.0 (405): ", "/raw/branch/main/gr/ee/greeter does not accept PUT"],
     )?;
     let line = fracht.ok(&greeter, &["package", "--index-line"])?.stdout;
     let archive = greeter.join("build/package/greeter-0.1.0.fracht");
+    expect_status("Gitea", gitea.upload(&archive, &archive_url)?, 201, "an upload")?;
     expect_status(
         "Gitea",
         gitea.upload(&archive, &archive_url)?,

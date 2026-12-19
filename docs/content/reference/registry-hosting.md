@@ -49,12 +49,34 @@ Put the directory behind any web server and it becomes an HTTP registry for read
 If `config.json` has no `api`, `fracht publish` writes the registry itself:
 
 1. It reads the package's index file and refuses if the version is already there.
-2. It `PUT`s the archive to the URL that `dl` gives.
-3. It `PUT`s the whole new index file.
+2. It claims the version: it `PUT`s the whole index file with a new line for the version that is marked as yanked, so that nobody resolves to it yet.
+3. It `PUT`s the archive to the URL that `dl` gives. If that fails, it takes the claim back.
+4. It `PUT`s the index file again with the line no longer yanked.
+5. It reads the archive back and uploads it again if it is not the one in the index.
 
-`fracht yank` reads the index file and `PUT`s it back with `yanked` changed. The host must accept `PUT` for both locations and allow replacing the index file. If it answers 405 to the `PUT` of the index file, fracht cannot write the index on that host, and the error says so; if the archive was uploaded already, it also says where. Change such an index by hand. Two simultaneous publishes of one package are not protected: the later write of the index file wins and the other line is lost. Publish from one place, or run publishing jobs one at a time.
+`fracht yank` reads the index file and `PUT`s it back with `yanked` changed. The host must accept `PUT` for both locations and allow replacing the index file. If it answers 405 to the `PUT` of the index file, fracht stops before it uploads anything, and the error says that the index must be changed by hand.
+
+If a publish stops after its claim, the line stays yanked. Running the same publish again finishes it; a different archive for that version is refused.
 
 Credentials go only to the origin of the index, and only if you named that origin for them; see [Where credentials go]({{< relref "reference/configuration.md#where-credentials-go" >}}).
+
+### Several publishers
+
+A file host replaces the whole index file on every `PUT`. Two writers that read the file at the same moment each write back their own copy, and the later one drops the line of the other. fracht defends against that in every write of the index file:
+
+- It sends the `PUT` with `If-Match` and the `ETag` it read, or with `If-None-Match: *` if the file did not exist. A host that honors these answers 412 to a stale write, and fracht reads the file again and merges. A host that ignores them takes the write as usual.
+- After every write it reads the file back, and again after a pause of 250 to 350 ms. If the change is missing, another writer overwrote it; fracht reads the file again, applies the change once more and writes it, up to six times with short, random pauses. The output then says how many more times it wrote.
+- If another writer has claimed the same version with another archive, the publish that sees it stops with `someone else published this version at the same moment` and uploads nothing.
+
+What remains: a write that started from a copy read before fracht's last write, and that lands after fracht's second check, still drops the line, and nobody notices. On a host without conditional writes, that needs a writer whose read and write are more than about a quarter of a second apart, while another publish or yank of the same package runs. For two publishes of the same version with different archives, the same timing lets the later claim replace the earlier one unnoticed. The earlier publish then uploads its archive before it finds out and fails. If its upload lands after the other publish has checked its archive, the archive no longer matches the index, and downloads of that version fail with a checksum error. The failing publish says so; the version's publisher must upload the archive again, or yank the version.
+
+Artifactory ignores the conditions (see [measurements](#concurrent-publishes)), and a plain directory has none. A host that honors them closes both windows.
+
+So with several publishers:
+
+- Publishes of different packages never interfere, because each package has its own index file.
+- For the same package, run the jobs one at a time if you can, for example in one CI queue, and check the index after a burst of releases.
+- For guaranteed results, use the [publish API]({{< relref "reference/registry-protocol.md#publish-api" >}}) of `fracht-registry`. It serializes all writes of one server process; do not run two servers on the same directory.
 
 ## JFrog Artifactory
 
@@ -126,7 +148,7 @@ $ fracht yank 0.1.0
       Yanked base 0.1.0 in registry `default`
 ```
 
-`fracht publish` reads the index file, `PUT`s the archive and then the whole index file. If it stops between the two, run it again: Artifactory replaces the archive with the same bytes. Two publishes of the same package at the same time can lose an index line; see [direct-storage publishing](#direct-storage-publishing).
+`fracht publish` claims the version in the index file, `PUT`s the archive and completes the line, as described under [direct-storage publishing](#direct-storage-publishing). If it stops in between, run it again.
 
 Artifactory also replaces an archive that someone uploads again by hand. fracht checks every download against the `sha256` of the index, so a replaced archive is refused with an error that says the checksum differs, until the original bytes are back.
 
@@ -137,7 +159,58 @@ Artifactory also replaces an archive that someone uploads again by hand. fracht 
 - A folder URL without a trailing slash redirects to the same folder with one, under the Custom Base URL if one is set. If that base URL names another host than `index`, the credentials do not follow the redirect. A `dl` must name the archive file itself.
 - Archives come as `application/octet-stream`, with `X-Checksum-Sha256`, `X-Checksum-Sha1` and `X-Checksum-Md5` headers; fracht does not use them. `HEAD` works.
 
-Not covered by the scenario: Artifactory Pro and Cloud, other versions, HTTPS and a reverse proxy in front, and download redirects to cloud storage, which Artifactory OSS does not offer.
+### Behind a reverse proxy with HTTPS
+
+Put the proxy in front as JFrog describes it for nginx: no limit on the body size, and the headers that tell Artifactory its public address:
+
+```nginx
+client_max_body_size 0;
+location / {
+    proxy_pass http://artifactory:8082;
+    proxy_read_timeout 900;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-JFrog-Override-Base-Url $http_x_forwarded_proto://$host:$server_port;
+    proxy_set_header X-Forwarded-Port $server_port;
+    proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Set `$http_x_forwarded_proto` to `$scheme` when the client did not send it. Set the Custom Base URL to the https address, too. Artifactory's own redirects, such as a folder URL without its trailing slash, then lead to the https address and keep the credentials. Use the https address in `index`.
+
+If a certificate authority of your own issued the proxy's certificate, put that authority's certificate in a PEM file and name it in `config.toml`, or in `SSL_CERT_FILE`:
+
+```toml
+[http]
+ca-bundle = "/etc/ssl/company-ca.pem"
+```
+
+The bundle replaces the built-in authorities; it does not add to them. Without it, fracht stops with:
+
+```text
+error: registry `default`: https://artifactory.example.com/artifactory/fracht-generic/index/config.json: the server's certificate is refused: UnknownIssuer
+  if a certificate authority of your own issued it, set `ca-bundle` under [http] in config.toml, or SSL_CERT_FILE, to a PEM file with that authority's certificate
+```
+
+A URL with another host name than the certificate's, such as `localhost` for a certificate of `127.0.0.1`, is refused with `certificate not valid for name "localhost"` and the advice to use the host name that the certificate is issued for.
+
+If `index` still names the plain http address and the proxy redirects it to https, fracht follows the redirect but sends no credentials there, because https is another origin. A registry that needs credentials then answers 401, and fracht says that the credentials go only to the http address and that a registry moved to https needs https in its `index`.
+
+Uploads of several MiB go through the proxy unchanged; `cargo xtask artifactory` publishes a package of 4 MiB through nginx 1.31.11.
+
+### Concurrent publishes
+
+Artifactory ignores `If-Match`, `If-None-Match: *` and `If-Unmodified-Since` on `PUT` and replaces the file with 201 in every case. `X-Checksum-Sha256` on a `PUT` only checks the upload itself. So the index file has no compare-and-swap, and the checks after writing described under [several publishers](#several-publishers) are what keeps the lines. Measured locally against Artifactory OSS 7.161.26, each round a new package published by several processes at the same moment:
+
+| Writers | Before | Now |
+|---|---|---|
+| 2 | 30 of 60 lines lost in 30 rounds | none of 100 lost in 50 rounds; 51 publishes wrote the index again |
+| 8 | 210 of 240 lines lost in 30 rounds | none of 800 lost in 100 rounds; 708 wrote again |
+| 16 | not measured | none of 480 lost in 30 rounds; 456 wrote again |
+
+Without the second check after a pause, 16 writers lost 3 lines in 30 rounds. Two publishes of one version with different archives both succeeded in 10 of 10 rounds before; now one of them fails in 20 of 20 rounds, and the other one's archive is the one in the index. A yank at the same moment as a publish of another version was lost in 10 of 10 rounds before, and in none of 20 now.
+
+Not covered by the scenario: Artifactory Pro and Cloud, other versions, other reverse proxies, and download redirects to cloud storage, which Artifactory OSS does not offer.
 
 ## Gitea
 
@@ -169,7 +242,7 @@ Credentials go only to the origin of the index, so keep `dl` on the same host na
 
 ### Publishing
 
-`fracht publish` and `fracht yank` cannot change this index. A raw file does not accept `PUT`, Gitea answers 405, and every change of the index is a git commit. `fracht publish` uploads the archive and then stops with an error that says so. Publish by hand instead, from the package directory, next to a clone of the index repository:
+`fracht publish` and `fracht yank` cannot change this index. A raw file does not accept `PUT`, Gitea answers 405, and every change of the index is a git commit. `fracht publish` stops at the index with an error that says so, before it uploads anything. Publish by hand instead, from the package directory, next to a clone of the index repository:
 
 ```console
 $ fracht package --index-line >> ../fracht-index/ba/se/base
@@ -184,7 +257,7 @@ $ git push
 
 `--index-line` prints the line on standard output and everything else on standard error, so the line can be appended to the index file directly. The path of the index file follows from the package name; see [package files]({{< relref "reference/registry-protocol.md#package-files" >}}). Uploading needs a token with `write:package`; `fracht publish` also reads the index and then needs `read:repository` as well.
 
-Gitea answers 409 to a second upload of the same file, so an archive cannot be replaced. If `fracht publish` has uploaded the archive already, skip the `curl` step: `fracht package` packs the same bytes again.
+Gitea answers 409 to a second upload of the same file, so an archive cannot be replaced.
 
 To yank, change `"yanked":false` to `"yanked":true` in the line of the version, commit and push.
 
