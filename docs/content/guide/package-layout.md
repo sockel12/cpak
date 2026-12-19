@@ -9,7 +9,7 @@ A package has a fixed layout. There is no list of source files in `Fracht.toml`;
 |---|---|
 | `include/` | Public headers. Packages that depend on this one get the directory on their include path. |
 | `src/` | Library sources and private headers. |
-| `src/main.cpp` | Makes the package a program. `main.cc` and `main.cxx` also work. |
+| `src/main.cpp` | Makes the package a program. `main.cc`, `main.cxx`, `main.c++`, `main.C`, `main.CPP` and, for a program in C, `main.c` also work. |
 | `src/bin/` | Further programs, one per file or directory. |
 | `tests/` | Test sources and their helpers. Built only by `fracht test`. Test sources find headers here with quotes. |
 
@@ -20,7 +20,8 @@ Sources end in `.cpp`, `.cc`, `.cxx`, `.c++`, `.C` or `.CPP`, which are compiled
 ## What is built
 
 - Everything in `src/` except `src/main.*` and `src/bin/` goes into the static library `build/dev/lib/lib<name>.a`.
-- `src/main.cpp` is compiled separately and linked with the library into `build/dev/bin/<name>`.
+- `src/main.cpp` is compiled separately and linked with the library into `build/dev/bin/<name>`. Two main sources, such as `src/main.c` next to `src/main.cpp`, or `src/main.c` next to `src/main.C` on a file system that tells case apart, are an error that names both; `exclude` can leave one out.
+- A program whose sources and libraries, those of its dependencies included, are all C is linked with the C compiler, without the C++ runtime. Any C++ source, or a dependency that CMake builds, makes the C++ compiler link it.
 - A `main.cpp` in a subdirectory of `src/` other than `src/bin/` is ordinary library code.
 - Everything in `tests/` is linked with the library and the dependencies, including `[dev-dependencies]`, into `build/dev/bin/<name>-tests`.
 - A package with headers only has no library. A package with programs only has none either.
@@ -47,7 +48,7 @@ app/
 ```
 
 - `src/main.cpp` makes the program named after the package.
-- `src/bin/<name>.cpp` makes the program `<name>` from one file.
+- `src/bin/<name>.cpp` makes the program `<name>` from one file, as do `.cc`, `.cxx` and `.c`.
 - `src/bin/<name>/` makes the program `<name>` from every source below it. One of them has `main`.
 - File and directory names in `src/bin/` follow the rules of package names. `src/bin/x.cpp` and `src/bin/x/` together are an error, as is a program with the name of another.
 
@@ -114,7 +115,7 @@ The headers in `include/`, the sources in `src/` and the sources of every `[[bin
 
 ## Warnings
 
-The package's own sources are compiled with `-Wall -Wextra`. Dependencies are compiled with `-w`.
+The package's own sources are compiled with `-Wall -Wextra`. Dependencies are compiled with `-w`, and so is a [recipe]({{< relref "reference/recipes.md" >}}) that you build in its own directory, because its code is someone else's.
 
 ## Other layouts
 

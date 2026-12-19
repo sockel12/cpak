@@ -353,6 +353,7 @@ impl Package {
             include_dirs,
             private_include_dirs,
             quote_own_includes: fixed,
+            is_recipe: self.manifest.source.is_some(),
             defines: expand(&build.defines),
             exported_defines: expand(&exports.defines),
             flags: expand(&build.flags),

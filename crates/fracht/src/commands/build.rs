@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus};
 
+use fracht_core::manifest::Manifest;
 use fracht_core::plan::Executable;
 use fracht_core::{brand, layout};
 use fracht_ops::execute::{self, Cleaned};
@@ -38,7 +39,7 @@ pub struct RunArgs {
 
 #[derive(clap::Args)]
 pub struct TestArgs {
-    /// Run only the tests whose name contains this, or matches it as a googletest filter
+    /// Run only the matching tests: a googletest filter, or for other frameworks their test spec
     filter: Option<String>,
     /// Run only this test program; the default one has the package's name
     #[arg(long, value_name = "NAME")]
@@ -90,6 +91,9 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
+    if let Some(filter) = &args.filter {
+        check_one_filter(filter, &args.args)?;
+    }
     let workspace = Workspace::open(context, &args.options)?;
     let package = workspace.root();
     package.check_tests()?;
@@ -105,7 +109,7 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
 
     let mut test_args = Vec::new();
     if let Some(filter) = &args.filter {
-        test_args.push(format!("--gtest_filter={}", gtest_filter(filter)));
+        test_args.push(filter_arg(&package.manifest, filter));
     }
     test_args.extend(args.args.iter().cloned());
     if let [only] = selected {
@@ -151,6 +155,36 @@ fn chosen<'a>(
 fn names(executables: &[Executable]) -> String {
     let names: Vec<&str> = executables.iter().map(|executable| executable.name.as_str()).collect();
     names.join(", ")
+}
+
+const GOOGLETEST: &str = "googletest";
+
+/// Other frameworks, such as Catch2 and doctest, take a test spec as a
+/// positional argument and refuse `--gtest_filter`.
+fn filter_arg(manifest: &Manifest, filter: &str) -> String {
+    let mut dependencies = manifest.dependencies.keys().chain(manifest.dev_dependencies.keys());
+    let uses_googletest = dependencies.any(|name| name.as_str() == GOOGLETEST);
+    if uses_googletest {
+        format!("--gtest_filter={}", gtest_filter(filter))
+    } else {
+        filter.to_owned()
+    }
+}
+
+/// googletest keeps only the last `--gtest_filter`, so one after `--` would
+/// silently replace `filter`.
+fn check_one_filter(filter: &str, args: &[String]) -> crate::Result<()> {
+    let is_gtest_filter =
+        |arg: &String| arg == "--gtest_filter" || arg.starts_with("--gtest_filter=");
+    if !args.iter().any(is_gtest_filter) {
+        return Ok(());
+    }
+    Err(format!(
+        "the test filter was given twice: as `{filter}` and as --gtest_filter after `--`\n  \
+         googletest would use only the last one; give the filter either before `--` or as \
+         --gtest_filter after it"
+    )
+    .into())
 }
 
 /// A plain word selects every test containing it; anything that already uses
@@ -239,5 +273,31 @@ mod tests {
         assert_eq!(gtest_filter("Greeting"), "*Greeting*");
         assert_eq!(gtest_filter("Greeting.*"), "Greeting.*");
         assert_eq!(gtest_filter("A.B:C.D"), "A.B:C.D");
+    }
+
+    #[test]
+    fn filter_given_twice_is_refused() {
+        let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert!(check_one_filter("A", &args(&["--gtest_repeat=2"])).is_ok());
+        assert!(check_one_filter("A", &args(&["--gtest_filter=B.*"])).is_err());
+        let error = check_one_filter("A", &args(&["--gtest_filter", "B.*"])).unwrap_err();
+        assert!(error.to_string().starts_with("the test filter was given twice"), "{error}");
+    }
+
+    #[test]
+    fn filter_is_a_gtest_filter_only_with_googletest() {
+        let manifest = |tables: &str| {
+            let text = format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n{tables}"
+            );
+            Manifest::parse(&text).unwrap()
+        };
+        let dev = manifest("[dev-dependencies]\ngoogletest = \"1\"\n");
+        assert_eq!(filter_arg(&dev, "Greeting"), "--gtest_filter=*Greeting*");
+        let direct = manifest("[dependencies]\ngoogletest = \"1\"\n");
+        assert_eq!(filter_arg(&direct, "A.*"), "--gtest_filter=A.*");
+        let catch2 = manifest("[dev-dependencies]\ncatch2 = \"3\"\n");
+        assert_eq!(filter_arg(&catch2, "[parse]"), "[parse]");
+        assert_eq!(filter_arg(&manifest(""), "Greeting"), "Greeting");
     }
 }

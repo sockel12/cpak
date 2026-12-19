@@ -337,12 +337,14 @@ name = "fracht"
 version = "0.1.1"
 dependencies = [
  "clap",
+ "flate2",
  "fracht-core",
  "fracht-ops",
  "fracht-registry",
  "fracht-testkit",
  "include_dir",
  "serde_json",
+ "tar",
 ]
 
 [[package]]

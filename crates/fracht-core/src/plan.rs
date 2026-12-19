@@ -34,6 +34,8 @@ pub struct Unit {
     /// A package in the fixed layout reaches its own headers only with quotes.
     /// Applies to both lists of include directories.
     pub quote_own_includes: bool,
+    /// A recipe's code is someone else's: it is compiled with `-w` also as the root.
+    pub is_recipe: bool,
     pub defines: Vec<String>,
     pub exported_defines: Vec<String>,
     pub flags: Vec<String>,
@@ -453,7 +455,7 @@ impl Planner<'_> {
         }
         args.extend(profile_flags(profile));
         // Warnings in someone else's code are not the user's to fix.
-        args.extend(if is_root {
+        args.extend(if is_root && !unit.is_recipe {
             vec!["-Wall".to_owned(), "-Wextra".to_owned()]
         } else {
             vec!["-w".to_owned()]
@@ -529,11 +531,14 @@ impl Planner<'_> {
         let objects: Vec<usize> =
             sources.iter().map(|source| self.compile(root, source, role)).collect();
         let path = self.input.out_dir.join("bin").join(file_name);
-        self.link(&objects, units, &path);
+        let c_only = sources.iter().all(|source| layout::is_c_source(source))
+            && units.iter().all(|&unit| is_c_only(&self.input.units[unit]));
+        self.link(&objects, units, &path, c_only);
         Executable { name: name.to_owned(), path }
     }
 
-    fn link(&mut self, objects: &[usize], units: &[usize], output: &Path) {
+    /// A program of C only is linked with the C compiler, which leaves out the C++ runtime.
+    fn link(&mut self, objects: &[usize], units: &[usize], output: &Path, c_only: bool) {
         let input = self.input;
         let root = &input.units[input.root];
         let mut inputs: Vec<PathBuf> =
@@ -552,6 +557,7 @@ impl Planner<'_> {
         args.extend(root.link_flags.iter().cloned());
         match input.profile.link {
             LinkMode::Dynamic => {}
+            LinkMode::StaticRuntime if c_only => args.push("-static-libgcc".to_owned()),
             LinkMode::StaticRuntime => {
                 args.extend(["-static-libstdc++".to_owned(), "-static-libgcc".to_owned()])
             }
@@ -561,12 +567,18 @@ impl Planner<'_> {
         args.extend(["-o".to_owned(), path_arg(output)]);
 
         let file_name = output.file_name().unwrap_or_default().to_string_lossy();
+        let toolchain = input.toolchain;
+        let (program, driver_args) = if c_only {
+            (&toolchain.cc, &toolchain.cc_args)
+        } else {
+            (&toolchain.cxx, &toolchain.cxx_args)
+        };
         self.push(Action {
             step: Step::Link,
             subject: file_name.to_string(),
             command: CommandSpec {
-                program: input.toolchain.cxx.clone(),
-                args: input.toolchain.cxx_args.iter().cloned().chain(args).collect(),
+                program: program.clone(),
+                args: driver_args.iter().cloned().chain(args).collect(),
                 cwd: root.root.clone(),
             },
             inputs,
@@ -590,6 +602,11 @@ impl Planner<'_> {
         self.plan.actions.push(action);
         self.plan.actions.len() - 1
     }
+}
+
+/// What CMake builds may be C++ even if its project declares only C.
+fn is_c_only(unit: &Unit) -> bool {
+    unit.cmake.is_none() && unit.library_sources.iter().all(|source| layout::is_c_source(source))
 }
 
 /// Deepest dependency first and the unit of `closure[0]` last, so that a
@@ -735,6 +752,56 @@ mod tests {
             plan.programs,
             [Executable { name: "app".to_owned(), path: "/work/app/build/dev/bin/app".into() }]
         );
+    }
+
+    #[test]
+    fn recipe_is_compiled_without_warnings_also_as_the_root() {
+        let compile_flags = |unit: Unit| {
+            let plan = planned(&[unit], false);
+            joined(&plan.actions[0])
+        };
+        let own = compile_flags(native("app"));
+        assert!(own.contains("-Wall -Wextra") && !own.contains(" -w "), "{own}");
+        let recipe = compile_flags(Unit { is_recipe: true, ..native("zlib") });
+        assert!(recipe.contains(" -w ") && !recipe.contains("-Wall"), "{recipe}");
+    }
+
+    #[test]
+    fn program_of_c_only_is_linked_with_the_c_compiler() {
+        let c_unit = |name: &str, dependencies| Unit {
+            library_sources: vec![format!("src/{name}.c")],
+            dependencies,
+            ..native(name)
+        };
+        let app = Unit { main: Some("src/main.c".to_owned()), ..c_unit("app", vec![1]) };
+        let linker = |units: &[Unit]| {
+            let plan = planned(units, false);
+            let link = plan.actions.iter().find(|a| a.step == Step::Link).unwrap();
+            link.command.program.clone()
+        };
+        assert_eq!(linker(&[app.clone(), c_unit("zlib", vec![])]), Path::new("/tc/gcc"));
+        assert_eq!(linker(&[app.clone(), native("fmt")]), Path::new("/tc/g++"));
+        assert_eq!(linker(&[app.clone(), built_by_cmake("zlib", &["z"])]), Path::new("/tc/g++"));
+        let cpp_main = Unit { main: Some("src/main.cpp".to_owned()), ..app.clone() };
+        assert_eq!(linker(&[cpp_main, c_unit("zlib", vec![])]), Path::new("/tc/g++"));
+
+        let toolchain = Toolchain {
+            cxx_args: vec!["-m32".to_owned(), "-cxx".to_owned()],
+            cc_args: vec!["-m32".to_owned(), "-cc".to_owned()],
+            ..toolchain()
+        };
+        let plan = plan(&PlanInput {
+            units: &[app, c_unit("zlib", vec![])],
+            root: 0,
+            toolchain: &toolchain,
+            cxx_std: CxxStd::Cxx17,
+            cmake: Path::new("/tc/cmake"),
+            profile: &profile(ProfileKind::Dev),
+            out_dir: Path::new("/work/app/build/dev"),
+            with_tests: false,
+        });
+        let link = plan.actions.iter().find(|a| a.step == Step::Link).unwrap();
+        assert_eq!(link.command.args[..2], ["-m32", "-cc"], "the C compiler's own arguments");
     }
 
     #[test]

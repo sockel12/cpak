@@ -150,6 +150,12 @@ pub enum LayoutError {
     )]
     UnmatchedProgram { target: Origin, pattern: String, what: &'static str },
     #[error(
+        "{first} and {second} are both the main source of the program `{name}`\n  \
+         a program has one main source; rename or remove one of them, or leave one out \
+         with `exclude` under [build]"
+    )]
+    TwoMains { name: String, first: String, second: String },
+    #[error(
         "{target} names {file}, but tests/ holds test sources\n  \
          move the file out of tests/, or make it a test program with [[test]]"
     )]
@@ -164,6 +170,7 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
         rules.programs.iter().any(|target| target.sources.iter().any(|p| fits(p.as_str(), file)))
     };
     let mut sources = Sources::default();
+    let mut mains = Vec::new();
     let mut in_bin = Vec::new();
     let mut outside = Vec::new();
     for file in files {
@@ -179,9 +186,11 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
             continue;
         }
         if let Some(in_src) = file.strip_prefix("src/") {
-            let is_main = CXX_EXTENSIONS.iter().any(|ext| in_src == format!("main.{ext}"));
-            if is_main && sources.main.is_none() {
-                sources.main = Some(file.clone());
+            let is_main = in_src
+                .strip_prefix("main.")
+                .is_some_and(|ext| ext == C_EXTENSION || CXX_EXTENSIONS.contains(&ext));
+            if is_main {
+                mains.push(file.clone());
             } else if in_src.starts_with("bin/") {
                 in_bin.push(file.clone());
             } else {
@@ -194,8 +203,13 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
         }
     }
 
-    let compiled: Vec<&str> =
-        sources.compiled().chain(&in_bin).chain(&outside).map(String::as_str).collect();
+    let compiled: Vec<&str> = sources
+        .compiled()
+        .chain(&mains)
+        .chain(&in_bin)
+        .chain(&outside)
+        .map(String::as_str)
+        .collect();
     let unconditional = (UNCONDITIONAL.to_owned(), rules.exclude);
     for (table, exclude) in std::iter::once(&unconditional).chain(&rules.conditional_exclude) {
         if let Some(pattern) = unmatched(exclude, &compiled) {
@@ -206,8 +220,14 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
     sources.exclude(rules.exclude);
     in_bin.retain(|file| !excluded(rules.exclude, file));
     outside.retain(|file| !excluded(rules.exclude, file));
+    mains.retain(|file| !excluded(rules.exclude, file));
 
     let package = rules.package.to_string();
+    if let [first, second, ..] = &mains[..] {
+        let (first, second) = (first.clone(), second.clone());
+        return Err(LayoutError::TwoMains { name: package, first, second });
+    }
+    sources.main = mains.pop();
     let mut owners: BTreeMap<String, Origin> = BTreeMap::new();
     let mut names: BTreeMap<PackageName, Origin> = BTreeMap::new();
     if let Some(main) = &sources.main {
@@ -585,6 +605,9 @@ mod tests {
             ["src/a.cpp", "src/b.cc", "src/c.cxx", "src/d.c++", "src/e.C", "src/f.CPP", "src/g.c"]
         );
         assert!(is_c_source("src/g.c") && !is_c_source("src/e.C"));
+        assert_eq!(classify(&["src/main.C"]).main.as_deref(), Some("src/main.C"));
+        assert_eq!(classify(&["src/main.c++"]).main.as_deref(), Some("src/main.c++"));
+        assert_eq!(classify(&["src/main.Cpp"]).main, None);
     }
 
     fn classify(paths: &[&str]) -> Sources {
@@ -651,6 +674,38 @@ mod tests {
                 pattern: "src/legasy/**".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn main_written_in_c_is_the_program() {
+        let sources = classify(&["src/main.c", "src/util.c", "src/bin/tool.c"]);
+        assert_eq!(sources.main.as_deref(), Some("src/main.c"));
+        assert_eq!(sources.library, ["src/util.c"]);
+        assert_eq!(sources.programs, [program("tool", &["src/bin/tool.c"])]);
+    }
+
+    #[test]
+    fn two_main_sources_are_named_both() {
+        let pairs = [
+            ("src/main.c", "src/main.cpp"),
+            ("src/main.cc", "src/main.cpp"),
+            // Two files on a file system that tells case apart: C++ and C.
+            ("src/main.C", "src/main.c"),
+        ];
+        for (first, second) in pairs {
+            let error = error_of(&[first, second], "");
+            assert!(
+                error.starts_with(&format!(
+                    "{first} and {second} are both the main source of the program `app`"
+                )),
+                "{error}"
+            );
+        }
+        let sources =
+            arranged(&["src/main.c", "src/main.cpp"], "[build]\nexclude = [\"src/main.c\"]\n")
+                .unwrap();
+        assert_eq!(sources.main.as_deref(), Some("src/main.cpp"));
+        assert!(sources.library.is_empty());
     }
 
     #[test]

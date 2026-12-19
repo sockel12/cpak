@@ -347,3 +347,32 @@ fn links_to_nothing_and_link_loops_do_not_stop_the_build() {
     p.fracht("compdb").toolchain(&gcc).assert().success();
     assert!(p.root().join("compile_commands.json").is_file());
 }
+
+#[test]
+fn program_written_in_c_is_linked_with_the_c_compiler() {
+    let manifest = "[package]\nname = \"cjson\"\nversion = \"1.7.18\"\ncxx-std = \"11\"\n";
+    let p = project()
+        .file("Fracht.toml", manifest)
+        .file("include/cjson/cjson.h", "int parse(void);\n")
+        .file("src/cjson.c", "int parse(void) { return 0; }\n")
+        .file("src/main.c", "int main(void) { return 0; }\n")
+        .file("src/bin/dump.c", "int main(void) { return 0; }\n")
+        .file("tests/.keep", "")
+        .build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_has("Linking cjson");
+
+    for name in ["cjson", "dump"] {
+        let link = gcc.link_of(&format!("build/dev/bin/{name}"));
+        assert_eq!(link.program, "gcc", "{name}: no C++ runtime for C");
+    }
+    let archive = gcc.invocations().into_iter().find(|call| call.program == "ar").unwrap();
+    assert_eq!(archive.args.len(), 3, "main.c is not library code: {:?}", archive.args);
+
+    p.write("src/main.cpp", "int main() {}\n");
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("src/main.c and src/main.cpp are both the main source of the program `cjson`");
+}
