@@ -107,7 +107,7 @@ impl Session {
         if destination.is_dir() {
             return Ok(destination);
         }
-        let entries = self.download(url, expected, archive::unpack)?;
+        let entries = self.download(url, expected, archive::unpack_pinned)?;
         let has_manifest = entries.iter().any(|entry| entry.path == brand::MANIFEST_FILE);
         let entries = if has_manifest { entries } else { archive::without_wrapping_dir(entries) };
         if !entries.iter().any(|entry| entry.path == brand::MANIFEST_FILE) {

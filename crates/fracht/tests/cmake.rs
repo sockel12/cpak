@@ -520,7 +520,56 @@ fn source_in_another_format_is_named_not_called_damaged() {
         .stderr_has("  the file is not damaged, but fracht unpacks only .tar.gz; [..]")
         .stderr_lacks("damaged:");
 
-    let dependency = format!("[dependencies]\ntiny = {{ url = \"{url}\", sha256 = \"{sha256}\" }}\n");
+    let dependency =
+        format!("[dependencies]\ntiny = {{ url = \"{url}\", sha256 = \"{sha256}\" }}\n");
     p.write("Fracht.toml", &format!("{manifest}{dependency}"));
     p.fracht("build").toolchain(&gcc).assert().failure().stderr_has(&format!("{url} {expected}"));
+}
+
+#[test]
+fn pinned_sources_may_unpack_to_4_gib() {
+    let p = package("app").build();
+    let claiming = |size: u64| {
+        let mut header = tar::Header::new_gnu();
+        header.set_path("tiny-1.0/big.bin").unwrap();
+        header.set_size(size);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, header.as_bytes()).unwrap();
+        gz.finish().unwrap()
+    };
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n";
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    for (version, size, expected) in [
+        ("1.0.0", 600 << 20, "the archive is damaged"),
+        (
+            "2.0.0",
+            5 << 30,
+            "the archive unpacks to more than 4 GiB, the limit for an archive pinned by `sha256`",
+        ),
+    ] {
+        let tarball = claiming(size);
+        let path = p.root().with_file_name(format!("tiny-{version}.tar.gz"));
+        fs::write(&path, &tarball).unwrap();
+        let (url, sha256) = (format!("file://{}", path.display()), Sha256::of(&tarball));
+        let recipe = format!("\n[source]\nurl = \"{url}\"\nsha256 = \"{sha256}\"\n");
+        registry().package("tiny", version).manifest_tables(&recipe).publish(&p);
+
+        p.write("Fracht.toml", &format!("{manifest}[dependencies]\ntiny = \"={version}\"\n"));
+        p.fracht("build")
+            .toolchain(&gcc)
+            .assert()
+            .failure()
+            .stderr_has(&format!("error: the source of `tiny`: {url}: {expected}"));
+
+        let dependency =
+            format!("[dependencies]\ntiny = {{ url = \"{url}\", sha256 = \"{sha256}\" }}\n");
+        p.write("Fracht.toml", &format!("{manifest}{dependency}"));
+        p.fracht("build")
+            .toolchain(&gcc)
+            .assert()
+            .failure()
+            .stderr_has(&format!("{url}: {expected}"));
+    }
 }

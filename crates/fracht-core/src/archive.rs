@@ -2,6 +2,7 @@
 //! `Fracht.toml` at the top level. Archives are handled in memory; they hold
 //! one package's sources, not build output.
 
+use std::fmt;
 use std::io::Read;
 use std::path::{Component, Path};
 
@@ -12,8 +13,33 @@ use flate2::write::GzEncoder;
 use crate::brand;
 use crate::manifest::{Manifest, ManifestError};
 
-/// Refuses archives that unpack to more than this, as a guard against decompression bombs.
-const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
+/// How much an archive may unpack to, as a guard against decompression bombs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// 512 MiB for a package archive from a registry, which holds one package's sources.
+    Package,
+    /// 4 GiB for an archive whose `sha256` the user wrote down: upstream
+    /// sources such as Boost's are larger than any package.
+    Pinned,
+}
+
+impl Limit {
+    pub fn bytes(self) -> u64 {
+        match self {
+            Self::Package => 512 * 1024 * 1024,
+            Self::Pinned => 4 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+impl fmt::Display for Limit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Package => "512 MiB, the limit for a package archive",
+            Self::Pinned => "4 GiB, the limit for an archive pinned by `sha256`",
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -33,8 +59,8 @@ pub enum ArchiveError {
     UnsafePath(String),
     #[error("the archive contains `{0}`, which is neither a regular file nor a directory")]
     UnsupportedEntry(String),
-    #[error("the archive unpacks to more than {} MiB", MAX_UNPACKED_BYTES / (1024 * 1024))]
-    TooLarge,
+    #[error("the archive unpacks to more than {0}")]
+    TooLarge(Limit),
     #[error("the archive has no {} at its top level", brand::MANIFEST_FILE)]
     NoManifest,
     #[error("the archive's {} is invalid:\n{}", brand::MANIFEST_FILE, .0)]
@@ -62,14 +88,20 @@ pub fn pack(entries: &[Entry]) -> Result<Vec<u8>, ArchiveError> {
 
 pub fn unpack(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
     check_gzip(archive)?;
-    read_entries(GzDecoder::new(archive), Links::Refuse)
+    read_entries(GzDecoder::new(archive), Links::Refuse, Limit::Package)
+}
+
+/// Like [`unpack`] for the package archive of a `url` dependency.
+pub fn unpack_pinned(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
+    check_gzip(archive)?;
+    read_entries(GzDecoder::new(archive), Links::Refuse, Limit::Pinned)
 }
 
 /// Unpacks a source tarball that someone else made. A link to a file in the
 /// archive becomes a copy of that file; other links and special files are left out.
 pub fn unpack_upstream(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
     check_gzip(archive)?;
-    read_entries(GzDecoder::new(archive), Links::Copy)
+    read_entries(GzDecoder::new(archive), Links::Copy, Limit::Pinned)
 }
 
 /// Tells another format by its first bytes, which the gzip decoder would
@@ -93,7 +125,7 @@ fn check_gzip(archive: &[u8]) -> Result<(), ArchiveError> {
 
 /// Like [`unpack`] for a tar that is not compressed, as `git archive` writes it.
 pub fn unpack_tar(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
-    read_entries(archive, Links::Refuse)
+    read_entries(archive, Links::Refuse, Limit::Package)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,7 +134,7 @@ enum Links {
     Copy,
 }
 
-fn read_entries(tar: impl Read, links: Links) -> Result<Vec<Entry>, ArchiveError> {
+fn read_entries(tar: impl Read, links: Links, limit: Limit) -> Result<Vec<Entry>, ArchiveError> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut linked = Vec::new();
     let mut unpacked_bytes = 0u64;
@@ -128,8 +160,8 @@ fn read_entries(tar: impl Read, links: Links) -> Result<Vec<Entry>, ArchiveError
             _ => continue,
         }
         unpacked_bytes += file.size();
-        if unpacked_bytes > MAX_UNPACKED_BYTES {
-            return Err(ArchiveError::TooLarge);
+        if unpacked_bytes > limit.bytes() {
+            return Err(ArchiveError::TooLarge(limit));
         }
         let executable = file.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
         let mut contents = Vec::new();
@@ -139,8 +171,8 @@ fn read_entries(tar: impl Read, links: Links) -> Result<Vec<Entry>, ArchiveError
     for (path, target) in linked {
         if let Some(original) = entries.iter().find(|entry| entry.path == target) {
             unpacked_bytes += original.contents.len() as u64;
-            if unpacked_bytes > MAX_UNPACKED_BYTES {
-                return Err(ArchiveError::TooLarge);
+            if unpacked_bytes > limit.bytes() {
+                return Err(ArchiveError::TooLarge(limit));
             }
             entries.push(Entry { path, ..original.clone() });
         }
@@ -293,6 +325,40 @@ mod tests {
             }
         }
         assert!(unpack_tar(&tar).is_ok(), "what git writes stays readable");
+    }
+
+    /// A tar whose only file claims `size` bytes and holds none of them.
+    fn claiming(size: u64) -> Vec<u8> {
+        let mut header = tar::Header::new_gnu();
+        header.set_path("big.bin").unwrap();
+        header.set_size(size);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        std::io::Write::write_all(&mut gz, header.as_bytes()).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn packages_unpack_to_512_mib_and_pinned_archives_to_4_gib() {
+        let mib = 1024 * 1024;
+        let over_package = claiming(512 * mib + 1);
+        let error = unpack(&over_package).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "the archive unpacks to more than 512 MiB, the limit for a package archive"
+        );
+        for result in [unpack_pinned(&over_package), unpack_upstream(&over_package)] {
+            assert!(matches!(result, Err(ArchiveError::Damaged(_))), "the size is allowed");
+        }
+
+        let over_pinned = claiming(4096 * mib + 1);
+        let error = unpack_upstream(&over_pinned).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "the archive unpacks to more than 4 GiB, the limit for an archive pinned by `sha256`"
+        );
+        assert!(matches!(unpack_pinned(&over_pinned), Err(ArchiveError::TooLarge(Limit::Pinned))));
     }
 
     #[test]
