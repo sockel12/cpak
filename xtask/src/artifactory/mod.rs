@@ -435,8 +435,10 @@ impl Artifactory {
         step(&format!("Artifactory answers on {}", artifactory.url));
 
         step("waiting for Artifactory to start, which takes minutes");
-        artifactory.wait_until_up()?;
+        // Artifactory deletes the token file a minute after writing it, which
+        // can be before it answers; read it as soon as it is there.
         let admin_token = artifactory.admin_token()?;
+        artifactory.wait_until_up()?;
         artifactory.publisher_token =
             artifactory.token(&admin_token, "admin", "applied-permissions/user")?;
         artifactory.reader_token =
