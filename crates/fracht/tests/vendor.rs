@@ -75,3 +75,60 @@ fn vendored_copy_is_checked_against_what_was_vendored() {
         "  b 1.1.0: vendor/b-1.1.0 has no .fracht-vendored file, which fracht 0.1 did not write",
     );
 }
+
+#[test]
+fn vendored_git_copy_is_used_only_for_the_reference_it_was_vendored_for() {
+    if !std::path::Path::new("/usr/bin/git").is_file() {
+        eprintln!("SKIPPED: no git in /usr/bin");
+        return;
+    }
+    let p = package("app").build();
+    let git = |args: &str| {
+        p.command("/usr/bin/git")
+            .args("-c user.name=t -c user.email=t@example.invalid -C ../gitlib")
+            .args(args)
+    };
+    p.write(
+        "../gitlib/Fracht.toml",
+        "[package]\nname = \"gitlib\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n",
+    );
+    p.write("../gitlib/include/gitlib/gitlib.hpp", "#pragma once\n");
+    p.write("../gitlib/src/gitlib.cpp", "int first;\n");
+    for command in ["init --quiet", "add .", "commit --quiet -m first", "tag v1"] {
+        git(command).assert().success();
+    }
+    p.write("../gitlib/src/gitlib.cpp", "int second;\n");
+    for command in ["commit --quiet -am second", "tag v2"] {
+        git(command).assert().success();
+    }
+    let repository = p.root().with_file_name("gitlib");
+    let manifest = p.read("Fracht.toml");
+    let depend_on = |tag: &str| {
+        let line = format!("gitlib = {{ git = \"{}\", tag = \"{tag}\" }}", repository.display());
+        p.write("Fracht.toml", &format!("{manifest}[dependencies]\n{line}\n"));
+    };
+
+    depend_on("v1");
+    p.fracht("vendor").assert().success().stderr_has("Vendored gitlib 1.0.0");
+    p.fracht("tree").assert().success().stdout_has("gitlib 1.0.0 (vendor)").stderr_lacks("warning");
+
+    depend_on("v2");
+    p.fracht("tree").assert().success().stdout_has("gitlib 1.0.0 ([..]#[..])").stderr_has(
+        "  gitlib 1.0.0: vendor/gitlib-1.0.0 was copied from another archive or commit[..]",
+    );
+
+    // A lockfile of fracht 0.1 names no reference: git is asked once, and
+    // the copy is used again once the lockfile names its reference.
+    depend_on("v1");
+    p.fracht("tree").assert().success();
+    let lock = p.read("Fracht.lock");
+    assert!(lock.contains("?tag=v1#"), "{lock}");
+    p.write("Fracht.lock", &lock.replace("?tag=v1#", "#"));
+    p.fracht("tree")
+        .assert()
+        .success()
+        .stdout_has("gitlib 1.0.0 ([..]#[..])")
+        .stderr_lacks("warning");
+    assert!(p.read("Fracht.lock").contains("?tag=v1#"));
+    p.fracht("tree").assert().success().stdout_has("gitlib 1.0.0 (vendor)").stderr_lacks("warning");
+}
