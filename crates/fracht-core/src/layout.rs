@@ -23,6 +23,33 @@ pub struct Sources {
     pub headers: BTreeSet<String>,
 }
 
+impl Sources {
+    /// The files that are compiled, in no particular order.
+    pub fn compiled(&self) -> impl Iterator<Item = &String> {
+        self.main.iter().chain(&self.library).chain(&self.tests)
+    }
+
+    /// Takes the files that one of `patterns` matches out of what is compiled.
+    pub fn exclude<P: AsRef<str>>(&mut self, patterns: &[P]) {
+        let kept = |file: &String| !patterns.iter().any(|pattern| fits(pattern.as_ref(), file));
+        self.main = self.main.take().filter(kept);
+        self.library.retain(kept);
+        self.tests.retain(kept);
+    }
+}
+
+/// The first of `patterns` that matches none of `files`.
+pub fn unmatched<'a, P: AsRef<str>>(patterns: &'a [P], files: &[&str]) -> Option<&'a str> {
+    patterns.iter().map(AsRef::as_ref).find(|pattern| !files.iter().any(|file| fits(pattern, file)))
+}
+
+/// Whether `file` is matched by `pattern`, which is a path or contains `*`
+/// and `**` as in [`select`].
+fn fits(pattern: &str, file: &str) -> bool {
+    let pattern: Vec<&str> = pattern.split('/').filter(|part| *part != ".").collect();
+    matches(&pattern, &file.split('/').collect::<Vec<_>>())
+}
+
 pub fn is_c_source(path: &str) -> bool {
     extension(path) == Some(C_EXTENSION)
 }
@@ -166,6 +193,37 @@ mod tests {
         assert_eq!(sources.library, ["src/app.cpp", "src/detail/util.cc", "src/legacy.c"]);
         assert_eq!(sources.tests, ["tests/app_test.cpp"]);
         assert!(sources.headers.contains("app/app.hpp"));
+    }
+
+    #[test]
+    fn excluded_files_are_not_compiled() {
+        let mut sources = classify(&files(&[
+            "src/app.cpp",
+            "src/legacy/old.cpp",
+            "src/legacy/older.c",
+            "src/main.cpp",
+            "src/os_win32.cpp",
+            "tests/app_test.cpp",
+            "tests/slow_test.cpp",
+        ]));
+        let patterns =
+            ["src/legacy/**", "src/*_win32.cpp", "tests/slow_test.cpp", "./src/main.cpp"];
+        let compiled: Vec<&str> = sources.compiled().map(String::as_str).collect();
+        assert_eq!(unmatched(&patterns, &compiled), None);
+        sources.exclude(&patterns);
+        assert_eq!(sources.main, None);
+        assert_eq!(sources.library, ["src/app.cpp"]);
+        assert_eq!(sources.tests, ["tests/app_test.cpp"]);
+    }
+
+    #[test]
+    fn pattern_that_matches_nothing_is_named() {
+        let sources = classify(&files(&["src/app.cpp", "include/app/app.hpp"]));
+        let compiled: Vec<&str> = sources.compiled().map(String::as_str).collect();
+        let patterns = ["src/*.cpp", "src/legacy/**", "include/app/app.hpp", "src/app.cp"];
+        assert_eq!(unmatched(&patterns, &compiled), Some("src/legacy/**"));
+        assert_eq!(unmatched(&patterns[2..], &compiled), Some("include/app/app.hpp"));
+        assert_eq!(unmatched(&patterns[3..], &compiled), Some("src/app.cp"));
     }
 
     #[test]

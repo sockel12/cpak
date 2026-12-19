@@ -172,6 +172,31 @@ fn own_header_in_angle_brackets_is_rejected_before_compiling() {
 }
 
 #[test]
+fn own_header_in_angle_brackets_in_a_test_concerns_only_the_commands_that_compile_tests() {
+    let p = package("app").file("tests/app_test.cpp", "#include <app/app.hpp>\n").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    p.fracht("compdb").toolchain(&gcc).assert().success();
+
+    gcc.clear_invocations();
+    p.fracht("test")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("error: headers of the package itself must be included with quotes")
+        .stderr_has(
+            "tests/app_test.cpp:1: write #include \"app/app.hpp\" instead of <app/app.hpp>",
+        );
+    assert!(gcc.compilations().is_empty());
+
+    let tools = p.install_tools(fakecc::clang_tools("18.1.8"));
+    p.fracht("tidy").toolchain(&gcc).clang_tools(&tools).assert().failure().stderr_has(
+        "tests/app_test.cpp:1: write #include \"app/app.hpp\" instead of <app/app.hpp>",
+    );
+    assert!(tools.runs().is_empty());
+}
+
+#[test]
 fn package_without_the_fixed_directories_is_rejected() {
     let p = project()
         .file("Fracht.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n")
@@ -370,4 +395,64 @@ fn dry_run_prints_the_commands_and_runs_none() {
         .stdout_has("[..]/g++ [..] -o [..]/build/dev/bin/app");
     assert!(gcc.compilations().is_empty());
     assert!(!p.root().join("build/dev").exists());
+}
+
+#[test]
+fn excluded_files_are_packaged_and_formatted_but_not_compiled_or_checked() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dev-dependencies]\ngoogletest = \"1\"\n\n\
+                    [build]\nexclude = [\"src/legacy/**\", \"tests/slow_test.cpp\"]\n";
+    let p = package("app")
+        .file("Fracht.toml", manifest)
+        .file("src/legacy/old.cpp", "#include <app/app.hpp>\n// UNFORMATTED\n")
+        .file("tests/slow_test.cpp", "#include <app/app.hpp>\n")
+        .build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("test").toolchain(&gcc).assert().success().stderr_lacks("old.cpp");
+    let compiled = gcc.compiled_sources();
+    assert!(compiled.contains(&"app_test.cpp".to_owned()), "{compiled:?}");
+    assert!(!compiled.iter().any(|file| file == "old.cpp" || file == "slow_test.cpp"));
+
+    let database = p.read("build/compile_commands.json");
+    assert!(database.contains("app_test.cpp"), "{database}");
+    assert!(!database.contains("old.cpp") && !database.contains("slow_test.cpp"), "{database}");
+
+    let tools = p.install_tools(fakecc::clang_tools("18.1.8"));
+    p.fracht("tidy").toolchain(&gcc).clang_tools(&tools).assert().success();
+    assert_eq!(tools.tidied_sources(), ["app.cpp", "app_test.cpp", "main.cpp"]);
+    p.fracht("fmt").clang_tools(&tools).assert().success();
+    assert!(p.read("src/legacy/old.cpp").contains("FORMATTED"));
+    assert!(!p.read("src/legacy/old.cpp").contains("UNFORMATTED"));
+
+    p.fracht("package --list")
+        .assert()
+        .success()
+        .stdout_has("src/legacy/old.cpp")
+        .stdout_has("tests/slow_test.cpp");
+}
+
+#[test]
+fn exclude_pattern_that_matches_no_source_is_an_error() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [build]\nexclude = [\"src/*.cpp\", \"src/legasy/**\"]\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has(
+            "error: `exclude` under [build] of package `app` has the pattern `src/legasy/**`, \
+             which matches none of its sources",
+        )
+        .stderr_has("  patterns are relative to [..]/project, [..]");
+    assert!(gcc.invocations().is_empty());
+
+    p.write("Fracht.toml", &manifest.replace("src/legasy/**", "../src/app.cpp"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("Fracht.toml: TOML parse error at line 7[..]")
+        .stderr_has("`../src/app.cpp` leaves the package through `..`");
 }

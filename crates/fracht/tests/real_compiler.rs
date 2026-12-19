@@ -211,6 +211,32 @@ fn library_built_by_cmake_links_into_the_program() {
         .stderr_has("Configuring greet")
         .stdout_has("Hello from base!!");
     p.fracht("-C app build").env("CMAKE", &cmake).assert().success().stderr_lacks("greet");
+
+    // As in zstd, whose CMake project lies in build/cmake.
+    std::fs::remove_file(p.root().join("greet/CMakeLists.txt")).unwrap();
+    p.write(
+        "greet/build/cmake/CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.5)\nproject(greet CXX)\n\
+         set(ROOT ${PROJECT_SOURCE_DIR}/../..)\n\
+         find_package(base REQUIRED)\n\
+         add_library(greet ${ROOT}/src/greet.cpp)\n\
+         target_include_directories(greet PUBLIC ${ROOT}/include)\n\
+         target_link_libraries(greet PRIVATE base::base)\n\
+         target_compile_definitions(greet PRIVATE GREET_MARK=\"${GREET_MARK}\")\n\
+         install(TARGETS greet ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})\n\
+         install(DIRECTORY ${ROOT}/include/ DESTINATION include)\n",
+    );
+    p.write(
+        "greet/Fracht.toml",
+        &p.read("greet/Fracht.toml")
+            .replace("[build.cmake]\n", "[build.cmake]\nsource-dir = \"build/cmake\"\n"),
+    );
+    p.fracht("-C app run")
+        .env("CMAKE", &cmake)
+        .assert()
+        .success()
+        .stderr_has("Configuring greet")
+        .stdout_has("Hello from base!!");
 }
 
 #[test]

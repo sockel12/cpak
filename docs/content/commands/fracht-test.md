@@ -15,6 +15,8 @@ fracht test [OPTIONS] [FILTER] [-- <ARGS>...]
 
 `fracht test` builds every source file in `tests/` into `build/<profile>/bin/<name>-tests`, links it with the package's library and its dependencies including `[dev-dependencies]`, and runs it. The exit code is that of the test program.
 
+Before compiling, it checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/` as well as in `include/` and `src/`.
+
 `FILTER` is a plain word, which runs the tests whose name contains it, or a googletest filter. A filter containing `*`, `?`, `:` or `-` is passed as given. Arguments after `--` go to the test program.
 
 ## Options

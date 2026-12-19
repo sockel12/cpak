@@ -35,6 +35,13 @@ pub enum PackageError {
         tool = brand::TOOL_NAME
     )]
     MissingDirectory { name: String, dir: &'static str },
+    #[error(
+        "`exclude` under [build] of package `{name}` has the pattern `{pattern}`, which matches none of its sources\n  \
+         patterns are relative to {}, and only files that would be compiled can be excluded; \
+         correct the pattern or remove it",
+        root.display()
+    )]
+    UnmatchedExclude { name: String, pattern: String, root: PathBuf },
     #[error("{}", describe(.0))]
     AngleIncludes(Vec<OwnHeaderInAngles>),
     #[error(transparent)]
@@ -100,6 +107,16 @@ impl Package {
             };
             self.sources.library = layout::select(entries, &files);
         }
+        let exclude = &self.manifest.build.exclude;
+        let compiled: Vec<&str> = self.sources.compiled().map(String::as_str).collect();
+        if let Some(pattern) = layout::unmatched(exclude, &compiled) {
+            return Err(PackageError::UnmatchedExclude {
+                name: self.manifest.package.name.to_string(),
+                pattern: pattern.to_owned(),
+                root: self.source_root.clone(),
+            });
+        }
+        self.sources.exclude(exclude);
         Ok(self)
     }
 
@@ -107,16 +124,27 @@ impl Package {
         self.manifest.build.system == BuildSystem::Cmake
     }
 
+    /// Where CMake finds the top-level `CMakeLists.txt` of a package it builds.
+    pub fn cmake_source_dir(&self) -> PathBuf {
+        // Collecting the components drops the `.` of a directory that is the root itself.
+        self.source_root.join(self.manifest.build.cmake.source_dir()).components().collect()
+    }
+
     /// The files whose change calls for building again, for a package that
     /// another build system compiles. Relative to the source root.
     pub fn tracked_files(&self) -> Result<Vec<String>, IoError> {
         let own_output = format!("{}/", layout::BUILD_DIR);
+        // A CMake project may lie below `build/`, as zstd's does in `build/cmake`.
+        let source_dir = self.cmake_source_dir();
+        let source_dir = source_dir.strip_prefix(&self.source_root).unwrap_or(&source_dir);
+        let project = format!("{}/", source_dir.to_string_lossy());
         let files = fsx::files_below(&self.source_root)?;
-        Ok(files.into_iter().filter(|file| !file.starts_with(&own_output)).collect())
+        let tracked = |file: &String| !file.starts_with(&own_output) || file.starts_with(&project);
+        Ok(files.into_iter().filter(tracked).collect())
     }
 
-    /// The rules for a package under development. Packages from a registry
-    /// passed them when they were published.
+    /// The rules for a package under development, for its headers, library
+    /// and program. Packages from a registry passed them when they were published.
     pub fn check_layout(&self) -> Result<(), PackageError> {
         if !self.manifest.uses_fixed_layout() {
             return Ok(());
@@ -127,18 +155,24 @@ impl Package {
                 return Err(PackageError::MissingDirectory { name, dir });
             }
         }
-
         let headers =
             self.sources.headers.iter().map(|header| format!("{}/{header}", layout::INCLUDE_DIR));
-        let sources = self
-            .sources
-            .library
-            .iter()
-            .chain(&self.sources.main)
-            .chain(&self.sources.tests)
-            .cloned();
+        let sources = self.sources.library.iter().chain(&self.sources.main).cloned();
+        self.check_includes(headers.chain(sources))
+    }
+
+    /// The include rule of [`Package::check_layout`] for the test sources,
+    /// for the commands that compile them.
+    pub fn check_tests(&self) -> Result<(), PackageError> {
+        if !self.manifest.uses_fixed_layout() {
+            return Ok(());
+        }
+        self.check_includes(self.sources.tests.iter().cloned())
+    }
+
+    fn check_includes(&self, files: impl Iterator<Item = String>) -> Result<(), PackageError> {
         let mut found = Vec::new();
-        for file in headers.chain(sources) {
+        for file in files {
             // Not every header is text a compiler would accept as UTF-8; such files are skipped.
             let Ok(text) = String::from_utf8(fsx::read(&self.root.join(&file))?) else { continue };
             let includes = layout::angle_includes_of_own_headers(&text, &self.sources.headers);
@@ -160,11 +194,14 @@ impl Package {
         let fixed = self.manifest.uses_fixed_layout();
         let exports = &self.manifest.exports;
         let default_include = || vec![layout::INCLUDE_DIR.to_owned()];
+        let lists = self.cmake_source_dir().join(cmake::LISTS_FILE);
+        let cmake_lists = lists.strip_prefix(&self.source_root).unwrap_or(&lists);
         let cmake = self.is_built_by_cmake().then(|| CMakeBuild {
+            source_dir: self.cmake_source_dir(),
             options: build.cmake.options.clone().into_iter().collect(),
             libs: exports.libs.clone(),
             include_dirs: exports.include_dirs.clone().unwrap_or_else(default_include),
-            inputs: vec![cmake::LISTS_FILE.to_owned()],
+            inputs: vec![cmake_lists.to_string_lossy().into_owned()],
         });
         let (include_dirs, private_include_dirs) = if cmake.is_some() {
             (Vec::new(), Vec::new())

@@ -39,13 +39,29 @@ pub enum ManifestError {
          its public headers belong in include/, private ones next to the sources in src/"
     )]
     RecipeOnly { key: &'static str },
+    #[error(
+        "`exclude` under [build] chooses among the files fracht compiles, but CMake builds this package\n  \
+         leave the files out in its CMakeLists.txt or switch them off through `options` under [build.cmake]"
+    )]
+    ExcludeWithCMake,
+    #[error(
+        "`source-dir` under [build.cmake] needs `system = \"cmake\"` under [build]\n  \
+         it names the directory with the top-level CMakeLists.txt of a package that CMake builds"
+    )]
+    SourceDirWithoutCMake,
 }
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
         let manifest: Self = toml::from_str(text)?;
+        let build = &manifest.build;
+        if build.system == BuildSystem::Cmake && !build.exclude.is_empty() {
+            return Err(ManifestError::ExcludeWithCMake);
+        }
+        if build.system != BuildSystem::Cmake && build.cmake.source_dir.is_some() {
+            return Err(ManifestError::SourceDirWithoutCMake);
+        }
         if manifest.uses_fixed_layout() {
-            let build = &manifest.build;
             let set = [
                 ("include-dirs", build.include_dirs.is_some()),
                 ("private-include-dirs", !build.private_include_dirs.is_empty()),
@@ -219,6 +235,8 @@ pub struct Build {
     pub system: BuildSystem,
     /// Source files relative to the package root. Recipes only.
     pub sources: Option<Vec<String>>,
+    /// Patterns of sources not to compile, relative to where `sources` are.
+    pub exclude: Vec<RelativePath>,
     /// Public include directories. Recipes only; native packages use `include`.
     pub include_dirs: Option<Vec<String>>,
     pub private_include_dirs: Vec<String>,
@@ -233,6 +251,51 @@ pub struct Build {
 pub struct CMake {
     pub options: BTreeMap<String, String>,
     pub minimum: Option<String>,
+    /// The directory with the top-level `CMakeLists.txt`, if not the root.
+    pub source_dir: Option<RelativePath>,
+}
+
+impl CMake {
+    pub fn source_dir(&self) -> &str {
+        self.source_dir.as_ref().map_or(".", RelativePath::as_str)
+    }
+}
+
+/// A path or pattern inside the package, with `/` separators.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct RelativePath(String);
+
+impl RelativePath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for RelativePath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for RelativePath {
+    type Error = String;
+
+    fn try_from(path: String) -> Result<Self, Self::Error> {
+        if path.is_empty() {
+            return Err("an empty path names nothing; write `.` for the package root".to_owned());
+        }
+        if path.starts_with('/') || path.contains('\\') {
+            return Err(format!(
+                "`{path}` is not a relative path with `/` separators; \
+                 write it relative to the package root, such as `build/cmake`"
+            ));
+        }
+        if path.split('/').any(|part| part == "..") {
+            return Err(format!("`{path}` leaves the package through `..`"));
+        }
+        Ok(Self(path))
+    }
 }
 
 /// What packages depending on this one get, beyond its headers and library.
@@ -460,6 +523,53 @@ mod tests {
         ))
         .unwrap();
         assert!(!recipe.uses_fixed_layout());
+    }
+
+    #[test]
+    fn exclude_keeps_the_fixed_layout() {
+        let manifest =
+            parse_with("[build]\nexclude = [\"src/legacy/**\", \"tests/slow_test.cpp\"]\n")
+                .unwrap();
+        assert!(manifest.uses_fixed_layout());
+        let exclude: Vec<&str> = manifest.build.exclude.iter().map(RelativePath::as_str).collect();
+        assert_eq!(exclude, ["src/legacy/**", "tests/slow_test.cpp"]);
+    }
+
+    #[test]
+    fn cmake_source_dir_defaults_to_the_root() {
+        let cmake = "[build]\nsystem = \"cmake\"\n";
+        assert_eq!(parse_with(cmake).unwrap().build.cmake.source_dir(), ".");
+        let manifest =
+            parse_with(&format!("{cmake}[build.cmake]\nsource-dir = \"build/cmake\"\n")).unwrap();
+        assert_eq!(manifest.build.cmake.source_dir(), "build/cmake");
+    }
+
+    #[test]
+    fn paths_outside_the_package_are_refused() {
+        for (path, reason) in [
+            ("", "an empty path names nothing"),
+            ("/opt/zstd", "`/opt/zstd` is not a relative path"),
+            ("build\\\\cmake", "is not a relative path with `/` separators"),
+            ("../zstd", "`../zstd` leaves the package through `..`"),
+            ("build/../../x", "leaves the package"),
+        ] {
+            let source_dir =
+                format!("[build]\nsystem = \"cmake\"\n[build.cmake]\nsource-dir = \"{path}\"\n");
+            let exclude = format!("[build]\nexclude = [\"{path}\"]\n");
+            for extra in [source_dir, exclude] {
+                let error = parse_with(&extra).unwrap_err().to_string();
+                assert!(error.contains(reason) && error.contains("line "), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn source_choices_are_refused_where_they_would_be_ignored() {
+        let error =
+            parse_with("[build]\nsystem = \"cmake\"\nexclude = [\"src/a.cpp\"]\n").unwrap_err();
+        assert!(error.to_string().starts_with("`exclude` under [build]"), "{error}");
+        let error = parse_with("[build.cmake]\nsource-dir = \"build/cmake\"\n").unwrap_err();
+        assert!(error.to_string().starts_with("`source-dir` under [build.cmake]"), "{error}");
     }
 
     #[test]

@@ -3,7 +3,7 @@ title: Package layout
 weight: 20
 summary: The fixed layout and the include rule.
 ---
-A package has a fixed layout. There is no list of source files in `Fracht.toml`; fracht builds what is there.
+A package has a fixed layout. There is no list of source files in `Fracht.toml`; fracht builds what is there, except for the files that `exclude` in `[build]` leaves out.
 
 | Path | Role |
 |---|---|
@@ -24,6 +24,17 @@ Sources end in `.cpp`, `.cc`, `.cxx` or `.c`. New files are found on the next bu
 - Everything in `tests/` is linked with the library and the dependencies, including `[dev-dependencies]`, into `build/dev/bin/<name>-tests`.
 - A package with headers only has no library.
 
+## Leaving files out
+
+Files that belong to the package but must not be compiled, such as the sources of another platform or old code kept for reference, can stay where they are. `exclude` in `[build]` names them, as paths or patterns relative to the package root:
+
+```toml
+[build]
+exclude = ["src/legacy/**", "tests/slow_test.cpp"]
+```
+
+The package keeps the fixed layout. Excluded files are not compiled and not checked, but `fracht fmt` formats them and `fracht package` includes them. Each entry must match a file that would otherwise be compiled. See [the manifest]({{< relref "reference/manifest.md#leaving-files-out" >}}).
+
 ## Include rule
 
 Include the package's own headers with quotes. Include the headers of dependencies with angle brackets.
@@ -39,6 +50,8 @@ fracht puts `include/` and `src/` on the include path for quoted includes only, 
 error: headers of the package itself must be included with quotes
   src/main.cpp:1: write #include "hello/hello.hpp" instead of <hello/hello.hpp>
 ```
+
+The headers in `include/` and the sources in `src/` are checked by every command that builds the package. The sources in `tests/` are checked by the commands that compile them: `fracht test` and `fracht tidy`. `fracht package` and `fracht publish` check them as well.
 
 ## Warnings
 
