@@ -32,8 +32,9 @@ pub struct HostRules {
 pub enum Flavor {
     #[default]
     Forge,
-    /// `PUT` stores and replaces files anywhere, and a request without the
-    /// token gets 401 with an error body in JSON.
+    /// `PUT` stores and replaces files anywhere, a request without the
+    /// token gets 401 with an error body in JSON, and `.` and `..` in a path
+    /// are taken literally.
     Artifactory,
 }
 
@@ -121,6 +122,9 @@ impl Served {
             }
             _ if !allowed => ("404 Not Found", b"Not found.".to_vec()),
             _ if redirect.is_some() => ("302 Found", Vec::new()),
+            _ if artifactory && path.split('/').any(|segment| matches!(segment, "." | "..")) => {
+                ("404 Not Found", b"{}".to_vec())
+            }
             "GET" => match fs::read(&file) {
                 Ok(content) => ("200 OK", content),
                 Err(_) => ("404 Not Found", b"Not found.".to_vec()),

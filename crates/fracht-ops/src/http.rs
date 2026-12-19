@@ -215,7 +215,35 @@ fn resolve(base: &str, location: &str) -> String {
 /// `relative` seen from the directory of `base`, for URLs and paths alike.
 pub fn join(base: &str, relative: &str) -> String {
     let directory_end = base.rfind('/').map_or(0, |at| at + 1);
-    format!("{}{relative}", &base[..directory_end.max(origin(base).len().min(base.len()))])
+    let joined =
+        format!("{}{relative}", &base[..directory_end.max(origin(base).len().min(base.len()))]);
+    if local_path(base).is_some() { joined } else { without_dot_segments(&joined) }
+}
+
+/// Resolves `.` and `..` in the path of a URL, as RFC 3986 asks of the
+/// client: servers such as Artifactory take them literally and answer 404.
+fn without_dot_segments(url: &str) -> String {
+    let origin = origin(url);
+    let rest = &url[origin.len()..];
+    let (path, suffix) = rest.find(['?', '#']).map_or((rest, ""), |at| rest.split_at(at));
+    if path.is_empty() {
+        return url.to_owned();
+    }
+    let segments: Vec<&str> = path.split('/').skip(1).collect();
+    let mut kept: Vec<&str> = Vec::new();
+    for (index, segment) in segments.iter().enumerate() {
+        if !matches!(*segment, "." | "..") {
+            kept.push(segment);
+            continue;
+        }
+        if *segment == ".." {
+            kept.pop();
+        }
+        if index + 1 == segments.len() {
+            kept.push("");
+        }
+    }
+    format!("{origin}/{}{suffix}", kept.join("/"))
 }
 
 fn first_line(body: &[u8]) -> String {
@@ -262,6 +290,23 @@ mod tests {
         );
         assert_eq!(local_path("/srv/registry"), Some("/srv/registry".into()));
         assert_eq!(local_path("https://a.example/x"), None);
+    }
+
+    #[test]
+    fn dot_segments_of_urls_are_resolved_and_those_of_paths_kept() {
+        let base = "https://a.example/artifactory/repo/index/";
+        assert_eq!(
+            join(base, "../archives/x.fracht"),
+            "https://a.example/artifactory/repo/archives/x.fracht"
+        );
+        assert_eq!(
+            join(base, "./a/../b?q=../c"),
+            "https://a.example/artifactory/repo/index/b?q=../c"
+        );
+        assert_eq!(join(base, "../../../../x"), "https://a.example/x");
+        assert_eq!(join(base, "a/.."), "https://a.example/artifactory/repo/index/");
+        assert_eq!(resolve("https://a.example/d/f", "../z"), "https://a.example/z");
+        assert_eq!(join("file:///srv/index/", "../x"), "file:///srv/index/../x");
     }
 
     #[test]

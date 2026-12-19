@@ -23,7 +23,7 @@ The index root is the `index` URL or directory of the registry. fracht adds a tr
 | `dl` | Required. Download URL template. fracht replaces `{name}`, `{version}` and `{sha256}`, the last with the 64 hexadecimal digits from the index. It may point to another origin; requests there carry no credentials. |
 | `api` | Base URL of the publish API, without a trailing slash. Leave it out for a static registry. |
 
-A `dl` without `://` that does not start with `/` is relative and joined to the index root. Any other `dl` is used as it is: a full URL or an absolute file path. For an HTTP registry, use a full URL. fracht keeps a copy of `config.json` and of every package file it read for offline use, including the answer that a package does not exist. Unknown keys are ignored.
+A `dl` without `://` that does not start with `/` is relative and joined to the index root; for an HTTP registry, fracht resolves `.` and `..` in the result itself, since not every server does. Any other `dl` is used as it is: a full URL or an absolute file path. fracht keeps a copy of `config.json` and of every package file it read for offline use, including the answer that a package does not exist. Unknown keys are ignored.
 
 ### Package files
 

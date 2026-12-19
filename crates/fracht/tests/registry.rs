@@ -604,6 +604,10 @@ fn registry_in_an_artifactory_repository_is_published_with_fracht_and_names_refu
     assert!(host.read("index/my/li/mylib").unwrap().contains("\"yanked\":true"));
     lib.fracht("yank 0.1.0 --undo").env(TOKEN_VARIABLE, "s3cret").assert().success();
 
+    host.write(
+        "index/config.json",
+        r#"{"dl": "../archives/{name}/{version}/{name}-{version}.fracht"}"#,
+    );
     let user = app("mylib = \"0.1\"\n").build();
     user.write_home("config.toml", &bearer_registry(url));
     user.fracht("fetch")
