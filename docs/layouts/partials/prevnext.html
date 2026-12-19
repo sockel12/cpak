@@ -1,10 +1,11 @@
 {{ if and (not .IsHome) (not .IsSection) }}
 {{ $page := . }}
-{{ $pages := .Parent.RegularPages.ByWeight }}
-<nav class="prevnext">
-{{ range $i, $p := $pages }}{{ if eq $p.RelPermalink $page.RelPermalink }}
-{{ if gt $i 0 }}{{ with index $pages (sub $i 1) }}<a class="prev" href="{{ .RelPermalink }}">&larr; {{ .Title }}</a>{{ end }}{{ end }}
-{{ if lt (add $i 1) (len $pages) }}{{ with index $pages (add $i 1) }}<a class="next" href="{{ .RelPermalink }}">{{ .Title }} &rarr;</a>{{ end }}{{ end }}
+{{ $all := slice }}
+{{ range .Site.Home.Sections.ByWeight }}{{ $all = $all | append .RegularPages.ByWeight }}{{ end }}
+<nav class="prevnext" aria-label="Previous and next page">
+{{ range $i, $p := $all }}{{ if eq $p.RelPermalink $page.RelPermalink }}
+{{ if gt $i 0 }}{{ with index $all (sub $i 1) }}<a class="prev" rel="prev" href="{{ .RelPermalink }}">&larr; {{ .Title }}</a>{{ end }}{{ end }}
+{{ if lt (add $i 1) (len $all) }}{{ with index $all (add $i 1) }}<a class="next" rel="next" href="{{ .RelPermalink }}">{{ .Title }} &rarr;</a>{{ end }}{{ end }}
 {{ end }}{{ end }}
 </nav>
 {{ end }}

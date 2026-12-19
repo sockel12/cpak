@@ -1,0 +1,37 @@
+---
+title: Continuous integration
+weight: 90
+summary: The commands a CI job runs.
+---
+This page lists the commands a CI job runs for a fracht package. Commit `Fracht.lock` so every job builds the same versions.
+
+```console
+$ fracht doctor
+$ fracht build --locked
+$ fracht test --locked
+$ fracht fmt --check
+$ fracht tidy --locked
+```
+
+| Command | Purpose |
+|---|---|
+| `fracht doctor` | Prints the compiler and tools. Exits with 1 if the compiler, the package's `cxx-std` or a `[tools]` requirement is not met. |
+| `fracht build --locked` | Fails if `Fracht.lock` is out of date. |
+| `fracht test --locked` | Runs the tests. The exit code is that of the test program. |
+| `fracht fmt --check` | Fails if a file needs formatting. |
+| `fracht tidy --locked` | Fails if clang-tidy reports an error. |
+
+Pin the tool versions in `[tools]` so a new clang release does not change results.
+
+```toml
+[tools]
+clang-format = ">=18, <19"
+clang-tidy = ">=18, <19"
+```
+
+On a machine that cannot reach the registry, use [`--offline` and `vendor/`]({{< relref "guide/offline.md" >}}). For registry credentials in CI, set `FRACHT_REGISTRY_<NAME>_TOKEN`; see [Configuration]({{< relref "reference/configuration.md" >}}).
+
+## See also
+
+- [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}})
+- [Environment variables]({{< relref "reference/environment-variables.md" >}})

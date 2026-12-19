@@ -1,0 +1,74 @@
+---
+title: Publishing
+weight: 70
+summary: package, publish and yank.
+---
+This page covers packing a package, publishing it to a registry, and yanking a version. You need a configured registry; see [Configuration]({{< relref "reference/configuration.md" >}}).
+
+## Package
+
+```console
+$ fracht package --list
+Fracht.toml
+include/base/base.hpp
+src/base.cpp
+tests/base_test.cpp
+$ fracht package
+    Packaged 4 files, 409 bytes, sha256 6551efcc... into build/package/base-0.1.0.fracht
+```
+
+`fracht package` writes `build/package/<name>-<version>.fracht`, a gzip-compressed tar file. `--list` prints the files without writing anything. `--index-line` also prints the line that describes the version in a registry's index:
+
+```json
+{"name":"base","vers":"0.1.0","cxx-std":"17","deps":[],"sha256":"6551efcc...","yanked":false}
+```
+
+The archive contains:
+
+- `Fracht.toml`;
+- top-level files whose names start with `LICENSE`, `COPYING`, `NOTICE` or `README`;
+- for a package with the fixed layout, everything below `include/`, `src/` and `tests/`;
+- for a package with its own `sources` and no `[source]`, all files except `Fracht.lock`, `build/`, `vendor/` and `upstream/`;
+- for a recipe, nothing else; the code comes from `[source]`.
+
+Files and directories whose names start with a dot are left out. Packing the same package twice gives the same checksum.
+
+All `[dependencies]` of a published package must come from registries. `fracht package` refuses `path`, `git` and `url` dependencies. `[dev-dependencies]` are not listed and not checked.
+
+## Publish
+
+```console
+$ fracht publish
+   Published base 0.1.0 to registry `default`
+$ fracht publish --registry company
+$ fracht publish --dry-run
+     Skipped upload of base 0.1.0 to registry `default` (dry run)
+```
+
+`fracht publish` packs the package and uploads it. It does not build or test the package first. `--dry-run` does everything except the upload.
+
+Versions are immutable. Publishing a version that exists fails:
+
+```text
+error: registry `default` refused a 1.0.0 (409): this version is already published and versions are immutable
+```
+
+Publishing needs the registry's token. Registries that run the `fracht-registry` server take the archive through their API. For a registry that is plain storage, fracht writes the files itself; two people publishing the same package at the same moment can overwrite each other's index line. See [Registry hosting]({{< relref "reference/registry-hosting.md" >}}).
+
+## Yank
+
+```console
+$ fracht yank 0.1.0 --registry company
+      Yanked base 0.1.0 in registry `company`
+$ fracht yank 0.1.0 --registry company --undo
+    Restored base 0.1.0 in registry `company`
+```
+
+A yanked version is not chosen by new resolutions. Projects whose `Fracht.lock` names it keep building. Nothing is deleted.
+
+Run `fracht yank` inside the package, or pass `--package <name>` to yank from anywhere. Yanking needs the registry's token.
+
+## See also
+
+- [Registry hosting]({{< relref "reference/registry-hosting.md" >}}), [Registry server]({{< relref "reference/registry-server.md" >}})
+- [`fracht package`]({{< relref "commands/fracht-package.md" >}}), [`fracht publish`]({{< relref "commands/fracht-publish.md" >}}), [`fracht yank`]({{< relref "commands/fracht-yank.md" >}})

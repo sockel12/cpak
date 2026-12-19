@@ -1,6 +1,6 @@
 ---
 title: Getting started
 weight: 10
-summary: Install cpak and build a first project.
+summary: Install fracht and build a first package.
 ---
-Install cpak, create a project and build it.
+Install the binary and build, run and test a package.

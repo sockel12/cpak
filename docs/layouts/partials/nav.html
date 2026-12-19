@@ -1,13 +1,22 @@
 {{ $page := . }}
-<nav class="side">
+<nav class="side" aria-label="Documentation">
 <ul>
 {{ range .Site.Home.Sections.ByWeight }}
-<li class="section"><a href="{{ .RelPermalink }}"{{ if eq $page.RelPermalink .RelPermalink }} aria-current="page"{{ end }}>{{ .Title }}</a>
+{{ $section := . }}
+<li class="section"><a href="{{ .RelPermalink }}">{{ .Title }}</a>
+{{ if .Params.compact }}
+<ul class="compact">
+{{ range .Pages.ByWeight }}<li><a href="{{ .RelPermalink }}"{{ if eq $page.RelPermalink .RelPermalink }} aria-current="page"{{ end }}>{{ strings.TrimPrefix "fracht " .Title }}</a></li>
+{{ end }}
+</ul>
+{{ else }}
 <ul>
 {{ range .Pages.ByWeight }}
 <li><a href="{{ .RelPermalink }}"{{ if eq $page.RelPermalink .RelPermalink }} aria-current="page"{{ end }}>{{ .Title }}</a></li>
 {{ end }}
-</ul></li>
+</ul>
+{{ end }}
+</li>
 {{ end }}
 </ul>
 </nav>

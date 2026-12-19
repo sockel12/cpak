@@ -11,7 +11,7 @@ use crate::elf::{self, Machine};
 use crate::shell::{self, Result, cargo, root};
 use crate::third_party;
 
-/// The oldest machines cpak supports run this target.
+/// The oldest machines fracht supports run this target.
 pub const BASELINE: &str = "i686-unknown-linux-musl";
 
 const TARGETS: &[(&str, Machine)] =
@@ -33,7 +33,7 @@ pub fn dir(target: &str) -> PathBuf {
 
 pub fn built_baseline() -> Result<PathBuf> {
     let dir = dir(BASELINE);
-    if dir.join("cpak").is_file() {
+    if dir.join("fracht").is_file() {
         Ok(dir)
     } else {
         Err(format!("no {BASELINE} binaries; run `cargo xtask dist` first").into())
@@ -53,14 +53,14 @@ pub fn run(args: &[String]) -> Result<()> {
             .args(["run", "--rm", "--volume"])
             .arg(docker::mount(&root(), "/work"))
             // Named volumes keep the build fast: bind mounts are slow on macOS.
-            .args(["--volume", "cpak-dist-target:/target"])
-            .args(["--volume", "cpak-dist-registry:/usr/local/cargo/registry"])
+            .args(["--volume", "fracht-dist-target:/target"])
+            .args(["--volume", "fracht-dist-registry:/usr/local/cargo/registry"])
             .args(["--workdir", "/work", "--env", "CARGO_TARGET_DIR=/target", &image])
             .args(["cargo", "run", "--quiet", "--package", "xtask", "--", "dist", IN_CONTAINER]),
     )?;
 
     for (target, machine) in TARGETS {
-        let binary = dir(target).join("cpak");
+        let binary = dir(target).join("fracht");
         elf::require_static(&binary, *machine)?;
         let size = fs::metadata(&binary)?.len();
         println!("{target}: static, {:.1} MB", size as f64 / 1_048_576.0);

@@ -12,9 +12,9 @@ pub fn require() -> Result<()> {
     if running { Ok(()) } else { Err("Docker is not running; start it and try again".into()) }
 }
 
-/// Builds `docker/<name>.Dockerfile` as image `cpak-<name>` and returns the tag.
+/// Builds `docker/<name>.Dockerfile` as image `fracht-<name>` and returns the tag.
 pub fn build_image(name: &str) -> Result<String> {
-    let tag = format!("cpak-{name}");
+    let tag = format!("fracht-{name}");
     let dockerfile = root().join(format!("docker/{name}.Dockerfile"));
     shell::run(
         Command::new("docker")

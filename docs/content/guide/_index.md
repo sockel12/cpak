@@ -1,6 +1,6 @@
 ---
 title: Guide
 weight: 20
-summary: How to work with packages, dependencies, tests and tools.
+summary: A tutorial for everyday work with packages. Read in order.
 ---
-Each page answers one question about everyday use.
+The guide walks through the tasks of everyday work, from creating a package to publishing it. Each page builds on the previous one.

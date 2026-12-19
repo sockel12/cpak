@@ -1,4 +1,4 @@
-# GCC 4.4.7 on 32-bit CentOS 6: the oldest compiler cpak supports, for
+# GCC 4.4.7 on 32-bit CentOS 6: the oldest compiler fracht supports, for
 # checking that C++98 code really builds with it.
 FROM --platform=linux/386 i386/centos:6
 

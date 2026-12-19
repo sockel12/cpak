@@ -1,0 +1,46 @@
+---
+title: fracht fetch
+weight: 12
+summary: Download everything the package needs, for building offline later.
+---
+Download everything the package needs, for building offline later.
+
+## Synopsis
+
+```text
+fracht fetch [OPTIONS]
+```
+
+## Description
+
+`fracht fetch` resolves the dependencies and downloads all of them into `~/.fracht`, so that later builds can run with `--offline`.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--offline` | Use only what is already on this machine; never touch the network. |
+| `-v, --verbose` | Show the commands that are run. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).
+
+## Examples
+
+```console
+$ fracht fetch
+```
+
+Downloads everything the package needs.
+
+```console
+$ fracht build --offline
+```
+
+Builds afterwards without network access.
+
+## See also
+
+- [`fracht vendor`]({{< relref "commands/fracht-vendor.md" >}})
+- [Offline builds]({{< relref "guide/offline.md" >}})

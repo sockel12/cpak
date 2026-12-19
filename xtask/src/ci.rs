@@ -9,7 +9,7 @@ pub fn run() -> Result<()> {
     if shell::on_path("cargo-deny") {
         shell::run(cargo().args(["deny", "check"]))?;
     } else {
-        println!("skipped licence and advisory check: cargo-deny is not installed");
+        println!("skipped license and advisory check: cargo-deny is not installed");
     }
     Ok(())
 }

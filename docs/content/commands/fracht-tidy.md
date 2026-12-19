@@ -1,0 +1,59 @@
+---
+title: fracht tidy
+weight: 18
+summary: Check the package's sources with clang-tidy.
+---
+Check the package's sources with clang-tidy.
+
+## Synopsis
+
+```text
+fracht tidy [OPTIONS] [FILES]...
+```
+
+## Description
+
+`fracht tidy` writes `build/compile_commands.json` and runs clang-tidy on every source file the package compiles, tests included, or on the files you name. Dependencies are not checked. The checks come from the package's `.clang-tidy`.
+
+With `--fix`, fracht applies the suggested fixes with `clang-apply-replacements`. The command needs the dependency graph, so it accepts `--release`, `--locked` and `--offline` like `fracht build`.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `[FILES]...` | Source files to check; all of the package's if none is given |
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--fix` | Apply the fixes clang-tidy suggests. |
+| `--release` | Build with optimizations, into build/release. |
+| `-v, --verbose` | Show the commands that are run. |
+| `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
+| `--locked` | Fail if Fracht.lock would have to change. |
+| `--offline` | Use only what is already on this machine; never touch the network. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).
+
+## Examples
+
+```console
+$ fracht tidy
+```
+
+Checks all sources.
+
+```console
+$ fracht tidy src/main.cpp
+```
+
+Checks one file.
+
+```console
+$ fracht tidy --fix
+```
+
+Applies the suggested fixes.
+
+## See also
+
+- [`fracht fmt`]({{< relref "commands/fracht-fmt.md" >}})
+- [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}})

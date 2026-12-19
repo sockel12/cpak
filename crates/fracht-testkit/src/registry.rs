@@ -1,0 +1,157 @@
+//! Builds a registry in a directory, for tests that need packages to depend on.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fracht_core::archive::{self, Entry};
+use fracht_core::checksum::Sha256;
+use fracht_core::index::{self, IndexEntry};
+use fracht_core::manifest::Manifest;
+
+use crate::project::Project;
+
+pub fn registry() -> RegistryBuilder {
+    RegistryBuilder { packages: Vec::new() }
+}
+
+pub struct RegistryBuilder {
+    packages: Vec<Published>,
+}
+
+struct Published {
+    name: String,
+    version: String,
+    cxx_std: String,
+    dependencies: Vec<(String, String)>,
+    files: Vec<(String, String)>,
+    manifest_tables: String,
+    yanked: bool,
+}
+
+impl RegistryBuilder {
+    /// Starts a package; the calls that follow describe it until the next `package`.
+    /// It has one header and one source file and needs C++11.
+    pub fn package(mut self, name: &str, version: &str) -> Self {
+        let files = vec![
+            (
+                format!("include/{name}/{name}.hpp"),
+                format!("#pragma once\nint {name}_version();\n"),
+            ),
+            (
+                format!("src/{name}.cpp"),
+                format!("#include \"{name}/{name}.hpp\"\nint {name}_version() {{ return 1; }}\n"),
+            ),
+        ];
+        self.packages.push(Published {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            cxx_std: "11".to_owned(),
+            dependencies: Vec::new(),
+            files,
+            manifest_tables: String::new(),
+            yanked: false,
+        });
+        self
+    }
+
+    fn last(&mut self) -> &mut Published {
+        self.packages.last_mut().expect("call `package` first")
+    }
+
+    pub fn cxx_std(mut self, cxx_std: &str) -> Self {
+        self.last().cxx_std = cxx_std.to_owned();
+        self
+    }
+
+    pub fn dep(mut self, name: &str, requirement: &str) -> Self {
+        self.last().dependencies.push((name.to_owned(), requirement.to_owned()));
+        self
+    }
+
+    pub fn file(mut self, path: &str, contents: &str) -> Self {
+        self.last().files.push((path.to_owned(), contents.to_owned()));
+        self
+    }
+
+    /// Appends tables such as `[build]` to the package's manifest.
+    pub fn manifest_tables(mut self, toml: &str) -> Self {
+        self.last().manifest_tables.push_str(toml);
+        self
+    }
+
+    pub fn yanked(mut self) -> Self {
+        self.last().yanked = true;
+        self
+    }
+
+    /// Writes the registry into the project's sandbox and makes it the
+    /// project's default registry.
+    pub fn publish(self, project: &Project) -> Registry {
+        let registry = Registry { dir: project.root().with_file_name("registry") };
+        registry.write("config.json", br#"{"dl": "archives/{name}-{version}.fracht"}"#);
+        for package in &self.packages {
+            registry.add(package);
+        }
+        let settings = format!("[registries.default]\nindex = \"{}\"\n", registry.dir.display());
+        project.write_home("config.toml", &settings);
+        registry
+    }
+}
+
+pub struct Registry {
+    dir: PathBuf,
+}
+
+impl Registry {
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn archive_path(&self, name: &str, version: &str) -> PathBuf {
+        self.dir.join(format!("archives/{name}-{version}.fracht"))
+    }
+
+    fn write(&self, relative: &str, contents: &[u8]) {
+        let path = self.dir.join(relative);
+        fs::create_dir_all(path.parent().expect("registry file has a parent"))
+            .expect("create registry directory");
+        fs::write(path, contents).expect("write registry file");
+    }
+
+    fn add(&self, package: &Published) {
+        let Published { name, version, cxx_std, .. } = package;
+        let mut manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\ncxx-std = \"{cxx_std}\"\n\n[dependencies]\n"
+        );
+        for (dependency, requirement) in &package.dependencies {
+            manifest.push_str(&format!("{dependency} = \"{requirement}\"\n"));
+        }
+        manifest.push_str(&package.manifest_tables);
+        let mut entries: Vec<Entry> = package
+            .files
+            .iter()
+            .map(|(path, contents)| Entry {
+                path: path.clone(),
+                contents: contents.clone().into_bytes(),
+                executable: false,
+            })
+            .collect();
+        entries.push(Entry {
+            path: "Fracht.toml".to_owned(),
+            contents: manifest.clone().into_bytes(),
+            executable: false,
+        });
+        let archive = archive::pack(&entries).expect("pack test package");
+        self.write(&format!("archives/{name}-{version}.fracht"), &archive);
+
+        let manifest = Manifest::parse(&manifest).expect("test package manifest");
+        let mut entry =
+            IndexEntry::from_manifest(&manifest, Sha256::of(&archive)).expect("index entry");
+        entry.yanked = package.yanked;
+        let index_file = self.dir.join(index::index_path(&manifest.package.name));
+        let mut lines = fs::read_to_string(&index_file).unwrap_or_default();
+        lines.push_str(&entry.to_line());
+        lines.push('\n');
+        self.write(&index::index_path(&manifest.package.name), lines.as_bytes());
+    }
+}

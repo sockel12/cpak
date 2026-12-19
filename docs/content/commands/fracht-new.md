@@ -1,0 +1,69 @@
+---
+title: fracht new
+weight: 1
+summary: Create a package in a new directory.
+---
+Create a package in a new directory.
+
+## Synopsis
+
+```text
+fracht new [OPTIONS] [PATH]
+```
+
+## Description
+
+`fracht new <path>` creates the directory, writes the template into it and creates `include/`, `src/` and `tests/`. It fails if the directory exists and is not empty.
+
+The package name is the name of the directory unless you pass `--name`. Without `--cxx-std`, fracht uses C++17, or the newest standard the compiler knows completely if that is older. `--license` sets the `license` line of the manifest; the default is `MIT`. fracht writes no license file.
+
+`--template` selects a template from `~/.fracht/templates`. `--eject-template <DIR>` writes the built-in template to `DIR` instead of creating a package, and needs no path.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `[PATH]` | Directory to create. |
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--lib` | Create a library: no src/main.cpp. |
+| `--name <NAME>` | Package name; defaults to the directory's name. |
+| `-v, --verbose` | Show the commands that are run. |
+| `--cxx-std <STD>` | C++ standard, such as 17; defaults to 17 or the newest the compiler knows. |
+| `--license <SPDX>` | License of the package, as an SPDX expression such as "MIT OR Apache-2.0" [default: MIT]. |
+| `--template <NAME>` | Use this template from the templates directory in fracht's home. |
+| `--eject-template <DIR>` | Instead of creating a package, write the built-in template to DIR. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).
+
+## Examples
+
+```console
+$ fracht new hello
+```
+
+Creates an application in `hello/`.
+
+```console
+$ fracht new mylib --lib
+```
+
+Creates a library without `src/main.cpp`.
+
+```console
+$ fracht new old --cxx-std 11 --license "MIT OR Apache-2.0"
+```
+
+Sets the standard and the license of the manifest.
+
+```console
+$ fracht new --eject-template ~/.fracht/templates/company
+```
+
+Writes the built-in template as a starting point for your own.
+
+## See also
+
+- [`fracht init`]({{< relref "commands/fracht-init.md" >}})
+- [Creating a package]({{< relref "guide/creating-a-package.md" >}})
+- [Templates]({{< relref "reference/templates.md" >}})

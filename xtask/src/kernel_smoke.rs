@@ -71,7 +71,7 @@ fn initramfs(binaries: &Path) -> Result<Vec<u8>> {
     archive.character_device("dev/urandom", 1, 9);
 
     archive.executable("init", &fs::read(binaries.join("guest-init"))?);
-    for name in ["cpak", "cpak-registry", "fakecc"] {
+    for name in ["fracht", "fracht-registry", "fakecc"] {
         archive.executable(&format!("bin/{name}"), &fs::read(binaries.join(name))?);
     }
     let mut tests: Vec<PathBuf> = fs::read_dir(binaries.join("tests"))?
@@ -89,7 +89,7 @@ fn initramfs(binaries: &Path) -> Result<Vec<u8>> {
 fn boot(work: &Path) -> Result<String> {
     // The host's QEMU is used if present, otherwise one in a container.
     let container =
-        (!shell::on_path(QEMU)).then(|| format!("cpak-kernel-smoke-{}", std::process::id()));
+        (!shell::on_path(QEMU)).then(|| format!("fracht-kernel-smoke-{}", std::process::id()));
     let (mut command, vm_dir) = match &container {
         None => (Command::new(QEMU), work.to_owned()),
         Some(name) => {

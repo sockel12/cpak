@@ -1,0 +1,57 @@
+---
+title: Installation
+weight: 10
+summary: Get the fracht binary and check the machine.
+---
+This page covers getting the `fracht` binary and the programs it needs on the machine.
+
+## Release archive
+
+Download the archive for your platform from the project's release page, and its `SHA256SUMS` file.
+
+| Target | Platform |
+|---|---|
+| `i686-unknown-linux-musl` | Linux, 32-bit x86, static |
+| `x86_64-unknown-linux-musl` | Linux, 64-bit x86, static |
+| `aarch64-apple-darwin` | macOS on Apple silicon |
+| `x86_64-apple-darwin` | macOS on Intel |
+
+The archives are named `fracht-<version>-<target>.tar.gz`. Each holds `fracht`, `fracht-registry` and the license files.
+
+```console
+$ sha256sum -c --ignore-missing SHA256SUMS
+$ tar xzf fracht-<version>-<target>.tar.gz
+```
+
+Copy `fracht` to a directory on your `PATH`. The two Linux binaries are static and need nothing from the system's C library. The macOS binaries are not notarized.
+
+## Build from source
+
+You need a Rust toolchain. The repository pins one in `rust-toolchain.toml`, so `rustup` selects it.
+
+```console
+$ cargo build --release
+```
+
+The programs `fracht` and `fracht-registry` are written to `target/release/`.
+
+## What the machine needs
+
+fracht needs a C++ compiler: GCC, Clang or Apple Clang. It looks for `c++`, `g++` and `clang++` in `PATH`, or uses `CXX`. See [Compiler and standard]({{< relref "reference/compiler-and-standard.md" >}}).
+
+These programs are needed only by the features that use them:
+
+| Program | Needed for |
+|---|---|
+| `clang-format` | [`fracht fmt`]({{< relref "commands/fracht-fmt.md" >}}) |
+| `clang-tidy`, `clang-apply-replacements` | [`fracht tidy`]({{< relref "commands/fracht-tidy.md" >}}), and `--fix` for the second |
+| `cmake` | Packages built with CMake |
+| `git` | `git` dependencies |
+
+Run `fracht doctor` to see what fracht found and what is missing.
+
+```console
+$ fracht doctor
+```
+
+fracht keeps its caches, settings and templates in `~/.fracht`. Set `FRACHT_HOME` to use another directory. See [Build output and caches]({{< relref "reference/build-output.md" >}}).

@@ -1,0 +1,59 @@
+---
+title: fracht init
+weight: 2
+summary: Create a package in an existing directory, keeping the files it has.
+---
+Create a package in an existing directory, keeping the files it has.
+
+## Synopsis
+
+```text
+fracht init [OPTIONS] [PATH]
+```
+
+## Description
+
+`fracht init` turns an existing directory into a package. It adds the files of the template that are missing and keeps the ones that exist. If nothing is missing, it says so and changes nothing.
+
+The options are those of `fracht new`, except `--eject-template`.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `[PATH]` | Directory to turn into a package. Default: `.`. |
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--lib` | Create a library: no src/main.cpp. |
+| `--name <NAME>` | Package name; defaults to the directory's name. |
+| `-v, --verbose` | Show the commands that are run. |
+| `--cxx-std <STD>` | C++ standard, such as 17; defaults to 17 or the newest the compiler knows. |
+| `--license <SPDX>` | License of the package, as an SPDX expression such as "MIT OR Apache-2.0" [default: MIT]. |
+| `--template <NAME>` | Use this template from the templates directory in fracht's home. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).
+
+## Examples
+
+```console
+$ fracht init
+```
+
+Initializes the current directory as an application.
+
+```console
+$ fracht init src-tree --lib
+```
+
+Initializes `src-tree` as a library.
+
+```console
+$ fracht init --name widget --cxx-std 20
+```
+
+Sets the package name and the standard.
+
+## See also
+
+- [`fracht new`]({{< relref "commands/fracht-new.md" >}})
+- [Creating a package]({{< relref "guide/creating-a-package.md" >}})

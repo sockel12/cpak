@@ -1,91 +1,64 @@
 ---
 title: Dependencies
-weight: 10
+weight: 40
+summary: Add, remove and update dependencies, and read the lockfile.
 ---
-## Adding and removing
+This page covers adding and removing dependencies, the lockfile, updating, and inspecting the dependency tree.
 
-```
-$ cpak add fmt            # newest usable version, written as a requirement
-$ cpak add fmt@10.2       # your own requirement
-$ cpak add gtest-extras --dev
-$ cpak add fmt --registry company
-$ cpak add mylib --path ../mylib
-$ cpak add mylib --git https://example.com/mylib.git --tag v1.2.0
-$ cpak add mylib --url https://example.com/mylib.tar.gz --sha256 <64 hex digits>
-$ cpak remove fmt
-```
+## Add and remove
 
-`cpak add` edits `Cpak.toml`, resolves, and writes `Cpak.lock`. If the new
-set of dependencies cannot be resolved, the manifest is put back as it was.
-`--dev` writes to `[dev-dependencies]`. `--tag`, `--rev` and `--branch` also
-take `--git`; exactly one of them is required. `--path`, `--git`, `--url` and
-`--registry` exclude each other (`--registry` only with the registry form).
-`--path` takes the package name as well: `cpak add mylib --path ../mylib`.
-
-Without a requirement, `add` picks the newest version that is not yanked, not
-a pre-release, and does not need a newer C++ standard than the package's own,
-and writes it as a requirement. The forms of dependencies in the manifest are
-described on the [Cpak.toml page]({{< relref "reference/manifest.md" >}}).
-
-`cpak tree` prints the resolved dependencies. Development dependencies are
-marked `[dev]` and appear only below the package itself:
-
-```
-$ cpak tree
-app 0.1.0
-├── b 1.0.0 (default)
-│   └── a 1.0.0 (default)
-└── googletest 1.18.0 (builtin) [dev]
+```console
+$ fracht add fmt
+$ fracht add fmt@10.2
+$ fracht add googletest-extras --dev
+$ fracht add fmt --registry company
+$ fracht remove fmt
 ```
 
-The text in brackets is where the package comes from: a registry name, a
-directory, a URL, `url#commit` for git, or `vendor`.
+`fracht add` edits `Fracht.toml`, resolves the dependencies and writes `Fracht.lock`. If resolution fails, the manifest is restored.
+
+Without a requirement, `fracht add` picks the newest version that is not yanked, not a pre-release and does not need a newer C++ standard than your package, and writes it as a requirement. `--dev` writes to `[dev-dependencies]`, which are used only to build the package's tests.
+
+Dependencies are taken from a registry unless you name another source:
+
+```console
+$ fracht add mylib --path ../mylib
+$ fracht add mylib --git https://example.com/mylib.git --tag v1.2.0
+$ fracht add mylib --url https://example.com/mylib-1.0.tar.gz --sha256 <64 hex digits>
+```
+
+Registries need to be configured first; fracht has no built-in registry address. See [Configuration]({{< relref "reference/configuration.md" >}}). Without one, only the built-in googletest is available.
+
+A `url` dependency must be a fracht package archive, not an upstream source archive. To use upstream sources, write a [recipe]({{< relref "reference/recipes.md" >}}).
 
 ## Version requirements
 
-Requirements use Cargo's syntax: `"1.2"` and `"^1.2"` mean at least 1.2.0 and
-below 2.0.0, `"~1.2.3"`, `">=1.12, <2"`, `"=1.4.0"` and `"*"` work as in
-Cargo. A pre-release version such as `2.0.0-rc.1` matches only a requirement
-that itself names a pre-release.
+```toml
+[dependencies]
+fmt = "10.2"
+zlib = ">=1.2, <2"
+```
+
+A version number alone is a caret requirement: `"1.2"` means `^1.2`, which is at least 1.2.0 and below 2.0.0. The operators `~`, `^`, `=`, `>=`, `<` and `*` work as in Cargo. A pre-release such as `2.0.0-rc.1` matches only a requirement that names a pre-release. The [reference]({{< relref "reference/specifying-dependencies.md" >}}) has all forms.
 
 ## One version per package
 
-A C++ program cannot link two versions of one library, so unlike Cargo the
-whole dependency graph shares exactly one version of each package. If two
-dependencies need versions that cannot both be satisfied, resolution fails and
-cpak explains why. Here `b` depends on `a ^1`, `c` depends on `a ^2`, and the
-application depends on both:
+The whole dependency graph uses exactly one version of each package, because a C++ program cannot link two versions of a library. If two dependencies need versions that cannot both be used, fracht reports the conflict:
 
-```
-$ cpak add c
+```text
 error: no combination of versions satisfies every requirement
 Because c 1.0.0 depends on a ^2 and b 1.0.0 depends on a ^1, b 1.0.0 is incompatible with c 1.0.0.
 And because app depends on b ^1.0.0 and c ^1.0.0, the dependencies of app cannot be satisfied.
 ```
 
-Other explanations name the cause directly:
+fracht passes over yanked versions and versions that need a newer C++ standard than your package. The message says so when this is the cause.
 
-```
-Because app depends on a ^3 and a has no matching version (available: 1.0.0, 1.2.0, 2.0.0), the dependencies of app cannot be satisfied.
+## Fracht.lock
 
-Because app depends on nn ^0.1 and nn 0.1.0 requires C++20, but the project is set to C++17, the dependencies of app cannot be satisfied.
-```
-
-```
-error: `zzz` was not found in any source
-```
-
-Versions are passed over, and the explanation says so, when they are yanked
-or when their `cxx-std` is newer than the standard of your package. A
-dependency may need an older or equal standard; a package set to C++17 never
-uses a dependency that needs C++20.
-
-## Cpak.lock
-
-Resolution is recorded in `Cpak.lock`, next to `Cpak.toml`. Commit it.
+`Fracht.lock` records the resolved versions. Commit it.
 
 ```toml
-# Written by cpak. Commit this file; do not edit it by hand.
+# Written by fracht. Commit this file; do not edit it by hand.
 version = 1
 
 [[package]]
@@ -95,55 +68,43 @@ source = "default"
 checksum = "1306b8a0..."
 ```
 
-`source` is the registry name, `builtin` for googletest, `url+<url>` for a URL
-dependency or `git+<url>#<commit>` for a git dependency. Path dependencies
-have neither `source` nor `checksum`. `checksum` is the SHA-256 of the
-archive. If a registry later serves different bytes under a locked version,
-the build fails and says that the registry changed under the same version.
+A locked version stays until you run `fracht update`, as long as it satisfies every requirement. A version that was yanked later stays too. If a registry serves different bytes for a locked version, the build fails.
 
-- A locked version is kept as long as it satisfies every requirement. That
-  includes a version that was yanked since; yanking never breaks a lockfile.
-- `cpak build --locked` (also `run`, `test`, `compdb`, `tidy`) fails with
-  "Cpak.lock is out of date and `--locked` forbids changing it" (and the hint
-  "run without `--locked` to update it") if the lockfile would have to change. Use it in CI.
-- `cpak update` forgets the locked versions and moves every dependency to the
-  newest version the requirements allow. `cpak update fmt zlib` does that
-  for the named packages only; a name that is not a dependency is an error.
-  It prints what changed:
-
-  ```
-      Updating a 1.2.0 -> 1.0.0
-  ```
-
-  (Here `a 1.2.0` had been yanked in the meantime.) When nothing changes,
-  it says every dependency is already at the newest version the requirements
-  allow.
-
-## Working offline
-
-`cpak fetch` resolves and downloads every dependency into the home
-directory, so that a later build can run with `--offline` (or with the
-environment variable `CPAK_OFFLINE` set to anything non-empty). Offline,
-cpak uses the cached index files and archives and fails on anything it would
-have to download.
-
-```
-$ cpak fetch
-     Fetched 4 packages; the build now works with --offline
+```console
+$ fracht build --locked
 ```
 
-`cpak vendor` copies the sources of every dependency that comes from a
-registry, a URL or git into `vendor/<name>-<version>/` of your project.
-Path dependencies and the built-in googletest are not copied. Builds use
-`vendor/` for a package when `Cpak.lock` records its version; commit
-`vendor/` together with `Cpak.lock`.
+`--locked` fails if `Fracht.lock` would have to change. `build`, `run`, `test`, `compdb` and `tidy` accept it.
 
-```
-$ cpak vendor
-    Vendored a 1.0.0
-    Vendored b 1.0.0
-note: builds now use vendor/ for these packages; commit it together with Cpak.lock
+## Update
+
+```console
+$ fracht update
+$ fracht update fmt zlib
 ```
 
-A vendored package is built inside your `build/` directory and not in the
-shared cache, because it is no longer known to be unchanged.
+`fracht update` moves dependencies to the newest versions their requirements allow and prints what changed:
+
+```text
+    Updating a 1.2.0 -> 1.0.0
+```
+
+Without names it updates everything. A name that is not a dependency is an error.
+
+## Inspect
+
+```console
+$ fracht tree
+app 0.1.0
+├── b 1.0.0 (default)
+│   └── a 1.0.0 (default)
+└── googletest 1.18.0 (builtin) [dev]
+```
+
+The text in parentheses is the source: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies.
+
+## See also
+
+- [Offline builds]({{< relref "guide/offline.md" >}})
+- [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}})
+- [`fracht add`]({{< relref "commands/fracht-add.md" >}}), [`fracht update`]({{< relref "commands/fracht-update.md" >}}), [`fracht tree`]({{< relref "commands/fracht-tree.md" >}})

@@ -1,0 +1,132 @@
+use std::path::{Path, PathBuf};
+
+use fracht_core::cxx_std::CxxStd;
+use fracht_core::license::{self, License};
+use fracht_core::name::PackageName;
+use fracht_core::{brand, template};
+use fracht_ops::detect::{self, Env};
+use fracht_ops::home::Home;
+use fracht_ops::scaffold::{self, Mode};
+
+use crate::{Context, templates};
+
+const DEFAULT_STANDARD: CxxStd = CxxStd::Cxx17;
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Create a library: no src/main.cpp
+    #[arg(long)]
+    lib: bool,
+    /// Package name; defaults to the directory's name
+    #[arg(long)]
+    name: Option<String>,
+    /// C++ standard, such as 17; defaults to 17 or the newest the compiler knows
+    #[arg(long, value_name = "STD")]
+    cxx_std: Option<CxxStd>,
+    /// License of the package, as an SPDX expression such as "MIT OR Apache-2.0"
+    #[arg(long, value_name = "SPDX", default_value = license::DEFAULT)]
+    license: License,
+    /// Use this template from the templates directory in fracht's home
+    #[arg(long, value_name = "NAME")]
+    template: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct NewArgs {
+    /// Directory to create
+    #[arg(required_unless_present = "eject_template")]
+    path: Option<PathBuf>,
+    #[command(flatten)]
+    options: Options,
+    /// Instead of creating a package, write the built-in template to DIR
+    #[arg(long, value_name = "DIR", conflicts_with = "path")]
+    eject_template: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+pub struct InitArgs {
+    /// Directory to turn into a package
+    #[arg(default_value = ".")]
+    path: PathBuf,
+    #[command(flatten)]
+    options: Options,
+}
+
+pub fn new(context: &Context, args: &NewArgs) -> crate::Result<()> {
+    if let Some(dir) = &args.eject_template {
+        let dir = context.cwd.join(dir);
+        let written = templates::eject(&dir)?;
+        context.shell.status(
+            "Created",
+            format!("template with {} files in {}", written.len(), dir.display()),
+        );
+        return Ok(());
+    }
+    let Some(path) = &args.path else { return Ok(()) };
+    create(context, path, &args.options, Mode::Create)
+}
+
+pub fn init(context: &Context, args: &InitArgs) -> crate::Result<()> {
+    create(context, &args.path, &args.options, Mode::AddMissing)
+}
+
+fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crate::Result<()> {
+    let dir = context.cwd.join(path);
+    let name = package_name(&dir, options.name.as_deref())?;
+    let cxx_std = options.cxx_std.unwrap_or_else(|| default_standard(context));
+    let home = Home::from_env().ok();
+    let files = templates::load(home.as_ref(), options.template.as_deref(), !options.lib)?;
+
+    let values = template::Values { name: &name, cxx_std, license: &options.license };
+    let written = scaffold::write(&dir, &template::render(&files, &values), mode)?;
+    scaffold::ensure_layout(&dir)?;
+
+    let kind = if options.lib { "library" } else { "application" };
+    match mode {
+        Mode::Create => {
+            context.shell.status("Created", format!("{kind} `{name}` in {}", dir.display()))
+        }
+        Mode::AddMissing if written.is_empty() => {
+            context.shell.note(format!(
+                "`{name}` already has every file of the template; nothing was changed"
+            ));
+        }
+        Mode::AddMissing => {
+            context
+                .shell
+                .status("Created", format!("{kind} `{name}`; added {}", written.join(", ")));
+        }
+    }
+    Ok(())
+}
+
+fn package_name(dir: &Path, explicit: Option<&str>) -> crate::Result<PackageName> {
+    if let Some(name) = explicit {
+        return Ok(name.parse()?);
+    }
+    // `.` has no name of its own; the directory it stands for has.
+    let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+    let from_dir = resolved.file_name().unwrap_or_default().to_string_lossy();
+    from_dir.parse().map_err(|error| {
+        format!("{error}\n  use `--name` to give the package another name than its directory")
+            .into()
+    })
+}
+
+/// C++17, or less if the compiler on this machine cannot do it, so that a
+/// new project builds where it was created.
+fn default_standard(context: &Context) -> CxxStd {
+    let env = Env::from_process();
+    let Ok(cxx) = detect::compiler(&env) else { return DEFAULT_STANDARD };
+    let Ok(Some(newest)) = detect::newest_complete_standard(&cxx) else { return DEFAULT_STANDARD };
+    if newest >= DEFAULT_STANDARD {
+        return DEFAULT_STANDARD;
+    }
+    context.shell.note(format!(
+        "{} supports {newest} at most, so the package is set to that instead of {DEFAULT_STANDARD}\n  \
+         `--cxx-std` or `cxx-std` in {} overrides it",
+        cxx.display(),
+        brand::MANIFEST_FILE
+    ));
+    newest
+}

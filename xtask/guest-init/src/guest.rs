@@ -34,7 +34,7 @@ fn run_checks() -> io::Result<bool> {
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<io::Result<_>>()?;
     tests.sort();
-    let mut commands = vec![("cpak self-test".to_owned(), self_test())];
+    let mut commands = vec![("fracht self-test".to_owned(), self_test())];
     commands.extend(tests.into_iter().map(|test| (test.display().to_string(), Command::new(test))));
 
     let mut all_passed = true;
@@ -45,7 +45,7 @@ fn run_checks() -> io::Result<bool> {
             .env("PATH", "/bin")
             .env("HOME", "/root")
             .env("TMPDIR", "/tmp")
-            .env("CPAK_TEST_BIN_DIR", "/bin")
+            .env("FRACHT_TEST_BIN_DIR", "/bin")
             .status()
             .inspect_err(|error| println!("cannot start {label}: {error}"))
             .is_ok_and(|status| status.success());
@@ -56,7 +56,7 @@ fn run_checks() -> io::Result<bool> {
 }
 
 fn self_test() -> Command {
-    let mut command = Command::new("/bin/cpak");
+    let mut command = Command::new("/bin/fracht");
     command.arg("self-test");
     command
 }

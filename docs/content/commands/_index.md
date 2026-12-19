@@ -1,0 +1,67 @@
+---
+title: Commands
+weight: 40
+summary: One page for every fracht command.
+compact: true
+nolist: true
+---
+`fracht [OPTIONS] <COMMAND>` runs a command. Commands that need a package look for `Fracht.toml` in the current directory and its parents. `new`, `init` and `doctor` also work without one.
+
+## Global options
+
+Every command accepts these options. `-V` belongs to `fracht` itself.
+
+| Option | Description |
+|---|---|
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `-v, --verbose` | Show the commands that are run. |
+| `-h, --help` | Print help. |
+| `-V, --version` | Print the version. |
+
+`fracht` without arguments prints the help. The exit code is 0 on success and 1 on an error. `run` and `test` return the exit code of the program they start. Errors are printed to standard error as `error: ...`, with hints on indented lines. Messages use color only on a terminal; `NO_COLOR` and `TERM=dumb` switch it off.
+
+## Package
+
+| Command | Description |
+|---|---|
+| [`fracht new`]({{< relref "commands/fracht-new.md" >}}) | Create a package in a new directory |
+| [`fracht init`]({{< relref "commands/fracht-init.md" >}}) | Create a package in an existing directory, keeping the files it has |
+
+## Build
+
+| Command | Description |
+|---|---|
+| [`fracht build`]({{< relref "commands/fracht-build.md" >}}) | Compile the package and its dependencies |
+| [`fracht run`]({{< relref "commands/fracht-run.md" >}}) | Build and run the package's program |
+| [`fracht test`]({{< relref "commands/fracht-test.md" >}}) | Build and run the package's tests |
+| [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}) | Remove the build directory |
+| [`fracht compdb`]({{< relref "commands/fracht-compdb.md" >}}) | Write `build/compile_commands.json` without compiling |
+
+## Dependencies
+
+| Command | Description |
+|---|---|
+| [`fracht tree`]({{< relref "commands/fracht-tree.md" >}}) | Show the package's dependencies as a tree |
+| [`fracht add`]({{< relref "commands/fracht-add.md" >}}) | Add a dependency to `Fracht.toml` |
+| [`fracht remove`]({{< relref "commands/fracht-remove.md" >}}) | Remove a dependency from `Fracht.toml` |
+| [`fracht update`]({{< relref "commands/fracht-update.md" >}}) | Move dependencies to the newest versions the requirements allow |
+| [`fracht fetch`]({{< relref "commands/fracht-fetch.md" >}}) | Download everything the package needs, for building offline later |
+| [`fracht vendor`]({{< relref "commands/fracht-vendor.md" >}}) | Copy the sources of all dependencies into `vendor/` |
+
+## Publishing
+
+| Command | Description |
+|---|---|
+| [`fracht package`]({{< relref "commands/fracht-package.md" >}}) | Create the archive a registry stores for this package |
+| [`fracht publish`]({{< relref "commands/fracht-publish.md" >}}) | Upload this package to a registry |
+| [`fracht yank`]({{< relref "commands/fracht-yank.md" >}}) | Take a published version out of circulation without deleting it |
+
+## Tools
+
+| Command | Description |
+|---|---|
+| [`fracht fmt`]({{< relref "commands/fracht-fmt.md" >}}) | Format the package's sources with clang-format |
+| [`fracht tidy`]({{< relref "commands/fracht-tidy.md" >}}) | Check the package's sources with clang-tidy |
+| [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) | Show the compiler and tools found on this machine and what is wrong with them |
+
+`fracht help [COMMAND]` prints the help of a command.

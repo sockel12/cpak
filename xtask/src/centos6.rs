@@ -11,8 +11,8 @@ const IMAGE: &str = "i386/centos:6";
 
 const SCRIPT: &str = r#"set -e
 cat /etc/redhat-release
-/cpak/cpak self-test
-for test in /cpak/tests/*; do "$test"; done"#;
+/fracht/fracht self-test
+for test in /fracht/tests/*; do "$test"; done"#;
 
 /// A new project has to build and pass its tests with the distribution's
 /// GCC 4.4.7, both as C++98 and in the compiler's draft of C++11.
@@ -21,16 +21,16 @@ g++ --version | head -n 1
 export HOME=/tmp/home
 mkdir -p /tmp/work
 cd /tmp/work
-/cpak/cpak new first
+/fracht/fracht new first
 cd first
-/cpak/cpak test
-/cpak/cpak run
+/fracht/fracht test
+/fracht/fracht run
 cd ..
-/cpak/cpak new draft --cxx-std 11
+/fracht/fracht new draft --cxx-std 11
 cd draft
-sed -i 's/^googletest = .*/googletest = "~1.8"/' Cpak.toml
-grep -q '^googletest = "~1.8"$' Cpak.toml
-/cpak/cpak test"#;
+sed -i 's/^googletest = .*/googletest = "~1.8"/' Fracht.toml
+grep -q '^googletest = "~1.8"$' Fracht.toml
+/fracht/fracht test"#;
 
 pub fn run() -> Result<()> {
     let binaries = dist::built_baseline()?;
@@ -39,8 +39,8 @@ pub fn run() -> Result<()> {
         shell::run(
             Command::new("docker")
                 .args(["run", "--rm", "--platform", "linux/386", "--volume"])
-                .arg(docker::mount(&binaries, "/cpak:ro"))
-                .args(["--env", "CPAK_TEST_BIN_DIR=/cpak", image, "sh", "-c", script]),
+                .arg(docker::mount(&binaries, "/fracht:ro"))
+                .args(["--env", "FRACHT_TEST_BIN_DIR=/fracht", image, "sh", "-c", script]),
         )
     };
     in_container(IMAGE, SCRIPT)?;

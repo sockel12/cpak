@@ -10,10 +10,10 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-cpak-core = { path = "crates/cpak-core" }
-cpak-ops = { path = "crates/cpak-ops" }
-cpak-registry = { path = "crates/cpak-registry" }
-cpak-testkit = { path = "crates/cpak-testkit" }
+fracht-core = { path = "crates/fracht-core" }
+fracht-ops = { path = "crates/fracht-ops" }
+fracht-registry = { path = "crates/fracht-registry" }
+fracht-testkit = { path = "crates/fracht-testkit" }
 
 clap = { version = "4.6", features = ["derive"] }
 flate2 = "1.1"

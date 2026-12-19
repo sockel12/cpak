@@ -1,0 +1,143 @@
+use fracht_core::archive::{self, ArchiveError};
+use fracht_core::brand::MANIFEST_FILE;
+use fracht_core::checksum::Sha256;
+use fracht_core::index::{IndexEntry, IndexError};
+use fracht_core::name::PackageName;
+use fracht_core::version::Version;
+
+#[derive(Debug, thiserror::Error)]
+pub enum UploadError {
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+    #[error(
+        "the archive's {} names package `{found}`, but the upload is for `{expected}`; publish it under its own name",
+        MANIFEST_FILE
+    )]
+    NameMismatch { expected: PackageName, found: PackageName },
+    #[error(
+        "the archive's {} has version {found}, but the upload is for {expected}; publish it under its own version",
+        MANIFEST_FILE
+    )]
+    VersionMismatch { expected: Version, found: Version },
+    #[error(transparent)]
+    Unpublishable(#[from] IndexError),
+}
+
+/// Checks an uploaded archive against the name and version it was uploaded
+/// as, and returns the index line that describes it.
+pub fn check(
+    name: &PackageName,
+    version: &Version,
+    archive: &[u8],
+) -> Result<IndexEntry, UploadError> {
+    let manifest = archive::manifest(&archive::unpack(archive)?)?;
+    let package = &manifest.package;
+    if package.name != *name {
+        return Err(UploadError::NameMismatch {
+            expected: name.clone(),
+            found: package.name.clone(),
+        });
+    }
+    if package.version != *version {
+        return Err(UploadError::VersionMismatch {
+            expected: version.clone(),
+            found: package.version.clone(),
+        });
+    }
+    Ok(IndexEntry::from_manifest(&manifest, Sha256::of(archive))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use fracht_core::archive::Entry;
+
+    use super::*;
+
+    fn archive(files: &[(&str, &str)]) -> Vec<u8> {
+        let entries: Vec<Entry> = files
+            .iter()
+            .map(|(path, contents)| Entry {
+                path: (*path).to_owned(),
+                contents: contents.as_bytes().to_vec(),
+                executable: false,
+            })
+            .collect();
+        archive::pack(&entries).unwrap()
+    }
+
+    fn manifest(dependencies: &str) -> String {
+        format!(
+            "[package]\nname = \"demo\"\nversion = \"1.2.3\"\ncxx-std = \"14\"\n\
+             [dependencies]\n{dependencies}"
+        )
+    }
+
+    fn check_as(name: &str, version: &str, archive: &[u8]) -> Result<IndexEntry, UploadError> {
+        check(&name.parse().unwrap(), &version.parse().unwrap(), archive)
+    }
+
+    #[test]
+    fn valid_archive_yields_its_index_entry() {
+        let manifest =
+            manifest("fmt = \"10\"\nzlib = { version = \"1.3\", registry = \"other\" }\n");
+        let bytes = archive(&[("Fracht.toml", &manifest), ("src/demo.cpp", "int demo;")]);
+        let entry = check_as("demo", "1.2.3", &bytes).unwrap();
+        assert_eq!(entry.name.as_str(), "demo");
+        assert_eq!(entry.vers.to_string(), "1.2.3");
+        assert_eq!(entry.sha256, Sha256::of(&bytes));
+        assert!(!entry.yanked);
+        let deps: Vec<_> =
+            entry.deps.iter().map(|dep| (dep.name.as_str(), dep.registry.as_deref())).collect();
+        assert_eq!(deps, [("fmt", None), ("zlib", Some("other"))]);
+    }
+
+    #[test]
+    fn development_dependencies_may_come_from_anywhere() {
+        let manifest =
+            format!("{}[dev-dependencies]\nlocal = {{ path = \"../l\" }}\n", manifest(""));
+        let entry = check_as("demo", "1.2.3", &archive(&[("Fracht.toml", &manifest)])).unwrap();
+        assert!(entry.deps.is_empty());
+    }
+
+    #[test]
+    fn name_and_version_must_match_the_upload() {
+        let bytes = archive(&[("Fracht.toml", &manifest(""))]);
+        let error = check_as("other", "1.2.3", &bytes).unwrap_err();
+        assert!(matches!(error, UploadError::NameMismatch { .. }), "{error}");
+        let error = check_as("demo", "1.2.4", &bytes).unwrap_err();
+        assert!(matches!(error, UploadError::VersionMismatch { .. }), "{error}");
+        let error = check_as("demo", "1.2.3+build", &bytes).unwrap_err();
+        assert!(matches!(error, UploadError::VersionMismatch { .. }), "{error}");
+    }
+
+    #[test]
+    fn dependencies_outside_a_registry_are_refused() {
+        let digest = "ab".repeat(32);
+        for dependency in [
+            "local = { path = \"../local\" }".to_owned(),
+            "remote = { git = \"https://example.com/remote.git\", tag = \"v1\" }".to_owned(),
+            format!(
+                "tarball = {{ url = \"https://example.com/t.tar.gz\", sha256 = \"{digest}\" }}"
+            ),
+        ] {
+            let bytes = archive(&[("Fracht.toml", &manifest(&dependency))]);
+            let error = check_as("demo", "1.2.3", &bytes).unwrap_err();
+            assert!(matches!(error, UploadError::Unpublishable(_)), "{dependency}: {error}");
+        }
+    }
+
+    #[test]
+    fn broken_archives_are_refused() {
+        let cases = [
+            b"not an archive".to_vec(),
+            Vec::new(),
+            archive(&[("src/demo.cpp", "int demo;")]),
+            archive(&[("nested/Fracht.toml", &manifest(""))]),
+            archive(&[("Fracht.toml", "[package]\nname = \"demo\"\n")]),
+        ];
+        for bytes in cases {
+            let error = check_as("demo", "1.2.3", &bytes).unwrap_err();
+            assert!(matches!(error, UploadError::Archive(_)), "{error}");
+        }
+    }
+}

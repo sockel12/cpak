@@ -1,0 +1,67 @@
+---
+title: fracht build
+weight: 3
+summary: Compile the package and its dependencies.
+---
+Compile the package and its dependencies.
+
+## Synopsis
+
+```text
+fracht build [OPTIONS]
+```
+
+## Description
+
+`fracht build` resolves the dependencies, writes `Fracht.lock` if it changed, then compiles, archives and links what is out of date. An unchanged package compiles nothing.
+
+The dev profile builds into `build/dev`. `--release` builds into `build/release`. `--dry-run` prints every command of a full build and runs none. With `--locked`, the command fails if `Fracht.lock` would change. With `--offline`, it uses only what is already on the machine.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--dry-run` | Print the commands of a full build instead of running them. |
+| `--release` | Build with optimizations, into build/release. |
+| `-v, --verbose` | Show the commands that are run. |
+| `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
+| `--locked` | Fail if Fracht.lock would have to change. |
+| `--offline` | Use only what is already on this machine; never touch the network. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).
+
+## Examples
+
+```console
+$ fracht build
+```
+
+Builds the package with the dev profile.
+
+```console
+$ fracht build --release -j 8
+```
+
+Builds with optimizations, eight jobs at a time.
+
+```console
+$ fracht build --locked --offline
+```
+
+Builds without changing the lockfile or touching the network.
+
+```console
+$ fracht build --dry-run
+```
+
+Prints the compiler commands.
+
+## See also
+
+- [`fracht run`]({{< relref "commands/fracht-run.md" >}})
+- [`fracht test`]({{< relref "commands/fracht-test.md" >}})
+- [`fracht compdb`]({{< relref "commands/fracht-compdb.md" >}})
+- [Building and running]({{< relref "guide/building.md" >}})
+- [Build output and caches]({{< relref "reference/build-output.md" >}})

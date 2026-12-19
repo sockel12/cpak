@@ -1,42 +1,42 @@
 //! Writes the file that names the software inside the shipped programs and
-//! reproduces its licences, as those licences ask of whoever passes on a binary.
+//! reproduces its licenses, as those licenses ask of whoever passes on a binary.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use cpak_core::archive;
+use fracht_core::archive;
 use serde_json::Value;
 
 use crate::dist;
 use crate::shell::{Result, cargo, root};
 
 const FILE: &str = "LICENSE_THIRD_PARTY.txt";
-const PROGRAMS: [&str; 2] = ["cpak", "cpak-registry"];
+const PROGRAMS: [&str; 2] = ["fracht", "fracht-registry"];
 /// Built on a Mac by hand, not by `dist`, but passed on all the same.
 const MACOS_TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
-/// Licence texts that no package on this machine holds.
+/// License texts that no package on this machine holds.
 const SUPPLIED_DIR: &str = "xtask/third-party";
-const BUILTIN_DIR: &str = "crates/cpak-ops/builtin";
+const BUILTIN_DIR: &str = "crates/fracht-ops/builtin";
 
-/// Crates whose package has no licence file, and the file in [`SUPPLIED_DIR`] that makes up for it.
+/// Crates whose package has no license file, and the file in [`SUPPLIED_DIR`] that makes up for it.
 const WITHOUT_LICENSE_FILE: [(&str, &str); 2] =
     [("include_dir", "include_dir-LICENSE.txt"), ("include_dir_macros", "include_dir-LICENSE.txt")];
 
-/// Texts of licences that a crate offers and cpak does not take.
+/// Texts of licenses that a crate offers and fracht does not take.
 const NOT_TAKEN: [(&str, &str); 1] = [("priority-queue", "LGPL-3.0-or-later.txt")];
 
 const INTRODUCTION: &str = "\
-Third-party software in cpak
-============================
+Third-party software in fracht
+==============================
 
-The programs cpak and cpak-registry contain the software listed below. Each
-entry names its licence and where its source code is. The texts of the
-licences follow the list.
+The programs fracht and fracht-registry contain the software listed below.
+Each entry names its license and where its source code is. The texts of the
+licenses follow the list.
 
-Where an entry offers several licences (\"OR\"), any of them may be taken.
+Where an entry offers several licenses (\"OR\"), any of them may be taken.
 priority-queue is used under the Mozilla Public License 2.0. The software
-under that licence (pubgrub, version-ranges, priority-queue) is used
+under that license (pubgrub, version-ranges, priority-queue) is used
 unchanged; its source code is at the address of its entry.
 
 This file is written by `cargo xtask third-party`. Do not edit it.
@@ -104,7 +104,7 @@ fn rust_std() -> Component {
         license: "MIT OR Apache-2.0".to_owned(),
         origin: "https://github.com/rust-lang/rust".to_owned(),
         note: Some(
-            "Copyright (c) The Rust Project Contributors. The texts of both licences are\n    \
+            "Copyright (c) The Rust Project Contributors. The texts of both licenses are\n    \
              below, as other entries use them too. The library contains further software,\n    \
              which the file COPYRIGHT at the address above lists.",
         ),
@@ -112,7 +112,7 @@ fn rust_std() -> Component {
     }
 }
 
-/// The googletest releases that cpak carries as source archives.
+/// The googletest releases that fracht carries as source archives.
 fn googletest() -> Result<Vec<Component>> {
     let dir = root().join(BUILTIN_DIR);
     let mut files: Vec<_> = fs::read_dir(&dir)?
@@ -134,14 +134,14 @@ fn googletest() -> Result<Vec<Component>> {
             })
             .collect::<Vec<_>>();
         if texts.is_empty() {
-            return Err(format!("{} holds no licence file", file.display()).into());
+            return Err(format!("{} holds no license file", file.display()).into());
         }
         let component = Component {
             name: package.name.to_string(),
             version: Some(package.version.to_string()),
             license: package.license.unwrap_or_default(),
             origin: "https://github.com/google/googletest".to_owned(),
-            note: Some("Carried as source code, for the tests of the projects cpak builds."),
+            note: Some("Carried as source code, for the tests of the projects fracht builds."),
             texts,
         };
         releases.push((package.version, component));
@@ -182,8 +182,8 @@ fn crates() -> Result<Vec<Component>> {
         }
         if texts.is_empty() {
             return Err(format!(
-                "crate `{name}` ships no licence file\n  \
-                 put its licence text into {SUPPLIED_DIR}/ and name it in third_party.rs"
+                "crate `{name}` ships no license file\n  \
+                 put its license text into {SUPPLIED_DIR}/ and name it in third_party.rs"
             )
             .into());
         }
@@ -297,7 +297,7 @@ fn render(components: &[Component]) -> String {
             users.entry(wording).or_insert_with(|| (Vec::new(), body)).0.push(user);
         }
     }
-    out.push_str("\n\nLicence texts\n-------------\n");
+    out.push_str("\n\nLicense texts\n-------------\n");
     let rule = "=".repeat(78);
     for wording in &order {
         let Some((users, body)) = users.get(wording) else { continue };
@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn licence_files_are_told_from_other_files() {
+    fn license_files_are_told_from_other_files() {
         for name in ["LICENSE", "LICENSE-MIT", "license.md", "COPYING", "UNLICENSE", "MPL-2.0.txt"]
         {
             assert!(is_license_file(name), "{name}");
@@ -354,14 +354,14 @@ mod tests {
 
     #[test]
     fn packages_are_read_from_the_lines_of_cargo_tree() {
-        let tree = "cpak v0.1.0 (/work/crates/cpak)\nclap v4.6.10\nclap v4.6.10 (*)\n\n\
+        let tree = "fracht v0.1.0 (/work/crates/fracht)\nclap v4.6.10\nclap v4.6.10 (*)\n\n\
                     serde_derive v1.0.230 (proc-macro)\n";
         let packages: Vec<_> = listed(tree).collect();
         let pair = |name: &str, version: &str| (name.to_owned(), version.to_owned());
         assert_eq!(
             packages,
             [
-                pair("cpak", "0.1.0"),
+                pair("fracht", "0.1.0"),
                 pair("clap", "4.6.10"),
                 pair("clap", "4.6.10"),
                 pair("serde_derive", "1.0.230")

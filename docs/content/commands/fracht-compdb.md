@@ -1,0 +1,51 @@
+---
+title: fracht compdb
+weight: 7
+summary: Write build/compile_commands.json without compiling.
+---
+Write build/compile_commands.json without compiling.
+
+## Synopsis
+
+```text
+fracht compdb [OPTIONS]
+```
+
+## Description
+
+`fracht compdb` writes `build/compile_commands.json` without compiling anything. The file lists every source of the package, its tests and its dependencies, with the exact flags of the build. `--release` selects the release flags.
+
+`build`, `run`, `test` and `tidy` write the file too.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--release` | Build with optimizations, into build/release. |
+| `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
+| `-v, --verbose` | Show the commands that are run. |
+| `--locked` | Fail if Fracht.lock would have to change. |
+| `--offline` | Use only what is already on this machine; never touch the network. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).
+
+## Examples
+
+```console
+$ fracht compdb
+```
+
+Writes the compilation database.
+
+```console
+$ fracht compdb --release
+```
+
+Writes it with the release flags.
+
+## See also
+
+- [`fracht build`]({{< relref "commands/fracht-build.md" >}})
+- [Building and running]({{< relref "guide/building.md" >}})

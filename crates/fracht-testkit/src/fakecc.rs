@@ -1,0 +1,506 @@
+//! A stand-in for gcc or clang and their `ar`. It answers the queries fracht
+//! uses to identify a compiler, accepts the standards the impersonated
+//! version would, records every invocation and writes plausible outputs, so
+//! tests can check what fracht asks a compiler to do without having one.
+//!
+//! A source file is "compiled" by looking at its preprocessor lines only:
+//! `#error` fails, `#warning` warns, and quoted includes that resolve end up
+//! in the dependency file. A "linked" program is a copy of this executable,
+//! which prints its name and arguments when run.
+
+use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use serde::{Deserialize, Serialize};
+
+use crate::bins;
+
+mod clang_tools;
+mod cmake;
+
+pub use clang_tools::{ClangTools, ToolsIdentity, clang_tools};
+pub use cmake::{CMake, CMakeIdentity, cmake};
+
+const IDENTITY_FILE: &str = "fakecc.json";
+const LOG_FILE: &str = "invocations.jsonl";
+const ARCHIVER: &str = "ar";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Vendor {
+    Gcc,
+    Clang,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Identity {
+    vendor: Vendor,
+    version: String,
+    target: String,
+}
+
+pub fn gcc(version: &str) -> Identity {
+    Identity {
+        vendor: Vendor::Gcc,
+        version: version.to_owned(),
+        target: "x86_64-pc-linux-gnu".to_owned(),
+    }
+}
+
+pub fn clang(version: &str) -> Identity {
+    Identity {
+        vendor: Vendor::Clang,
+        version: version.to_owned(),
+        target: "x86_64-unknown-linux-gnu".to_owned(),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invocation {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+}
+
+impl Invocation {
+    /// The value following `flag`, e.g. the output path for `-o`.
+    pub fn value_of(&self, flag: &str) -> Option<&str> {
+        let position = self.args.iter().position(|arg| arg == flag)?;
+        self.args.get(position + 1).map(String::as_str)
+    }
+
+    pub fn has(&self, arg: &str) -> bool {
+        self.args.iter().any(|candidate| candidate == arg)
+    }
+}
+
+/// A fake compiler installed in a sandbox directory.
+pub struct Toolchain {
+    dir: PathBuf,
+    identity: Identity,
+}
+
+impl Toolchain {
+    pub(crate) fn install(dir: PathBuf, identity: Identity) -> Self {
+        fs::create_dir_all(&dir).expect("create toolchain directory");
+        let (cxx, cc) = identity.driver_names();
+        // Copied, not linked: the program finds its identity file next to its own path.
+        for tool in [cxx, cc, ARCHIVER] {
+            fs::copy(bins::fakecc(), dir.join(tool)).expect("copy fake compiler");
+        }
+        let identity_json = serde_json::to_string(&identity).expect("serialize identity");
+        fs::write(dir.join(IDENTITY_FILE), identity_json).expect("write identity file");
+        Self { dir, identity }
+    }
+
+    pub fn cxx(&self) -> PathBuf {
+        self.dir.join(self.identity.driver_names().0)
+    }
+
+    pub fn cc(&self) -> PathBuf {
+        self.dir.join(self.identity.driver_names().1)
+    }
+
+    pub fn ar(&self) -> PathBuf {
+        self.dir.join(ARCHIVER)
+    }
+
+    /// Every call made to these tools so far, oldest first.
+    pub fn invocations(&self) -> Vec<Invocation> {
+        let Ok(log) = fs::read_to_string(self.dir.join(LOG_FILE)) else {
+            return Vec::new();
+        };
+        log.lines().map(|line| serde_json::from_str(line).expect("parse invocation log")).collect()
+    }
+
+    /// The calls that compiled a source file, oldest first.
+    pub fn compilations(&self) -> Vec<Invocation> {
+        self.invocations().into_iter().filter(|call| call.has("-c")).collect()
+    }
+
+    /// The call that compiled the source file whose path ends with `source`.
+    #[track_caller]
+    pub fn compilation_of(&self, source: &str) -> Invocation {
+        let compiles =
+            |call: &Invocation| call.value_of("-c").is_some_and(|file| file.ends_with(source));
+        let found = self.compilations().into_iter().find(compiles);
+        found.unwrap_or_else(|| panic!("{source} was not compiled"))
+    }
+
+    /// File names of the sources compiled so far, sorted.
+    pub fn compiled_sources(&self) -> Vec<String> {
+        let name = |call: Invocation| {
+            let source = call.value_of("-c").unwrap_or_default();
+            source.rsplit('/').next().unwrap_or_default().to_owned()
+        };
+        let mut sources: Vec<String> = self.compilations().into_iter().map(name).collect();
+        sources.sort();
+        sources
+    }
+
+    /// The call that linked the program whose path ends with `output`.
+    #[track_caller]
+    pub fn link_of(&self, output: &str) -> Invocation {
+        let links = |call: &Invocation| {
+            !call.has("-c") && call.value_of("-o").is_some_and(|path| path.ends_with(output))
+        };
+        let found = self.invocations().into_iter().find(links);
+        found.unwrap_or_else(|| panic!("{output} was not linked"))
+    }
+
+    /// Forgets the calls so far, to look only at what a later command does.
+    pub fn clear_invocations(&self) {
+        let _ = fs::remove_file(self.dir.join(LOG_FILE));
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Reply {
+    stdout: String,
+    stderr: String,
+    failed: bool,
+}
+
+impl Reply {
+    fn printing(stdout: String) -> Self {
+        Self { stdout, ..Self::default() }
+    }
+
+    fn failing(stderr: String) -> Self {
+        Self { stderr, failed: true, ..Self::default() }
+    }
+}
+
+impl Identity {
+    pub(crate) fn dir_name(&self) -> String {
+        let vendor = match self.vendor {
+            Vendor::Gcc => "gcc",
+            Vendor::Clang => "clang",
+        };
+        format!("{vendor}-{}", self.version)
+    }
+
+    fn driver_names(&self) -> (&'static str, &'static str) {
+        match self.vendor {
+            Vendor::Gcc => ("g++", "gcc"),
+            Vendor::Clang => ("clang++", "clang"),
+        }
+    }
+
+    fn version_numbers(&self) -> [u32; 3] {
+        let mut parts = self.version.split('.').map(|part| part.parse().unwrap_or(0));
+        [0; 3].map(|_| parts.next().unwrap_or(0))
+    }
+
+    fn query(&self, program: &str, args: &[String]) -> Option<String> {
+        args.iter().find_map(|arg| match arg.as_str() {
+            "--version" => Some(self.version_banner(program)),
+            "-dumpversion" => Some(format!("{}\n", self.dumped_version())),
+            "-dumpfullversion" => Some(format!("{}\n", self.version)),
+            "-dumpmachine" => Some(format!("{}\n", self.target)),
+            _ => None,
+        })
+    }
+
+    fn version_banner(&self, program: &str) -> String {
+        match self.vendor {
+            Vendor::Gcc => format!("{program} (GCC) {}\n", self.version),
+            Vendor::Clang => format!("clang version {}\nTarget: {}\n", self.version, self.target),
+        }
+    }
+
+    /// GCC 7 and newer print only the major version for `-dumpversion`.
+    fn dumped_version(&self) -> &str {
+        let major = self.version.split('.').next().unwrap_or(&self.version);
+        let short =
+            self.vendor == Vendor::Gcc && major.parse::<u32>().is_ok_and(|major| major >= 7);
+        if short { major } else { &self.version }
+    }
+
+    /// Roughly the release in which each `-std=` name appeared.
+    fn accepts_standard(&self, name: &str) -> bool {
+        let [major, minor, _] = self.version_numbers();
+        let since = match (self.vendor, name) {
+            (_, "c++98" | "c++03") => (0, 0),
+            (Vendor::Gcc, "c++0x") => (4, 3),
+            (Vendor::Gcc, "c++11") => (4, 7),
+            (Vendor::Gcc, "c++1y") => (4, 8),
+            (Vendor::Gcc, "c++14") => (4, 9),
+            (Vendor::Gcc, "c++1z" | "c++17") => (5, 0),
+            (Vendor::Gcc, "c++2a") => (8, 0),
+            (Vendor::Gcc, "c++20") => (10, 0),
+            (Vendor::Gcc, "c++2b" | "c++23") => (11, 0),
+            (Vendor::Gcc, "c++2c" | "c++26") => (14, 0),
+            (Vendor::Clang, "c++0x" | "c++11") => (3, 0),
+            (Vendor::Clang, "c++1y") => (3, 2),
+            (Vendor::Clang, "c++14" | "c++1z") => (3, 5),
+            (Vendor::Clang, "c++17" | "c++2a") => (5, 0),
+            (Vendor::Clang, "c++20") => (10, 0),
+            (Vendor::Clang, "c++2b") => (12, 0),
+            (Vendor::Clang, "c++23" | "c++2c" | "c++26") => (17, 0),
+            _ => return false,
+        };
+        (major, minor) >= since
+    }
+
+    fn rejected_standard(&self, program: &str, args: &[String]) -> Option<Reply> {
+        let flag = args.iter().find(|arg| {
+            arg.strip_prefix("-std=").is_some_and(|name| !self.accepts_standard(name))
+        })?;
+        Some(Reply::failing(match self.vendor {
+            Vendor::Gcc => format!("{program}: error: unrecognized command line option '{flag}'\n"),
+            Vendor::Clang => format!("error: invalid value '{}' in '{flag}'\n", &flag[5..]),
+        }))
+    }
+
+    /// Replaces the version macros a real preprocessor would define.
+    fn preprocess(&self, input: &str) -> String {
+        let [major, minor, patch] = self.version_numbers().map(|number| number.to_string());
+        let macros: [(&str, &str); 6] = match self.vendor {
+            Vendor::Gcc => [
+                ("__GNUC_PATCHLEVEL__", &patch),
+                ("__GNUC_MINOR__", &minor),
+                ("__GNUC__", &major),
+                ("", ""),
+                ("", ""),
+                ("", ""),
+            ],
+            // Clang claims to be GCC 4.2.1 for compatibility.
+            Vendor::Clang => [
+                ("__clang_major__", &major),
+                ("__clang_minor__", &minor),
+                ("__clang_patchlevel__", &patch),
+                ("__GNUC_PATCHLEVEL__", "1"),
+                ("__GNUC_MINOR__", "2"),
+                ("__GNUC__", "4"),
+            ],
+        };
+        let mut output = input.to_owned();
+        for (name, value) in macros.into_iter().filter(|(name, _)| !name.is_empty()) {
+            output = output.replace(name, value);
+        }
+        format!("# 1 \"<stdin>\"\n{output}")
+    }
+
+    fn reply(&self, program: &str, args: &[String], stdin: impl FnOnce() -> String) -> Reply {
+        if program == ARCHIVER {
+            return archive(args);
+        }
+        if let Some(answer) = self.query(program, args) {
+            return Reply::printing(answer);
+        }
+        if let Some(rejection) = self.rejected_standard(program, args) {
+            return rejection;
+        }
+        if args.iter().any(|arg| arg == "-E") {
+            return Reply::printing(self.preprocess(&stdin()));
+        }
+        match (args.iter().any(|arg| arg == "-c"), value_of(args, "-o")) {
+            (true, Some(output)) => compile(args, Path::new(output)),
+            (false, Some(output)) => link(Path::new(output)),
+            _ => Reply::default(),
+        }
+    }
+}
+
+fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let position = args.iter().position(|arg| arg.starts_with(flag))?;
+    match &args[position][flag.len()..] {
+        "" => args.get(position + 1).map(String::as_str),
+        joined => Some(joined),
+    }
+}
+
+fn write_output(path: &Path, contents: impl AsRef<[u8]>) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create output directory");
+    }
+    fs::write(path, contents).expect("write output file");
+}
+
+fn archive(args: &[String]) -> Reply {
+    if let Some(output) = args.get(1) {
+        write_output(Path::new(output), "fakecc archive\n");
+    }
+    Reply::default()
+}
+
+fn link(output: &Path) -> Reply {
+    let _ = fs::remove_file(output);
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent).expect("create output directory");
+    }
+    let myself = std::env::current_exe().expect("locate fake compiler");
+    fs::copy(myself, output).expect("write fake program");
+    Reply::default()
+}
+
+fn compile(args: &[String], output: &Path) -> Reply {
+    let Some(source) = args.iter().position(|arg| arg == "-c").and_then(|at| args.get(at + 1))
+    else {
+        return Reply::failing("fatal error: no input files\n".to_owned());
+    };
+    let Ok(text) = fs::read_to_string(source) else {
+        return Reply::failing(format!("{source}: fatal error: No such file or directory\n"));
+    };
+
+    let mut reply = Reply::default();
+    for (index, line) in text.lines().enumerate() {
+        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
+        let line = index + 1;
+        if let Some(message) = directive.and_then(|rest| rest.strip_prefix("error")) {
+            reply.stderr.push_str(&format!("{source}:{line}:2: error:{message}\n"));
+            reply.failed = true;
+        } else if let Some(message) = directive.and_then(|rest| rest.strip_prefix("warning")) {
+            reply.stderr.push_str(&format!("{source}:{line}:2: warning:{message}\n"));
+        }
+    }
+    if reply.failed {
+        return reply;
+    }
+
+    write_output(output, "fakecc object\n");
+    if let Some(depfile) = value_of(args, "-MF") {
+        let mut headers = BTreeSet::new();
+        collect_headers(Path::new(source), &search_dirs(args), &mut headers);
+        let mut rule = format!("{}: {source}", output.display());
+        for header in headers {
+            rule.push_str(&format!(" \\\n  {}", header.display()));
+        }
+        write_output(Path::new(depfile), rule + "\n");
+    }
+    reply
+}
+
+fn search_dirs(args: &[String]) -> Vec<PathBuf> {
+    let flags = ["-iquote", "-I", "-isystem"];
+    args.windows(2)
+        .filter(|pair| flags.contains(&pair[0].as_str()))
+        .map(|pair| PathBuf::from(&pair[1]))
+        .collect()
+}
+
+fn collect_headers(file: &Path, search_dirs: &[PathBuf], found: &mut BTreeSet<PathBuf>) {
+    let Ok(text) = fs::read_to_string(file) else { return };
+    let own_dir = file.parent().map(Path::to_owned).unwrap_or_default();
+    for line in text.lines() {
+        let Some(target) = line.trim_start().strip_prefix("#include") else { continue };
+        let Some(name) = target.trim_start().strip_prefix('"').and_then(|t| t.split('"').next())
+        else {
+            continue;
+        };
+        let dirs = std::iter::once(&own_dir).chain(search_dirs);
+        let Some(header) = dirs.map(|dir| dir.join(name)).find(|path| path.is_file()) else {
+            continue;
+        };
+        if found.insert(header.clone()) {
+            collect_headers(&header, search_dirs, found);
+        }
+    }
+}
+
+/// Entry point of the fake compiler executable.
+pub fn main() -> ExitCode {
+    let executable = std::env::current_exe().expect("locate fake compiler");
+    let dir = executable.parent().expect("fake compiler has a parent directory");
+    let program = executable.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    let other_tool =
+        clang_tools::run(dir, &program, &args).or_else(|| cmake::run(dir, &program, &args));
+    if let Some(exit_code) = other_tool {
+        return exit_code;
+    }
+    // Without an identity this is a program that the fake compiler "linked".
+    let Ok(identity) = fs::read_to_string(dir.join(IDENTITY_FILE)) else {
+        println!("fake program {program} {}", args.join(" "));
+        return ExitCode::SUCCESS;
+    };
+    let identity: Identity = serde_json::from_str(&identity).expect("parse identity file");
+
+    let stdin = || {
+        let mut text = String::new();
+        let _ = std::io::stdin().read_to_string(&mut text);
+        text
+    };
+    let reply = identity.reply(&program, &args, stdin);
+    record(dir, &Invocation { program, args, cwd: std::env::current_dir().unwrap_or_default() });
+
+    print!("{}", reply.stdout);
+    eprint!("{}", reply.stderr);
+    if reply.failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+fn record(dir: &Path, invocation: &Invocation) {
+    let mut line = serde_json::to_string(invocation).expect("serialize invocation");
+    line.push('\n');
+    // One append per call keeps lines whole when compilers run in parallel.
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LOG_FILE))
+        .and_then(|mut log| log.write_all(line.as_bytes()))
+        .expect("record invocation");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(command_line: &str) -> Vec<String> {
+        command_line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn reply(identity: &Identity, program: &str, command_line: &str) -> Reply {
+        identity.reply(program, &args(command_line), String::new)
+    }
+
+    #[test]
+    fn gcc_banner_names_the_invoked_driver() {
+        assert_eq!(reply(&gcc("4.4.7"), "g++", "--version").stdout, "g++ (GCC) 4.4.7\n");
+    }
+
+    #[test]
+    fn clang_banner_includes_the_target() {
+        let banner = reply(&clang("18.1.0"), "clang++", "--version").stdout;
+        assert_eq!(banner, "clang version 18.1.0\nTarget: x86_64-unknown-linux-gnu\n");
+    }
+
+    #[test]
+    fn dumpversion_is_major_only_from_gcc_7() {
+        assert_eq!(reply(&gcc("13.2.0"), "gcc", "-dumpversion").stdout, "13\n");
+        assert_eq!(reply(&gcc("4.4.7"), "gcc", "-dumpversion").stdout, "4.4.7\n");
+        assert_eq!(reply(&clang("18.1.0"), "clang", "-dumpversion").stdout, "18.1.0\n");
+    }
+
+    #[test]
+    fn output_path_may_be_joined_to_its_flag() {
+        assert_eq!(value_of(&args("-c a.cpp -o build/a.o"), "-o"), Some("build/a.o"));
+        assert_eq!(value_of(&args("-c a.cpp -obuild/a.o"), "-o"), Some("build/a.o"));
+        assert_eq!(value_of(&args("-c a.cpp"), "-o"), None);
+    }
+
+    #[test]
+    fn old_gcc_knows_cxx11_only_by_its_draft_name() {
+        let old = gcc("4.4.7");
+        assert!(old.accepts_standard("c++0x") && !old.accepts_standard("c++11"));
+        let rejection = reply(&old, "g++", "-std=c++11 -E -x c++ -");
+        assert!(rejection.failed);
+        assert_eq!(rejection.stderr, "g++: error: unrecognized command line option '-std=c++11'\n");
+        assert!(
+            gcc("13.2.0").accepts_standard("c++23") && !gcc("13.2.0").accepts_standard("c++26")
+        );
+    }
+
+    #[test]
+    fn preprocessing_expands_the_version_macros_of_the_vendor() {
+        let probe = "a __clang_major__\nb __GNUC__ __GNUC_MINOR__ __GNUC_PATCHLEVEL__\n";
+        let as_gcc = gcc("4.4.7").reply("g++", &args("-E -x c++ -"), || probe.to_owned()).stdout;
+        assert!(as_gcc.ends_with("a __clang_major__\nb 4 4 7\n"), "{as_gcc}");
+        let as_clang = clang("18.1.0").preprocess(probe);
+        assert!(as_clang.ends_with("a 18\nb 4 2 1\n"), "{as_clang}");
+    }
+}

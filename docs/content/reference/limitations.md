@@ -1,84 +1,47 @@
 ---
 title: Limitations
-weight: 50
+weight: 130
+summary: What fracht does not do.
 ---
-What cpak does not do. Each item was checked against the code.
+This page lists what fracht does not do.
 
 ## Platforms and toolchains
 
-- **Windows and MSVC.** cpak finds `c++`, `g++` or `clang++` and recognises
-  only GCC, Clang and Apple Clang. A Visual C++ compiler is "not a C++
-  compiler" to it. Nothing was built or tested for Windows.
-- **Shared libraries.** Everything is built as static libraries
-  (`ar rcs`) and linked into the executable. CMake builds get
-  `BUILD_SHARED_LIBS=OFF`. There is no way to produce or consume a
-  `.so` or `.dylib` as a package.
-- **Cross compilation.** There is no `--target`. Pointing `CXX`, `CC` and
-  `AR` to a cross toolchain is the only way, and the built program cannot be
-  run by `cpak run`.
+- **No Windows.** fracht looks for `c++`, `g++` or `clang++` and recognizes only GCC, Clang and Apple Clang. A Visual C++ compiler is rejected.
+- **No shared libraries.** Everything is built as static libraries. You cannot produce or consume a `.so` or `.dylib` as a package.
+- **No cross compilation.** There is no `--target`. You can point `CXX`, `CC` and `AR` to a cross toolchain, but `fracht run` cannot run the result.
+- **macOS release binaries are not notarized.**
 
 ## Manifest
 
-- **No features.** There is no `[features]` table, no optional dependency
-  and no platform-specific dependency.
-- **No workspaces.** One `Cpak.toml` is one package; there is no table that
-  groups packages.
-- **One program per package.** `src/main.cpp` makes one executable; there are
-  no other binaries, examples or benchmarks, and no build scripts.
-- **C++20 modules** are not supported. Only `.c`, `.cc`, `.cpp` and `.cxx`
-  files are compiled.
-- **No `[patch]` or override** of the requirements of a transitive
-  dependency. If a dependency asks for a version that does not fit, the only
-  ways out are another version of that dependency, a path dependency of
-  your own, or a recipe.
+- **No features.** There is no `[features]` table, no optional dependency and no platform-specific dependency.
+- **No workspaces.** One `Fracht.toml` is one package.
+- **One program per package.** `src/main.cpp` makes one executable. There are no other binaries, examples, benchmarks or build scripts.
+- **No C++20 modules.** Only `.c`, `.cc`, `.cpp` and `.cxx` files are compiled.
+- **No `[patch]` or override** for the requirements of a dependency. If a dependency asks for a version that does not fit, use another version of it, a path dependency of your own, or a recipe.
 
 ## Dependencies and recipes
 
-- **One version per package**, by design (C++ cannot link two). Conflicts are
-  errors.
-- **No patches for recipes.** A recipe cannot change upstream code.
-- **Only `.tar.gz`** archives, for `[source]` and for `url` dependencies.
-  Zip, `.tar.xz` and `.tar.bz2` are not read.
-- **Git submodules** are not fetched (cpak exports the tree with `git
-  archive`, which leaves them out).
-- **The library names** in `exports.libs` of a CMake recipe must match what
-  the project installs; cpak does not find them by itself. Targets of the
-  upstream CMake project may be named differently from `<name>::<name>`.
-- **CMake recipes were tried on one real library**, by hand: fmt 10.2.1 with
-  CMake 3.31.6 and g++ 14.2 in a Debian 13 container (see
-  [Recipes and CMake]({{< relref "guide/recipes.md" >}})).
-- **CMake builds run one at a time**, and CMake itself is only as new as the
-  `cmake` on the machine.
+- **One version per package.** Conflicts are errors.
+- **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`.
+- **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
+- **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
+- **One real CMake library** (fmt 10.2.1) has been built through a recipe.
 - **A published package may depend only on registry packages.**
 
-## Registries and publishing
+## Registries
 
-- **No signing** of packages or index files. Integrity rests on SHA-256
-  checksums from the index and in `Cpak.lock`; a registry you trust can
-  still serve anything it likes under a new version.
-- **Publishing does not build or test the package.** `cpak publish` only
-  packs it and checks the manifest rules.
-- **Direct-storage publishing has no protection against two simultaneous
-  publishes** of the same package: the last writer of the index file wins.
-- **The registry server accepts bearer tokens only**, speaks plain HTTP, and
-  has no user accounts or per-package permissions: every token may publish
-  and yank everything.
-- **Artifactory, Gitea and GitHub** as hosts were not tested against real
-  installations ([Hosting a registry]({{< relref "registries/hosting.md" >}})).
-- **`ca-bundle` replaces the built-in root certificates**; it does not add
-  to them.
-- **Credentials go only to the origin of the registry's `index`.** Archives
-  that need credentials must be on that origin; a `dl` on another origin is
-  requested without them.
+- **No signing** of packages or index files. Integrity rests on the SHA-256 checksums in the index and in `Fracht.lock`.
+- **`fracht publish` does not build or test** the package. It packs it and checks the manifest.
+- **Direct-storage publishing is unprotected** against two simultaneous publishes of one package. The last write of the index file wins.
+- **The registry server speaks plain HTTP with bearer tokens only.** It has no accounts and no per-package permissions: every token can publish and yank everything.
+- **Artifactory, Gitea and GitHub hosting are not tested** against real installations. See [Registry hosting]({{< relref "reference/registry-hosting.md" >}}).
+- **`ca-bundle` replaces** the built-in root certificates. It does not add to them.
+- **Credentials go only to the origin of the registry's `index`.** Archives that need credentials must be on that origin.
 
-## Commands and caches
+## Commands
 
-- **No JSON output.** Messages are for people; the only machine-readable
-  output is `build/compile_commands.json`, and `cpak package --index-line`.
-- **No cache clean-up command.** `~/.cpak` grows; delete what you do not
-  want, or all of it.
-- **No `cpak search`, `login` or `install`.** Registries are configured by
-  editing `config.toml`, tokens by editing `credentials.toml` or setting an
-  environment variable.
-- `description`, `license` and `upstream-version` in `[package]` are read but
-  nothing uses them yet.
+- **No JSON output.** Messages are for people. `build/compile_commands.json` and `fracht package --index-line` are the machine-readable outputs.
+- **No cache cleanup command.** `~/.fracht` grows. Delete what you do not need.
+- **No `search`, `login` or `install`.** Edit `config.toml` and `credentials.toml`, or set an environment variable.
+- **`description`, `license` and `upstream-version`** in `[package]` are read, and no command uses them yet.

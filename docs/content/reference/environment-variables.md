@@ -1,0 +1,42 @@
+---
+title: Environment variables
+weight: 70
+summary: Variables fracht reads and sets.
+---
+This page lists the environment variables fracht reads. An empty value counts as not set.
+
+## Read by fracht
+
+| Variable | Meaning |
+|---|---|
+| `FRACHT_HOME` | The home directory for settings, caches and templates. Default: `$HOME/.fracht`. If neither is set, fracht stops. |
+| `HOME` | Used for the default of `FRACHT_HOME`. |
+| `FRACHT_OFFLINE` | Any non-empty value acts like `--offline` on every command that has it. |
+| `CXX` | The C++ compiler: a name searched in `PATH`, or a path. Must exist. Default: the first of `c++`, `g++`, `clang++` in `PATH`. |
+| `CC` | The C compiler, for `.c` files and CMake. Default: the sibling of the C++ driver, else `cc`, `gcc`, `clang`. |
+| `AR` | The archiver. Default: `ar` next to the compiler, else in `PATH`. |
+| `CMAKE` | The `cmake` program, for packages built with CMake. |
+| `CLANG_FORMAT` | The `clang-format` program. |
+| `CLANG_TIDY` | The `clang-tidy` program. |
+| `CLANG_APPLY_REPLACEMENTS` | The `clang-apply-replacements` program. |
+| `PATH` | Where fracht looks for programs. |
+| `FRACHT_REGISTRY_<NAME>_TOKEN` | The token of registry `<NAME>`, instead of `credentials.toml`. `<NAME>` is upper case, and every character that is not a letter or digit becomes `_`. |
+| `SSL_CERT_FILE` | PEM bundle of trusted certificate authorities, if `ca-bundle` is not set. Replaces the built-in roots. |
+| `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | Proxy settings, also in lower case, used when `proxy` is not set in `config.toml`. |
+| `NO_COLOR` | If set, messages use no color. Color is used only when standard error is a terminal and `TERM` is not `dumb`. |
+| `TERM` | `dumb` switches color off. |
+
+## Read by fracht-registry
+
+| Variable | Meaning |
+|---|---|
+| `FRACHT_REGISTRY_TOKEN` | One more accepted token, besides those in `--token-file`. |
+
+## Set by fracht
+
+fracht sets these for the programs it starts.
+
+| Variable | For | Value |
+|---|---|---|
+| `CMAKE_BUILD_PARALLEL_LEVEL` | CMake steps | The number of jobs (`-j`). |
+| `GIT_TERMINAL_PROMPT` | `git` | `0`. git never asks for credentials during a build. |

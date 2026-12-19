@@ -1,0 +1,128 @@
+mod commands;
+mod shell;
+mod templates;
+mod workspace;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use fracht_core::brand;
+
+use crate::commands::{build, deps, doctor, fmt, new, publish, self_test, tidy};
+use crate::shell::Shell;
+
+pub type Error = Box<dyn std::error::Error>;
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Parser)]
+#[command(
+    name = brand::TOOL_NAME,
+    version,
+    about = "A Cargo-like package manager and build tool for C++",
+    arg_required_else_help = true
+)]
+struct Cli {
+    /// Run as if started in this directory
+    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    directory: Option<PathBuf>,
+    /// Show the commands that are run
+    #[arg(short, long, global = true)]
+    verbose: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create a package in a new directory
+    New(new::NewArgs),
+    /// Create a package in an existing directory, keeping the files it has
+    Init(new::InitArgs),
+    /// Compile the package and its dependencies
+    Build(build::BuildArgs),
+    /// Build and run the package's program
+    Run(build::RunArgs),
+    /// Build and run the package's tests
+    Test(build::TestArgs),
+    /// Remove the build directory
+    Clean,
+    /// Write build/compile_commands.json without compiling
+    Compdb(build::CompdbArgs),
+    /// Show the package's dependencies as a tree
+    Tree(deps::NetworkArgs),
+    /// Add a dependency to Fracht.toml
+    Add(deps::AddArgs),
+    /// Remove a dependency from Fracht.toml
+    Remove(deps::RemoveArgs),
+    /// Download everything the package needs, for building offline later
+    Fetch(deps::NetworkArgs),
+    /// Copy the sources of all dependencies into vendor/
+    Vendor(deps::NetworkArgs),
+    /// Create the archive a registry stores for this package
+    Package(publish::PackageArgs),
+    /// Upload this package to a registry
+    Publish(publish::PublishArgs),
+    /// Take a published version out of circulation without deleting it
+    Yank(publish::YankArgs),
+    /// Move dependencies to the newest versions the requirements allow
+    Update(deps::UpdateArgs),
+    /// Format the package's sources with clang-format
+    Fmt(fmt::FmtArgs),
+    /// Check the package's sources with clang-tidy
+    Tidy(tidy::TidyArgs),
+    /// Show the compiler and tools found on this machine and what is wrong with them
+    Doctor,
+    #[command(hide = true)]
+    SelfTest(self_test::Args),
+}
+
+/// What every command needs.
+pub struct Context {
+    pub cwd: PathBuf,
+    pub shell: Shell,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let shell = Shell::new(cli.verbose);
+    match run(cli.command, cli.directory, shell) {
+        Ok(code) => code,
+        Err(error) => {
+            Shell::new(false).error(error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<ExitCode> {
+    let mut cwd = std::env::current_dir()
+        .map_err(|error| format!("cannot find the current directory: {error}"))?;
+    if let Some(directory) = directory {
+        cwd.push(directory);
+    }
+    let context = Context { cwd, shell };
+    match command {
+        Command::New(args) => new::new(&context, &args)?,
+        Command::Init(args) => new::init(&context, &args)?,
+        Command::Build(args) => build::build(&context, &args)?,
+        Command::Run(args) => return build::run(&context, &args),
+        Command::Test(args) => return build::test(&context, &args),
+        Command::Clean => build::clean(&context)?,
+        Command::Compdb(args) => build::compdb(&context, &args)?,
+        Command::Tree(args) => deps::tree(&context, &args)?,
+        Command::Add(args) => deps::add(&context, &args)?,
+        Command::Remove(args) => deps::remove(&context, &args)?,
+        Command::Fetch(args) => deps::fetch(&context, &args)?,
+        Command::Vendor(args) => deps::vendor(&context, &args)?,
+        Command::Package(args) => publish::package(&context, &args)?,
+        Command::Publish(args) => publish::publish(&context, &args)?,
+        Command::Yank(args) => publish::yank(&context, &args)?,
+        Command::Update(args) => deps::update(&context, &args)?,
+        Command::Fmt(args) => fmt::fmt(&context, &args)?,
+        Command::Tidy(args) => tidy::tidy(&context, &args)?,
+        Command::Doctor => return Ok(doctor::doctor(&context)),
+        Command::SelfTest(args) => return Ok(self_test::run(&args)),
+    }
+    Ok(ExitCode::SUCCESS)
+}

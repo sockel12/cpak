@@ -1,0 +1,71 @@
+---
+title: Building and running
+weight: 30
+summary: build, run, release builds and editor support.
+---
+This page covers building, running, release builds, the compilation database and cleaning.
+
+## Build and run
+
+```console
+$ fracht build
+$ fracht run
+$ fracht run -- --verbose input.txt
+```
+
+`fracht build` compiles what is out of date. A build of an unchanged package prints only `Finished`. `fracht run` builds and starts `build/dev/bin/<name>`. Arguments after `--` go to the program, and its exit code becomes the exit code of `fracht run`. A package without `src/main.cpp` has no program.
+
+```console
+$ fracht build -j 4
+$ fracht build --release
+```
+
+`-j <N>` sets the number of parallel jobs. The default is the number of CPUs.
+
+## Profiles
+
+| Profile | Selected by | Flags | Output |
+|---|---|---|---|
+| dev | default | `-O0 -g` | `build/dev` |
+| release | `--release` | `-O2`, `-DNDEBUG` | `build/release` |
+
+The flags apply to dependencies as well. Change them in `[profile.dev]` and `[profile.release]`; see the [manifest reference]({{< relref "reference/manifest.md" >}}).
+
+## See the commands
+
+```console
+$ fracht build --dry-run
+$ fracht build -v
+```
+
+`--dry-run` prints every command of a full build and runs none. `-v` prints the commands as they run.
+
+## Editors
+
+```console
+$ fracht compdb
+       Wrote /home/you/hello/build/compile_commands.json
+```
+
+`fracht build`, `run`, `test` and `tidy` write `build/compile_commands.json` as well. `fracht compdb` writes it without compiling. The file lists every source of the package, its tests and its dependencies, with the exact flags. clangd finds it from any source file in the package.
+
+If the compiler is a GCC outside `/usr/bin`, clangd must be told to ask the compiler for its system headers:
+
+```console
+$ clangd --query-driver=/opt/gcc-13/bin/*
+```
+
+`fracht doctor` prints this argument with the right directory.
+
+## Clean
+
+```console
+$ fracht clean
+```
+
+This removes `build/`. It does not touch `Fracht.lock` or `vendor/`.
+
+## See also
+
+- [Build output and caches]({{< relref "reference/build-output.md" >}})
+- [`fracht build`]({{< relref "commands/fracht-build.md" >}}), [`fracht run`]({{< relref "commands/fracht-run.md" >}}), [`fracht compdb`]({{< relref "commands/fracht-compdb.md" >}}), [`fracht clean`]({{< relref "commands/fracht-clean.md" >}})

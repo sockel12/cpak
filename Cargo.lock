@@ -225,71 +225,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
-name = "cpak"
-version = "0.1.0"
-dependencies = [
- "clap",
- "cpak-core",
- "cpak-ops",
- "cpak-registry",
- "cpak-testkit",
- "include_dir",
- "serde_json",
-]
-
-[[package]]
-name = "cpak-core"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "proptest",
- "pubgrub",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "thiserror",
- "toml",
- "toml_edit",
-]
-
-[[package]]
-name = "cpak-ops"
-version = "0.1.0"
-dependencies = [
- "cpak-core",
- "rcgen",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "toml",
- "ureq",
-]
-
-[[package]]
-name = "cpak-registry"
-version = "0.1.0"
-dependencies = [
- "clap",
- "cpak-core",
- "serde_json",
- "thiserror",
- "ureq",
-]
-
-[[package]]
-name = "cpak-testkit"
-version = "0.1.0"
-dependencies = [
- "cpak-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "cpufeatures"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -395,6 +330,71 @@ dependencies = [
  "crc32fast",
  "miniz_oxide",
  "zlib-rs",
+]
+
+[[package]]
+name = "fracht"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "fracht-core",
+ "fracht-ops",
+ "fracht-registry",
+ "fracht-testkit",
+ "include_dir",
+ "serde_json",
+]
+
+[[package]]
+name = "fracht-core"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "proptest",
+ "pubgrub",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
+name = "fracht-ops"
+version = "0.1.0"
+dependencies = [
+ "fracht-core",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "fracht-registry"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "fracht-core",
+ "serde_json",
+ "thiserror",
+ "ureq",
+]
+
+[[package]]
+name = "fracht-testkit"
+version = "0.1.0"
+dependencies = [
+ "fracht-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1250,8 +1250,8 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
- "cpak-core",
  "flate2",
+ "fracht-core",
  "serde_json",
  "sha2",
  "tar",

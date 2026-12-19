@@ -25,7 +25,7 @@ jobs:
       - name: Check that the tag names the version in Cargo.toml
         id: version
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq --raw-output '.packages[] | select(.name == "cpak") | .version')
+          version=$(cargo metadata --no-deps --format-version 1 | jq --raw-output '.packages[] | select(.name == "fracht") | .version')
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml says version $version"
             exit 1
@@ -65,7 +65,7 @@ jobs:
           VERSION: ${{ needs.linux.outputs.version }}
         run: |
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --locked --package cpak --package cpak-registry --target "$target"
+            cargo build --release --locked --package fracht --package fracht-registry --target "$target"
             .github/scripts/package-release.sh "$VERSION" "$target" "target/$target/release"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -95,4 +95,4 @@ jobs:
         run: |
           sha256sum *.tar.gz > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
-            --title "cpak $VERSION" *.tar.gz SHA256SUMS
+            --title "fracht $VERSION" *.tar.gz SHA256SUMS

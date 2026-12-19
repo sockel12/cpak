@@ -1,0 +1,21 @@
+[package]
+name = "fracht"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+fracht-core.workspace = true
+fracht-ops.workspace = true
+include_dir.workspace = true
+
+[dev-dependencies]
+fracht-registry.workspace = true
+serde_json.workspace = true
+fracht-testkit.workspace = true
+
+[lints]
+workspace = true

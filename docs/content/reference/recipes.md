@@ -1,0 +1,152 @@
+---
+title: Recipes
+weight: 40
+summary: Packaging code that is not a fracht package, with native builds or CMake.
+---
+A recipe is a package whose `Fracht.toml` describes someone else's code instead of containing it. Write it once, publish it to a registry, and every package that depends on it gets the code built by fracht.
+
+The `[source]` table names the upstream archive. The `[build]` table says how to compile it. A recipe is either native, where fracht compiles the listed sources, or a CMake recipe.
+
+## [source]
+
+```toml
+[source]
+url = "https://example.com/tiny-1.0.tar.gz"
+sha256 = "<64 hex digits>"
+strip-prefix = "tiny-1.0"
+```
+
+- The download is a gzip-compressed tar file (`.tar.gz`). No other format is supported.
+- fracht checks `sha256` before unpacking. A mismatch is an error that shows both checksums.
+- `strip-prefix` names the leading directory to remove. Without it, a single wrapping directory is removed. With it, every file must lie below that directory.
+- Links to files inside the archive become copies. Other links and special files are left out.
+- The code is unpacked once into `~/.fracht/src/upstream/` and never changed.
+- A [mirror]({{< relref "reference/configuration.md" >}}) may rewrite the URL. `file://` URLs work.
+- If a directory `upstream/` sits next to the recipe's `Fracht.toml`, fracht uses it instead of downloading. Keep the `[source]` table. Use this while writing a recipe. `upstream/` is never part of a published archive.
+
+The published archive of a recipe holds only its `Fracht.toml` and the top-level `LICENSE*`, `COPYING*`, `NOTICE*` and `README*` files. Recipes cannot patch the upstream code.
+
+## Native recipes
+
+```toml
+[package]
+name = "tiny"
+version = "1.0.0"
+cxx-std = "98"
+
+[source]
+url = "https://example.com/tiny-1.0.tar.gz"
+sha256 = "..."
+
+[build]
+sources = ["src/*.c"]
+include-dirs = ["."]
+defines = ["TINY_STATIC"]
+
+[exports]
+defines = ["TINY_STATIC"]
+system-libs = ["m"]
+```
+
+`sources` lists files relative to the unpacked code:
+
+- An entry without `*` is a path and is used as written.
+- An entry with `*` is a pattern. `*` matches part of one file or directory name, and `**` matches any number of directories. A pattern selects only files ending in `.c`, `.cc`, `.cpp` or `.cxx`. Examples: `src/*.cc`, `src/**/*.cc`, `src/**/u*.cc`.
+- `.c` files are compiled with the C compiler and without `-std=`. The others are compiled with the C++ compiler and the recipe's `cxx-std`.
+- Everything is compiled with `-w`.
+
+`include-dirs` are the directories dependents get on their include path. The default is `include`. `private-include-dirs` are used only to build the recipe. Both are relative to the unpacked code, and `"."` is its root. `defines`, `flags` and `link-flags` work as in [the manifest]({{< relref "reference/manifest.md" >}}).
+
+`cxx-std` is the oldest standard the upstream code builds with. A recipe without `sources` and without `system = "cmake"` provides headers only.
+
+## CMake recipes
+
+```toml
+[package]
+name = "greet"
+version = "2.0.0"
+cxx-std = "11"
+
+[source]
+url = "https://example.com/greet-2.0.tar.gz"
+sha256 = "..."
+strip-prefix = "greet-2.0"
+
+[build]
+system = "cmake"
+
+[build.cmake]
+minimum = "3.5"
+options = { GREET_SHOUT = "ON" }
+
+[exports]
+libs = ["greet"]
+include-dirs = ["include"]
+```
+
+fracht runs `cmake` with a toolchain file and `-DCMAKE_BUILD_TYPE=Release`, then builds the `install` target. The upstream project needs a `CMakeLists.txt` at its root and must install its static libraries into `lib/`. The result is installed below `build/<profile>/cmake/<name>/`, or into the shared cache for packages from a registry.
+
+`[exports]` tells fracht what the install produced:
+
+- `libs` names the static libraries in link order, without `lib` and `.a`. They must match what the project installs. An empty list is allowed for a library of headers only.
+- `include-dirs` are directories below the install prefix. The default is `include`. Dependents get them as system include directories.
+- `defines` and `system-libs` work as for native packages.
+
+### What fracht sets
+
+| Setting | Value |
+|---|---|
+| `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, `CMAKE_AR` | The compiler and archiver fracht found. |
+| `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The package's `cxx-std`, `ON`, `OFF`. |
+| `CMAKE_CXX_FLAGS` | The `-std=` flag, which CMake older than 3.1 needs. |
+| `CMAKE_BUILD_TYPE` | Always `Release`. |
+| `CMAKE_C_FLAGS_RELEASE`, `CMAKE_CXX_FLAGS_RELEASE` | The flags of the profile: `-O0 -g` for dev, `-O2 -DNDEBUG` for release. |
+| `CMAKE_INSTALL_LIBDIR` | `lib` |
+| `BUILD_SHARED_LIBS` | `OFF` |
+| `BUILD_TESTING` | `OFF` |
+| `FETCHCONTENT_FULLY_DISCONNECTED` | `ON` |
+
+The build type is always Release because many projects derive library file names from it. The profile's flags carry what the profile asks for.
+
+The build does not download anything at configure time. A project that uses `FetchContent` needs its dependencies provided as fracht dependencies.
+
+CMake builds are hermetic. Packages, libraries and headers are searched only among the recipe's dependencies, not on the machine. `CMAKE_PREFIX_PATH` and `CMAKE_FIND_ROOT_PATH` are the install prefixes of the dependencies, and the `CMAKE_FIND_ROOT_PATH_MODE_*` settings are `ONLY`. Package registries of CMake are off. A recipe can relax this through `options`:
+
+```toml
+[build.cmake]
+options = { CMAKE_FIND_ROOT_PATH_MODE_LIBRARY = "BOTH" }
+```
+
+### Finding dependencies from CMake
+
+A dependency that CMake built is found through its installed package files. Its target names are those the upstream project defines, which may differ from `<name>::<name>`.
+
+A dependency that fracht built, native or recipe, has a package file that fracht writes. `find_package(<name>)` provides:
+
+- the imported target `<name>::<name>`, with the include directories, defines and link libraries of the package and its dependencies;
+- the variables `<name>_INCLUDE_DIRS` and `<name>_LIBRARIES`.
+
+```cmake
+find_package(base REQUIRED)
+target_link_libraries(mylib PRIVATE base::base)
+```
+
+### The cmake program
+
+fracht looks for `cmake` only when a package in the build needs it. `CMAKE` names another program. `minimum` in `[build.cmake]` makes fracht check the version first:
+
+```text
+error: package `greet` is built with CMake and needs version 3.20 or newer, but /usr/bin/cmake is 3.10.2
+  put a newer cmake first in PATH
+```
+
+CMake steps run one at a time. `-j N` sets `CMAKE_BUILD_PARALLEL_LEVEL`, which CMake 3.12 and newer read. fracht shows CMake's output only when the step fails or with `-v`. A CMake package that is not shared, such as a path dependency or a vendored one, is built again when any file in its source directory changes.
+
+## Limits
+
+- Only `.tar.gz` archives, and no patches.
+- Only static libraries are used.
+- The names in `exports.libs` must match the installed libraries. fracht does not discover them.
+- fracht does not control a CMake project's tests and options beyond the table above. Switch them off with `options`.
+
+See [Limitations]({{< relref "reference/limitations.md" >}}).

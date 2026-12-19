@@ -1,13 +1,13 @@
-Third-party software in cpak
-============================
+Third-party software in fracht
+==============================
 
-The programs cpak and cpak-registry contain the software listed below. Each
-entry names its licence and where its source code is. The texts of the
-licences follow the list.
+The programs fracht and fracht-registry contain the software listed below.
+Each entry names its license and where its source code is. The texts of the
+licenses follow the list.
 
-Where an entry offers several licences ("OR"), any of them may be taken.
+Where an entry offers several licenses ("OR"), any of them may be taken.
 priority-queue is used under the Mozilla Public License 2.0. The software
-under that licence (pubgrub, version-ranges, priority-queue) is used
+under that license (pubgrub, version-ranges, priority-queue) is used
 unchanged; its source code is at the address of its entry.
 
 This file is written by `cargo xtask third-party`. Do not edit it.
@@ -24,29 +24,29 @@ musl libc
 Rust standard library
     MIT OR Apache-2.0
     https://github.com/rust-lang/rust
-    Copyright (c) The Rust Project Contributors. The texts of both licences are
+    Copyright (c) The Rust Project Contributors. The texts of both licenses are
     below, as other entries use them too. The library contains further software,
     which the file COPYRIGHT at the address above lists.
 
 googletest 1.8.1
     BSD-3-Clause
     https://github.com/google/googletest
-    Carried as source code, for the tests of the projects cpak builds.
+    Carried as source code, for the tests of the projects fracht builds.
 
 googletest 1.12.1
     BSD-3-Clause
     https://github.com/google/googletest
-    Carried as source code, for the tests of the projects cpak builds.
+    Carried as source code, for the tests of the projects fracht builds.
 
 googletest 1.16.0
     BSD-3-Clause
     https://github.com/google/googletest
-    Carried as source code, for the tests of the projects cpak builds.
+    Carried as source code, for the tests of the projects fracht builds.
 
 googletest 1.18.0
     BSD-3-Clause
     https://github.com/google/googletest
-    Carried as source code, for the tests of the projects cpak builds.
+    Carried as source code, for the tests of the projects fracht builds.
 
 adler2 2.0.1
     0BSD OR MIT OR Apache-2.0
@@ -397,7 +397,7 @@ zmij 1.0.23
     https://github.com/dtolnay/zmij
 
 
-Licence texts
+License texts
 -------------
 
 ==============================================================================

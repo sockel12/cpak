@@ -1,40 +1,38 @@
-# cpak
+# fracht
 
-cpak is a package manager and build tool for C++ in the style of Cargo. A
-package is a directory with a `Cpak.toml` and a fixed layout of `include/`,
-`src/` and `tests/`. cpak compiles it with the C++ compiler of the machine,
+fracht is a package manager and build tool for C++ in the style of Cargo. A
+package is a directory with a `Fracht.toml` and a fixed layout of `include/`,
+`src/` and `tests/`. fracht compiles it with the C++ compiler of the machine,
 resolves and fetches its dependencies, and runs its tests with a built-in
 googletest. It runs as one static binary, down to CentOS 6 with kernel 2.6.32.
 
 - Documentation: [docs/](docs/), a Hugo site (`hugo server --source docs`)
-- Working on cpak: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Working on fracht: [CONTRIBUTING.md](CONTRIBUTING.md)
 
-"cpak" is a working name.
+## License
 
-## Licence
-
-cpak is licensed under either of
+fracht is licensed under either of
 
 - the Apache License, Version 2.0 ([LICENSE_APACHE.txt](LICENSE_APACHE.txt))
-- the MIT licence ([LICENSE_MIT.txt](LICENSE_MIT.txt))
+- the MIT license ([LICENSE_MIT.txt](LICENSE_MIT.txt))
 
 at your option.
 
 The programs contain software of others.
-[LICENSE_THIRD_PARTY.txt](LICENSE_THIRD_PARTY.txt) lists it with its licences.
+[LICENSE_THIRD_PARTY.txt](LICENSE_THIRD_PARTY.txt) lists it with its licenses.
 
 ### Contributions
 
 Unless you explicitly state otherwise, any contribution intentionally
-submitted for inclusion in cpak by you, as defined in the Apache-2.0 licence,
+submitted for inclusion in fracht by you, as defined in the Apache-2.0 license,
 shall be dual licensed as above, without any additional terms or conditions.
 
-### Files that cpak writes
+### Files that fracht writes
 
-The files that `cpak new`, `cpak init` and `cpak new --eject-template` write,
-which are the contents of [crates/cpak/templates/](crates/cpak/templates/),
+The files that `fracht new`, `fracht init` and `fracht new --eject-template` write,
+which are the contents of [crates/fracht/templates/](crates/fracht/templates/),
 are free of the conditions above. Anyone may use, change and pass them on for
-any purpose, without a notice and without naming cpak.
+any purpose, without a notice and without naming fracht.
 
-googletest, which cpak compiles into the test program of a package, keeps its
-own licence (BSD-3-Clause).
+googletest, which fracht compiles into the test program of a package, keeps its
+own license (BSD-3-Clause).

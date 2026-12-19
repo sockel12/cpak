@@ -4,11 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ if .IsHome }}{{ .Site.Title }}{{ else }}{{ .Title }} - {{ .Site.Title }}{{ end }}</title>
+{{ with .Params.summary }}<meta name="description" content="{{ . }}">{{ end }}
 <link rel="stylesheet" href="{{ "css/style.css" | relURL }}">
 </head>
 <body>
-<input type="checkbox" id="navtoggle" class="navtoggle">
-<header class="top"><a class="brand" href="{{ .Site.Home.RelPermalink }}">{{ .Site.Title }}</a>
+<input type="checkbox" id="navtoggle" class="navtoggle" aria-label="Show the menu">
+<header class="top"><a class="brand" href="{{ .Site.Home.RelPermalink }}">{{ .Site.Title }}</a><span class="tagline">Package manager and build tool for C++</span>
 <label for="navtoggle" class="navbutton">Menu</label></header>
 {{ partial "nav.html" . }}
 <main>

@@ -1,4 +1,4 @@
-//! Turns an upstream googletest release into the `.cpak` archive that cpak
+//! Turns an upstream googletest release into the `.fracht` archive that fracht
 //! embeds, so that running a project's tests needs no network. There is one
 //! release per minimum C++ standard, so that a project on an old standard
 //! still gets a googletest it can compile.
@@ -8,10 +8,10 @@ use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 
-use cpak_core::archive::{self, Entry};
-use cpak_core::brand;
-use cpak_core::checksum::Sha256;
 use flate2::read::GzDecoder;
+use fracht_core::archive::{self, Entry};
+use fracht_core::brand;
+use fracht_core::checksum::Sha256;
 
 use crate::shell::{self, Result, root};
 
@@ -62,7 +62,7 @@ const KEPT_DIRS: [&str; 4] =
     ["googletest/include/", "googletest/src/", "googlemock/include/", "googlemock/src/"];
 const LICENSE: &str = "LICENSE";
 
-/// `gmock_main.cc` defines a `main` that initialises googletest and
+/// `gmock_main.cc` defines a `main` that initializes googletest and
 /// googlemock. The sources become one static library, so the linker leaves
 /// that object out of a program that has a `main` of its own.
 const SOURCES: [&str; 3] =
@@ -89,7 +89,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let packed = archive::pack(&entries)?;
 
     let name = format!("googletest-{}.{}", release.version, brand::ARCHIVE_EXTENSION);
-    let dir = root().join("crates/cpak-ops/builtin");
+    let dir = root().join("crates/fracht-ops/builtin");
     fs::create_dir_all(&dir)?;
     fs::write(dir.join(&name), &packed)?;
     println!(
@@ -211,7 +211,7 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
 
-    use cpak_core::manifest::Manifest;
+    use fracht_core::manifest::Manifest;
 
     use super::*;
 
@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn only_headers_sources_and_the_licence_are_kept() {
+    fn only_headers_sources_and_the_license_are_kept() {
         assert_eq!(kept_path("googletest-1.17.0/LICENSE"), Some("LICENSE"));
         assert_eq!(
             kept_path("googletest-release-1.8.1/googlemock/src/gmock-all.cc"),

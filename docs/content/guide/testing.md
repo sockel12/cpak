@@ -1,74 +1,68 @@
 ---
 title: Testing
-weight: 30
+weight: 50
+summary: fracht test and the built-in googletest.
 ---
-`cpak test` builds every file in `tests/` into one executable,
-`build/dev/bin/<name>-tests`, links it with the package's library and its
-dependencies including `[dev-dependencies]`, and runs it. The exit code is
-the exit code of the test program.
+This page covers writing and running tests with the built-in googletest.
 
-New projects have `googletest = "1"` under `[dev-dependencies]`. googletest is
-built into the cpak executable, so it needs no registry and no network.
-
-```
-$ cpak test
-...
-     Running build/dev/bin/hello-tests
-Running main() from gmock_main.cc
-[==========] Running 1 test from 1 test suite.
-[ RUN      ] Greeting.NamesThePackage
-[       OK ] Greeting.NamesThePackage (0 ms)
-[  PASSED  ] 1 test.
+```console
+$ fracht test
+$ fracht test Greeting
+$ fracht test 'Greeting.*'
+$ fracht test -- --gtest_repeat=10
 ```
 
-Tests use `#include <gtest/gtest.h>` (angle brackets, because googletest is a
-dependency) and need no `main`: the library comes with `gmock_main`.
+`fracht test` builds every source in `tests/` into one program, `build/dev/bin/<name>-tests`, links it with the package's library and its dependencies including `[dev-dependencies]`, and runs it. The exit code is that of the test program.
 
-## Which googletest
+## Writing tests
 
-cpak contains four googletest versions and picks the newest one that the
-package's `cxx-std` allows, with the rules for every dependency
-([Compiler and standard]({{< relref "guide/compiler.md" >}})):
+New packages list `googletest = "1"` under `[dev-dependencies]`. googletest is part of fracht, so it needs no registry and no network.
+
+```cpp
+#include "hello/hello.hpp"
+
+#include <gtest/gtest.h>
+
+TEST(Greeting, NamesThePackage) {
+    EXPECT_EQ("Hello from hello!", hello::greeting());
+}
+```
+
+Include the package's own headers with quotes and `<gtest/gtest.h>` with angle brackets. Tests need no `main`; the googletest library provides `gmock_main`.
+
+## Filters
+
+| Argument | Runs |
+|---|---|
+| `Greeting` | Tests whose name contains `Greeting`. fracht passes `--gtest_filter=*Greeting*`. |
+| `'Greeting.*'` | A googletest filter. A filter containing `*`, `?`, `:` or `-` is passed as given. |
+| `-- <args>` | Everything after `--` goes to the test program. |
+
+`--release` builds and runs the tests with the release profile. If `tests/` contains no source file, `fracht test` says so.
+
+## Versions of googletest
+
+fracht contains four versions of googletest and uses the newest one your package's `cxx-std` allows:
 
 | `cxx-std` | googletest |
 |---|---|
-| 98 | 1.8.1 |
-| 11 | 1.12.1 |
-| 14 | 1.16.0 |
-| 17 or newer | 1.18.0 |
+| `98` | 1.8.1 |
+| `11` | 1.12.1 |
+| `14` | 1.16.0 |
+| `17` or newer | 1.18.0 |
 
-With a draft-standard compiler such as GCC 4.4.7 (`-std=c++0x`), the choice
-matters. With `cxx-std = "98"` it gets googletest 1.8.1, which works. With
-`cxx-std = "11"` the resolver picks 1.12.1 because the project's standard
-allows it, and 1.12.1 does not compile with that compiler. Pin the older
-release:
+On a compiler that knows C++11 only as a draft (GCC 4.4 to 4.6, `-std=c++0x`), 1.12.1 does not compile. Pin the older release:
 
 ```toml
 [dev-dependencies]
 googletest = "~1.8"
 ```
 
-`"1.8"` alone means `^1.8` and would still select 1.12.1; the tilde is
-needed. The embedded 1.8.1 exports the define `GTEST_LANG_CXX11=0`, because
-it would otherwise take a draft `-std=c++0x` for full C++11 and fail to
-compile.
+The tilde matters: `"1.8"` means `^1.8` and still selects 1.12.1. See [Old systems]({{< relref "reference/old-systems.md" >}}).
 
-googletest is compiled once per compiler, standard and profile and kept in
-`~/.cpak/built/`; all projects share it
-([Build output and caches]({{< relref "guide/build-output.md" >}})). It is linked
-statically into the test executable. It is compiled with `-w`.
+googletest is built once per compiler, standard and profile, and shared by all packages through `~/.fracht`.
 
-## Filtering
+## See also
 
-```
-$ cpak test Greeting            # runs every test whose name contains "Greeting"
-$ cpak test 'Greeting.*'        # googletest filter syntax is passed on unchanged
-$ cpak test -- --gtest_repeat=10
-```
-
-A plain word becomes `--gtest_filter=*word*`. A filter containing `*`, `?`, `:`
-or `-` is passed as given. Everything after `--` goes to the test program.
-`--release` builds and runs the tests with the release profile.
-
-If `tests/` has no source file, `cpak test` says the package has no tests and
-what to add.
+- [`fracht test`]({{< relref "commands/fracht-test.md" >}})
+- [Compiler and standard]({{< relref "reference/compiler-and-standard.md" >}})

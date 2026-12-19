@@ -1,0 +1,49 @@
+---
+title: fracht fmt
+weight: 17
+summary: Format the package's sources with clang-format.
+---
+Format the package's sources with clang-format.
+
+## Synopsis
+
+```text
+fracht fmt [OPTIONS]
+```
+
+## Description
+
+`fracht fmt` runs clang-format on every `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx`, `.ipp`, `.inl` and `.tpp` file below `include/`, `src/` and `tests/`. The style comes from the package's `.clang-format`.
+
+With `--check`, the command changes nothing, lists the files that need formatting and fails if there are any.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--check` | Change nothing; list the files that need formatting and fail if there are any. |
+| `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
+| `-v, --verbose` | Show the commands that are run. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).
+
+## Examples
+
+```console
+$ fracht fmt
+```
+
+Formats the sources in place.
+
+```console
+$ fracht fmt --check
+```
+
+Lists files that need formatting and fails if there are any.
+
+## See also
+
+- [`fracht tidy`]({{< relref "commands/fracht-tidy.md" >}})
+- [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}})

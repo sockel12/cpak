@@ -1,0 +1,58 @@
+---
+title: Testing
+weight: 20
+summary: End-to-end tests and the test kit.
+---
+End-to-end tests are in `crates/fracht/tests/` and use `fracht-testkit`. They run the real `fracht` program in a sandbox. Each project gets its own home and temporary directories and a scrubbed environment.
+
+```rust
+use fracht_testkit::{fakecc, project};
+
+#[test]
+fn version_names_the_tool() {
+    project().build().fracht("--version").assert().success().stdout_has("fracht ");
+}
+
+#[test]
+fn fake_compiler_records_what_it_was_asked() {
+    let p = project().file("src/main.cpp", "int main() {}\n").build();
+    let gcc = p.install(fakecc::gcc("4.4.7"));
+
+    p.command(gcc.cxx()).args("-c src/main.cpp -o build/main.o").assert().success();
+
+    assert_eq!(gcc.invocations()[0].args, ["-c", "src/main.cpp", "-o", "build/main.o"]);
+}
+```
+
+Run `cargo test -p fracht`, not a single `--test`. Only the former rebuilds the fake tools, which are an example program of the `fracht` crate.
+
+## The test kit
+
+| Item | Purpose |
+|---|---|
+| `project()` | Builds a project in a sandbox: `.file(path, contents)`, `.build()`. |
+| `package(name)` | `project()` with a ready-made application. |
+| `.fracht("build --release")` | Runs a fracht command in the project. |
+| `.command(program)`, `.write`, `.read`, `.write_home`, `.root()` | Run any program, and read and write files. |
+| `fakecc::gcc(version)`, `fakecc::clang(version)` | A fake compiler that answers version queries, records every call and writes a placeholder output file. It can simulate any version, including GCC 4.4.7 with only draft standards. `p.install(...)` installs it, and `.toolchain(&gcc)` on a command passes it as `CXX` and `CC`. |
+| `fakecc::clang_tools(version)` | Fake clang-format, clang-tidy and clang-apply-replacements. They react to marker words such as `UNFORMATTED` and `TIDY_WARNING` in the files they get. Install with `p.install_tools(...)`, pass with `.clang_tools(&tools)`. |
+| `fakecc::cmake(version)` | A fake CMake that follows comment lines in a `CMakeLists.txt`: `# installs: <path>`, `# requires: <package>`, `# fails: <message>`. Install with `p.install_cmake(...)`, pass with `.cmake(&cmake)`. |
+| `registry()` | `registry().package("fmt", "10.2.1").dep("zlib", "^1").publish(&p)` writes a directory registry and makes it the project's default. Also `.cxx_std(..)`, `.file(..)`, `.manifest_tables(..)` and `.yanked()`. |
+| `.assert()` | Runs the command. Then `.success()`, `.failure()`, `.stdout_has(..)`, `.stderr_has(..)`, `.stdout_lacks(..)`, `.stderr_lacks(..)`. Patterns accept `[..]` as a wildcard within a line. |
+
+Helpers in a test file must not panic, because the lints allow that only inside `#[test]` functions. Put such helpers into the test kit.
+
+`tests/real_compiler.rs` runs with the compiler, CMake and clang-format of the machine and prints `SKIPPED` where one is missing. Set `FRACHT_TEST_KEEP=1` to keep the sandbox directories. `FRACHT_TEST_BIN_DIR` points the tests to prebuilt binaries; `cargo xtask centos6` uses it.
+
+## Test files
+
+| File | Covers |
+|---|---|
+| `scaffold.rs` | `new`, `init`, templates |
+| `build.rs` | Building, standards, incremental builds |
+| `deps.rs` | Adding, resolving, lockfile, vendor, offline |
+| `registry.rs` | Registries, publishing, yanking, the server |
+| `cmake.rs` | CMake and recipes |
+| `tools.rs` | fmt, tidy, doctor |
+| `real_compiler.rs` | The real tools of the machine |
+| `e2e.rs` | Basic runs of the program, and the fake compiler |

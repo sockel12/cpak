@@ -1,5 +1,5 @@
 //! PID 1 of the kernel smoke test VM. It sets up the little a userland needs,
-//! runs `cpak self-test` and every executable in `/tests`, and reports on the
+//! runs `fracht self-test` and every executable in `/tests`, and reports on the
 //! console, where `cargo xtask kernel-smoke` reads the result.
 
 #[cfg(target_os = "linux")]
