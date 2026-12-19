@@ -104,7 +104,12 @@ pub enum Step {
         files: Vec<GeneratedFile>,
     },
     /// Builds and installs what was configured.
-    CMakeBuild,
+    CMakeBuild {
+        /// Where the build installs to.
+        prefix: PathBuf,
+        /// The static libraries of `[exports] libs`, which users link.
+        libs: Vec<String>,
+    },
 }
 
 impl Step {
@@ -114,14 +119,14 @@ impl Step {
             Self::Archive => "Archiving",
             Self::Link => "Linking",
             Self::CMakeConfigure { .. } => "Configuring",
-            Self::CMakeBuild => "Building",
+            Self::CMakeBuild { .. } => "Building",
         }
     }
 
     /// True for a step that hands the work to another build system, which
     /// runs its own parallel jobs and reports in its own words.
     pub fn is_external(&self) -> bool {
-        matches!(self, Self::CMakeConfigure { .. } | Self::CMakeBuild)
+        matches!(self, Self::CMakeConfigure { .. } | Self::CMakeBuild { .. })
     }
 }
 
@@ -373,7 +378,7 @@ impl Planner<'_> {
         let installed = libraries.first().cloned();
         let args = ["--build", &path_arg(&build_dir), "--target", "install"].map(str::to_owned);
         let action = self.push(Action {
-            step: Step::CMakeBuild,
+            step: Step::CMakeBuild { prefix: prefix.clone(), libs: build.libs.clone() },
             subject: unit.label().to_owned(),
             command: CommandSpec { program, args: args.to_vec(), cwd: build_dir.clone() },
             inputs: build.inputs.iter().map(|file| unit.root.join(file)).collect(),

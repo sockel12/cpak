@@ -529,3 +529,20 @@ fn change_in_a_cmake_dependency_recompiles_only_what_reads_its_headers() {
     std::fs::remove_file(p.root().join("../greet/NOTES.md")).unwrap();
     build().stderr_has("Building greet").stderr_lacks("Compiling");
 }
+
+#[test]
+fn installed_library_that_libs_does_not_name_is_reported() {
+    let p = app_using_greet();
+    p.write("../greet/Fracht.toml", &GREET_MANIFEST.replace("libs = [\"greet\"]\n", ""));
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_has(
+        "warning: package `greet` installed libgreet.a, which `libs` under [exports] does not \
+         name, so nothing links it",
+    );
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+
+    p.write("../greet/CMakeLists.txt", "project(greet CXX)\n# installs: include/greet/greet.h\n");
+    p.fracht("clean").assert().success();
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+}

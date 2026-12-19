@@ -199,7 +199,12 @@ system-libs = ["ws2_32", "crypt32"]
 
 `[exports]` tells fracht what the install produced:
 
-- `libs` names the static libraries in link order, without `lib` and `.a`. They must match what the project installs. An empty list is allowed for a library of headers only.
+- `libs` names the static libraries in link order, without `lib` and `.a`. They must match what the project installs. An empty list is allowed for a library of headers only. If the install puts a static library into `lib/` that `libs` does not name, nothing links it, and fracht warns after each CMake build of the package:
+
+  ```text
+  warning: package `greet` installed libgreet.a, which `libs` under [exports] does not name, so nothing links it
+    add it to its Fracht.toml: libs = ["greet"], in link order
+  ```
 - `include-dirs` are directories below the install prefix. The default is `include`. Dependents get them as system include directories.
 - `defines`, `flags`, `link-flags` and `system-libs` reach the packages that depend on it as for a native package.
 

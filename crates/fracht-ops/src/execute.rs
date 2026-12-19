@@ -295,7 +295,8 @@ fn perform(
     };
     let written = written.iter().map(|file| file.contents.as_bytes());
     // So are the files a CMake build watches, so that an added one calls for a build.
-    let watched: &[PathBuf] = if action.step == Step::CMakeBuild { &action.inputs } else { &[] };
+    let watched: &[PathBuf] =
+        if matches!(action.step, Step::CMakeBuild { .. }) { &action.inputs } else { &[] };
     let watched = watched.iter().map(|path| path.as_os_str().as_encoded_bytes());
     let command_hash = fingerprint::command_hash(
         parts

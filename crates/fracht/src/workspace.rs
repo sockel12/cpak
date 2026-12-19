@@ -2,16 +2,17 @@
 //! find the compiler, plan, write the compilation database, build.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use fracht_core::manifest::{Profile, ProfileKind};
-use fracht_core::plan::{self, BuildPlan, PlanInput, Unit};
+use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::target::{CompilerKind, Target};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, layout};
 use fracht_ops::detect::{self, Env};
-use fracht_ops::execute::{self, BuildLock, ExecuteError, Options};
+use fracht_ops::execute::{self, BuildLock, ExecuteError, Options, Progress};
 use fracht_ops::graph::{self, Graph, Locking};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package};
@@ -19,6 +20,7 @@ use fracht_ops::session::Session;
 use fracht_ops::{fsx, tools};
 
 use crate::Context;
+use crate::shell::Shell;
 
 #[derive(clap::Args)]
 pub struct BuildOptions {
@@ -167,10 +169,21 @@ impl Workspace {
 
         let identity = self.toolchain.identity();
         let options = Options { jobs: self.jobs, salt: &identity };
-        let executed = execute::execute(plan, &options, shell);
+        let progress = Watching { shell, cmake_builds: Mutex::new(Vec::new()) };
+        let executed = execute::execute(plan, &options, &progress);
         if let Err(ExecuteError::Failed(failures)) = &executed {
             for failure in failures {
                 eprint!("{}", failure.output);
+            }
+        }
+        // Also after a failure, which a library nothing links can be the cause of.
+        let cmake_builds =
+            progress.cmake_builds.into_inner().unwrap_or_else(PoisonError::into_inner);
+        for (package, prefix, libs) in cmake_builds {
+            let installed = fsx::files_below(&prefix.join("lib"))?;
+            let unnamed = cmake::unnamed_libraries(&installed, &libs);
+            if !unnamed.is_empty() {
+                shell.warn(unnamed_libraries(&package, &unnamed, &libs));
             }
         }
         executed?;
@@ -180,6 +193,40 @@ impl Workspace {
         shell.status("Finished", format!("{profile} profile in {seconds:.2}s"));
         Ok(())
     }
+}
+
+/// Passes the progress on to the shell and notes which CMake builds ran.
+struct Watching<'a> {
+    shell: &'a Shell,
+    /// The package, the install prefix and `[exports] libs` of each.
+    cmake_builds: Mutex<Vec<(String, PathBuf, Vec<String>)>>,
+}
+
+impl Progress for Watching<'_> {
+    fn started(&self, action: &Action) {
+        if let Step::CMakeBuild { prefix, libs } = &action.step {
+            let mut builds = self.cmake_builds.lock().unwrap_or_else(PoisonError::into_inner);
+            builds.push((action.subject.clone(), prefix.clone(), libs.clone()));
+        }
+        self.shell.started(action);
+    }
+
+    fn diagnostics(&self, action: &Action, output: &str) {
+        self.shell.diagnostics(action, output);
+    }
+}
+
+fn unnamed_libraries(package: &str, unnamed: &[String], libs: &[String]) -> String {
+    let files: Vec<String> = unnamed.iter().map(|name| format!("lib{name}.a")).collect();
+    let all: Vec<String> = libs.iter().chain(unnamed).map(|name| format!("{name:?}")).collect();
+    format!(
+        "package `{package}` installed {}, which `libs` under [exports] does not name, \
+         so nothing links it\n  \
+         add it to its {}: libs = [{}], in link order",
+        files.join(", "),
+        brand::MANIFEST_FILE,
+        all.join(", ")
+    )
 }
 
 /// CMake is only looked for, and only has to be new enough, if a package needs it.
