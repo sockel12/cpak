@@ -42,7 +42,16 @@ $ fracht init
 note: `app` already has every file of the template; nothing was changed
 ```
 
-`fracht init [path]` works in `.` by default. It adds the files that are missing, keeps the ones that exist, and creates a git repository if the directory is not in one. It accepts the same options as `fracht new`, except `--eject-template`.
+`fracht init [path]` works in `.` by default. It adds the files that are missing, keeps the ones that exist, and creates a git repository if the directory is not in one. In a directory whose `src/` already has code, it adds `Fracht.toml`, the settings files and the missing directories, but none of the template's sources, headers and tests; `src/main.cpp` decides whether the package is an application:
+
+```console
+$ fracht init
+     Created library `legacy`; added .clang-format, .clang-tidy, .gitignore, Fracht.toml
+note: src/ already has sources, so the template's sources, headers and tests were left out: include/legacy/legacy.hpp, src/legacy.cpp, tests/legacy_test.cpp
+  without src/main.cpp the package is a library; a program's source goes in src/main.cpp or src/bin/<name>.cpp
+```
+
+With a `Fracht.toml` present, the package's name comes from it. It accepts the same options as `fracht new`, except `--eject-template`.
 
 ## Generated files
 

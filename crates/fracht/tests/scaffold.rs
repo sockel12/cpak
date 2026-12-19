@@ -64,7 +64,9 @@ fn init_adds_what_is_missing_and_keeps_what_exists() {
         .arg("--license=MIT OR Apache-2.0")
         .assert()
         .success()
-        .stderr_has("Created application `tool`; added [..]Fracht.toml[..]");
+        .stderr_has("Created application `tool`; added [..]Fracht.toml[..]")
+        .stderr_has("note: src/ already has sources, so [..] left out: [..]src/tool.cpp")
+        .stderr_has("  src/main.cpp makes the package an application");
     assert_eq!(p.read("src/main.cpp"), "// mine\n");
     assert!(p.read("Fracht.toml").contains("cxx-std = \"20\"\nlicense = \"MIT OR Apache-2.0\"\n"));
     p.fracht("new other")
@@ -72,12 +74,12 @@ fn init_adds_what_is_missing_and_keeps_what_exists() {
         .assert()
         .failure()
         .stderr_has("[..]invalid license `MIT\"`: expected an SPDX expression such as `MIT`[..]");
-    assert!(p.root().join("tests/tool_test.cpp").is_file());
+    assert!(!p.root().join("tests/tool_test.cpp").exists());
 
     p.fracht("init --name tool")
         .assert()
         .success()
-        .stderr_has("note: `tool` already has every file of the template");
+        .stderr_has("note: `tool` already has every file of the template that fits it");
 }
 
 #[test]

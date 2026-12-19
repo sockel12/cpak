@@ -93,6 +93,20 @@ pub fn render(
     Ok(rendered.collect())
 }
 
+/// C and C++ sources and headers: where a directory has any of these, `init`
+/// adds none of the template's next to them.
+pub fn is_code(path: &str) -> bool {
+    const EXTENSIONS: [&str; 13] =
+        ["c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp"];
+    let file = path.rsplit('/').next().unwrap_or(path);
+    file.rsplit_once('.').is_some_and(|(_, extension)| EXTENSIONS.contains(&extension))
+}
+
+/// Whether a file relative to `src/` is the program that makes a package an application.
+pub fn is_main(path: &str) -> bool {
+    ["main.cpp", "main.cc", "main.cxx"].contains(&path)
+}
+
 /// The first `{{word}}` in `text` that is not a placeholder. Braces around
 /// anything but a word, as in the C++ `{{1, 2}}`, are no placeholder.
 fn unknown_placeholder(text: &str) -> Option<String> {
@@ -135,6 +149,15 @@ mod tests {
         let rendered = render(&files, &values).unwrap();
         assert_eq!(rendered[0].path, "include/my-lib/my-lib.hpp");
         assert_eq!(rendered[0].contents, b"namespace my_lib {} // C++14, ISC {{1, 2}}");
+    }
+
+    #[test]
+    fn code_and_main_are_recognized() {
+        assert!(
+            is_code("app.cpp") && is_code("detail/x.hpp") && is_code("a.c") && is_code("i.inl")
+        );
+        assert!(!is_code("README.md") && !is_code("Makefile") && !is_code("data.json"));
+        assert!(is_main("main.cpp") && !is_main("bin/main.cpp") && !is_main("main.hpp"));
     }
 
     #[test]

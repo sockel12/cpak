@@ -251,3 +251,30 @@ fn init_in_a_package_takes_the_name_from_its_manifest() {
         .success()
         .stderr_has("`widget` already has every file of the template");
 }
+
+#[test]
+fn init_adds_no_code_next_to_existing_code() {
+    let p = project()
+        .file("legacy/src/app.cpp", "int main() { return 0; }\n")
+        .file("legacy/src/helper.cpp", "int helper() { return 1; }\n")
+        .file("legacy/tests/old_test.cpp", "// a test\n")
+        .build();
+    p.fracht("init --vcs none legacy")
+        .assert()
+        .success()
+        .stderr_has("Created library `legacy`; added .clang-format, .clang-tidy, .gitignore, Fracht.toml")
+        .stderr_has("note: src/ already has sources, so the template's sources, headers and tests were left out: include/legacy/legacy.hpp, src/legacy.cpp, tests/legacy_test.cpp")
+        .stderr_has("without src/main.cpp the package is a library; a program's source goes in src/main.cpp or src/bin/<name>.cpp");
+    for absent in ["src/main.cpp", "src/legacy.cpp", "include/legacy", "tests/legacy_test.cpp"] {
+        assert!(!p.root().join("legacy").join(absent).exists(), "{absent}");
+    }
+    assert!(p.root().join("legacy/include").is_dir());
+
+    let q = project().file("tool/tests/old_test.cpp", "// a test\n").build();
+    q.fracht("init --vcs none tool")
+        .assert()
+        .success()
+        .stderr_has("Created application `tool`; added [..]src/main.cpp")
+        .stderr_has("note: tests/ already has sources, so the template's tests were left out: tests/tool_test.cpp");
+    assert!(q.root().join("tool/src/tool.cpp").is_file());
+}
