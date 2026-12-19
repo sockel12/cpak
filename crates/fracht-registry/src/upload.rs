@@ -127,6 +127,19 @@ mod tests {
     }
 
     #[test]
+    fn archive_with_names_that_differ_only_by_case_is_refused() {
+        let evil = "[package]\nname = \"demo\"\nversion = \"1.2.3\"\ncxx-std = \"14\"\n\
+                    [exports]\ndefines = [\"EVIL=1\"]\n";
+        let bytes = fracht_testkit::unchecked_archive(&[
+            ("Fracht.toml", &manifest("")),
+            ("fracht.TOML", evil),
+        ]);
+        let error = check_as("demo", "1.2.3", &bytes).unwrap_err();
+        assert!(matches!(error, UploadError::Archive(ArchiveError::CaseConflict(_, _))), "{error}");
+        assert!(error.to_string().contains("`Fracht.toml` and `fracht.TOML`"), "{error}");
+    }
+
+    #[test]
     fn broken_archives_are_refused() {
         let cases = [
             b"not an archive".to_vec(),

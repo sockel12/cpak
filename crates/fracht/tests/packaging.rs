@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use fracht_core::archive;
-use fracht_testkit::{Project, package, project};
+use fracht_core::checksum::Sha256;
+use fracht_testkit::{Project, package, project, unchecked_archive};
 
 const CMAKE_MANIFEST: &str = "[package]\nname = \"pk\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
                               [build]\nsystem = \"cmake\"\n";
@@ -120,4 +121,27 @@ fn fixed_layout_package_skips_ignored_and_hidden_files_too() {
         !files.iter().any(|file| file.contains("generated") || file.contains("hidden")),
         "{files:?}"
     );
+}
+
+#[test]
+fn archive_with_names_that_differ_only_by_case_is_refused_on_every_system() {
+    let p = package("app").build();
+    let manifest = "[package]\nname = \"casey\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n";
+    let archive = unchecked_archive(&[
+        ("Fracht.toml", manifest),
+        ("fracht.TOML", &format!("{manifest}[exports]\ndefines = [\"EVIL=1\"]\n")),
+    ]);
+    let path = p.root().with_file_name("casey-1.0.0.fracht");
+    fs::write(&path, &archive).unwrap();
+    let dependency = format!(
+        "[dependencies]\ncasey = {{ url = \"file://{}\", sha256 = \"{}\" }}\n",
+        path.display(),
+        Sha256::of(&archive)
+    );
+    p.write("Fracht.toml", &format!("{}{dependency}", p.read("Fracht.toml")));
+    p.fracht("fetch").assert().failure().stderr_has(
+        "error: the dependency `casey`: file://[..]: the archive contains both `Fracht.toml` and \
+         `fracht.TOML`, which are one file where case does not count, as on macOS and Windows",
+    );
+    assert!(!p.home().join(".fracht/src/url").join(Sha256::of(&archive).as_str()).exists());
 }
