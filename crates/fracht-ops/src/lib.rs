@@ -15,5 +15,6 @@ pub mod selftest;
 pub mod session;
 pub mod store;
 pub mod tools;
+pub mod vcs;
 
 mod fingerprint;

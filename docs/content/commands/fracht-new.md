@@ -17,6 +17,8 @@ fracht new [OPTIONS] [PATH]
 
 The package name is the name of the directory unless you pass `--name`. Without `--cxx-std`, fracht uses C++17, or the newest standard the compiler knows completely if that is older. `--license` sets the `license` line of the manifest; the default is `MIT`. fracht writes no license file.
 
+fracht then runs `git init` in the new directory, unless the directory lies in a git repository or there is no `git` program. `--vcs none` leaves that out.
+
 `--template` selects a template from `~/.fracht/templates`. `--eject-template <DIR>` writes the built-in template to `DIR` instead of creating a package, and needs no path.
 
 ## Options
@@ -31,6 +33,7 @@ The package name is the name of the directory unless you pass `--name`. Without 
 | `--cxx-std <STD>` | C++ standard, such as 17; defaults to 17 or the newest the compiler knows. |
 | `--license <SPDX>` | License of the package, as an SPDX expression such as "MIT OR Apache-2.0" [default: MIT]. |
 | `--template <NAME>` | Use this template from the templates directory in fracht's home. |
+| `--vcs <VCS>` | Version control: git creates a repository unless the package lies in one [default: git] [possible values: git, none]. |
 | `--eject-template <DIR>` | Instead of creating a package, write the built-in template to DIR. |
 | `-h, --help` | Print help. |
 

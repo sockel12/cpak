@@ -135,3 +135,47 @@ fn own_template_replaces_the_built_in_one() {
         .failure()
         .stderr_has("error: there is no template `nope` in [..]templates");
 }
+
+#[test]
+fn new_and_init_create_a_git_repository_unless_the_package_lies_in_one() {
+    if !std::path::Path::new("/usr/bin/git").is_file() {
+        eprintln!("SKIPPED: no git in /usr/bin");
+        return;
+    }
+    let p = project().file("existing/src/main.cpp", "// mine\n").build();
+    p.fracht("new app").assert().success();
+    assert!(p.root().join("app/.git").is_dir());
+    p.command("/usr/bin/git").args("-C app status --short").assert().success();
+
+    p.fracht("new app/inner").assert().success();
+    assert!(!p.root().join("app/inner/.git").exists());
+
+    p.fracht("init existing").assert().success().stderr_has("[..]added [..], a git repository");
+    assert!(p.root().join("existing/.git").is_dir());
+    p.fracht("init existing")
+        .assert()
+        .success()
+        .stderr_has("note: `existing` already has every file of the template");
+}
+
+#[test]
+fn no_git_repository_when_declined_or_without_git() {
+    let p = project().build();
+    p.fracht("new declined --vcs none").assert().success();
+    assert!(!p.root().join("declined/.git").exists());
+
+    let nothing = p.root().join("nothing-on-the-path");
+    std::fs::create_dir_all(&nothing).unwrap();
+    p.fracht("new without-git")
+        .env("PATH", &nothing)
+        .assert()
+        .success()
+        .stderr_has("Created application `without-git`")
+        .stderr_lacks("warning:");
+    assert!(!p.root().join("without-git/.git").exists());
+
+    p.fracht("new other --vcs svn")
+        .assert()
+        .failure()
+        .stderr_has("[..]possible values: git, none[..]");
+}

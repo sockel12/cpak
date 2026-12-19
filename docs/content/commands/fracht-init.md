@@ -13,7 +13,7 @@ fracht init [OPTIONS] [PATH]
 
 ## Description
 
-`fracht init` turns an existing directory into a package. It adds the files of the template that are missing and keeps the ones that exist. If nothing is missing, it says so and changes nothing.
+`fracht init` turns an existing directory into a package. It adds the files of the template that are missing and keeps the ones that exist. It also creates a git repository, under the same conditions as `fracht new`. If nothing is missing, it says so and changes nothing.
 
 The options are those of `fracht new`, except `--eject-template`.
 
@@ -29,6 +29,7 @@ The options are those of `fracht new`, except `--eject-template`.
 | `--cxx-std <STD>` | C++ standard, such as 17; defaults to 17 or the newest the compiler knows. |
 | `--license <SPDX>` | License of the package, as an SPDX expression such as "MIT OR Apache-2.0" [default: MIT]. |
 | `--template <NAME>` | Use this template from the templates directory in fracht's home. |
+| `--vcs <VCS>` | Version control: git creates a repository unless the package lies in one [default: git] [possible values: git, none]. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

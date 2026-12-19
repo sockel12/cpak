@@ -23,10 +23,13 @@ $ fracht new tool --license "MIT OR Apache-2.0"
 | `--cxx-std <STD>` | Sets the C++ standard, such as `17`. |
 | `--license <SPDX>` | Sets the `license` line of the manifest. The default is `MIT`. |
 | `--template <NAME>` | Uses a [template]({{< relref "reference/templates.md" >}}) from `~/.fracht/templates`. |
+| `--vcs none` | Creates no git repository. |
 
 A package name uses lowercase letters, digits, `-` and `_`, starts with a letter and has at most 64 characters.
 
 Without `--cxx-std`, fracht uses C++17, or the newest standard the compiler knows completely if that is older, and says so.
+
+fracht runs `git init` in the package, unless the directory already lies in a git repository or the machine has no `git` program. Nothing is committed.
 
 fracht writes no license file. The `license` line is a statement about your package. Change it or remove it if it does not fit. The generated files carry no license conditions from fracht.
 
@@ -34,12 +37,12 @@ fracht writes no license file. The `license` line is a statement about your pack
 
 ```console
 $ fracht init
-     Created application `app`; added .clang-format, .clang-tidy, .gitignore, Fracht.toml, ...
+     Created application `app`; added .clang-format, .clang-tidy, .gitignore, Fracht.toml, ..., a git repository
 $ fracht init
 note: `app` already has every file of the template; nothing was changed
 ```
 
-`fracht init [path]` works in `.` by default. It adds the files that are missing and keeps the ones that exist. It accepts the same options as `fracht new`, except `--eject-template`.
+`fracht init [path]` works in `.` by default. It adds the files that are missing, keeps the ones that exist, and creates a git repository if the directory is not in one. It accepts the same options as `fracht new`, except `--eject-template`.
 
 ## Generated files
 
@@ -51,7 +54,7 @@ note: `app` already has every file of the template; nothing was changed
 | `src/main.cpp` | Program that prints the greeting. Not created with `--lib`. |
 | `tests/<name>_test.cpp` | A googletest test. |
 | `.clang-format`, `.clang-tidy` | Settings for [`fracht fmt` and `fracht tidy`]({{< relref "guide/formatting-and-linting.md" >}}). |
-| `.gitignore` | Contains `/build`. |
+| `.gitignore` | Contains `/build` and `/.cache`. |
 
 Change any of it. Your own [templates]({{< relref "reference/templates.md" >}}) replace the built-in set.
 

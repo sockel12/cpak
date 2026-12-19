@@ -7,10 +7,17 @@ use fracht_core::{brand, template};
 use fracht_ops::detect::{self, Env};
 use fracht_ops::home::Home;
 use fracht_ops::scaffold::{self, Mode};
+use fracht_ops::vcs::{self, Repository};
 
 use crate::{Context, templates};
 
 const DEFAULT_STANDARD: CxxStd = CxxStd::Cxx17;
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Vcs {
+    Git,
+    None,
+}
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -29,6 +36,9 @@ pub struct Options {
     /// Use this template from the templates directory in fracht's home
     #[arg(long, value_name = "NAME")]
     template: Option<String>,
+    /// Version control: git creates a repository unless the package lies in one
+    #[arg(long, value_name = "VCS", default_value = "git")]
+    vcs: Vcs,
 }
 
 #[derive(clap::Args)]
@@ -80,24 +90,37 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
     let values = template::Values { name: &name, cxx_std, license: &options.license };
     let written = scaffold::write(&dir, &template::render(&files, &values), mode)?;
     scaffold::ensure_layout(&dir)?;
+    let mut added = written;
+    if options.vcs == Vcs::Git && repository_created(context, &dir) {
+        added.push("a git repository".to_owned());
+    }
 
     let kind = if options.lib { "library" } else { "application" };
     match mode {
         Mode::Create => {
             context.shell.status("Created", format!("{kind} `{name}` in {}", dir.display()))
         }
-        Mode::AddMissing if written.is_empty() => {
+        Mode::AddMissing if added.is_empty() => {
             context.shell.note(format!(
                 "`{name}` already has every file of the template; nothing was changed"
             ));
         }
         Mode::AddMissing => {
-            context
-                .shell
-                .status("Created", format!("{kind} `{name}`; added {}", written.join(", ")));
+            context.shell.status("Created", format!("{kind} `{name}`; added {}", added.join(", ")));
         }
     }
     Ok(())
+}
+
+/// A package without a repository is still a package: failing to create one only warns.
+fn repository_created(context: &Context, dir: &Path) -> bool {
+    match vcs::init_git(dir) {
+        Ok(repository) => repository == Repository::Created,
+        Err(error) => {
+            context.shell.warn(error);
+            false
+        }
+    }
 }
 
 fn package_name(dir: &Path, explicit: Option<&str>) -> crate::Result<PackageName> {
