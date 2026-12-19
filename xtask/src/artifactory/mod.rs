@@ -1,10 +1,13 @@
 //! Follows the Artifactory section of the registry hosting documentation
 //! against a real Artifactory OSS in Docker: a generic repository that holds
 //! the index and the archives, `fracht publish` and `fracht yank` writing it,
-//! every kind of credentials, refusals, checksums and redirects.
+//! every kind of credentials, refusals, checksums and redirects; then the same
+//! through a reverse proxy with HTTPS, and publishes that race each other.
+
+mod proxy;
+mod race;
 
 use std::fs;
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -41,9 +44,16 @@ pub fn run() -> Result<()> {
         fs::remove_dir_all(&scratch)?;
     }
     fs::create_dir_all(&scratch)?;
-    let artifactory = Artifactory::start()?;
+    let network = Network::create()?;
+    let artifactory = Artifactory::start(&network)?;
     let ready = started.elapsed().as_secs();
-    match scenario(&artifactory, &scratch, &program) {
+    let all = || -> Result<()> {
+        scenario(&artifactory, &scratch, &program)?;
+        race::scenario(&artifactory, &scratch, &program)?;
+        let proxy = proxy::Proxy::start(&network, &artifactory, &scratch)?;
+        proxy::scenario(&artifactory, &proxy, &scratch, &program)
+    };
+    match all() {
         Ok(()) => {
             fs::remove_dir_all(&scratch)?;
             println!(
@@ -62,6 +72,13 @@ pub fn run() -> Result<()> {
 
 fn step(what: &str) {
     println!("artifactory: {what}");
+}
+
+/// Prints what fracht said when it refused, so that the log shows the message itself.
+fn quote(said: &str) {
+    for line in said.lines().filter(|line| !line.trim().is_empty()) {
+        println!("artifactory:   | {line}");
+    }
 }
 
 fn scenario(artifactory: &Artifactory, scratch: &Path, program: &Path) -> Result<()> {
@@ -382,49 +399,43 @@ struct Artifactory {
 }
 
 impl Artifactory {
-    fn start() -> Result<Artifactory> {
-        let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-        let url = format!("http://127.0.0.1:{port}");
+    fn start(network: &Network) -> Result<Artifactory> {
         let container = format!("fracht-artifactory-{}", std::process::id());
-        step(&format!("starting {IMAGE} as container {container} on {url}"));
+        step(&format!("starting {IMAGE} as container {container}"));
         let entrypoint = format!(
             "mkdir -p {BOOTSTRAP_KEYS} && touch {BOOTSTRAP_KEYS}/generate.token.json \
              && exec /usr/local/bin/fips-entrypoint.sh /entrypoint-artifactory.sh"
         );
-        shell::run_quiet(
-            Command::new("docker")
-                .args(["run", "--detach", "--name", &container])
-                .args(["--publish", &format!("127.0.0.1:{port}:8082")])
-                // The embedded Derby; since 7.84.7, anything but PostgreSQL needs this switch.
-                .args(["--env", "JF_SHARED_DATABASE_ALLOWNONPOSTGRESQL=true"])
-                .args(["--entrypoint", "sh", IMAGE, "-c", &entrypoint]),
-        )?;
         let mut artifactory = Artifactory {
             container,
-            port,
-            url,
+            port: 0,
+            url: String::new(),
             publisher_token: String::new(),
             reader_token: String::new(),
             outsider_token: String::new(),
         };
+        // Docker picks the host port: one that we found free could be taken
+        // again by the time Docker binds it.
+        shell::run_quiet(
+            Command::new("docker")
+                .args(["run", "--detach", "--name", &artifactory.container])
+                .args(["--network", &network.name, "--publish", "127.0.0.1::8082"])
+                // The embedded Derby; since 7.84.7, anything but PostgreSQL needs this switch.
+                .args(["--env", "JF_SHARED_DATABASE_ALLOWNONPOSTGRESQL=true"])
+                .args(["--entrypoint", "sh", IMAGE, "-c", &entrypoint]),
+        )?;
+        let published =
+            stdout_of(Command::new("docker").args(["port", &artifactory.container, "8082/tcp"]))?;
+        artifactory.port = published
+            .lines()
+            .find_map(|line| line.strip_prefix("127.0.0.1:"))
+            .and_then(|port| port.trim().parse().ok())
+            .ok_or_else(|| format!("`docker port` gave no port: {published}"))?;
+        artifactory.url = format!("http://127.0.0.1:{}", artifactory.port);
+        step(&format!("Artifactory answers on {}", artifactory.url));
 
         step("waiting for Artifactory to start, which takes minutes");
-        shell::run_quiet(Command::new("curl").args([
-            "--silent",
-            "--fail",
-            "--output",
-            "/dev/null",
-            "--max-time",
-            "10",
-            "--retry",
-            "400",
-            "--retry-delay",
-            "2",
-            "--retry-max-time",
-            "900",
-            "--retry-all-errors",
-            &artifactory.api("api/system/ping"),
-        ]))?;
+        artifactory.wait_until_up()?;
         let admin_token = artifactory.admin_token()?;
         artifactory.publisher_token =
             artifactory.token(&admin_token, "admin", "applied-permissions/user")?;
@@ -433,6 +444,35 @@ impl Artifactory {
         artifactory.outsider_token =
             artifactory.token(&admin_token, "outsider", "applied-permissions/groups:outsiders")?;
         Ok(artifactory)
+    }
+
+    fn wait_until_up(&self) -> Result<()> {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(900) {
+            let ping = output(Command::new("curl").args([
+                "--silent",
+                "--fail",
+                "--output",
+                "/dev/null",
+                "--max-time",
+                "10",
+                &self.api("api/system/ping"),
+            ]))?;
+            if ping.status.success() {
+                return Ok(());
+            }
+            let running = stdout_of(Command::new("docker").args([
+                "inspect",
+                "--format",
+                "{{.State.Running}}",
+                &self.container,
+            ]))?;
+            if running.trim() != "true" {
+                return Err(format!("container {} stopped while starting", self.container).into());
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        Err("Artifactory did not start within 15 minutes".into())
     }
 
     fn admin_token(&self) -> Result<String> {
@@ -491,6 +531,13 @@ impl Artifactory {
         format!("{}/artifactory/{path}", self.url)
     }
 
+    /// The index file of a package, or an empty text if there is none.
+    fn index_of(&self, index: &str, name: &str) -> Result<String> {
+        let path = fracht_core::index::index_path(&name.parse()?);
+        let answer = self.call(Auth::Admin, &[], &[], &format!("{index}{path}"))?;
+        Ok(if answer.status == 200 { answer.body } else { String::new() })
+    }
+
     fn repository_url(&self) -> String {
         self.api(&format!("{REPOSITORY}/"))
     }
@@ -539,6 +586,32 @@ impl Drop for Artifactory {
             eprintln!(
                 "artifactory: could not remove container {}; run `docker rm -f -v {0}`",
                 self.container
+            );
+        }
+    }
+}
+
+/// A Docker network for Artifactory and the proxy in front of it, removed
+/// when this value goes away; declare it first, so it goes last.
+struct Network {
+    name: String,
+}
+
+impl Network {
+    fn create() -> Result<Network> {
+        let name = format!("fracht-artifactory-{}", std::process::id());
+        shell::run_quiet(Command::new("docker").args(["network", "create", &name]))?;
+        Ok(Network { name })
+    }
+}
+
+impl Drop for Network {
+    fn drop(&mut self) {
+        let removed = output(Command::new("docker").args(["network", "rm", &self.name]));
+        if !removed.is_ok_and(|result| result.status.success()) {
+            eprintln!(
+                "artifactory: could not remove network {}; run `docker network rm {0}`",
+                self.name
             );
         }
     }
