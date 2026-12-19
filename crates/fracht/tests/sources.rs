@@ -118,3 +118,46 @@ fn one_name_from_one_registry_reached_twice_is_fine() {
     public_and_company(&p);
     p.fracht("tree").assert().success().stdout_has("└── secretlib 1.0.0 (company)");
 }
+#[test]
+fn publishing_to_a_second_registry_names_where_dependencies_come_from() {
+    let lib = package("mylib").build();
+    let public = registry().package("zlib", "1.3.1").publish(&lib);
+    let company = company().publish_as(&lib, "company");
+    let manifest = lib.read("Fracht.toml")
+        + "\n[dependencies]\nzlib = \"1.3\"\nsecretlib = { version = \"1\", registry = \"company\" }\n";
+    lib.write("Fracht.toml", &manifest);
+    lib.fracht("publish --registry company")
+        .assert()
+        .success()
+        .stderr_has("note: the index line names registry `default` for zlib; [..]")
+        .stderr_has("Published mylib 0.1.0 to registry `company`");
+    let line = std::fs::read_to_string(company.dir().join("my/li/mylib")).unwrap();
+    assert!(
+        line.contains(r#""deps":[{"name":"secretlib","req":"^1"},{"name":"zlib","req":"^1.3","registry":"default"}]"#),
+        "{line}"
+    );
+
+    let user = app("mylib = { version = \"0.1\", registry = \"company\" }\n").build();
+    user.write_home(
+        "config.toml",
+        &format!("[registries.company]\nindex = \"{}\"\n", company.dir().display()),
+    );
+    user.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has("[..]`zlib` is to come from registry `default`, which is not configured")
+        .stderr_has("  the index line of mylib 0.1.0 names it; registry names there are those of the publisher's config.toml")
+        .stderr_has("  add [registries.default] with the index the publisher means to config.toml");
+
+    let both = format!(
+        "[registries.default]\nindex = \"{}\"\n\n[registries.company]\nindex = \"{}\"\n",
+        public.dir().display(),
+        company.dir().display()
+    );
+    user.write_home("config.toml", &both);
+    user.fracht("tree")
+        .assert()
+        .success()
+        .stdout_has("── secretlib 1.0.0 (company)")
+        .stdout_has("── zlib 1.3.1 (default)");
+}

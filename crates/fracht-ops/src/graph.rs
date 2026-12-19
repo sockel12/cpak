@@ -107,6 +107,14 @@ pub enum GraphError {
     TwoPlaces { name: PackageName, first: PathBuf, second: PathBuf },
     #[error("{}", two_registries(name, first, second))]
     TwoRegistries { name: PackageName, first: Want, second: Want },
+    #[error(
+        "`{name}` is to come from registry `{registry}`, which is not configured\n  \
+         the index line of {by} names it; registry names there are those of the publisher's config.toml\n  \
+         add [registries.{registry}] with the index the publisher means to config.toml",
+        registry = want.registry,
+        by = want.by
+    )]
+    IndexNamesUnknownRegistry { name: PackageName, want: Want },
     #[error(transparent)]
     Resolve(#[from] ResolveError),
     #[error(
@@ -692,6 +700,13 @@ impl<'a> Loader<'a> {
                         entry.vers.clone(),
                         Listed::Registry { registry: registry.clone(), entry },
                     ));
+                }
+            }
+            None if want.in_index && (want.named || registry != DEFAULT_REGISTRY) => {
+                let unless_builtin = registry == DEFAULT_REGISTRY
+                    && builtin::PACKAGES.iter().any(|package| package.name == name.as_str());
+                if !unless_builtin {
+                    return Err(GraphError::IndexNamesUnknownRegistry { name: name.clone(), want });
                 }
             }
             None if registry != DEFAULT_REGISTRY => {

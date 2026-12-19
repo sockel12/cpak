@@ -7,6 +7,7 @@ use crate::checksum::Sha256;
 use crate::cxx_std::CxxStd;
 use crate::manifest::{Dependency, Manifest};
 use crate::name::PackageName;
+use crate::settings::DEFAULT_REGISTRY;
 use crate::version::{Version, VersionReq};
 
 /// `config.json` at the index root.
@@ -86,6 +87,18 @@ impl IndexEntry {
         })
     }
 
+    /// The entry as it is to read in `registry`. A dependency without a
+    /// registry of its own comes from `default` for its author, but from
+    /// `registry` for whoever reads the line, so it gets the name written out;
+    /// a dependency from `registry` itself names none.
+    pub fn published_to(mut self, registry: &str) -> Self {
+        for dependency in &mut self.deps {
+            let source = dependency.registry.take().unwrap_or_else(|| DEFAULT_REGISTRY.to_owned());
+            dependency.registry = (source != registry).then_some(source);
+        }
+        self
+    }
+
     pub fn to_line(&self) -> String {
         // Serializing these plain types cannot fail.
         serde_json::to_string(self).unwrap_or_default()
@@ -153,6 +166,31 @@ mod tests {
         };
         let expected = format!("https://r.example/app/1.2.3/{}.fracht", entry.sha256);
         assert_eq!(config.download_url(&entry), expected);
+    }
+
+    #[test]
+    fn line_for_another_registry_names_where_each_dependency_comes_from() {
+        let manifest = Manifest::parse(
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\ncxx-std = \"14\"\n[dependencies]\n\
+             fmt = \"10\"\nown = { version = \"1\", registry = \"company\" }\n\
+             other = { version = \"2\", registry = \"vendor\" }\n",
+        )
+        .unwrap();
+        let entry = IndexEntry::from_manifest(&manifest, Sha256::of(b"x")).unwrap();
+        let registries = |entry: &IndexEntry| -> Vec<Option<String>> {
+            entry.deps.iter().map(|dependency| dependency.registry.clone()).collect()
+        };
+
+        let company = entry.clone().published_to("company");
+        assert_eq!(
+            registries(&company),
+            [Some("default".to_owned()), Some("vendor".to_owned()), None]
+        );
+        let default = entry.published_to("default");
+        assert_eq!(
+            registries(&default),
+            [None, Some("vendor".to_owned()), Some("company".to_owned())]
+        );
     }
 
     #[test]

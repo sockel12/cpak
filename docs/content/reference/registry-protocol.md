@@ -51,7 +51,7 @@ The file holds one JSON object per line, one line per version, in any order. Bla
 | `sha256` | SHA-256 of the archive, 64 lowercase hexadecimal digits. |
 | `yanked` | Optional, default `false`. `true` hides the version from new resolutions. Lockfiles that name it keep working. |
 
-Clients ignore unknown keys. A dependency without `registry` is looked up in the registry where the entry was found.
+Clients ignore unknown keys. A dependency without `registry` is looked up in the registry where the entry was found. A `registry` is a name, not an address: a client looks it up in its own `config.toml`, so publisher and users must use the same name for the same registry. A client that does not know the name stops and says which index line asks for it. `fracht publish` writes `registry` for every dependency that does not come from the registry it publishes to.
 
 ## Archives
 
