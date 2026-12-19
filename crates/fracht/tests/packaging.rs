@@ -3,6 +3,7 @@ use std::path::Path;
 
 use fracht_core::archive;
 use fracht_core::checksum::Sha256;
+use fracht_registry::{ServerConfig, serve};
 use fracht_testkit::{Project, package, project, unchecked_archive};
 
 const CMAKE_MANIFEST: &str = "[package]\nname = \"pk\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
@@ -144,4 +145,30 @@ fn archive_with_names_that_differ_only_by_case_is_refused_on_every_system() {
          `fracht.TOML`, which are one file where case does not count, as on macOS and Windows",
     );
     assert!(!p.home().join(".fracht/src/url").join(Sha256::of(&archive).as_str()).exists());
+}
+
+#[test]
+fn registry_server_refuses_a_name_that_differs_only_by_dash_and_underscore() {
+    let first = package("a-b").build();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let mut config =
+        ServerConfig::new(first.root().with_file_name("server-data"), base_url.parse().unwrap());
+    config.tokens = vec!["s3cret".parse().unwrap()];
+    let _server = serve(listener, &config).unwrap();
+    let settings =
+        format!("[registries.default]\nindex = \"{base_url}/index/\"\nauth = \"bearer\"\n");
+    let publish = |p: &Project| {
+        p.write_home("config.toml", &settings);
+        p.fracht("publish").env("FRACHT_REGISTRY_DEFAULT_TOKEN", "s3cret").assert()
+    };
+
+    publish(&first).success().stderr_has("Published a-b 0.1.0[..]");
+    let second = package("a_b").build();
+    publish(&second).failure().stderr_has(
+        "error: registry `default` refused a_b 0.1.0 (409): this registry already has the package \
+         `a-b`, whose name differs only by `-` and `_`[..]",
+    );
+    first.write("Fracht.toml", &first.read("Fracht.toml").replace("0.1.0", "0.2.0"));
+    publish(&first).success().stderr_has("Published a-b 0.2.0[..]");
 }

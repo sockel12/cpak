@@ -15,6 +15,8 @@ Reading from a registry needs only static files: an index and archives, in the l
 
 GitHub has not been tested against a real installation. Its section follows from what fracht requests. Expect to adjust URLs and permissions.
 
+On these hosts nothing keeps a second package from taking a name that differs from an existing one only by `-` and `_`, such as `a_b` next to `a-b`; `fracht-registry` refuses it, so check new names yourself on any other host.
+
 ## A plain directory
 
 ```text

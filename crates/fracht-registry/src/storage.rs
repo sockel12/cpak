@@ -28,10 +28,12 @@ pub struct StoredFile {
     pub len: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Published {
     Added,
     VersionExists,
+    /// A package whose name differs only by `-` and `_` is already here.
+    NameTaken(PackageName),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +85,11 @@ impl Storage {
 
         let index_file = self.index_dir.join(index_path(&entry.name));
         let mut index = read_text(&index_file)?.unwrap_or_default();
+        if index.trim().is_empty()
+            && let Some(existing) = self.spelled_otherwise(&entry.name)?
+        {
+            return Ok(Published::NameTaken(existing));
+        }
         let published = parse(&index_file, &index)?;
         if published.iter().any(|existing| is_same_release(&existing.vers, &entry.vers)) {
             return Ok(Published::VersionExists);
@@ -140,6 +147,50 @@ impl Storage {
             write_index(&index_file, &updated)?;
         }
         Ok(Yanked::Updated)
+    }
+
+    /// A package already here whose name differs from `name` only by `-`
+    /// and `_`, as crates.io treats them as the same.
+    fn spelled_otherwise(&self, name: &PackageName) -> Result<Option<PackageName>, StorageError> {
+        let normalized = |text: &str| text.replace('-', "_");
+        let wanted = normalized(name.as_str());
+        // Only the first four characters choose the index directory.
+        let separators: Vec<usize> = name
+            .as_str()
+            .bytes()
+            .take(4)
+            .enumerate()
+            .filter(|(_, byte)| matches!(byte, b'-' | b'_'))
+            .map(|(at, _)| at)
+            .collect();
+        for choice in 0..1u32 << separators.len() {
+            let mut variant = name.as_str().as_bytes().to_vec();
+            for (bit, at) in separators.iter().enumerate() {
+                variant[*at] = if choice >> bit & 1 == 1 { b'-' } else { b'_' };
+            }
+            let Ok(variant) = String::from_utf8(variant).unwrap_or_default().parse::<PackageName>()
+            else {
+                continue;
+            };
+            let file = self.index_dir.join(index_path(&variant));
+            let Some(dir) = file.parent() else { continue };
+            let entries = match fs::read_dir(dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(io_error("list", dir)(error)),
+            };
+            for found in entries {
+                let found = found.map_err(io_error("list", dir))?.file_name();
+                let Some(found) = found.to_str() else { continue };
+                if found != name.as_str()
+                    && normalized(found) == wanted
+                    && let Ok(existing) = found.parse()
+                {
+                    return Ok(Some(existing));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn version_dir(&self, name: &PackageName, version: &Version) -> PathBuf {
@@ -284,6 +335,26 @@ mod tests {
         assert!(storage.index(&name("other")).unwrap().is_none());
         assert!(storage.archive(&name("other"), &version("1.0.0")).unwrap().is_none());
         assert!(storage.archive(&name("demo"), &version("2.0.0")).unwrap().is_none());
+    }
+
+    #[test]
+    fn new_name_that_differs_only_by_dash_and_underscore_is_taken() {
+        let dir = TestDir::new();
+        let storage = Storage::open(dir.path()).unwrap();
+        for (existing, newcomer) in [("a-b", "a_b"), ("my_lib-x", "my-lib_x"), ("ab-cd", "ab_cd")] {
+            let first = entry(existing, "1.0.0", b"first");
+            assert_eq!(storage.publish(&first, b"first").unwrap(), Published::Added);
+            let second = entry(newcomer, "1.0.0", b"second");
+            assert_eq!(
+                storage.publish(&second, b"second").unwrap(),
+                Published::NameTaken(name(existing)),
+                "{newcomer}"
+            );
+            assert!(storage.index(&name(newcomer)).unwrap().is_none());
+            let next = entry(existing, "1.1.0", b"next");
+            assert_eq!(storage.publish(&next, b"next").unwrap(), Published::Added);
+        }
+        assert_eq!(storage.publish(&entry("ab", "1.0.0", b""), b"").unwrap(), Published::Added);
     }
 
     #[test]

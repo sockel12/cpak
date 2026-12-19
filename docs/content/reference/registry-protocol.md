@@ -81,7 +81,7 @@ The server checks that the archive is valid, by the same rules as clients, that 
 | 400 | The archive or its manifest is invalid; the name or version in the URL is invalid or longer than 64 characters; the upload ended early. The body says why. |
 | 401 | Missing or wrong token, with `WWW-Authenticate: Bearer`. Also the answer to every API request if the server has no token. |
 | 405 | Wrong method. `Allow` names the right ones. |
-| 409 | The version exists. Versions are immutable. |
+| 409 | The version exists; versions are immutable. Or the package is new and its name differs from an existing package only by `-` and `_`. |
 | 411 | No `Content-Length`. Chunked uploads are not supported. |
 | 413 | The archive is larger than 64 MiB. |
 | 500 | The server failed. Its log has the reason. |
