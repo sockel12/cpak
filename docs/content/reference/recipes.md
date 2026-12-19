@@ -16,7 +16,7 @@ sha256 = "<64 hex digits>"
 strip-prefix = "tiny-1.0"
 ```
 
-- The download is a gzip-compressed tar file (`.tar.gz`). No other format is supported.
+- The download is a gzip-compressed tar file (`.tar.gz`). No other format is supported. fracht recognizes `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.zip` and uncompressed `.tar` files by their first bytes and says which format it found; use the project's `.tar.gz` download instead, or repack the file as `.tar.gz` and point `url` to it with `file://`.
 - fracht checks `sha256` before unpacking. A mismatch is an error that shows both checksums.
 - `strip-prefix` names the leading directory to remove. Without it, a single wrapping directory is removed. With it, every file must lie below that directory.
 - Links to files inside the archive become copies. Other links and special files are left out.

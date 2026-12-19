@@ -27,6 +27,8 @@ pub struct Entry {
 pub enum ArchiveError {
     #[error("the archive is damaged: {0}")]
     Damaged(#[from] std::io::Error),
+    #[error("the file is {0}, not a gzip-compressed tar archive (.tar.gz)")]
+    NotGzip(&'static str),
     #[error("the archive contains `{0}`, which would unpack outside the package directory")]
     UnsafePath(String),
     #[error("the archive contains `{0}`, which is neither a regular file nor a directory")]
@@ -59,13 +61,34 @@ pub fn pack(entries: &[Entry]) -> Result<Vec<u8>, ArchiveError> {
 }
 
 pub fn unpack(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
+    check_gzip(archive)?;
     read_entries(GzDecoder::new(archive), Links::Refuse)
 }
 
 /// Unpacks a source tarball that someone else made. A link to a file in the
 /// archive becomes a copy of that file; other links and special files are left out.
 pub fn unpack_upstream(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
+    check_gzip(archive)?;
     read_entries(GzDecoder::new(archive), Links::Copy)
+}
+
+/// Tells another format by its first bytes, which the gzip decoder would
+/// only call an invalid header. Anything unknown is left to the decoder.
+fn check_gzip(archive: &[u8]) -> Result<(), ArchiveError> {
+    const FORMATS: [(&[u8], &str); 5] = [
+        (b"BZh", "bzip2-compressed (.tar.bz2)"),
+        (b"\xfd7zXZ\x00", "xz-compressed (.tar.xz)"),
+        (b"\x28\xb5\x2f\xfd", "zstd-compressed (.tar.zst)"),
+        (b"PK\x03\x04", "a zip archive (.zip)"),
+        (b"PK\x05\x06", "a zip archive (.zip)"),
+    ];
+    if let Some((_, kind)) = FORMATS.iter().find(|(magic, _)| archive.starts_with(magic)) {
+        return Err(ArchiveError::NotGzip(kind));
+    }
+    if archive.get(257..262) == Some(b"ustar") {
+        return Err(ArchiveError::NotGzip("an uncompressed tar archive (.tar)"));
+    }
+    Ok(())
 }
 
 /// Like [`unpack`] for a tar that is not compressed, as `git archive` writes it.
@@ -245,6 +268,31 @@ mod tests {
         let stripped = strip_prefix(entries.clone(), "pkg-1.0").unwrap();
         assert_eq!(stripped[0].path, "include/real.h");
         assert!(strip_prefix(entries, "pkg-1.0/include").is_none());
+    }
+
+    #[test]
+    fn other_formats_are_named_by_their_first_bytes() {
+        let tar = {
+            let mut tar = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_ustar();
+            header.set_size(1);
+            tar.append_data(&mut header, "a", &b"x"[..]).unwrap();
+            tar.into_inner().unwrap()
+        };
+        let cases: [(&[u8], &str); 5] = [
+            (b"BZh91AY&SY", "the file is bzip2-compressed (.tar.bz2), not a gzip-compressed"),
+            (b"\xfd7zXZ\x00\x00\x04", "the file is xz-compressed (.tar.xz)"),
+            (b"\x28\xb5\x2f\xfd\x00", "the file is zstd-compressed (.tar.zst)"),
+            (b"PK\x03\x04\x14\x00", "the file is a zip archive (.zip)"),
+            (&tar, "the file is an uncompressed tar archive (.tar)"),
+        ];
+        for (bytes, message) in cases {
+            for result in [unpack(bytes), unpack_upstream(bytes)] {
+                let error = result.unwrap_err().to_string();
+                assert!(error.starts_with(message), "{error}");
+            }
+        }
+        assert!(unpack_tar(&tar).is_ok(), "what git writes stays readable");
     }
 
     #[test]

@@ -495,3 +495,32 @@ fn recipe_excludes_some_of_the_sources_it_names() {
         )
         .stderr_has("  patterns are relative to [..]/tiny/upstream, [..]");
 }
+
+#[test]
+fn source_in_another_format_is_named_not_called_damaged() {
+    let p = package("app").build();
+    let bzip2 = b"BZh91AY&SY not really compressed".to_vec();
+    let path = p.root().with_file_name("tiny-1.0.tar.bz2");
+    fs::write(&path, &bzip2).unwrap();
+    let (url, sha256) = (format!("file://{}", path.display()), Sha256::of(&bzip2));
+    let recipe = format!(
+        "\n[source]\nurl = \"{url}\"\nsha256 = \"{sha256}\"\n\n[build]\nsources = [\"*.c\"]\n"
+    );
+    registry().package("tiny", "1.0.0").manifest_tables(&recipe).publish(&p);
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n";
+    let expected = "is bzip2-compressed (.tar.bz2), not a gzip-compressed tar archive (.tar.gz)";
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+
+    p.write("Fracht.toml", &format!("{manifest}[dependencies]\ntiny = \"1\"\n"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has(&format!("error: the source of `tiny`: {url} {expected}"))
+        .stderr_has("  the file is not damaged, but fracht unpacks only .tar.gz; [..]")
+        .stderr_lacks("damaged:");
+
+    let dependency = format!("[dependencies]\ntiny = {{ url = \"{url}\", sha256 = \"{sha256}\" }}\n");
+    p.write("Fracht.toml", &format!("{manifest}{dependency}"));
+    p.fracht("build").toolchain(&gcc).assert().failure().stderr_has(&format!("{url} {expected}"));
+}

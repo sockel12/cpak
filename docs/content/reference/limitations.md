@@ -29,7 +29,7 @@ This page lists what fracht does not do.
 
 - **One version per package.** Conflicts are errors.
 - **No shared builds.** Every package compiles its dependencies, including googletest, in its own `build/`. Only downloads and unpacked sources are shared.
-- **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`.
+- **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`. A `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.zip` or plain `.tar` is reported by its format.
 - **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
 - **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
 - **In a CMake build, an exported flag cannot contain a space.** fracht joins `exports.flags` and `exports.link-flags` with spaces into the toolchain file. See [Recipes]({{< relref "reference/recipes.md" >}}).
