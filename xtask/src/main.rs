@@ -1,3 +1,4 @@
+mod artifactory;
 mod centos6;
 mod ci;
 mod cpio;
@@ -6,6 +7,7 @@ mod docker;
 mod elf;
 mod gitea;
 mod kernel_smoke;
+mod scenario;
 mod shell;
 mod third_party;
 mod vendor_googletest;
@@ -20,6 +22,7 @@ usage: cargo xtask <command>
   centos6       run the i686 binaries in a CentOS 6 container (old userland, GCC 4.4.7)
   kernel-smoke  run the i686 binaries on kernel 2.6.32 under QEMU
   gitea         publish to and consume from a registry hosted on Gitea (in Docker)
+  artifactory   publish to and consume from a registry hosted on Artifactory OSS (in Docker)
   vendor-googletest <version>
                 rebuild an embedded googletest archive from the upstream release
   third-party [--check]
@@ -33,6 +36,7 @@ fn main() -> ExitCode {
         Some("centos6") => centos6::run(),
         Some("kernel-smoke") => kernel_smoke::run(),
         Some("gitea") => gitea::run(),
+        Some("artifactory") => artifactory::run(),
         Some("vendor-googletest") => vendor_googletest::run(&args[1..]),
         Some("third-party") => third_party::run(&args[1..]),
         _ => {
