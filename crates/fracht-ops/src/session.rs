@@ -41,7 +41,7 @@ pub enum SessionError {
         "{}: line {line}, column {column}: {message}\n  the line is not shown because the file holds secrets",
         path.display()
     )]
-    SecretSyntax { path: PathBuf, line: usize, column: usize, message: String },
+    CredentialsSyntax { path: PathBuf, line: usize, column: usize, message: String },
     #[error(transparent)]
     Http(#[from] HttpError),
     #[error(transparent)]
@@ -88,7 +88,7 @@ impl Session {
         let credentials_file = home.credentials_file();
         let credentials = match read_optional(&credentials_file)? {
             Some(text) => Credentials::parse(&text)
-                .map_err(|error| secret_syntax(credentials_file, &text, &error))?,
+                .map_err(|error| syntax_error_without_source(credentials_file, &text, &error))?,
             None => Credentials::default(),
         };
         let offline =
@@ -246,14 +246,14 @@ fn env_value(variable: &str) -> Option<String> {
 }
 
 /// A syntax error without the source line, which may hold a token.
-fn secret_syntax(path: PathBuf, text: &str, error: &toml::de::Error) -> SessionError {
+fn syntax_error_without_source(path: PathBuf, text: &str, error: &toml::de::Error) -> SessionError {
     let start = error.span().map_or(0, |span| span.start).min(text.len());
     let before = &text.as_bytes()[..start];
     let line = 1 + before.iter().filter(|byte| **byte == b'\n').count();
     let line_start = before.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
     let column = 1 + String::from_utf8_lossy(&before[line_start..]).chars().count();
     let message = without_values(error.message());
-    SessionError::SecretSyntax { path, line, column, message }
+    SessionError::CredentialsSyntax { path, line, column, message }
 }
 
 /// serde names the value it did not expect, as in ``invalid type: integer `123`, expected a string``.
@@ -300,7 +300,7 @@ mod tests {
 
     fn error_of(text: &str) -> String {
         let error = Credentials::parse(text).unwrap_err();
-        secret_syntax(PathBuf::from("/h/credentials.toml"), text, &error).to_string()
+        syntax_error_without_source(PathBuf::from("/h/credentials.toml"), text, &error).to_string()
     }
 
     #[test]
