@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, ExitStatus};
+use std::time::{Duration, Instant};
 
 use crate::fakecc::{CMake, ClangTools, Toolchain};
 use crate::pattern;
@@ -48,6 +49,39 @@ impl Cmd {
         self.env("CLANG_FORMAT", tools.clang_format())
             .env("CLANG_TIDY", tools.clang_tidy())
             .env("CLANG_APPLY_REPLACEMENTS", tools.clang_apply_replacements())
+    }
+
+    /// Runs the command with stdout and stderr connected to a pipe that
+    /// nobody reads, as in `fracht build 2>&1 | head -0`. Fails if the command
+    /// is still running after a minute.
+    #[track_caller]
+    pub fn assert_with_closed_output(mut self) -> Assert {
+        let (reader, writer) = std::io::pipe().unwrap_or_else(|error| panic!("no pipe: {error}"));
+        drop(reader);
+        let copy = writer.try_clone().unwrap_or_else(|error| panic!("no pipe: {error}"));
+        let mut child = self
+            .command
+            .stdout(writer)
+            .stderr(copy)
+            .spawn()
+            .unwrap_or_else(|error| panic!("cannot run {:?}: {error}", self.command));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap_or_else(|error| panic!("{error}")) {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("{:?} still runs after a minute", self.command);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        Assert {
+            command: format!("{:?}", self.command),
+            status,
+            stdout: String::new(),
+            stderr: String::new(),
+        }
     }
 
     #[track_caller]

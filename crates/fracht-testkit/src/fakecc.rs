@@ -6,8 +6,9 @@
 //! A source file is "compiled" by looking at its preprocessor lines only:
 //! `#error` fails, `#warning` warns, and quoted includes that resolve end up
 //! in the dependency file. A "linked" program is a copy of this executable,
-//! which prints its name and arguments when run, and fails if its name is
-//! in the comma-separated list of [`FAILING_PROGRAMS`].
+//! which prints its name, arguments and directory when run, and fails if its name is
+//! in the comma-separated list of [`FAILING_PROGRAMS`] and aborts if it is
+//! in [`ABORTING_PROGRAMS`].
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -27,6 +28,8 @@ pub use cmake::{CMake, CMakeIdentity, cmake};
 
 /// The environment variable that names the "linked" programs that fail.
 pub const FAILING_PROGRAMS: &str = "FAKECC_FAILING_PROGRAMS";
+/// The environment variable that names the "linked" programs that abort, ending by a signal.
+pub const ABORTING_PROGRAMS: &str = "FAKECC_ABORTING_PROGRAMS";
 
 const IDENTITY_FILE: &str = "fakecc.json";
 const LOG_FILE: &str = "invocations.jsonl";
@@ -439,8 +442,16 @@ pub fn main() -> ExitCode {
     // Without an identity this is a program that the fake compiler "linked".
     let Ok(identity) = fs::read_to_string(dir.join(IDENTITY_FILE)) else {
         println!("fake program {program} {}", args.join(" "));
-        let failing = std::env::var(FAILING_PROGRAMS).unwrap_or_default();
-        let fails = failing.split(',').any(|name| name == program);
+        let cwd = std::env::current_dir().unwrap_or_default();
+        println!("fake program runs in {}", cwd.display());
+        let listed = |variable| {
+            let names = std::env::var(variable).unwrap_or_default();
+            names.split(',').any(|name| name == program)
+        };
+        if listed(ABORTING_PROGRAMS) {
+            std::process::abort();
+        }
+        let fails = listed(FAILING_PROGRAMS);
         return if fails { ExitCode::from(3) } else { ExitCode::SUCCESS };
     };
     let identity: Identity = serde_json::from_str(&identity).expect("parse identity file");

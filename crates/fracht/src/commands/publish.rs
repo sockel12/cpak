@@ -9,8 +9,8 @@ use fracht_ops::package;
 use fracht_ops::publish::{self, Packed};
 use fracht_ops::registry::RegistryError;
 
-use crate::Context;
 use crate::workspace::{self, NetworkOptions};
+use crate::{Context, shell};
 
 #[derive(clap::Args)]
 pub struct PackageArgs {
@@ -56,7 +56,11 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
     root.check_tests()?;
     let packed = publish::pack(&root)?;
     if args.list {
-        packed.files.iter().for_each(|file| println!("{file}"));
+        for file in &packed.files {
+            if !shell::stdout(&format!("{file}\n")) {
+                break;
+            }
+        }
         return Ok(());
     }
     let Packed { archive, entry, files } = &packed;
@@ -75,7 +79,7 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
         ),
     );
     if args.index_line {
-        println!("{}", entry.to_line());
+        let _ = shell::stdout(&format!("{}\n", entry.to_line()));
     }
     Ok(())
 }

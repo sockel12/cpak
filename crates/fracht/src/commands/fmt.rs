@@ -54,7 +54,7 @@ pub fn fmt(context: &Context, args: &FmtArgs) -> crate::Result<()> {
             if mode == FormatMode::Check && !found.is_empty() {
                 unformatted.extend(found);
             } else {
-                eprint!("{}", outcome.stderr);
+                shell::stderr(&outcome.stderr);
                 failure = Some(format!("{} failed ({})", clang_format.display(), outcome.status));
             }
         }
@@ -72,7 +72,7 @@ pub fn fmt(context: &Context, args: &FmtArgs) -> crate::Result<()> {
         }
         FormatMode::Check => {
             for file in &unformatted {
-                shell::stdout(&format!("{file}\n"));
+                let _ = shell::stdout(&format!("{file}\n"));
             }
             return Err(format!(
                 "{} of {all} need formatting\n  `{} fmt` formats them",

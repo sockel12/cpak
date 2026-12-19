@@ -84,7 +84,8 @@ fn describe(found: &[OwnHeaderInAngles]) -> String {
 pub fn locate(start: &Path) -> Result<PathBuf, PackageError> {
     start
         .ancestors()
-        .find(|dir| dir.join(brand::MANIFEST_FILE).is_file())
+        // A manifest that is not a file is reported when it cannot be read.
+        .find(|dir| dir.join(brand::MANIFEST_FILE).exists())
         .map(Path::to_owned)
         .ok_or_else(|| PackageError::NotFound { start: start.to_owned() })
 }

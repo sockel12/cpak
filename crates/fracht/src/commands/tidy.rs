@@ -149,6 +149,6 @@ fn selected(
 /// clang-tidy writes its findings to stdout and its remarks to stderr; both
 /// go where they would have gone without fracht in between.
 fn pass_on(outcome: &Outcome) {
-    shell::stdout(&outcome.stdout);
-    eprint!("{}", outcome.stderr);
+    let _ = shell::stdout(&outcome.stdout);
+    shell::stderr(&outcome.stderr);
 }

@@ -1,14 +1,17 @@
+use std::path::Path;
+
 use fracht_core::brand;
 use fracht_core::lockfile::{GitSource, LockedPackage, Lockfile};
 use fracht_core::manifest_edit::{self, DEPENDENCIES, DEV_DEPENDENCIES, NewDependency};
 use fracht_core::name::PackageName;
+use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
 use fracht_ops::builtin;
 use fracht_ops::fsx;
 use fracht_ops::graph::{self, Graph, Locking, Node, Origin, UPSTREAM_DIR, VENDOR_DIR};
 
-use crate::Context;
 use crate::workspace::{self, NetworkOptions};
+use crate::{Context, shell};
 
 #[derive(clap::Args)]
 pub struct NetworkArgs {
@@ -69,7 +72,7 @@ pub struct RemoveArgs {
 
 pub fn tree(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let (graph, _) = workspace::load_graph(context, &args.network, &Locking::Keep)?;
-    print!("{}", render(&graph));
+    let _ = shell::stdout(&render(&graph));
     Ok(())
 }
 
@@ -171,9 +174,12 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
                             && candidate.version.pre.is_empty()
                     });
                     let newest: Option<&Version> = usable.map(|candidate| &candidate.version).max();
-                    newest
-                        .map(Version::to_string)
-                        .ok_or_else(|| no_version(&name, offered.len(), standard))?
+                    let unconfigured = (args.registry.is_none()
+                        && session.registry(DEFAULT_REGISTRY).is_none())
+                    .then(|| session.home.settings_file());
+                    newest.map(Version::to_string).ok_or_else(|| {
+                        no_version(&name, offered.len(), standard, unconfigured.as_deref())
+                    })?
                 }
             };
             match &args.registry {
@@ -195,13 +201,21 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
     Ok(())
 }
 
+/// `unconfigured` is the settings file, if no default registry is configured.
 fn no_version(
     name: &PackageName,
     offered: usize,
     standard: fracht_core::cxx_std::CxxStd,
+    unconfigured: Option<&Path>,
 ) -> String {
     if offered == 0 {
-        format!("`{name}` was not found in any source")
+        let hint = unconfigured.map(|settings| {
+            format!(
+                "\n  no registry is configured; add [registries.{DEFAULT_REGISTRY}] with its `index` to {}",
+                settings.display()
+            )
+        });
+        format!("`{name}` was not found in any source{}", hint.unwrap_or_default())
     } else {
         format!(
             "none of the {offered} versions of `{name}` can be used with {standard}; name a requirement with `{name}@<req>` to see why"

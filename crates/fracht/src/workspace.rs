@@ -18,7 +18,7 @@ use fracht_ops::package::{self, Package};
 use fracht_ops::session::Session;
 use fracht_ops::{fsx, tools};
 
-use crate::Context;
+use crate::{Context, shell};
 
 const COMPILE_COMMANDS: &str = "compile_commands.json";
 
@@ -89,6 +89,7 @@ impl Workspace {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
         let (graph, _) = load_graph(context, &options.network, &locking)?;
+        check_build_dir(&graph.root().root.join(layout::BUILD_DIR))?;
         let manifest = &graph.root().manifest;
 
         let required = manifest.package.cxx_std;
@@ -173,7 +174,7 @@ impl Workspace {
         let executed = execute::execute(plan, &options, shell);
         if let Err(ExecuteError::Failed(failures)) = &executed {
             for failure in failures {
-                eprint!("{}", failure.output);
+                shell::stderr(&failure.output);
             }
         }
         executed?;
@@ -183,6 +184,18 @@ impl Workspace {
         shell.status("Finished", format!("{profile} profile in {seconds:.2}s"));
         Ok(())
     }
+}
+
+pub fn check_build_dir(dir: &Path) -> crate::Result<()> {
+    if dir.exists() && !dir.is_dir() {
+        return Err(format!(
+            "{} is not a directory, but fracht keeps its build output in a directory of that name\n  \
+             move or rename it",
+            dir.display()
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// CMake is only looked for, and only has to be new enough, if a package needs it.
