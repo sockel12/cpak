@@ -170,6 +170,47 @@ fn cmake_package_finds_what_it_depends_on() {
 }
 
 #[test]
+fn exports_of_a_cmake_package_reach_its_users_and_its_dependencies_reach_it() {
+    let p = app_using_greet();
+    add_dependencies(&p, "../greet/Fracht.toml", "base = { path = \"../base\" }\n");
+    let greet = p.read("../greet/Fracht.toml").replace(
+        "[exports]\n",
+        "[exports]\nflags = [\"-fgreet\"]\nlink-flags = [\"-framework\", \"Cocoa\"]\n",
+    );
+    p.write("../greet/Fracht.toml", &greet);
+    p.write(
+        "../base/Fracht.toml",
+        "[package]\nname = \"base\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+         [exports]\nflags = [\"-include\", \"base/config.h\"]\nlink-flags = [\"-Wl,-base\"]\n",
+    );
+    p.write("../base/include/base/base.hpp", "#pragma once\n");
+    p.write("../base/src/base.cpp", "#include \"base/base.hpp\"\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
+
+    let compile = gcc.compilation_of("src/app.cpp").args.join(" ");
+    assert!(compile.contains(" -include base/config.h -fgreet -MD "), "{compile}");
+    let link = gcc.link_of("bin/app").args.join(" ");
+    let libraries = format!(
+        "{BASE}/prefix/lib/libgreet.a {}",
+        p.root().join("build/dev/lib/libbase.a").display()
+    );
+    assert!(link.contains(&format!("{libraries} -framework Cocoa -Wl,-base -o ")), "{link}");
+
+    let toolchain = p.read(format!("{BASE}/toolchain.cmake"));
+    for line in [
+        "set(CMAKE_CXX_FLAGS \"-std=c++17 -include base/config.h -fgreet\" CACHE STRING \"\")",
+        "set(CMAKE_C_FLAGS \"-include base/config.h -fgreet\" CACHE STRING \"\")",
+        "set(CMAKE_CXX_STANDARD_LIBRARIES \"-framework Cocoa -Wl,-base\" CACHE STRING \"\")",
+    ] {
+        assert!(toolchain.contains(line), "`{line}` is missing in\n{toolchain}");
+    }
+    let described = p.read(format!("{BASE}/deps/lib/cmake/base/base-config.cmake"));
+    assert!(!described.contains("config.h") && !described.contains("-Wl,-base"), "{described}");
+}
+
+#[test]
 fn problems_with_cmake_are_explained() {
     let p = app_using_greet();
     let gcc = p.install(fakecc::gcc("13.2.0"));
