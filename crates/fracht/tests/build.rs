@@ -589,3 +589,25 @@ fn empty_define_is_a_manifest_error() {
         .stderr_has("`defines` under [build] has an empty entry");
     assert!(gcc.invocations().is_empty());
 }
+
+#[test]
+fn llvm_ar_next_to_a_clang_is_its_archiver() {
+    let p = project().build();
+    let clang = p.install(fakecc::clang("18.1.8"));
+    let llvm_ar = clang.cxx().with_file_name("llvm-ar");
+    std::fs::rename(clang.ar(), &llvm_ar).unwrap();
+    let doctor = |cxx: &std::path::Path| {
+        p.fracht("doctor").env("CXX", cxx).assert().success().stdout().to_owned()
+    };
+    let shown = doctor(&clang.cxx());
+    assert!(shown.contains(&format!("  ar         {}\n", llvm_ar.display())), "{shown}");
+
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    std::fs::remove_file(gcc.ar()).unwrap();
+    std::fs::write(gcc.cxx().with_file_name("gcc-ar"), "").unwrap();
+    let shown = doctor(&gcc.cxx());
+    assert!(
+        shown.contains("  ar         /usr/bin/ar\n"),
+        "a native GCC keeps the system's: {shown}"
+    );
+}

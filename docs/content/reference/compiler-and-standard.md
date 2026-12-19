@@ -12,7 +12,7 @@ fracht uses the first match:
 1. `CXX`, if set and not empty. A name is searched in `PATH`; a path is used as it is. A `CXX` that does not exist is an error.
 2. The first of `c++`, `g++` and `clang++` in `PATH`.
 
-The C compiler for `.c` files comes from `CC`. Otherwise it is the sibling of the C++ driver (`g++` gives `gcc`, `clang++-18` gives `clang-18`, and a cross prefix is kept), else `cc`, `gcc` or `clang` in `PATH`. The archiver comes from `AR`, else `ar` next to the compiler, else `ar` in `PATH`.
+The C compiler for `.c` files comes from `CC`. Otherwise it is the sibling of the C++ driver (`g++` gives `gcc`, `clang++-18` gives `clang-18`, and a cross prefix is kept), else `cc`, `gcc` or `clang` in `PATH`. The archiver comes from `AR`. Otherwise it is the one that belongs to the compiler: for a Clang that is not Apple's, `llvm-ar` next to it (`clang++-18` gives `llvm-ar-18`, then `llvm-ar`); for a cross GCC such as `arm-linux-gnueabihf-g++`, `arm-linux-gnueabihf-ar` and then `arm-linux-gnueabihf-gcc-ar` next to it. Then comes `ar` next to the compiler, then `<prefix>ar` and `ar` in `PATH`. Apple Clang and a GCC without a prefix, such as the system's, get `ar` next to them as before. `fracht doctor` shows the archiver it found.
 
 fracht recognizes GCC, Clang and Apple Clang. Any other program is rejected as not behaving like a C++ compiler. It finds the supported standards by asking the compiler which `-std=` flags it accepts.
 
