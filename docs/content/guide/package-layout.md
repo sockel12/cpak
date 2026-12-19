@@ -11,7 +11,7 @@ A package has a fixed layout. There is no list of source files in `Fracht.toml`;
 | `src/` | Library sources and private headers. |
 | `src/main.cpp` | Makes the package a program. `main.cc` and `main.cxx` also work. |
 | `src/bin/` | Further programs, one per file or directory. |
-| `tests/` | Test sources. Built only by `fracht test`. |
+| `tests/` | Test sources and their helpers. Built only by `fracht test`. Test sources find headers here with quotes. |
 
 All three directories must exist. `fracht new` and `fracht init` create them.
 
@@ -97,7 +97,7 @@ Include the package's own headers with quotes. Include the headers of dependenci
 #include <fmt/core.h>        // header of a dependency
 ```
 
-fracht puts `include/` and `src/` on the include path for quoted includes only, and the headers of dependencies as system headers. An own header in angle brackets is an error, reported before compiling:
+fracht puts `include/` and `src/`, and for test sources also `tests/`, on the include path for quoted includes only, and the headers of dependencies as system headers. An own header in angle brackets is an error, reported before compiling:
 
 ```text
 error: headers of the package itself must be included with quotes

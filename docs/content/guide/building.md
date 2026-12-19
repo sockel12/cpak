@@ -29,7 +29,13 @@ $ fracht build --release
 | dev | default | `-O0 -g` | `build/dev` |
 | release | `--release` | `-O2`, `-DNDEBUG` | `build/release` |
 
-The flags apply to dependencies as well. Change them in `[profile.dev]` and `[profile.release]`; see the [manifest reference]({{< relref "reference/manifest.md" >}}).
+The flags apply to dependencies as well. Change them in `[profile.dev]` and `[profile.release]`; see the [manifest reference]({{< relref "reference/manifest.md#profiledev-and-profilerelease" >}}). A profile can also add macros and flags to every package and every link, which is how a sanitizer is switched on:
+
+```toml
+[profile.dev]
+flags = ["-fsanitize=address"]
+link-flags = ["-fsanitize=address"]
+```
 
 ## See the commands
 
