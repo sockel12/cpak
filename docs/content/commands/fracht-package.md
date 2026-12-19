@@ -17,6 +17,17 @@ fracht package [OPTIONS]
 
 For a package in the fixed layout, the archive holds `Fracht.toml`, `include/`, `src/` (with `src/bin/`), `tests/`, the top-level `LICENSE`, `COPYING`, `NOTICE` and `README` files, and every file a `[[bin]]` pattern matches, also outside those directories. Files left out of the build with `exclude` in `[build]` are still packaged.
 
+A package that CMake builds, or that names its `sources` under `[build]`, gets every file in its directory, apart from what the rules below leave out. A recipe, a package with `[source]`, gets only `Fracht.toml` and the documents named above; its code is downloaded from where `[source]` points.
+
+These rules apply to every package:
+
+- Hidden files and directories, whose names start with a dot, are never packaged; nor are `build/`, `vendor/`, `upstream/` and `Fracht.lock` at the top of the package.
+- Inside a git work tree, only files that git does not ignore are packaged: files git tracks, and files it does not track but `.gitignore` does not name either, which is what `git ls-files --cached --others --exclude-standard` lists. A build directory such as `cmake-build-debug/` or a file such as `secrets.env` stays out once `.gitignore` names it. Outside a git work tree, or where git cannot be run, only the first rule applies, and in the second case a note says so.
+- A symbolic link is packaged as the file or directory it points to, which must lie inside the package. A link to anything outside the package, a link that points nowhere, and a link to a directory that contains it are errors that name the link.
+- A file that anyone may run is packaged with mode 0755, any other file with 0644. Unpacking makes such a file executable again and takes nothing else from the mode.
+
+Run `fracht package --list` to see the result before publishing.
+
 All `[dependencies]` must come from registries.
 
 ## Options

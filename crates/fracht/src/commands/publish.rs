@@ -54,11 +54,12 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
     root.check_tests()?;
     let packed = publish::pack(&root)?;
+    packed.notes.iter().for_each(|note| context.shell.note(note));
     if args.list {
         packed.files.iter().for_each(|file| println!("{file}"));
         return Ok(());
     }
-    let Packed { archive, entry, files } = &packed;
+    let Packed { archive, entry, files, .. } = &packed;
     let file_name = format!("{}-{}.{}", entry.name, entry.vers, brand::ARCHIVE_EXTENSION);
     let path = root.root.join(layout::BUILD_DIR).join("package").join(file_name);
     fsx::write(&path, archive)?;
@@ -82,7 +83,8 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
 pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
     root.check_tests()?;
-    let Packed { archive, entry, .. } = publish::pack(&root)?;
+    let Packed { archive, entry, notes, .. } = publish::pack(&root)?;
+    notes.iter().for_each(|note| context.shell.note(note));
     let session = workspace::open_session(Some(&root.root), &args.network)?;
     let registry =
         session.registry(&args.registry).ok_or_else(|| RegistryError::NotConfigured {

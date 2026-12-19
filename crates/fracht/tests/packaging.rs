@@ -1,0 +1,123 @@
+use std::fs;
+use std::path::Path;
+
+use fracht_core::archive;
+use fracht_testkit::{Project, package, project};
+
+const CMAKE_MANIFEST: &str = "[package]\nname = \"pk\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+                              [build]\nsystem = \"cmake\"\n";
+
+fn has_git() -> bool {
+    let found = Path::new("/usr/bin/git").is_file();
+    if !found {
+        eprintln!("SKIPPED: no git in /usr/bin");
+    }
+    found
+}
+
+/// A package that CMake builds, with what a working tree collects around it.
+fn cmake_package() -> Project {
+    project()
+        .file("Fracht.toml", CMAKE_MANIFEST)
+        .file("CMakeLists.txt", "project(pk CXX)\n")
+        .file("include/pk/pk.hpp", "#pragma once\n")
+        .file("src/pk.cpp", "#include \"pk/pk.hpp\"\n")
+        .file("gen.sh", "#!/bin/sh\n")
+        .file("notes/todo.txt", "")
+        .file("secrets.env", "TOKEN=s3cret\n")
+        .file("cmake-build-debug/big.o", "")
+        .file("build/dev/obj.o", "")
+        .file(".idea/workspace.xml", "")
+        .file("src/.clangd", "")
+        .file("Fracht.lock", "version = 1\n")
+        .file(".gitignore", "secrets.env\ncmake-build-debug/\n")
+        .build()
+}
+
+fn listed(p: &Project) -> Vec<String> {
+    let listing = p.fracht("package --list").assert().success();
+    listing.stdout().lines().map(str::to_owned).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn package_in_a_git_work_tree_holds_what_git_does_not_ignore_and_keeps_executable_bits() {
+    if !has_git() {
+        return;
+    }
+    let p = cmake_package();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(p.root().join("gen.sh"), fs::Permissions::from_mode(0o775)).unwrap();
+    std::os::unix::fs::symlink("include/pk/pk.hpp", p.root().join("pk.hpp")).unwrap();
+    p.command("/usr/bin/git").args("init --quiet").assert().success();
+
+    let expected = [
+        "CMakeLists.txt",
+        "Fracht.toml",
+        "gen.sh",
+        "include/pk/pk.hpp",
+        "notes/todo.txt",
+        "pk.hpp",
+        "src/pk.cpp",
+    ];
+    assert_eq!(listed(&p), expected);
+
+    p.fracht("package").assert().success();
+    let bytes = fs::read(p.root().join("build/package/pk-1.0.0.fracht")).unwrap();
+    let entries = archive::unpack(&bytes).unwrap();
+    let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+    assert_eq!(paths, expected);
+    for entry in &entries {
+        assert_eq!(entry.executable, entry.path == "gen.sh", "{}", entry.path);
+    }
+    let link = entries.iter().find(|entry| entry.path == "pk.hpp").unwrap();
+    assert_eq!(link.contents, b"#pragma once\n");
+
+    std::os::unix::fs::symlink("../../outside.txt", p.root().join("notes/rc")).unwrap();
+    p.write("../outside.txt", "not part of the package\n");
+    p.fracht("package --list").assert().failure().stderr_has(
+        "error: notes/rc is a symbolic link to [..]/outside.txt, which lies outside the package",
+    );
+    fs::remove_file(p.root().join("notes/rc")).unwrap();
+    std::os::unix::fs::symlink("..", p.root().join("notes/up")).unwrap();
+    p.fracht("package --list")
+        .assert()
+        .failure()
+        .stderr_has("error: notes/up is a symbolic link to [..], which [..]");
+}
+
+#[test]
+fn package_outside_git_leaves_out_hidden_files_and_what_fracht_ignores() {
+    let p = cmake_package();
+    let expected = [
+        "CMakeLists.txt",
+        "Fracht.toml",
+        "cmake-build-debug/big.o",
+        "gen.sh",
+        "include/pk/pk.hpp",
+        "notes/todo.txt",
+        "secrets.env",
+        "src/pk.cpp",
+    ];
+    assert_eq!(listed(&p), expected);
+    p.fracht("package --list").env("PATH", p.root()).assert().success().stderr_has(
+        "note: git could not be run, so files that .gitignore names are packaged too[..]",
+    );
+}
+
+#[test]
+fn fixed_layout_package_skips_ignored_and_hidden_files_too() {
+    if !has_git() {
+        return;
+    }
+    let p =
+        package("lib").file("src/generated.cpp", "").file("include/lib/.hidden.hpp", "").build();
+    p.write(".gitignore", "src/generated.cpp\n");
+    p.command("/usr/bin/git").args("init --quiet").assert().success();
+    let files = listed(&p);
+    assert!(files.contains(&"src/lib.cpp".to_owned()), "{files:?}");
+    assert!(
+        !files.iter().any(|file| file.contains("generated") || file.contains("hidden")),
+        "{files:?}"
+    );
+}
