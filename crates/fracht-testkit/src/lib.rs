@@ -14,6 +14,6 @@ mod sandbox;
 
 pub use bins::fracht as fracht_program;
 pub use cmd::{Assert, Cmd};
-pub use host::{FileHost, HostRules};
+pub use host::{FileHost, Flavor, HostRules};
 pub use project::{Project, ProjectBuilder, package, project};
 pub use registry::{Registry, RegistryBuilder, registry};

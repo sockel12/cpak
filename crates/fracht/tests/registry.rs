@@ -5,7 +5,8 @@ use fracht_core::archive::{self, Entry};
 use fracht_core::checksum::Sha256;
 use fracht_registry::{ServerConfig, serve};
 use fracht_testkit::{
-    FileHost, HostRules, Project, ProjectBuilder, RegistryBuilder, fakecc, package, registry,
+    FileHost, Flavor, HostRules, Project, ProjectBuilder, RegistryBuilder, fakecc, package,
+    registry,
 };
 
 fn app(dependencies: &str) -> ProjectBuilder {
@@ -514,6 +515,7 @@ fn registry_whose_index_takes_no_uploads_is_published_by_hand() {
     let rules = HostRules {
         private_token: Some("s3cret".to_owned()),
         writable: Some("/packages/".to_owned()),
+        ..HostRules::default()
     };
     let host = FileHost::start(&lib.root().with_file_name("host"), rules);
     let url = host.url();
@@ -567,4 +569,53 @@ fn registry_whose_index_takes_no_uploads_is_published_by_hand() {
         .assert()
         .failure()
         .stderr_has("[..]if the registry is private, also set `auth` there and give it a token");
+}
+
+/// The layout of a registry in a generic repository of Artifactory, which
+/// takes uploads everywhere and refuses requests with an error in JSON.
+#[test]
+fn registry_in_an_artifactory_repository_is_published_with_fracht_and_names_refusals() {
+    let lib = package("mylib").build();
+    let rules = HostRules {
+        private_token: Some("s3cret".to_owned()),
+        flavor: Flavor::Artifactory,
+        ..HostRules::default()
+    };
+    let hosted = lib.root().with_file_name("host");
+    let host = FileHost::start(&hosted, rules);
+    let url = host.url();
+    host.write(
+        "index/config.json",
+        &format!(r#"{{"dl": "{url}/archives/{{name}}/{{version}}/{{name}}-{{version}}.fracht"}}"#),
+    );
+    lib.write_home("config.toml", &bearer_registry(url));
+
+    lib.fracht("publish")
+        .env(TOKEN_VARIABLE, "wrong")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: registry `default`: {url}/index/config.json: the server answered 401: Authentication is required"
+        ))
+        .stderr_lacks("{");
+    lib.fracht("publish").env(TOKEN_VARIABLE, "s3cret").assert().success();
+    assert!(hosted.join("archives/mylib/0.1.0/mylib-0.1.0.fracht").is_file());
+    lib.fracht("yank 0.1.0").env(TOKEN_VARIABLE, "s3cret").assert().success();
+    assert!(host.read("index/my/li/mylib").unwrap().contains("\"yanked\":true"));
+    lib.fracht("yank 0.1.0 --undo").env(TOKEN_VARIABLE, "s3cret").assert().success();
+
+    let user = app("mylib = \"0.1\"\n").build();
+    user.write_home("config.toml", &bearer_registry(url));
+    user.fracht("fetch")
+        .assert()
+        .failure()
+        .stderr_has("[..]the server answered 401: Authentication is required")
+        .stderr_has(
+            "  registry `default` uses bearer authentication, but no token is known for it",
+        );
+    user.fracht("fetch")
+        .env(TOKEN_VARIABLE, "s3cret")
+        .assert()
+        .success()
+        .stderr_has("Fetched 1 package;");
 }

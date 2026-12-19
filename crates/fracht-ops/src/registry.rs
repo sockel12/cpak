@@ -369,7 +369,8 @@ impl<'a> RegistryClient<'a> {
         match response.status {
             200 | 201 | 204 => Ok(()),
             status => {
-                let mut detail = String::from_utf8_lossy(&response.body).trim().to_owned();
+                let mut detail = http::server_message(&response.body)
+                    .unwrap_or_else(|| String::from_utf8_lossy(&response.body).trim().to_owned());
                 if status == 405 {
                     detail = format!(
                         "{url} does not accept {method}, so fracht cannot write this registry itself\n  \
