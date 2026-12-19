@@ -595,11 +595,16 @@ fn uses_threads(unit: &Unit) -> bool {
     unit.system_libs.iter().any(|lib| lib == "pthread")
 }
 
+/// In link order: each package's libraries as written, a package before its
+/// dependencies. A library named twice keeps its last place, so that it
+/// comes after everything that needs it, as a single-pass linker requires.
 fn system_lib_flags(units: &[Unit], linked: &[usize]) -> Vec<String> {
-    let libs: BTreeSet<&str> =
+    let libs: Vec<&str> =
         linked.iter().flat_map(|&unit| &units[unit].system_libs).map(String::as_str).collect();
-    let flag = |lib| if lib == "pthread" { "-pthread".to_owned() } else { format!("-l{lib}") };
-    libs.into_iter().map(flag).collect()
+    let last = |(index, lib): &(usize, &&str)| !libs[index + 1..].contains(lib);
+    let flag =
+        |lib: &str| if lib == "pthread" { "-pthread".to_owned() } else { format!("-l{lib}") };
+    libs.iter().enumerate().filter(last).map(|(_, lib)| flag(lib)).collect()
 }
 
 fn profile_flags(profile: &Profile) -> Vec<String> {
@@ -948,6 +953,29 @@ mod tests {
             link_of("app-tests"),
             "-framework appKit -framework gtKit -framework midKit -framework lowKit -rdynamic -lm \
              -o /work/app/build/dev/bin/app-tests"
+        );
+    }
+
+    #[test]
+    fn system_libs_keep_the_order_they_are_written_in_and_their_last_place() {
+        let libs = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            dependencies: vec![1, 2],
+            system_libs: libs(&["png", "z"]),
+            ..native("app")
+        };
+        let tls = Unit {
+            dependencies: vec![2],
+            system_libs: libs(&["ssl", "crypto", "z"]),
+            ..native("tls")
+        };
+        let low = Unit { system_libs: libs(&["pthread", "crypto", "dl"]), ..native("low") };
+        let plan = planned(&[app, tls, low], false);
+        let link = joined(plan.actions.last().unwrap());
+        assert!(
+            link.ends_with("-lpng -lssl -lz -pthread -lcrypto -ldl -o /work/app/build/dev/bin/app"),
+            "{link}"
         );
     }
 

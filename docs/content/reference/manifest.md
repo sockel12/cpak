@@ -306,7 +306,7 @@ fracht passes `flags` and `link-flags` to the compiler as written, one entry per
 
 A compile command gets the exported flags of the package's dependencies, deepest dependency first, then the package's own `exports.flags`, then its `[build] flags`. The later flag wins where two contradict each other, so a package can override what it inherits. The whole order is under [Order of flags](#order-of-flags).
 
-A link command lists the objects and the static libraries of the program's packages, each package before its dependencies. The exported `link-flags` follow, in the same order of packages, each package's list once. Then come the profile's `link-flags`, the root's `[build] link-flags`, the flags of the profile's `link` setting and the `system-libs` as `-l<name>`. Two packages that export the same flags both have them on the command line.
+A link command lists the objects and the static libraries of the program's packages, each package before its dependencies. The exported `link-flags` follow, in the same order of packages, each package's list once. Then come the profile's `link-flags`, the root's `[build] link-flags`, the flags of the profile's `link` setting and the `system-libs` as `-l<name>`. The `system-libs` keep the order they are written in, and the packages come in the same order as their libraries, each before its dependencies. A library that several packages name is linked once, at its last place, so that it follows every library that needs it: write `["ssl", "crypto"]`, not the other way round. Two packages that export the same flags both have them on the command line.
 
 The exports of a `[dev-dependencies]` package apply only to compiling and linking the tests.
 
