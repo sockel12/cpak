@@ -26,6 +26,7 @@ Dependencies point inward: `fracht` uses `fracht-ops` and `fracht-core`; `fracht
 | `cargo xtask centos6` | Runs the i686 binaries and tests in a CentOS 6 container, then builds and tests a new project there with GCC 4.4.7 | Docker, `dist` |
 | `cargo xtask kernel-smoke` | Runs them on kernel 2.6.32 in QEMU | Docker or QEMU, `dist` |
 | `cargo xtask gitea` | Publishes to and consumes from a registry hosted on a Gitea in a throwaway container, as the registry hosting documentation describes, and removes the container again | Docker, git, curl, a C++ compiler |
+| `cargo xtask artifactory` | The same against Artifactory OSS in a throwaway container: `fracht publish` and `fracht yank` write the registry there | Docker, curl, a C++ compiler |
 | `cargo xtask vendor-googletest <version>` | Adds a googletest release to the built-in packages | Network |
 | `cargo xtask third-party` | Rewrites `LICENSE_THIRD_PARTY.txt` from the dependencies; run it after changing them | Rust |
 
@@ -41,7 +42,7 @@ The workflows in `.github/workflows/` call the same commands as above.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6` and `kernel-smoke`; the static arm64 binaries on an arm64 machine; the documentation build |
+| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6` and `kernel-smoke`; the static arm64 binaries on an arm64 machine; the documentation build; `gitea` and `artifactory` |
 | `docs.yml` | push to `main` that changes `docs/` | Publishes the documentation to GitHub Pages |
 | `audit.yml` | weekly | `cargo deny check advisories` |
 | `release.yml` | a tag `v<version>` | All checks, then archives for Linux (i686, x86_64, arm64) and macOS (Apple silicon, Intel) with checksums and a build attestation, as a draft release |
