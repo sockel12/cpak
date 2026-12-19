@@ -4,7 +4,9 @@ use std::net::TcpListener;
 use fracht_core::archive::{self, Entry};
 use fracht_core::checksum::Sha256;
 use fracht_registry::{ServerConfig, serve};
-use fracht_testkit::{Project, ProjectBuilder, RegistryBuilder, fakecc, package, registry};
+use fracht_testkit::{
+    FileHost, HostRules, Project, ProjectBuilder, RegistryBuilder, fakecc, package, registry,
+};
 
 fn app(dependencies: &str) -> ProjectBuilder {
     let manifest = format!(
@@ -118,6 +120,17 @@ fn offline_needs_what_was_fetched_before() {
     );
     let offline = p.fracht("fetch").env("FRACHT_OFFLINE", "1");
     offline.assert().failure().stderr_has("`--offline` forbids the network");
+}
+
+#[test]
+fn offline_works_after_fetch_although_the_registry_lacks_a_builtin_package() {
+    let p = package("app").build();
+    let host = FileHost::start(&p.root().with_file_name("host"), HostRules::default());
+    host.write("index/config.json", r#"{"dl": "archives/{name}-{version}.fracht"}"#);
+    let settings = format!("[registries.default]\nindex = \"{}/index/\"\n", host.url());
+    p.write_home("config.toml", &settings);
+    p.fracht("fetch").assert().success();
+    p.fracht("tree --offline").assert().success().stdout_has("googletest 1.[..] (builtin) [dev]");
 }
 
 #[test]
@@ -425,7 +438,12 @@ fn publish_and_consume_through_the_registry_server_with_a_token() {
 
     let stranger = app("mylib = \"0.1\"\n").build();
     stranger.write_home("config.toml", &settings.replace("auth = \"bearer\"\n", ""));
-    stranger.fracht("fetch").assert().failure().stderr_has("the server answered 401[..]");
+    stranger
+        .fracht("fetch")
+        .assert()
+        .failure()
+        .stderr_has("the server answered 401[..]")
+        .stderr_has("  no credentials were sent: registry `default` has no `auth` in config.toml");
 }
 
 const TOKEN_VARIABLE: &str = "FRACHT_REGISTRY_DEFAULT_TOKEN";
@@ -457,6 +475,12 @@ fn token_goes_only_where_it_is_needed_and_to_the_host_of_the_index() {
             "error: registry `default` uses bearer authentication, but no token is known for it",
         )
         .stderr_has("set FRACHT_REGISTRY_DEFAULT_TOKEN[..]");
+    lib.fracht("publish")
+        .env(TOKEN_VARIABLE, "wrong")
+        .assert()
+        .failure()
+        .stderr_has("error: registry `default` refused mylib 0.1.0 (401): [..]")
+        .stderr_has("  the credentials of registry `default` were sent but not accepted[..]");
     lib.fracht("publish").env(TOKEN_VARIABLE, "s3cret").assert().success();
     let reader = app("mylib = \"0.1\"\n").build();
     reader.write_home("config.toml", &bearer_registry(&open_host));
@@ -478,4 +502,67 @@ fn token_goes_only_where_it_is_needed_and_to_the_host_of_the_index() {
         .stderr_has(&format!(
             "the credentials of registry `default` are sent only to {index_host}, where its index is"
         ));
+}
+
+/// The layout of a registry on Gitea: index files are raw files of a git
+/// repository, which take no uploads, and archives go elsewhere on the same host.
+#[test]
+fn registry_whose_index_takes_no_uploads_is_published_by_hand() {
+    let lib = package("mylib").build();
+    let rules = HostRules {
+        private_token: Some("s3cret".to_owned()),
+        writable: Some("/packages/".to_owned()),
+    };
+    let host = FileHost::start(&lib.root().with_file_name("host"), rules);
+    let url = host.url();
+    host.write(
+        "index/config.json",
+        &format!(r#"{{"dl": "{url}/packages/{{name}}/{{version}}/{{name}}-{{version}}.fracht"}}"#),
+    );
+    lib.write_home("config.toml", &bearer_registry(url));
+
+    lib.fracht("publish")
+        .env(TOKEN_VARIABLE, "s3cret")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: registry `default` refused mylib 0.1.0 (405): {url}/index/my/li/mylib does not accept PUT[..]"
+        ))
+        .stderr_has(&format!(
+            "the archive is uploaded to {url}/packages/mylib/0.1.0/mylib-0.1.0.fracht, but no index line points to it yet"
+        ))
+        .stderr_has("to finish, add the line that `fracht package --index-line` prints[..]");
+    let line = lib.fracht("package --index-line").assert().success().stdout().to_owned();
+    host.write("index/my/li/mylib", &line);
+    lib.fracht("yank 0.1.0")
+        .env(TOKEN_VARIABLE, "s3cret")
+        .assert()
+        .failure()
+        .stderr_has("change the index by hand, as described under \"Registry hosting\"[..]");
+    assert_eq!(host.read("index/my/li/mylib"), Some(line));
+
+    let user = app("mylib = \"0.1\"\n").build();
+    user.write_home("config.toml", &bearer_registry(url));
+    user.fracht("fetch")
+        .assert()
+        .failure()
+        .stderr_has(&format!("registry `default` has no config.json at {url}/index/"))
+        .stderr_has(
+            "[..]a private registry can also look empty to requests without credentials[..]",
+        )
+        .stderr_has("  set FRACHT_REGISTRY_DEFAULT_TOKEN[..]");
+    user.fracht("fetch")
+        .env(TOKEN_VARIABLE, "s3cret")
+        .assert()
+        .success()
+        .stderr_has("Fetched 1 package;");
+
+    let stranger = app("mylib = \"0.1\"\n").build();
+    stranger
+        .write_home("config.toml", &format!("[registries.default]\nindex = \"{url}/index/\"\n"));
+    stranger
+        .fracht("fetch")
+        .assert()
+        .failure()
+        .stderr_has("[..]if the registry is private, also set `auth` there and give it a token");
 }

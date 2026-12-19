@@ -10,10 +10,10 @@ Reading from a registry needs only static files: an index and archives, in the l
 | A plain directory, local or on a network share | yes |
 | The `fracht-registry` server | yes |
 | JFrog Artifactory, generic repository | no |
-| Gitea | no |
+| Gitea | yes, 28.5.0, by `cargo xtask gitea` |
 | GitHub | no |
 
-Artifactory, Gitea and GitHub have not been tested against real installations. The sections below follow from what fracht requests. Expect to adjust URLs and permissions.
+Artifactory and GitHub have not been tested against real installations. Their sections follow from what fracht requests. Expect to adjust URLs and permissions.
 
 ## A plain directory
 
@@ -50,7 +50,7 @@ If `config.json` has no `api`, `fracht publish` writes the registry itself:
 2. It `PUT`s the archive to the URL that `dl` gives.
 3. It `PUT`s the whole new index file.
 
-`fracht yank` reads the index file and `PUT`s it back with `yanked` changed. The host must accept `PUT` for both locations and allow replacing the index file. Two simultaneous publishes of one package are not protected: the later write of the index file wins and the other line is lost. Publish from one place, or run publishing jobs one at a time.
+`fracht yank` reads the index file and `PUT`s it back with `yanked` changed. The host must accept `PUT` for both locations and allow replacing the index file. If it answers 405 to the `PUT` of the index file, fracht cannot write the index on that host, and the error says so; if the archive was uploaded already, it also says where. Change such an index by hand. Two simultaneous publishes of one package are not protected: the later write of the index file wins and the other line is lost. Publish from one place, or run publishing jobs one at a time.
 
 Credentials go only to the origin of the index.
 
@@ -78,28 +78,56 @@ Put the API key as `token` in `credentials.toml`, or in `FRACHT_REGISTRY_DEFAULT
 
 ## Gitea
 
-Serve the index from a repository as raw files, and store archives as generic packages or release attachments:
+The index is a git repository whose files Gitea serves as raw files, and the archives are generic packages. `cargo xtask gitea` runs everything below against Gitea 28.5.0.
 
-```toml
-[registries.default]
-index = "https://gitea.example.com/owner/fracht-index/raw/branch/main/"
-```
+Create a repository for the index, such as `fracht-index` with the branch `main`, and commit `config.json` at its top level:
 
 ```json
 {"dl": "https://gitea.example.com/api/packages/owner/generic/{name}/{version}/{name}-{version}.fracht"}
 ```
 
-For a private repository, set `auth` to a scheme your Gitea accepts and put the token in `credentials.toml`. Credentials go only to the origin of the index, so `dl` must be on the same origin.
+`owner` is the user or organization that owns the packages. In `config.toml`:
 
-Direct-storage publishing does not fit a git repository, because a `PUT` cannot commit the index file. Publish by hand:
-
-```console
-$ fracht package --index-line
-    Packaged 4 files, 409 bytes, sha256 6551efcc... into build/package/base-0.1.0.fracht
-{"name":"base","vers":"0.1.0","cxx-std":"17","deps":[],"sha256":"6551efcc...","yanked":false}
+```toml
+[registries.default]
+index = "https://gitea.example.com/owner/fracht-index/raw/branch/main/"
+auth = "bearer"
 ```
 
-Upload `build/package/base-0.1.0.fracht` to the place `dl` names, append the line to the package's index file, and commit. To yank, change `"yanked":false` to `true` in that line.
+Put a Gitea access token in `credentials.toml` or in `FRACHT_REGISTRY_DEFAULT_TOKEN`. Reading needs a token with the scopes `read:repository` and `read:package`. `auth = "basic"` with the user name and the token as password works as well. An open registry needs no `auth`.
+
+### Private registry
+
+Gitea grants access to a package by its owner, not by the repository: the packages of a public user or organization can be downloaded by anyone, even if the index repository is private. For a private registry, put the index repository and the packages under a private organization.
+
+Gitea answers a request without credentials for a file of a private repository with 404, as if the file did not exist. fracht then reports that the registry has no `config.json`, and if `auth` is set but no token is known, it says that none was sent.
+
+Credentials go only to the origin of the index, so keep `dl` on the same host name and port as `index`. A `dl` that names the same Gitea differently, such as `localhost` instead of `127.0.0.1`, is another origin and gets no token.
+
+### Publishing
+
+`fracht publish` and `fracht yank` cannot change this index. A raw file does not accept `PUT`, Gitea answers 405, and every change of the index is a git commit. `fracht publish` uploads the archive and then stops with an error that says so. Publish by hand instead, from the package directory, next to a clone of the index repository:
+
+```console
+$ fracht package --index-line >> ../fracht-index/ba/se/base
+    Packaged 4 files, 409 bytes, sha256 6551efcc... into /home/me/base/build/package/base-0.1.0.fracht
+$ curl --fail --user owner:TOKEN --upload-file build/package/base-0.1.0.fracht \
+    https://gitea.example.com/api/packages/owner/generic/base/0.1.0/base-0.1.0.fracht
+$ cd ../fracht-index
+$ git add ba/se/base
+$ git commit -m "base 0.1.0"
+$ git push
+```
+
+`--index-line` prints the line on standard output and everything else on standard error, so the line can be appended to the index file directly. The path of the index file follows from the package name; see [package files]({{< relref "reference/registry-protocol.md#package-files" >}}). Uploading needs a token with `write:package`; `fracht publish` also reads the index and then needs `read:repository` as well.
+
+Gitea answers 409 to a second upload of the same file, so an archive cannot be replaced. If `fracht publish` has uploaded the archive already, skip the `curl` step: `fracht package` packs the same bytes again.
+
+To yank, change `"yanked":false` to `"yanked":true` in the line of the version, commit and push.
+
+Gitea serves raw files of a public repository with `Cache-Control: public, max-age=21600`. fracht keeps no HTTP cache, but a caching proxy between fracht and Gitea can serve an old index file for up to six hours.
+
+Release attachments, at `https://gitea.example.com/owner/repository/releases/download/<tag>/<file>`, can also hold archives, but they need a release per version, and `cargo xtask gitea` does not test them.
 
 ## GitHub
 

@@ -14,10 +14,10 @@ include/base/base.hpp
 src/base.cpp
 tests/base_test.cpp
 $ fracht package
-    Packaged 4 files, 409 bytes, sha256 6551efcc... into build/package/base-0.1.0.fracht
+    Packaged 4 files, 409 bytes, sha256 6551efcc... into /home/me/base/build/package/base-0.1.0.fracht
 ```
 
-`fracht package` writes `build/package/<name>-<version>.fracht`, a gzip-compressed tar file. `--list` prints the files without writing anything. `--index-line` also prints the line that describes the version in a registry's index:
+`fracht package` writes `build/package/<name>-<version>.fracht`, a gzip-compressed tar file. `--list` prints the files without writing anything. `--index-line` also prints the line that describes the version in a registry's index, on standard output while the status goes to standard error:
 
 ```json
 {"name":"base","vers":"0.1.0","cxx-std":"17","deps":[],"sha256":"6551efcc...","yanked":false}
@@ -53,7 +53,7 @@ Versions are immutable. Publishing a version that exists fails:
 error: registry `default` refused a 1.0.0 (409): this version is already published and versions are immutable
 ```
 
-Publishing needs the registry's token. Registries that run the `fracht-registry` server take the archive through their API. For a registry that is plain storage, fracht writes the files itself; two people publishing the same package at the same moment can overwrite each other's index line. See [Registry hosting]({{< relref "reference/registry-hosting.md" >}}).
+Publishing needs the registry's token. Registries that run the `fracht-registry` server take the archive through their API. For a registry that is plain storage, fracht writes the files itself; two people publishing the same package at the same moment can overwrite each other's index line. A registry whose index is a git repository, such as one on Gitea or GitHub, cannot be written that way: publish and yank there by hand. See [Registry hosting]({{< relref "reference/registry-hosting.md" >}}).
 
 ## Yank
 

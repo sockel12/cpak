@@ -63,9 +63,9 @@ The environment variable `FRACHT_REGISTRY_<NAME>_TOKEN` replaces `token` of the 
 | `basic` | `Authorization: Basic <base64 of username:password>` | `username` and `password`, or `token` if there is no password |
 | `header:<Name>` | `<Name>: <token>`, such as `X-JFrog-Art-Api: <token>` | `token` |
 
-fracht sends the header only to the origin (scheme, host and port) of the registry's `index`. That covers index files, `config.json`, and archive downloads and uploads on that origin. Requests to a `dl` or `api` on another origin, and redirects to another origin, go without it. If such a request is answered with 401 or 403, the error says where the credentials are sent. If archives need credentials, put index and archives on one origin.
+fracht sends the header only to the origin (scheme, host and port) of the registry's `index`. That covers index files, `config.json`, and archive downloads and uploads on that origin. Requests to a `dl` or `api` on another origin, and redirects to another origin, go without it. If such a request is answered with 401 or 403, the error says where the credentials are sent. For a request that carried them, a 401 or 403 says that they were sent but not accepted, for example because the token lacks a permission. If archives need credentials, put index and archives on one origin.
 
-A registry with `auth` set but no token still reads anonymously. The command fails only when the server answers 401 or 403, and the error says how to set a token. `fracht publish` and `fracht yank` need the token and fail at once without it.
+A registry with `auth` set but no token still reads anonymously. The command fails only when the server answers 401 or 403, and the error says how to set a token. Some hosts, such as Gitea, answer 404 instead; fracht then reports that the registry has no `config.json` and that no token was sent. `fracht publish` and `fracht yank` need the token and fail at once without it.
 
 ## [mirrors]
 
