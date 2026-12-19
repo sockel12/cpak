@@ -13,7 +13,7 @@ This page covers `config.toml` and `credentials.toml`: registries, authenticatio
 | `.fracht/config.toml` in the package root, next to `Fracht.toml` | The package. Commit it so everyone shares it. |
 | `~/.fracht/credentials.toml` | Tokens and passwords of the user. Never in a package. |
 
-fracht reads both `config.toml` files. Entries of the package replace entries of the user one by one: a registry, a mirror prefix or an HTTP key. A missing file is fine. A file that does not parse or has an unknown key is an error that names the file.
+fracht reads both `config.toml` files. Entries of the package replace entries of the user one by one: a registry, a mirror prefix or an HTTP key. A missing file is fine. A file that does not parse or has an unknown key is an error that names the file. For `credentials.toml`, the error gives the line, column and reason but not the text of the line, so a token does not end up on the screen or in a CI log.
 
 ```toml
 [registries.default]

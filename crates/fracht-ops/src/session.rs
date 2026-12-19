@@ -31,6 +31,12 @@ pub struct Session {
 pub enum SessionError {
     #[error("{}: {source}", path.display())]
     Syntax { path: PathBuf, source: toml::de::Error },
+    #[error(
+        "{}: line {line}, column {column}: {message}
+  the line is not shown because the file holds secrets",
+        path.display()
+    )]
+    SecretSyntax { path: PathBuf, line: usize, column: usize, message: String },
     #[error(transparent)]
     Http(#[from] HttpError),
     #[error(transparent)]
@@ -72,7 +78,7 @@ impl Session {
         let credentials_file = home.credentials_file();
         let credentials = match read_optional(&credentials_file)? {
             Some(text) => Credentials::parse(&text)
-                .map_err(|source| SessionError::Syntax { path: credentials_file, source })?,
+                .map_err(|error| secret_syntax(credentials_file, &text, &error))?,
             None => Credentials::default(),
         };
         let offline =
@@ -152,6 +158,37 @@ impl Session {
     }
 }
 
+/// A syntax error without the source line, which may hold a token.
+fn secret_syntax(path: PathBuf, text: &str, error: &toml::de::Error) -> SessionError {
+    let start = error.span().map_or(0, |span| span.start).min(text.len());
+    let before = &text.as_bytes()[..start];
+    let line = 1 + before.iter().filter(|byte| **byte == b'\n').count();
+    let line_start = before.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    let column = 1 + String::from_utf8_lossy(&before[line_start..]).chars().count();
+    let message = without_values(error.message());
+    SessionError::SecretSyntax { path, line, column, message }
+}
+
+/// serde names the value it did not expect, as in ``invalid type: integer `123`, expected a string``.
+fn without_values(message: &str) -> String {
+    if !message.starts_with("invalid") {
+        return message.to_owned();
+    }
+    let (head, tail) = message.split_once(", expected").unwrap_or((message, ""));
+    let mut kept = String::new();
+    let mut quote = None;
+    for c in head.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '`' || c == '"' => quote = Some(c),
+            None => kept.push(c),
+        }
+    }
+    let separator = if tail.is_empty() { "" } else { ", expected" };
+    format!("{}{separator}{tail}", kept.trim_end())
+}
+
 fn read_optional(path: &Path) -> Result<Option<String>, IoError> {
     if path.is_file() { fsx::read_to_string(path).map(Some) } else { Ok(None) }
 }
@@ -168,4 +205,35 @@ fn read_settings(path: &Path) -> Result<Settings, SessionError> {
         }
     }
     Ok(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error_of(text: &str) -> String {
+        let error = Credentials::parse(text).unwrap_err();
+        secret_syntax(PathBuf::from("/h/credentials.toml"), text, &error).to_string()
+    }
+
+    #[test]
+    fn syntax_errors_in_credentials_show_no_values() {
+        let typo = error_of("[registries.a]\ntoken = \"SECRET1\"\ntokn = \"SECRET2\"\n");
+        assert!(typo.starts_with("/h/credentials.toml: line 3, column 1: unknown field `tokn`"));
+        for text in [
+            "[registries.a]\ntoken = 123456789\n",
+            "[registries.a]\ntoken = SECRET3\n",
+            "[registries.a]\ntoken = \"SECRET4\n",
+            "[registries]\na = \"SECRET5\"\n",
+            "[registries.a]\ntoken = 'x'\ntoken = 'SECRET6'\n",
+        ] {
+            let error = error_of(text);
+            assert!(!error.contains("SECRET") && !error.contains("123456789"), "{error}");
+        }
+        assert_eq!(
+            error_of("[registries.a]\ntoken = 123456789\n"),
+            "/h/credentials.toml: line 2, column 9: invalid type: integer, expected a string\n  \
+             the line is not shown because the file holds secrets"
+        );
+    }
 }
