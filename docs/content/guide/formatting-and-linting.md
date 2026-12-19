@@ -48,7 +48,7 @@ clang-format = ">=18, <19"
 clang-tidy = "18"
 ```
 
-Keys are program names. Values are version requirements as for dependencies. A command fails if the tool does not satisfy its requirement:
+Keys are program names: `clang-format`, `clang-tidy`, `clang-apply-replacements`, `cmake` and `git`; any other key is an error. Values are version requirements as for dependencies. A command fails if the tool does not satisfy its requirement:
 
 ```text
 error: clang-format 19.1.0 does not satisfy the requirement `>=18, <19` in Fracht.toml

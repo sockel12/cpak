@@ -72,7 +72,7 @@ Version requirements for external programs, keyed by program name.
 clang-format = ">=18, <19"
 ```
 
-`clang-format`, `clang-tidy`, `clang-apply-replacements` and `cmake` are enforced. `git` is not. See [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}}).
+`clang-format`, `clang-tidy`, `clang-apply-replacements` and `cmake` are enforced. `git` is not. Any other key is an error that lists these five. See [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}}).
 
 ## [build]
 

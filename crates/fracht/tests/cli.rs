@@ -91,3 +91,14 @@ fn add_without_any_registry_says_that_none_is_configured() {
         .stderr_has("`fmt` was not found in any source")
         .stderr_has("no registry is configured; add [registries.default] with its `index` to [..]config.toml");
 }
+
+#[test]
+fn unknown_key_in_tools_is_an_error_that_lists_the_known_tools() {
+    let p = package("app").build();
+    let manifest = p.read("Fracht.toml");
+    p.write("Fracht.toml", &format!("{manifest}\n[tools]\nclang_format = \"18\"\n"));
+    p.fracht("build")
+        .assert()
+        .failure()
+        .stderr_has("unknown field `clang_format`, expected one of `clang-format`, `clang-tidy`, `clang-apply-replacements`, `cmake`, `git`");
+}
