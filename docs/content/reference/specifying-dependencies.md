@@ -90,4 +90,14 @@ To resolve a conflict, change a requirement, use another version of a dependency
 3. A dependency listed by a package in a registry, with no `registry` of its own, comes from the registry of that package.
 4. A package pinned to `path`, `git` or `url` never asks a registry.
 
+A build takes each package name from one registry. If two packages want a name from different registries, fracht stops and names both:
+
+```text
+error: `secretlib` is wanted from two registries: from `company` by internal 1.0.0, and from `default` by aaa-pub 1.0.0
+  a build takes each name from one registry only, and fracht does not guess which one is meant
+  to choose, give `secretlib` a registry in Fracht.toml: secretlib = { version = "...", registry = "company" }
+```
+
+A `registry` on the dependency in your own `Fracht.toml` decides for every package that only implies a registry. A registry that another package names explicitly, in its manifest or its index line, is never overridden; if it disagrees with yours, the build stops.
+
 Naming a registry that `config.toml` does not define is an error. The built-in googletest is offered under `default` only.
