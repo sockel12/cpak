@@ -109,9 +109,26 @@ pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
         context.shell.status("Skipped", format!("upload of {subject} (dry run)"));
         return Ok(());
     }
-    registry.publish(&entry, &archive)?;
+    let written = registry.publish(&entry, &archive)?;
+    if written.resumed {
+        context.shell.note(format!(
+            "an earlier publish of {} {} had stopped before its archive was uploaded; this one finished it",
+            entry.name, entry.vers
+        ));
+    }
+    note_rewrites(context, &entry.name, written.rewrites);
     context.shell.status("Published", subject);
     Ok(())
+}
+
+fn note_rewrites(context: &Context, name: &PackageName, rewrites: u32) {
+    if rewrites > 0 {
+        context.shell.note(format!(
+            "another publish or yank of {name} wrote the registry at the same moment; \
+             fracht read it again and wrote it {rewrites} more time{}",
+            if rewrites == 1 { "" } else { "s" }
+        ));
+    }
 }
 
 pub fn yank(context: &Context, args: &YankArgs) -> crate::Result<()> {
@@ -125,7 +142,8 @@ pub fn yank(context: &Context, args: &YankArgs) -> crate::Result<()> {
     let registry = session.registry(&args.registry).ok_or_else(|| {
         RegistryError::NotConfigured { registry: args.registry.clone(), package: name.clone() }
     })?;
-    registry.set_yanked(&name, &args.version, !args.undo)?;
+    let written = registry.set_yanked(&name, &args.version, !args.undo)?;
+    note_rewrites(context, &name, written.rewrites);
     let verb = if args.undo { "Restored" } else { "Yanked" };
     context.shell.status(verb, format!("{name} {} in registry `{}`", args.version, args.registry));
     if !args.undo {

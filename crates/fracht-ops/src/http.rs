@@ -53,6 +53,13 @@ pub struct Response {
     pub url: String,
     /// Whether the request to that URL carried the credentials.
     pub authenticated: bool,
+    pub etag: Option<String>,
+}
+
+/// A file as a server or directory has it, with the tag a conditional write can name.
+pub struct Fetched {
+    pub body: Vec<u8>,
+    pub etag: Option<String>,
 }
 
 impl Http {
@@ -97,17 +104,26 @@ impl Http {
 
     /// The body, or `None` if the server or directory has no such file.
     pub fn get(&self, url: &str, auth: Option<&AuthHeader>) -> Result<Option<Vec<u8>>, HttpError> {
+        Ok(self.fetch(url, auth)?.map(|fetched| fetched.body))
+    }
+
+    /// Like [`Http::get`], with the `ETag` the server sent.
+    pub fn fetch(
+        &self,
+        url: &str,
+        auth: Option<&AuthHeader>,
+    ) -> Result<Option<Fetched>, HttpError> {
         let url = self.settings.mirrored(url);
         if let Some(path) = local_path(&url) {
             return match fs::read(&path) {
-                Ok(contents) => Ok(Some(contents)),
+                Ok(body) => Ok(Some(Fetched { body, etag: None })),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(source) => Err(HttpError::File { path, source }),
             };
         }
-        let response = self.request("GET", &url, auth, None)?;
+        let response = self.request("GET", &url, auth, None, &[])?;
         match response.status {
-            200 => Ok(Some(response.body)),
+            200 => Ok(Some(Fetched { body: response.body, etag: response.etag })),
             404 | 410 => Ok(None),
             status => {
                 let detail =
@@ -125,8 +141,9 @@ impl Http {
         url: &str,
         auth: Option<&AuthHeader>,
         body: &[u8],
+        headers: &[(&str, &str)],
     ) -> Result<Response, HttpError> {
-        self.request(method, &self.settings.mirrored(url), auth, Some(body))
+        self.request(method, &self.settings.mirrored(url), auth, Some(body), headers)
     }
 
     fn request(
@@ -135,6 +152,7 @@ impl Http {
         url: &str,
         auth: Option<&AuthHeader>,
         body: Option<&[u8]>,
+        headers: &[(&str, &str)],
     ) -> Result<Response, HttpError> {
         if self.offline {
             return Err(HttpError::Offline { url: url.to_owned() });
@@ -151,13 +169,19 @@ impl Http {
             if let Some((name, value)) = credentials {
                 request = request.header(name, value);
             }
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
             let request = request.body(body.unwrap_or_default()).map_err(|error| {
                 HttpError::Transport { url: current.clone(), message: error.to_string() }
             })?;
             let mut response = self.agent.run(request).map_err(transport(&current))?;
             let status = response.status().as_u16();
 
-            let location = response.headers().get("location").and_then(|value| value.to_str().ok());
+            let header =
+                |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok());
+            let location = header("location");
+            let etag = header("etag").map(str::to_owned);
             if let (301 | 302 | 303 | 307 | 308, Some(location)) = (status, location) {
                 current = resolve(&current, location);
                 continue;
@@ -173,6 +197,7 @@ impl Http {
                 body,
                 url: current,
                 authenticated: credentials.is_some(),
+                etag,
             });
         }
         Err(HttpError::TooManyRedirects { url: url.to_owned() })
