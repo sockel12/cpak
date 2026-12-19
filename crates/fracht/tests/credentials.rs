@@ -183,8 +183,32 @@ fn publish_and_yank_follow_the_same_rule() {
     assert!(host.read("index/my/li/mylib").unwrap().contains("\"yanked\":true"));
     let puts: Vec<_> =
         host.requests().into_iter().filter(|request| request.method == "PUT").collect();
-    assert_eq!(puts.len(), 3, "{puts:?}");
+    // Publishing claims the version, uploads the archive and completes the line; yanking writes once.
+    assert_eq!(puts.len(), 4, "{puts:?}");
     assert!(puts.iter().all(|request| request.authorization.as_deref() == Some(BEARER)));
+}
+
+/// A host that anyone may read and write still gets no publish from
+/// credentials that are withheld: fracht stops before its claim of the version.
+#[test]
+fn withheld_credentials_stop_a_publish_before_it_writes() {
+    let lib = package("mylib").build();
+    let hosted = lib.root().with_file_name("host");
+    let rules = HostRules { writable: Some("/index/".to_owned()), ..HostRules::default() };
+    let host = FileHost::start(&hosted, rules);
+    host.write("index/config.json", r#"{"dl": "archives/{name}-{version}.fracht"}"#);
+    let settings =
+        format!("[registries.company]\nindex = \"{}/index/\"\nauth = \"bearer\"\n", host.url());
+    lib.write(PROJECT_SETTINGS, &settings);
+    lib.write_home("credentials.toml", &token_file(""));
+
+    lib.fracht("publish --registry company").assert().failure().stderr_has(&format!(
+        "[..]the credentials of registry `company` are not sent to {}, where [..]",
+        host.url()
+    ));
+    assert!(host.requests().iter().all(|request| request.method == "GET"), "{:?}", host.requests());
+    assert!(host.read("index/my/li/mylib").is_none());
+    never_authorized(&host);
 }
 
 #[test]
