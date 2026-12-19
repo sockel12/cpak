@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::manifest::{RelativePath, Target};
+use crate::manifest::{ProgramTable, RelativePath};
 use crate::name::{InvalidName, PackageName};
 
+/// The table of the settings that apply on every system.
+pub const UNCONDITIONAL: &str = "[build]";
 pub const INCLUDE_DIR: &str = "include";
 pub const SOURCE_DIR: &str = "src";
 pub const TEST_DIR: &str = "tests";
@@ -74,8 +76,11 @@ fn excluded<P: AsRef<str>>(patterns: &[P], file: &str) -> bool {
 pub struct Rules<'a> {
     pub package: &'a PackageName,
     pub exclude: &'a [RelativePath],
-    pub programs: &'a [Target],
-    pub test_programs: &'a [Target],
+    /// The `exclude` lists of the target tables, each with the name of its table.
+    /// They are checked like `exclude`; which of them apply is decided later.
+    pub conditional_exclude: Vec<(String, &'a [RelativePath])>,
+    pub programs: &'a [ProgramTable],
+    pub test_programs: &'a [ProgramTable],
 }
 
 /// Where a program or a claim on a file comes from.
@@ -106,8 +111,8 @@ impl fmt::Display for Origin {
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LayoutError {
     /// Reported by the caller, which knows where the package lies.
-    #[error("the `exclude` pattern `{pattern}` matches none of the sources")]
-    UnmatchedExclude { pattern: String },
+    #[error("the `exclude` pattern `{pattern}` under {table} matches none of the sources")]
+    UnmatchedExclude { table: String, pattern: String },
     #[error(
         "{file} would make the program `{name}`, but that is not a valid name: {reason}\n  \
          program names follow the rules of package names; rename the {kind}"
@@ -130,7 +135,7 @@ pub enum LayoutError {
          patterns are relative to the package root and match .c, .cc, .cpp and .cxx files \
          that `exclude` under [build] does not leave out; correct the pattern or remove it"
     )]
-    UnmatchedTarget { target: Origin, pattern: String, what: &'static str },
+    UnmatchedProgram { target: Origin, pattern: String, what: &'static str },
     #[error(
         "{target} names {file}, but tests/ holds test sources\n  \
          move the file out of tests/, or make it a test program with [[test]]"
@@ -178,8 +183,12 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
 
     let compiled: Vec<&str> =
         sources.compiled().chain(&in_bin).chain(&outside).map(String::as_str).collect();
-    if let Some(pattern) = unmatched(rules.exclude, &compiled) {
-        return Err(LayoutError::UnmatchedExclude { pattern: pattern.to_owned() });
+    let unconditional = (UNCONDITIONAL.to_owned(), rules.exclude);
+    for (table, exclude) in std::iter::once(&unconditional).chain(&rules.conditional_exclude) {
+        if let Some(pattern) = unmatched(exclude, &compiled) {
+            let (table, pattern) = (table.clone(), pattern.to_owned());
+            return Err(LayoutError::UnmatchedExclude { table, pattern });
+        }
     }
     sources.exclude(rules.exclude);
     in_bin.retain(|file| !excluded(rules.exclude, file));
@@ -288,7 +297,7 @@ fn same_name(name: &PackageName, first: &Origin, second: Origin) -> LayoutError 
 
 /// The files among `candidates` that `target` names, each recorded as its own.
 fn claim(
-    target: &Target,
+    target: &ProgramTable,
     origin: &Origin,
     candidates: &[&String],
     what: &'static str,
@@ -300,7 +309,7 @@ fn claim(
             candidates.iter().copied().filter(|file| fits(pattern.as_str(), file)).collect();
         if matched.is_empty() {
             let pattern = pattern.as_str().to_owned();
-            return Err(LayoutError::UnmatchedTarget { target: origin.clone(), pattern, what });
+            return Err(LayoutError::UnmatchedProgram { target: origin.clone(), pattern, what });
         }
         claimed.extend(matched.into_iter().cloned());
     }
@@ -446,6 +455,7 @@ mod tests {
         let rules = Rules {
             package: &manifest.package.name,
             exclude: &manifest.build.exclude,
+            conditional_exclude: manifest.conditional_excludes(),
             programs: &manifest.programs,
             test_programs: &manifest.test_programs,
         };
@@ -511,7 +521,10 @@ mod tests {
         let error = arranged(&["src/app.cpp"], "[build]\nexclude = [\"src/legasy/**\"]\n");
         assert_eq!(
             error.unwrap_err(),
-            LayoutError::UnmatchedExclude { pattern: "src/legasy/**".to_owned() }
+            LayoutError::UnmatchedExclude {
+                table: "[build]".to_owned(),
+                pattern: "src/legasy/**".to_owned()
+            }
         );
     }
 

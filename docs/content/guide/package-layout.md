@@ -78,6 +78,16 @@ exclude = ["src/legacy/**", "tests/slow_test.cpp"]
 
 The package keeps the fixed layout. Excluded files are not compiled and not checked, but `fracht fmt` formats them and `fracht package` includes them. Each entry must match a file that would otherwise be compiled. See [the manifest]({{< relref "reference/manifest.md#leaving-files-out" >}}).
 
+Sources for one system only stay in `src/` too. A [target table]({{< relref "reference/manifest.md#target" >}}) leaves them out on the other systems:
+
+```toml
+[target.'cfg(windows)'.build]
+exclude = ["src/os_posix.cpp"]
+
+[target.'cfg(not(windows))'.build]
+exclude = ["src/os_win32.cpp"]
+```
+
 ## Include rule
 
 Include the package's own headers with quotes. Include the headers of dependencies with angle brackets.

@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[exports]`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
+Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[exports]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
 
 ## [package]
 
@@ -224,6 +224,114 @@ the entry "framework Cocoa" of `exports.system-libs` contains whitespace; it tak
 ```
 
 `build/compile_commands.json` shows the exported flags as they are used. For what a package built with CMake gets, see [Recipes]({{< relref "reference/recipes.md" >}}).
+
+## [target]
+
+Settings for some systems only. A table `[target.'cfg(…)'.build]` or `[target.'cfg(…)'.exports]` adds to `[build]` or `[exports]` where its condition holds. The syntax is Cargo's.
+
+```toml
+[target.'cfg(os = "macos")'.exports]
+link-flags = ["-framework", "Cocoa", "-framework", "IOKit"]
+
+[target.'cfg(os = "linux")'.exports]
+system-libs = ["dl", "m"]
+
+[target.'cfg(windows)'.build]
+defines = ["NOMINMAX"]
+
+[target.'cfg(not(windows))'.build]
+exclude = ["src/**/*_win32.cpp"]
+
+[target.'cfg(all(os = "linux", arch = "x86_64"))'.build]
+flags = ["-msse4.2"]
+
+[target.'cfg(compiler = "gcc")'.build]
+flags = ["-Wno-maybe-uninitialized"]
+```
+
+### Conditions
+
+The key of a target table is `cfg(` followed by one condition and `)`, in quotes because of the parentheses. Spaces and line breaks between the parts are free.
+
+| Condition | Holds when |
+|---|---|
+| `os = "<value>"` | the target system is that one |
+| `arch = "<value>"` | the target processor is that one |
+| `compiler = "<value>"` | the compiler is of that kind |
+| `unix` | the target system is Linux, macOS or FreeBSD |
+| `windows` | the target system is Windows, the same as `os = "windows"` |
+| `all(<condition>, …)` | every condition in the list holds; `all()` always holds |
+| `any(<condition>, …)` | at least one condition in the list holds; `any()` never holds |
+| `not(<condition>)` | the one condition does not hold |
+
+Conditions nest, the items of a list are separated by commas, and a comma after the last item is allowed.
+
+| Key | Values |
+|---|---|
+| `os` | `"linux"`, `"macos"`, `"windows"`, `"freebsd"` |
+| `arch` | `"x86"`, `"x86_64"`, `"arm"`, `"aarch64"` |
+| `compiler` | `"gcc"`, `"clang"`, `"msvc"` |
+
+The keys and values are a closed set and are written in lowercase. Anything else is an error that lists the choices, so that a typo cannot make a table silently never apply:
+
+```text
+error: /home/you/app/Fracht.toml: TOML parse error at line 12, column 9
+   |
+12 | [target.'cfg(os = "macOS")'.exports]
+   |         ^^^^^^^^^^^^^^^^^^^
+unknown value "macOS" for `os`; the values are "linux", "macos", "windows" and "freebsd"
+```
+
+`compiler = "clang"` includes Apple Clang. `"msvc"` is accepted, but fracht cannot drive Visual C++ yet, so it never holds. A target triple as the key, as in Cargo's `[target.x86_64-pc-linux-gnu]`, is an error.
+
+### What a condition is evaluated against
+
+Conditions describe the system the compiler builds for, not the system fracht runs on. fracht asks the compiler with `-dumpmachine` and reads the operating system and processor from the answer, so a cross compiler set with `CXX` gets the tables of its target. `compiler` is the kind of compiler fracht detected. [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) shows these facts in its `cfg` line.
+
+| `-dumpmachine` prints, for example | `os` | `arch` |
+|---|---|---|
+| `x86_64-linux-gnu`, `x86_64-pc-linux-gnu`, `x86_64-redhat-linux` | `linux` | `x86_64` |
+| `i686-redhat-linux`, `i386-linux-gnu`, `i686-linux-musl` | `linux` | `x86` |
+| `aarch64-linux-gnu`, `aarch64-unknown-linux-musl` | `linux` | `aarch64` |
+| `arm-linux-gnueabihf`, `armv7l-unknown-linux-gnueabihf` | `linux` | `arm` |
+| `arm64-apple-darwin25.1.0`, `x86_64-apple-darwin23.6.0` | `macos` | `aarch64`, `x86_64` |
+| `x86_64-w64-mingw32`, `i686-w64-mingw32`, `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | `windows` | `x86_64`, `x86`, `aarch64` |
+| `x86_64-unknown-freebsd14.1`, `amd64-portbld-freebsd14.1` | `freebsd` | `x86_64` |
+
+A system or processor outside the table, such as RISC-V, NetBSD or Android, is unknown. On an unknown system `os = "…"`, `unix` and `windows` never hold, so only a negation such as `not(windows)` does; the same goes for an unknown processor and `arch`. `fracht doctor` points out a target it did not recognize.
+
+One compiler builds the package and all its dependencies, so the target tables of every package, including packages from a registry, are evaluated for the same target.
+
+### What can be conditional
+
+| Table | Keys |
+|---|---|
+| `[target.'cfg(…)'.build]` | `defines`, `flags`, `link-flags`, `exclude`, `sources` |
+| `[target.'cfg(…)'.build.cmake]` | `options` |
+| `[target.'cfg(…)'.exports]` | `defines`, `flags`, `link-flags`, `system-libs`, `libs` |
+
+The keys mean what they mean in `[build]`, `[build.cmake]` and `[exports]`, and are checked the same way. Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]` and the dependencies:
+
+```text
+`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build` and `exports`
+  dependencies are the same on every system; declare them under [dependencies]
+```
+
+How the tables combine:
+
+- A list is appended to the unconditional list, then the lists of the other tables that hold. The tables count in the order in which their `cfg(…)` first appears in the file. So in `flags` the unconditional entries come first, and a later table can override an earlier one, as a compiler takes the last of two contradicting flags.
+- An option in `[target.'cfg(…)'.build.cmake] options` replaces the option of the same name in `[build.cmake]`. Where several tables that hold set the same option, the one later in the file wins.
+- `exclude` patterns apply only where their table holds, but every pattern of the manifest, in every target table, must match a file that would be compiled on some system. A typo in the Windows table shows on Linux too. The [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) also covers the files that only a target table leaves out.
+- A program or test program is not built on a system where a target table leaves out all of its sources. That is how a package has a tool for one system only:
+
+  ```toml
+  [target.'cfg(not(windows))'.build]
+  exclude = ["src/bin/regedit.cpp"]
+  ```
+- `sources` adds to the `sources` of `[build]` and needs them; in the fixed layout it is an error. Each entry must match a file whether or not its table holds.
+- For a package built with CMake, `exclude` is an error as in `[build]`, and `defines`, `flags`, `link-flags` and `sources` are ignored as they are in `[build]`. `options` and the `[exports]` keys apply.
+
+Commands that need no compiler, such as `fracht package`, `fracht publish` and `fracht tree`, read target tables as data. They and every other command check each condition when the manifest is read. A changed table that holds rebuilds what its lists reach, because the lists are part of the command lines; a changed table that does not hold rebuilds nothing.
 
 ## [source]
 

@@ -14,13 +14,14 @@ This page lists what fracht does not do.
 
 ## Manifest
 
-- **No features.** There is no `[features]` table, no optional dependency and no platform-specific dependency.
+- **No features.** There is no `[features]` table and no optional dependency.
+- **Dependencies cannot be conditional.** `[target.'cfg(…)']` tables change `[build]` and `[exports]`, not `[dependencies]` or `[dev-dependencies]`. A dependency is resolved, locked and built on every system.
 - **No workspaces.** One `Fracht.toml` is one package.
 - **No examples, benchmarks or build scripts.** A package has programs (`src/main.cpp`, `src/bin/`, `[[bin]]`) and test programs (`tests/`, `[[test]]`), nothing else.
 - **No dependencies per program.** Every program links the whole library and all `[dependencies]`; every test program also all `[dev-dependencies]`.
 - **Tests cannot find a built program.** fracht tells a test program nothing about where the package's programs are. A test that runs one has to know the path `build/<profile>/bin/<name>` itself.
 - **No C++20 modules.** Only `.c`, `.cc`, `.cpp` and `.cxx` files are compiled.
-- **No platform-specific settings.** `[build]` and `[exports]` apply on every system. A library that needs `-framework Cocoa` on macOS only cannot say so.
+- **Conditions know four systems and four processors.** `os` is Linux, macOS, Windows or FreeBSD, `arch` is x86, x86_64, ARM or AArch64. On any other target only negations such as `not(windows)` hold.
 - **Flags are not translated.** `flags` and `link-flags` reach the compiler as written. fracht does not check whether the compiler accepts them.
 - **No `[patch]` or override** for the requirements of a dependency. If a dependency asks for a version that does not fit, use another version of it, a path dependency of your own, or a recipe.
 
