@@ -81,3 +81,13 @@ fn relative_home_is_taken_from_the_directory_fracht_was_started_in() {
         .assert()
         .stdout_has(&format!("{}", p.root().join("src/rel-home").display()));
 }
+
+#[test]
+fn add_without_any_registry_says_that_none_is_configured() {
+    let p = package("app").build();
+    p.fracht("add fmt")
+        .assert()
+        .failure()
+        .stderr_has("`fmt` was not found in any source")
+        .stderr_has("no registry is configured; add [registries.default] with its `index` to [..]config.toml");
+}

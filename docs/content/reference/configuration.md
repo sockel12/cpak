@@ -3,7 +3,7 @@ title: Configuration
 weight: 60
 summary: config.toml, credentials.toml, registries, mirrors and HTTP settings.
 ---
-This page covers `config.toml` and `credentials.toml`: registries, authentication, mirrors, proxy and certificates. fracht has no built-in registry address. Without configuration, only the built-in googletest is available, and every other name is reported as not found in any source.
+This page covers `config.toml` and `credentials.toml`: registries, authentication, mirrors, proxy and certificates. fracht has no built-in registry address. Without configuration, only the built-in googletest is available, and every other name is reported as not found in any source; `fracht add` then adds that no registry is configured.
 
 ## Files
 
