@@ -270,28 +270,8 @@ fn syntax_error_without_source(path: PathBuf, text: &str, error: &toml::de::Erro
     let line = 1 + before.iter().filter(|byte| **byte == b'\n').count();
     let line_start = before.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
     let column = 1 + String::from_utf8_lossy(&before[line_start..]).chars().count();
-    let message = without_values(error.message());
+    let message = settings::credentials_message(error);
     SessionError::CredentialsSyntax { path, line, column, message }
-}
-
-/// serde names the value it did not expect, as in ``invalid type: integer `123`, expected a string``.
-fn without_values(message: &str) -> String {
-    if !message.starts_with("invalid") {
-        return message.to_owned();
-    }
-    let (head, tail) = message.split_once(", expected").unwrap_or((message, ""));
-    let mut kept = String::new();
-    let mut quote = None;
-    for c in head.chars() {
-        match quote {
-            Some(open) if c == open => quote = None,
-            Some(_) => {}
-            None if c == '`' || c == '"' => quote = Some(c),
-            None => kept.push(c),
-        }
-    }
-    let separator = if tail.is_empty() { "" } else { ", expected" };
-    format!("{}{separator}{tail}", kept.trim_end())
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, IoError> {
@@ -321,7 +301,7 @@ mod tests {
         syntax_error_without_source(PathBuf::from("/h/credentials.toml"), text, &error).to_string()
     }
 
-    /// `without_values` depends on how toml and serde word their messages,
+    /// `settings::credentials_message` depends on how toml and serde word their messages,
     /// which they do not promise to keep: this runs the real parser on each
     /// kind of mistake that can put a secret into a message.
     #[test]
