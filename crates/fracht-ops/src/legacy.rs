@@ -29,7 +29,7 @@ use crate::home::{CACHE_MARKER, Cache};
 pub fn recognizes(cache: Cache, dir: &Path) -> Result<bool, IoError> {
     let Some(entries) = directories(dir)? else { return Ok(false) };
     for entry in entries {
-        let Some((name, path)) = entry else { return Ok(false) };
+        let Entry::Directory { name, path } = entry else { return Ok(false) };
         let known = match cache {
             Cache::Registry => is_registry_cache(&path)?,
             Cache::Sources => is_source_group(&name, &path)?,
@@ -43,10 +43,18 @@ pub fn recognizes(cache: Cache, dir: &Path) -> Result<bool, IoError> {
     Ok(true)
 }
 
-/// The directories in `dir`, with `None` for anything else in it, or `None`
-/// altogether if `dir` is not a directory.
-#[allow(clippy::type_complexity)]
-fn directories(dir: &Path) -> Result<Option<Vec<Option<(String, PathBuf)>>>, IoError> {
+/// Something in a directory that fracht 0.1 may have made.
+enum Entry {
+    Directory {
+        name: String,
+        path: PathBuf,
+    },
+    /// A file, a link or a name that is not UTF-8.
+    Foreign,
+}
+
+/// What is in `dir`, or `None` if `dir` is not a directory.
+fn directories(dir: &Path) -> Result<Option<Vec<Entry>>, IoError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error)
@@ -65,7 +73,10 @@ fn directories(dir: &Path) -> Result<Option<Vec<Option<(String, PathBuf)>>>, IoE
         }
         let path = entry.path();
         let is_dir = fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir());
-        found.push(name.filter(|_| is_dir).map(|name| (name, path)));
+        found.push(match name {
+            Some(name) if is_dir => Entry::Directory { name, path },
+            _ => Entry::Foreign,
+        });
     }
     Ok(Some(found))
 }
@@ -106,7 +117,7 @@ fn is_registry_cache(dir: &Path) -> Result<bool, IoError> {
 fn is_source_group(group: &str, dir: &Path) -> Result<bool, IoError> {
     let Some(entries) = directories(dir)? else { return Ok(false) };
     for entry in entries {
-        let Some((name, path)) = entry else { return Ok(false) };
+        let Entry::Directory { name, path } = entry else { return Ok(false) };
         let (base, interrupted) = match name.rsplit_once(".partial-") {
             Some((base, pid)) if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) => {
                 (base.to_owned(), true)
