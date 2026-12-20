@@ -40,7 +40,7 @@ struct Record {
 pub enum Status {
     Matches,
     Missing,
-    /// Copied by fracht 0.1, which wrote no record.
+    /// The copy has no record of what it was copied from.
     Unrecorded,
     /// Copied from another source or archive than the lockfile names.
     OtherSource,
@@ -65,7 +65,7 @@ impl fmt::Display for Stale {
             Status::Missing => write!(f, "{name} {version}: {VENDOR_DIR}/ has no copy of it"),
             Status::Unrecorded => write!(
                 f,
-                "{name} {version}: {dir} has no {RECORD_FILE} file, which fracht 0.1 did not write"
+                "{name} {version}: {dir} has no {RECORD_FILE} file, which says what it was copied from"
             ),
             Status::OtherSource => write!(
                 f,

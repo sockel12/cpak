@@ -72,7 +72,7 @@ fn vendored_copy_is_checked_against_what_was_vendored() {
     p.write("Fracht.lock", &lock);
     fs::remove_file(p.root().join("vendor/b-1.1.0/.fracht-vendored")).unwrap();
     p.fracht("tree").assert().success().stdout_has("└── b 1.1.0 (default)").stderr_has(
-        "  b 1.1.0: vendor/b-1.1.0 has no .fracht-vendored file, which fracht 0.1 did not write",
+        "  b 1.1.0: vendor/b-1.1.0 has no .fracht-vendored file, which says what it was copied from",
     );
 }
 

@@ -29,7 +29,7 @@ warning: vendor/ is out of date, so these packages were taken from their sources
   run `fracht vendor` to bring vendor/ up to date, and commit it together with Fracht.lock
 ```
 
-Without the network, the build fails, and the error lists the same packages. This happens after `fracht update` or `fracht add`, after editing a vendored file, and with copies that fracht 0.1 made, which have no `.fracht-vendored`. `fracht vendor` copies these packages again; copies that match are left as they are.
+Without the network, the build fails, and the error lists the same packages. This happens after `fracht update` or `fracht add`, after editing a vendored file, and with copies that have no `.fracht-vendored` file. `fracht vendor` copies these packages again; copies that match are left as they are.
 
 ## Options
 
