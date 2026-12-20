@@ -5,9 +5,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use fracht_core::c_std::{CStd, CYear};
 use fracht_core::cxx_std::CxxStd;
 use fracht_core::target::Triple;
-use fracht_core::toolchain::{self, CompilerId, Driver, Toolchain, Vendor};
+use fracht_core::toolchain::{self, CompilerId, Driver, StdFlag, Toolchain, Vendor};
 
 const CXX_NAMES: [&str; 3] = ["c++", "g++", "clang++"];
 const CC_NAMES: [&str; 3] = ["cc", "gcc", "clang"];
@@ -91,8 +92,8 @@ pub enum DetectError {
     ChosenDriverMissing { variable: &'static str, value: String, word: String },
     #[error("cannot run {}: {source}", program.display())]
     Spawn { program: PathBuf, source: io::Error },
-    #[error("{} does not behave like a C++ compiler\n{output}", program.display())]
-    NotACompiler { program: PathBuf, output: String },
+    #[error("{} does not behave like a {language} compiler\n{output}", program.display())]
+    NotACompiler { program: PathBuf, language: &'static str, output: String },
     #[error("{}", unsupported(compiler, program, *required, *newest))]
     UnsupportedStandard {
         compiler: CompilerId,
@@ -100,6 +101,35 @@ pub enum DetectError {
         required: CxxStd,
         newest: Option<Support>,
     },
+    #[error("{}", unsupported_c(compiler, program, *required, package, *newest))]
+    UnsupportedCStandard {
+        compiler: CompilerId,
+        program: PathBuf,
+        required: CStd,
+        package: String,
+        newest: Option<(CStd, bool)>,
+    },
+}
+
+fn unsupported_c(
+    compiler: &CompilerId,
+    program: &Path,
+    required: CStd,
+    package: &str,
+    newest: Option<(CStd, bool)>,
+) -> String {
+    let mut text = format!(
+        "{compiler} ({}) does not support {required}, which package `{package}` requires",
+        program.display()
+    );
+    if let Some((standard, complete)) = newest {
+        let partially = if complete { "" } else { ", and that only partially" };
+        text.push_str(&format!("\n  the newest C standard it accepts is {standard}{partially}"));
+    }
+    text.push_str(&format!(
+        "\n  set CC to a newer compiler or lower `c-std` in the manifest of `{package}`"
+    ));
+    text
 }
 
 fn unsupported(
@@ -135,17 +165,24 @@ pub fn compiler(env: &Env) -> Result<Driver, DetectError> {
     }
 }
 
-pub fn detect(env: &Env, required: CxxStd) -> Result<Toolchain, DetectError> {
+/// `required` is the C++ standard of the graph, if it has one.
+pub fn detect(env: &Env, required: Option<CxxStd>) -> Result<Toolchain, DetectError> {
     let cxx = compiler(env)?;
     let id = identify(&cxx)?;
-    let Some((std_flag, complete)) = accepted_flag(&cxx, required)? else {
-        let newest = newest_standard_below(&cxx, required)?;
-        return Err(DetectError::UnsupportedStandard {
-            compiler: id,
-            program: cxx.program,
-            required,
-            newest,
-        });
+    let cxx_std = match required {
+        None => None,
+        Some(required) => match accepted_flag(&cxx, required)? {
+            Some((flag, complete)) => Some(StdFlag { flag, complete }),
+            None => {
+                let newest = newest_standard_below(&cxx, required)?;
+                return Err(DetectError::UnsupportedStandard {
+                    compiler: id,
+                    program: cxx.program,
+                    required,
+                    newest,
+                });
+            }
+        },
     };
 
     // With a launcher such as `ccache g++`, the driver is the first argument.
@@ -188,7 +225,67 @@ pub fn detect(env: &Env, required: CxxStd) -> Result<Toolchain, DetectError> {
             .unwrap_or_else(|| PathBuf::from("ar")),
     };
     let target = Triple::new(run(&cxx, &["-dumpmachine"], "")?.stdout.trim().to_owned());
-    Ok(Toolchain { cxx, cc, ar, id, target, std_flag, std_complete: complete })
+    Ok(Toolchain { cxx, cc, ar, id, target, cxx_std, c_stds: Default::default() })
+}
+
+/// Asks the C compiler for each C standard that a package names, the
+/// package given with it, and adds the flags to the toolchain. Each
+/// standard costs a run or two of the compiler, and only the first time.
+pub fn add_c_standards<'p>(
+    toolchain: &mut Toolchain,
+    needed: impl IntoIterator<Item = (CStd, &'p str)>,
+) -> Result<(), DetectError> {
+    for (standard, package) in needed {
+        if toolchain.c_stds.contains_key(&standard) {
+            continue;
+        }
+        let Some(flag) = accepted_c_flag(&toolchain.cc, standard)? else {
+            let cc = &toolchain.cc;
+            let older = CYear::ALL.into_iter().rev().filter(|year| *year < standard.year);
+            let mut newest = None;
+            for year in older {
+                let candidate = CStd { year, ..standard };
+                if let Some(flag) = accepted_c_flag(cc, candidate)? {
+                    newest = Some((candidate, flag.complete));
+                    break;
+                }
+            }
+            return Err(DetectError::UnsupportedCStandard {
+                compiler: identify_c(cc)?,
+                program: cc.program.clone(),
+                required: standard,
+                package: package.to_owned(),
+                newest,
+            });
+        };
+        toolchain.c_stds.insert(standard, flag);
+    }
+    Ok(())
+}
+
+/// Every edition of C the C compiler accepts, oldest first.
+pub fn supported_c_standards(cc: &Driver) -> Result<Vec<(CYear, bool)>, DetectError> {
+    let mut supported = Vec::new();
+    for year in CYear::ALL {
+        if let Some(flag) = accepted_c_flag(cc, CStd::strict(year))? {
+            supported.push((year, flag.complete));
+        }
+    }
+    Ok(supported)
+}
+
+pub fn identify_c(cc: &Driver) -> Result<CompilerId, DetectError> {
+    identify_as(cc, "c", "C")
+}
+
+fn accepted_c_flag(cc: &Driver, standard: CStd) -> Result<Option<StdFlag>, DetectError> {
+    for (position, name) in standard.flag_names().iter().enumerate() {
+        let flag = format!("-std={name}");
+        if run(cc, &[&flag, "-E", "-x", "c", "-"], "")?.success {
+            return Ok(Some(StdFlag { flag, complete: position == 0 }));
+        }
+    }
+    Ok(None)
 }
 
 /// The newest standard the compiler knows under its final name, for choosing
@@ -231,10 +328,19 @@ fn newest_among(
 }
 
 fn identify(cxx: &Driver) -> Result<CompilerId, DetectError> {
-    let probe = run(cxx, &["-E", "-x", "c++", "-"], toolchain::PROBE)?;
+    identify_as(cxx, "c++", "C++")
+}
+
+fn identify_as(
+    cxx: &Driver,
+    option: &str,
+    language: &'static str,
+) -> Result<CompilerId, DetectError> {
+    let probe = run(cxx, &["-E", "-x", option, "-"], toolchain::PROBE)?;
     let id = probe.success.then(|| toolchain::identify(&probe.stdout)).flatten();
     id.ok_or_else(|| DetectError::NotACompiler {
         program: cxx.program.clone(),
+        language,
         output: probe.stderr,
     })
 }

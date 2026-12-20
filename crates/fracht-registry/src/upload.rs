@@ -30,7 +30,8 @@ pub fn check(
     version: &Version,
     archive: &[u8],
 ) -> Result<IndexEntry, UploadError> {
-    let manifest = archive::manifest(&archive::unpack(archive)?)?;
+    let entries = archive::unpack(archive)?;
+    let manifest = archive::manifest(&entries)?;
     let package = &manifest.package;
     if package.name != *name {
         return Err(UploadError::NameMismatch {
@@ -44,7 +45,8 @@ pub fn check(
             found: package.version.clone(),
         });
     }
-    Ok(IndexEntry::from_manifest(&manifest, Sha256::of(archive))?)
+    let files: Vec<String> = entries.into_iter().map(|entry| entry.path).collect();
+    Ok(IndexEntry::from_manifest(&manifest, &files, Sha256::of(archive))?)
 }
 
 #[cfg(test)]

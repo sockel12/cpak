@@ -546,7 +546,10 @@ fn clean_and_compdb_wait_for_a_build_that_uses_the_directory() {
 
 #[test]
 fn upper_case_and_plus_extensions_are_compiled_as_cpp() {
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\nc-std = \"99\"\n";
     let p = package("app")
+        .file("Fracht.toml", manifest)
         .file("src/Upper.C", "int up() { return 1; }\n")
         .file("src/plus.c++", "int pp() { return 1; }\n")
         .file("src/LOUD.CPP", "int loud() { return 1; }\n")
@@ -558,7 +561,8 @@ fn upper_case_and_plus_extensions_are_compiled_as_cpp() {
         let compile = gcc.compilation_of(source);
         assert!(compile.program.ends_with("g++") && compile.has("-std=c++17"), "{source}");
     }
-    assert!(gcc.compilation_of("src/plain.c").program.ends_with("gcc"));
+    let plain = gcc.compilation_of("src/plain.c");
+    assert!(plain.program.ends_with("gcc") && plain.has("-std=c99"), "{:?}", plain.args);
 }
 
 #[test]

@@ -4,9 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::brand;
+use crate::c_std::{CStd, CYear};
 use crate::cxx_std::CxxStd;
 use crate::target::{CompilerKind, Os};
-use crate::toolchain::{Toolchain, Vendor};
+use crate::toolchain::{CompilerId, Toolchain, Vendor};
 use crate::tools::Tool;
 use crate::version::{Version, VersionReq};
 
@@ -28,6 +29,24 @@ pub struct Compiler {
     pub toolchain: Toolchain,
     /// The standards the compiler accepts, oldest first.
     pub standards: Vec<Standard>,
+    /// What the C compiler is, if it answered.
+    pub c_id: Option<CompilerId>,
+    /// The C standards the C compiler accepts, oldest first.
+    pub c_standards: Vec<CStandard>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CStandard {
+    pub year: CYear,
+    /// False if the compiler only knows the standard under its draft name.
+    pub complete: bool,
+}
+
+impl CStandard {
+    fn draft_flag(self, gnu: bool) -> String {
+        let names = CStd { year: self.year, gnu }.flag_names();
+        format!("-std={}", names.last().map_or("", String::as_str))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +79,8 @@ pub enum Lookup {
 pub struct Package {
     pub name: String,
     pub version: String,
-    pub cxx_std: CxxStd,
+    pub cxx_std: Option<CxxStd>,
+    pub c_std: Option<CStd>,
     /// The manifest's `[tools]` table with what was found for each entry.
     pub requirements: Vec<Requirement>,
 }
@@ -118,6 +138,18 @@ impl Compiler {
     fn support(&self, standard: CxxStd) -> Option<Standard> {
         self.standards.iter().copied().find(|known| known.standard == standard)
     }
+
+    fn c_support(&self, standard: CStd) -> Option<CStandard> {
+        self.c_standards.iter().copied().find(|known| known.year == standard.year)
+    }
+
+    /// The C compiler as it is named in findings.
+    fn c_name(&self) -> String {
+        match &self.c_id {
+            Some(id) => id.to_string(),
+            None => self.toolchain.cc.to_string(),
+        }
+    }
 }
 
 impl Report {
@@ -131,13 +163,22 @@ impl Report {
             Some(Err(reason)) => problems.push(reason.clone()),
             Some(Ok(package)) => {
                 if let Ok(compiler) = &self.compiler
-                    && compiler.support(package.cxx_std).is_none()
+                    && let Some(cxx_std) = package.cxx_std
+                    && compiler.support(cxx_std).is_none()
                 {
                     problems.push(format!(
-                        "{} ({}) does not support {}, which package `{}` requires",
-                        compiler.toolchain.id,
-                        compiler.toolchain.cxx,
-                        package.cxx_std,
+                        "{} ({}) does not support {cxx_std}, which package `{}` requires",
+                        compiler.toolchain.id, compiler.toolchain.cxx, package.name
+                    ));
+                }
+                if let Ok(compiler) = &self.compiler
+                    && let Some(c_std) = package.c_std
+                    && compiler.c_support(c_std).is_none()
+                {
+                    problems.push(format!(
+                        "{} ({}) does not support {c_std}, which package `{}` requires",
+                        compiler.c_name(),
+                        compiler.toolchain.cc,
                         package.name
                     ));
                 }
@@ -289,10 +330,28 @@ fn compiler_rows(compiler: &Compiler) -> Vec<Vec<String>> {
         row(["identity", &toolchain.id.to_string()]),
         row(["target", toolchain.target.as_str()]),
         row(["cfg", &cfg_facts(toolchain)]),
-        row(["standards", &standards]),
+        row(["standards", &format!("{standards}\n{}", c_standards(compiler))]),
         row(["cc", &toolchain.cc.to_string()]),
         row(["ar", &toolchain.ar.display().to_string()]),
     ]
+}
+
+fn c_standards(compiler: &Compiler) -> String {
+    let standards: Vec<String> = compiler
+        .c_standards
+        .iter()
+        .map(|known| {
+            if known.complete {
+                known.year.to_string()
+            } else {
+                format!("{} (draft only, {})", known.year, known.draft_flag(false))
+            }
+        })
+        .collect();
+    let named = |id: &CompilerId| format!("{id}: ");
+    let prefix = compiler.c_id.as_ref().filter(|id| **id != compiler.toolchain.id).map(named);
+    let standards = if standards.is_empty() { "none".to_owned() } else { standards.join(", ") };
+    format!("{}{standards}", prefix.unwrap_or_default())
 }
 
 /// What the conditions of `[target.'cfg(…)']` tables are evaluated against.
@@ -323,26 +382,27 @@ fn tool_row(tool: &Tool, lookup: &Lookup) -> Vec<String> {
 }
 
 fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<String>> {
-    let cxx_std = package.cxx_std;
-    let support = match compiler {
-        None => String::new(),
-        Some(compiler) => match compiler.support(cxx_std) {
-            Some(known) if known.complete => format!(", supported by {}", compiler.toolchain.id),
-            Some(known) => {
-                format!(
-                    ", supported by {} only as a draft ({})",
-                    compiler.toolchain.id,
-                    known.draft_flag()
-                )
-            }
-            None => format!(", not supported by {}", compiler.toolchain.id),
-        },
+    let verdict = |name: String, known: Option<(bool, String)>| match known {
+        Some((true, _)) => format!(", supported by {name}"),
+        Some((false, draft)) => format!(", supported by {name} only as a draft ({draft})"),
+        None => format!(", not supported by {name}"),
     };
-    let mut rows = vec![
-        row(["name", &package.name]),
-        row(["version", &package.version]),
-        row(["cxx-std", &format!("{cxx_std}{support}")]),
-    ];
+    let mut rows = vec![row(["name", &package.name]), row(["version", &package.version])];
+    if let Some(cxx_std) = package.cxx_std {
+        let support = compiler.map(|compiler| {
+            let known = compiler.support(cxx_std).map(|known| (known.complete, known.draft_flag()));
+            verdict(compiler.toolchain.id.to_string(), known)
+        });
+        rows.push(row(["cxx-std", &format!("{cxx_std}{}", support.unwrap_or_default())]));
+    }
+    if let Some(c_std) = package.c_std {
+        let support = compiler.map(|compiler| {
+            let known = compiler.c_support(c_std);
+            let known = known.map(|known| (known.complete, known.draft_flag(c_std.gnu)));
+            verdict(compiler.c_name(), known)
+        });
+        rows.push(row(["c-std", &format!("{c_std}{}", support.unwrap_or_default())]));
+    }
     rows.extend(
         package.requirements.iter().map(|requirement| row(["requires", &requirement.summary()])),
     );
@@ -395,12 +455,17 @@ mod tests {
                 ar: "/usr/bin/ar".into(),
                 id: CompilerId { vendor: Vendor::Gcc, version: [4, 4, 7] },
                 target: Triple::new("x86_64-redhat-linux".to_owned()),
-                std_flag: "-std=c++98".to_owned(),
-                std_complete: true,
+                cxx_std: None,
+                c_stds: Default::default(),
             },
             standards: vec![
                 Standard { standard: CxxStd::Cxx98, complete: true },
                 Standard { standard: CxxStd::Cxx11, complete: false },
+            ],
+            c_id: Some(CompilerId { vendor: Vendor::Gcc, version: [4, 4, 7] }),
+            c_standards: vec![
+                CStandard { year: CYear::C90, complete: true },
+                CStandard { year: CYear::C99, complete: true },
             ],
         }
     }
@@ -418,7 +483,13 @@ mod tests {
     }
 
     fn package(cxx_std: CxxStd, requirements: Vec<Requirement>) -> Package {
-        Package { name: "app".to_owned(), version: "0.1.0".to_owned(), cxx_std, requirements }
+        Package {
+            name: "app".to_owned(),
+            version: "0.1.0".to_owned(),
+            cxx_std: Some(cxx_std),
+            c_std: None,
+            requirements,
+        }
     }
 
     fn report() -> Report {
@@ -450,6 +521,7 @@ Compiler
   target     x86_64-redhat-linux
   cfg        os = \"linux\", arch = \"x86_64\", compiler = \"gcc\", unix
   standards  C++98, C++11 (draft only, -std=c++0x)
+             C90, C99
   cc         /usr/bin/gcc
   ar         /usr/bin/ar
 
@@ -552,6 +624,36 @@ Problems
         };
         assert!(render(&report).contains("  cxx-std  C++17\n"));
         assert_eq!(report.problems(), ["no C++ compiler found"]);
+    }
+
+    #[test]
+    fn c_standard_of_a_c_package_is_checked_against_the_c_compiler() {
+        let c_package = |c_std: &str| Package {
+            cxx_std: None,
+            c_std: Some(c_std.parse().unwrap()),
+            ..package(CxxStd::Cxx98, Vec::new())
+        };
+        let mut compiler = old_gcc("/usr/bin");
+        compiler.c_standards.push(CStandard { year: CYear::C11, complete: false });
+        let with_compiler = Report { compiler: Ok(compiler), ..report() };
+        let report = Report { package: Some(Ok(c_package("gnu11"))), ..with_compiler.clone() };
+        let text = render(&report);
+        assert!(text.contains("\n             C90, C99, C11 (draft only, -std=c1x)\n"), "{text}");
+        assert!(
+            text.contains(
+                "  c-std    GNU C11, supported by GCC 4.4.7 only as a draft (-std=gnu1x)\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("cxx-std"), "{text}");
+        assert!(report.problems().is_empty());
+
+        let report = Report { package: Some(Ok(c_package("17"))), ..with_compiler };
+        assert!(render(&report).contains("  c-std    C17, not supported by GCC 4.4.7\n"));
+        assert_eq!(
+            report.problems(),
+            ["GCC 4.4.7 (/usr/bin/gcc) does not support C17, which package `app` requires"]
+        );
     }
 
     #[test]

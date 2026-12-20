@@ -177,7 +177,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
                     let offered = graph::offered(&session, &name, args.registry.as_deref())?;
                     let usable = offered.iter().filter(|candidate| {
                         !candidate.yanked
-                            && candidate.cxx_std <= standard
+                            && fracht_core::resolve::fits(candidate.cxx_std, standard)
                             && candidate.version.pre.is_empty()
                     });
                     let newest: Option<&Version> = usable.map(|candidate| &candidate.version).max();
@@ -212,7 +212,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
 fn no_version(
     name: &PackageName,
     offered: usize,
-    standard: fracht_core::cxx_std::CxxStd,
+    standard: Option<fracht_core::cxx_std::CxxStd>,
     unconfigured: Option<&Path>,
 ) -> String {
     if offered == 0 {
@@ -224,8 +224,9 @@ fn no_version(
         });
         format!("`{name}` was not found in any source{}", hint.unwrap_or_default())
     } else {
+        let with = standard.map(|standard| format!(" with {standard}")).unwrap_or_default();
         format!(
-            "none of the {offered} versions of `{name}` can be used with {standard}; name a requirement with `{name}@<req>` to see why"
+            "none of the {offered} versions of `{name}` can be used{with}; name a requirement with `{name}@<req>` to see why"
         )
     }
 }

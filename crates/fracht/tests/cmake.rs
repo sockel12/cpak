@@ -372,7 +372,11 @@ fn recipe_builds_code_that_it_fetches() {
         )
     };
     let sha256 = Sha256::of(&tarball);
-    registry().package("tiny", "1.0.0").manifest_tables(&recipe(sha256.as_str())).publish(&p);
+    registry()
+        .package("tiny", "1.0.0")
+        .c_std("99")
+        .manifest_tables(&recipe(sha256.as_str()))
+        .publish(&p);
 
     let gcc = p.install(fakecc::gcc("13.2.0"));
     p.fracht("build")
@@ -465,7 +469,7 @@ fn recipe_excludes_some_of_the_sources_it_names() {
                     [dependencies]\ntiny = { path = \"../tiny\" }\n";
     let p = package("app").file("Fracht.toml", manifest).build();
     let recipe = format!(
-        "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\ncxx-std = \"98\"\n\n\
+        "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\nc-std = \"99\"\n\n\
          [source]\nurl = \"https://example.com/tiny-1.0.tar.gz\"\nsha256 = \"{}\"\n\n\
          [build]\nsources = [\"src/**/*.c\"]\nexclude = [\"src/win32/*.c\"]\ninclude-dirs = [\".\"]\n",
         "0".repeat(64)
@@ -628,7 +632,7 @@ fn pinned_sources_may_unpack_to_4_gib() {
 #[test]
 fn recipe_built_as_the_root_is_compiled_with_w() {
     let recipe = format!(
-        "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\ncxx-std = \"98\"\n\n\
+        "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\nc-std = \"99\"\n\n\
          [source]\nurl = \"https://example.com/tiny-1.0.tar.gz\"\nsha256 = \"{}\"\n\n\
          [build]\nsources = [\"*.c\"]\ninclude-dirs = [\".\"]\n",
         "0".repeat(64)
@@ -643,7 +647,7 @@ fn recipe_built_as_the_root_is_compiled_with_w() {
     let compile = gcc.compilation_of("tiny.c");
     assert!(compile.has("-w") && !compile.has("-Wall"), "{:?}", compile.args);
 
-    let own = "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\ncxx-std = \"98\"\n\n\
+    let own = "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\nc-std = \"99\"\n\n\
                [build]\nsources = [\"upstream/*.c\"]\ninclude-dirs = [\"upstream\"]\n";
     p.write("Fracht.toml", own);
     gcc.clear_invocations();

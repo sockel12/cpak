@@ -65,8 +65,10 @@ fn published_package_is_listed_and_downloads_unchanged() {
     assert_eq!(reply.status, 201, "{}", reply.text());
 
     let entries = server.index("sp/dl/spdlog");
-    let manifest = archive::manifest(&archive::unpack(&archive).unwrap()).unwrap();
-    let expected = IndexEntry::from_manifest(&manifest, Sha256::of(&archive)).unwrap();
+    let unpacked = archive::unpack(&archive).unwrap();
+    let manifest = archive::manifest(&unpacked).unwrap();
+    let files: Vec<String> = unpacked.into_iter().map(|entry| entry.path).collect();
+    let expected = IndexEntry::from_manifest(&manifest, &files, Sha256::of(&archive)).unwrap();
     assert_eq!(entries, [expected]);
     assert_eq!(entries[0].deps[0].name.as_str(), "fmt");
 
