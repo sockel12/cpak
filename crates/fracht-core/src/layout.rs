@@ -547,9 +547,9 @@ pub fn is_pattern(entry: &str) -> bool {
 /// The source files a recipe's `sources` name among `files`. An entry is a
 /// path, or a pattern in which `*` stands for any part of one name and `**`
 /// for any number of directories.
-pub fn select(entries: &[String], files: &[String]) -> Vec<String> {
+pub fn select(entries: &[impl AsRef<str>], files: &[String]) -> Vec<String> {
     let mut selected = Vec::new();
-    for entry in entries {
+    for entry in entries.iter().map(AsRef::as_ref) {
         if is_pattern(entry) {
             let pattern = parts(entry);
             let fits = |file: &&String| {
@@ -557,7 +557,7 @@ pub fn select(entries: &[String], files: &[String]) -> Vec<String> {
             };
             selected.extend(files.iter().filter(fits).cloned());
         } else {
-            selected.push(entry.clone());
+            selected.push(entry.to_owned());
         }
     }
     selected.sort();
@@ -685,9 +685,7 @@ mod tests {
             ["src/a.cc", "src/b.cc", "src/os/unix.cc", "src/os/win.cc", "src/a.h", "test/t.cc"]
                 .map(str::to_owned)
                 .to_vec();
-        let select = |entries: &[&str]| {
-            select(&entries.iter().map(|&entry| entry.to_owned()).collect::<Vec<_>>(), &files)
-        };
+        let select = |entries: &[&str]| select(entries, &files);
         assert_eq!(select(&["src/*.cc"]), ["src/a.cc", "src/b.cc"]);
         assert_eq!(select(&["src/*"]), ["src/a.cc", "src/b.cc"], "headers are not compiled");
         assert_eq!(select(&["src/**/u*.cc", "src/a.cc"]), ["src/a.cc", "src/os/unix.cc"]);
