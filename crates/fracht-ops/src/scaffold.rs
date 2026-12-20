@@ -1,5 +1,7 @@
 //! Writes a rendered project template to disk.
 
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use fracht_core::layout;
@@ -54,24 +56,56 @@ pub fn ensure_layout(dir: &Path) -> Result<(), IoError> {
 /// includes hidden files, which templates use for `.gitignore` and the like.
 pub fn read_layer(dir: &Path) -> Result<Vec<TemplateFile>, IoError> {
     let mut files = Vec::new();
-    collect(dir, "", &mut files)?;
+    collect(dir, "", &mut files, &mut Vec::new())?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
 
-fn collect(dir: &Path, prefix: &str, files: &mut Vec<TemplateFile>) -> Result<(), IoError> {
+fn collect(
+    dir: &Path,
+    prefix: &str,
+    files: &mut Vec<TemplateFile>,
+    inside: &mut Vec<PathBuf>,
+) -> Result<(), IoError> {
     if !dir.is_dir() {
         return Ok(());
     }
-    for entry in dir.read_dir().map_err(fsx::error("list", dir))? {
+    let entries = dir.read_dir().map_err(fsx::error("list", dir))?;
+    inside.push(fs::canonicalize(dir).map_err(fsx::error("inspect", dir))?);
+    for entry in entries {
         let entry = entry.map_err(fsx::error("list", dir))?;
         let path = entry.path();
         let relative = format!("{prefix}{}", entry.file_name().to_string_lossy());
         if path.is_dir() {
-            collect(&path, &format!("{relative}/"), files)?;
+            if fsx::leads_back(&path, inside) {
+                let source = io::Error::from_raw_os_error(fsx::ELOOP);
+                return Err(fsx::error("read", &path)(source));
+            }
+            collect(&path, &format!("{relative}/"), files, inside)?;
         } else {
             files.push(TemplateFile { path: relative, contents: fsx::read(&path)? });
         }
     }
+    inside.pop();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::testdir::TestDir;
+
+    #[test]
+    fn a_layer_with_a_link_back_into_itself_is_refused_at_the_link() {
+        let layer = TestDir::new("scaffold-cycle");
+        fsx::write(&layer.join("src/main.cpp"), "").unwrap();
+        symlink("..", layer.join("src/up")).unwrap();
+
+        let error = read_layer(&layer).unwrap_err().to_string();
+
+        let link = layer.join("src/up");
+        assert!(error.starts_with(&format!("cannot read {}: ", link.display())), "{error}");
+    }
 }

@@ -84,17 +84,32 @@ pub fn lock(path: &Path, on_wait: impl FnOnce()) -> Result<FileLock, IoError> {
 
 /// Copies a directory with everything in it, hidden files included.
 pub fn copy_dir(from: &Path, to: &Path) -> Result<(), IoError> {
+    copy_below(from, to, &mut Vec::new())
+}
+
+fn copy_below(from: &Path, to: &Path, inside: &mut Vec<PathBuf>) -> Result<(), IoError> {
     create_dir_all(to)?;
-    for entry in fs::read_dir(from).map_err(error("list", from))? {
+    let entries = fs::read_dir(from).map_err(error("list", from))?;
+    inside.push(fs::canonicalize(from).map_err(error("inspect", from))?);
+    for entry in entries {
         let entry = entry.map_err(error("list", from))?;
         let (source, target) = (entry.path(), to.join(entry.file_name()));
         if source.is_dir() {
-            copy_dir(&source, &target)?;
+            if leads_back(&source, inside) {
+                return Err(error("copy", &source)(io::Error::from_raw_os_error(ELOOP)));
+            }
+            copy_below(&source, &target, inside)?;
         } else {
             fs::copy(&source, &target).map_err(error("copy", &source))?;
         }
     }
+    inside.pop();
     Ok(())
+}
+
+/// Whether `dir` is one of the directories `inside` names, which are canonical.
+pub(crate) fn leads_back(dir: &Path, inside: &[PathBuf]) -> bool {
+    fs::canonicalize(dir).is_ok_and(|canonical| inside.contains(&canonical))
 }
 
 /// All files below `dir`, relative to it with `/` separators, sorted.
@@ -169,9 +184,9 @@ fn is_unresolvable_link(entry: &fs::DirEntry, error: &io::Error) -> bool {
 
 /// "Too many levels of symbolic links", which `io::ErrorKind` names only on nightly.
 #[cfg(target_os = "linux")]
-const ELOOP: i32 = 40;
+pub(crate) const ELOOP: i32 = 40;
 #[cfg(not(target_os = "linux"))]
-const ELOOP: i32 = 62;
+pub(crate) const ELOOP: i32 = 62;
 
 /// Whether anyone may run the file. Always false where files have no such bit.
 pub fn is_executable(path: &Path) -> Result<bool, IoError> {
@@ -208,6 +223,20 @@ mod tests {
         assert_eq!(files_below(&root).unwrap(), ["build/dev/obj.o", "src/a.cpp", "src/b.cpp"]);
         assert_eq!(files_below_except(&root, &["build"]).unwrap(), ["src/a.cpp", "src/b.cpp"]);
         assert_eq!(files_below_except(&root.join("src"), &["build"]).unwrap(), ["a.cpp", "b.cpp"]);
+    }
+
+    #[test]
+    fn a_copy_stops_at_a_link_back_into_the_directory_it_copies() {
+        let root = TestDir::new("fsx-copy-cycle");
+        let from = root.join("from");
+        write(&from.join("src/a.cpp"), "").unwrap();
+        symlink("..", from.join("src/up")).unwrap();
+
+        let error = copy_dir(&from, &root.join("to")).unwrap_err().to_string();
+
+        let link = from.join("src/up");
+        assert!(error.starts_with(&format!("cannot copy {}: ", link.display())), "{error}");
+        assert!(!root.join("to/src/up/src").exists());
     }
 
     #[test]
