@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use fracht_core::checksum::Sha256;
-use fracht_core::index::{self, ChangeState, IndexChange, IndexEntry, IndexError, RegistryConfig};
+use fracht_core::index::{
+    self, ChangeState, IndexChange, IndexEntry, IndexError, IndexFile, RegistryConfig,
+};
 use fracht_core::name::PackageName;
 use fracht_core::settings::CredentialError;
 use fracht_core::version::Version;
@@ -39,8 +41,8 @@ pub struct Written {
     pub resumed: bool,
 }
 
-struct IndexFile {
-    entries: Vec<IndexEntry>,
+struct Current {
+    file: IndexFile,
     etag: Option<String>,
     exists: bool,
 }
@@ -608,9 +610,9 @@ impl<'a> RegistryClient<'a> {
                 std::thread::sleep(pause(attempt));
             }
             let current = self.read_index(&url, name)?;
-            let mut entries = current.entries;
-            self.expect_holds(change.apply(&mut entries), name, version)?;
-            let lines: String = entries.iter().map(|entry| entry.to_line() + "\n").collect();
+            let mut file = current.file;
+            self.expect_holds(change.apply_to_file(&mut file), name, version)?;
+            let lines = file.to_text();
             let condition = match (current.exists, current.etag.as_deref()) {
                 (false, _) => Some(("If-None-Match", "*")),
                 (true, Some(tag)) => Some(("If-Match", tag)),
@@ -647,7 +649,7 @@ impl<'a> RegistryClient<'a> {
         name: &PackageName,
         version: &Version,
     ) -> Result<bool, RegistryError> {
-        match change.check(&self.read_index(url, name)?.entries) {
+        match change.check(self.read_index(url, name)?.file.entries()) {
             ChangeState::Missing => Ok(false),
             state => self.expect_holds(state, name, version).map(|()| true),
         }
@@ -672,24 +674,23 @@ impl<'a> RegistryClient<'a> {
     }
 
     /// The index file as it is now, past any cache.
-    fn read_index(&self, url: &str, name: &PackageName) -> Result<IndexFile, RegistryError> {
+    fn read_index(&self, url: &str, name: &PackageName) -> Result<Current, RegistryError> {
         let fetched = self
             .session
             .http
             .fetch(url, self.auth_for(url))
             .map_err(|error| self.failed(error, None))?;
         let Some(fetched) = fetched else {
-            return Ok(IndexFile { entries: Vec::new(), etag: None, exists: false });
+            return Ok(Current { file: IndexFile::default(), etag: None, exists: false });
         };
-        let entries =
-            index::parse_index(&String::from_utf8_lossy(&fetched.body)).map_err(|source| {
-                RegistryError::InvalidIndex {
-                    registry: self.name.clone(),
-                    package: name.clone(),
-                    source,
-                }
-            })?;
-        Ok(IndexFile { entries, etag: fetched.etag, exists: true })
+        let file = IndexFile::parse(&String::from_utf8_lossy(&fetched.body)).map_err(|source| {
+            RegistryError::InvalidIndex {
+                registry: self.name.clone(),
+                package: name.clone(),
+                source,
+            }
+        })?;
+        Ok(Current { file, etag: fetched.etag, exists: true })
     }
 
     fn send(

@@ -405,6 +405,23 @@ fn a_directory_registry_refuses_a_version_that_differs_only_in_build_metadata() 
     assert!(fs::read_to_string(reg.dir().join("my/li/mylib")).unwrap().contains("\"yanked\":true"));
 }
 
+#[test]
+fn publish_keeps_the_lines_of_other_versions_as_they_are() {
+    let lib = package("mylib").build();
+    let reg = registry().package("zlib", "1.3.1").publish(&lib);
+    let older = format!(
+        "{{\"name\":\"mylib\",\"vers\":\"0.0.9\",\"cxx-std\":\"17\",\"sha256\":\"{}\",\"future-key\":1}}\n",
+        "a".repeat(64)
+    );
+    fs::create_dir_all(reg.dir().join("my/li")).unwrap();
+    fs::write(reg.dir().join("my/li/mylib"), &older).unwrap();
+    lib.fracht("publish").assert().success();
+    lib.fracht("yank 0.1.0").assert().success();
+    let index = fs::read_to_string(reg.dir().join("my/li/mylib")).unwrap();
+    assert!(index.starts_with(&older), "{index}");
+    assert!(index.contains("\"vers\":\"0.1.0\""), "{index}");
+}
+
 /// A mirror stands in for its registry for writes as well as for reads, so
 /// that a publish checks the index file it wrote.
 #[test]

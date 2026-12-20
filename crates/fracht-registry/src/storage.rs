@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fracht_core::index::{
-    IndexEntry, IndexError, index_path, is_same_name, is_same_release, parse_index,
+    ChangeState, IndexChange, IndexEntry, IndexError, IndexFile, index_path, is_same_name,
+    is_same_release,
 };
 use fracht_core::name::PackageName;
 use fracht_core::version::Version;
@@ -86,14 +87,17 @@ impl Storage {
         let _writing = self.lock();
 
         let index_file = self.index_dir.join(index_path(&entry.name));
-        let mut index = read_text(&index_file)?.unwrap_or_default();
+        let index = read_text(&index_file)?.unwrap_or_default();
         if index.trim().is_empty()
             && let Some(existing) = self.spelled_otherwise(&entry.name)?
         {
             return Ok(Published::NameTaken(existing));
         }
-        let published = parse(&index_file, &index)?;
-        if published.iter().any(|existing| is_same_release(&existing.vers, &entry.vers)) {
+        let mut file = parse(&index_file, &index)?;
+        // Complete would take the same archive again for a claim to finish; here it is refused too.
+        if file.entries().iter().any(|existing| is_same_release(&existing.vers, &entry.vers))
+            || IndexChange::Complete(entry).apply_to_file(&mut file) != ChangeState::Holds
+        {
             return Ok(Published::VersionExists);
         }
 
@@ -105,12 +109,7 @@ impl Storage {
             archive,
         )?;
 
-        if !index.is_empty() && !index.ends_with('\n') {
-            index.push('\n');
-        }
-        index.push_str(&entry.to_line());
-        index.push('\n');
-        write_index(&index_file, &index)?;
+        write_index(&index_file, &file.to_text())?;
         Ok(Published::Added)
     }
 
@@ -126,25 +125,12 @@ impl Storage {
         let Some(index) = read_text(&index_file)? else {
             return Ok(Yanked::NoSuchVersion);
         };
-        let entries = parse(&index_file, &index)?;
-
-        // Other lines are kept as they are, including keys this server does not know.
-        let lines = index.lines().filter(|line| !line.trim().is_empty());
-        let mut updated = String::with_capacity(index.len() + 1);
-        let mut found = false;
-        for (line, mut entry) in lines.zip(entries) {
-            if entry.vers == *version {
-                found = true;
-                entry.yanked = yanked;
-                updated.push_str(&entry.to_line());
-            } else {
-                updated.push_str(line);
-            }
-            updated.push('\n');
-        }
-        if !found {
+        let mut file = parse(&index_file, &index)?;
+        let yank = IndexChange::Yank { version, yanked };
+        if yank.apply_to_file(&mut file) != ChangeState::Holds {
             return Ok(Yanked::NoSuchVersion);
         }
+        let updated = file.to_text();
         if updated != index {
             write_index(&index_file, &updated)?;
         }
@@ -202,8 +188,8 @@ impl Storage {
     }
 }
 
-fn parse(index_file: &Path, index: &str) -> Result<Vec<IndexEntry>, StorageError> {
-    parse_index(index)
+fn parse(index_file: &Path, index: &str) -> Result<IndexFile, StorageError> {
+    IndexFile::parse(index)
         .map_err(|source| StorageError::DamagedIndex { path: index_file.to_owned(), source })
 }
 
@@ -263,6 +249,7 @@ mod tests {
     use std::thread;
 
     use fracht_core::checksum::Sha256;
+    use fracht_core::index::parse_index;
 
     use super::*;
     use crate::testdir::TestDir;
@@ -392,6 +379,18 @@ mod tests {
         assert_eq!(storage.set_yanked(&demo, &version("1.0.0"), true).unwrap(), Yanked::Updated);
         assert_eq!(storage.set_yanked(&demo, &version("1.0.0"), false).unwrap(), Yanked::Updated);
         assert!(index_of(&storage, "demo").iter().all(|entry| !entry.yanked));
+    }
+
+    #[test]
+    fn yanking_finds_a_version_published_with_build_metadata() {
+        let dir = TestDir::new();
+        let storage = Storage::open(dir.path()).unwrap();
+        storage.publish(&entry("demo", "1.0.0+build.7", b"a"), b"a").unwrap();
+
+        let demo = name("demo");
+        assert_eq!(storage.set_yanked(&demo, &version("1.0.0"), true).unwrap(), Yanked::Updated);
+        let index = index_of(&storage, "demo");
+        assert_eq!((index[0].vers.to_string().as_str(), index[0].yanked), ("1.0.0+build.7", true));
     }
 
     #[test]
