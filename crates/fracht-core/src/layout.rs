@@ -368,8 +368,12 @@ pub fn unmatched<'a, P: AsRef<str>>(patterns: &'a [P], files: &[&str]) -> Option
 /// Whether `file` is matched by `pattern`, which is a path or contains `*`
 /// and `**` as in [`select`].
 fn fits(pattern: &str, file: &str) -> bool {
-    let pattern: Vec<&str> = pattern.split('/').filter(|part| *part != ".").collect();
-    matches(&pattern, &file.split('/').collect::<Vec<_>>())
+    matches(&parts(pattern), &file.split('/').collect::<Vec<_>>())
+}
+
+/// The names of a path or pattern, without `.`, which stands for the directory it is in.
+fn parts(pattern: &str) -> Vec<&str> {
+    pattern.split('/').filter(|part| *part != ".").collect()
 }
 
 pub fn is_c_source(path: &str) -> bool {
@@ -424,8 +428,7 @@ pub fn program_dirs(programs: &[ProgramTable]) -> BTreeSet<String> {
     let sources = programs.iter().flat_map(|program| &program.sources);
     sources
         .map(|pattern| {
-            let parts: Vec<&str> =
-                pattern.as_str().split('/').filter(|part| *part != ".").collect();
+            let parts = parts(pattern.as_str());
             let file = parts.len().saturating_sub(1);
             let fixed = parts.iter().position(|part| is_pattern(part)).unwrap_or(file);
             parts[..fixed].join("/")
@@ -444,7 +447,7 @@ pub fn select(entries: &[String], files: &[String]) -> Vec<String> {
     let mut selected = Vec::new();
     for entry in entries {
         if is_pattern(entry) {
-            let pattern: Vec<&str> = entry.split('/').collect();
+            let pattern = parts(entry);
             let fits = |file: &&String| {
                 is_source(file) && matches(&pattern, &file.split('/').collect::<Vec<_>>())
             };
@@ -586,6 +589,8 @@ mod tests {
         assert_eq!(select(&["src/**/u*.cc", "src/a.cc"]), ["src/a.cc", "src/os/unix.cc"]);
         assert_eq!(select(&["src/**/*.cc"]).len(), 4);
         assert_eq!(select(&["gen/missing.cc"]), ["gen/missing.cc"], "a path is taken as it is");
+        assert_eq!(select(&["./src/*.cc"]), ["src/a.cc", "src/b.cc"]);
+        assert_eq!(parts("./src/./**/*.cc"), ["src", "**", "*.cc"]);
     }
 
     #[test]
