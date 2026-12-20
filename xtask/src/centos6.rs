@@ -17,7 +17,8 @@ for test in /fracht/tests/*; do "$test"; done"#;
 
 /// The tests run again with the distribution's GCC 4.4.7, which the tests of
 /// the real compiler must find. A new project has to build and pass its tests
-/// with it, both as C++98 and in the compiler's draft of C++11.
+/// with it, both as C++98 and in the compiler's draft of C++11, and the
+/// warning of an unused variable is shown as JSON.
 const GCC_SCRIPT: &str = r#"set -e
 g++ --version | head -n 1
 failed=
@@ -30,6 +31,8 @@ cd /tmp/work
 cd first
 /fracht/fracht test
 /fracht/fracht run
+printf 'int main() {\n    int unused;\n    return 0;\n}\n' > src/main.cpp
+/fracht/fracht build --message-format json
 cd ..
 /fracht/fracht new draft --cxx-std 11
 cd draft
