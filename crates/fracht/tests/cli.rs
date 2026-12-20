@@ -301,6 +301,21 @@ fn init_takes_a_main_source_in_c_for_a_program() {
 }
 
 #[test]
+fn init_lowers_the_c_standard_to_what_the_c_compiler_knows() {
+    let p = project().file("legacy/src/main.c", "int main(void) { return 0; }\n").build();
+    let gcc = p.install(fakecc::gcc("4.4.7"));
+    p.fracht("init --vcs none legacy").toolchain(&gcc).assert().success().stderr_has(&format!(
+        "note: the package has C sources, so Fracht.toml sets c-std = \"gnu99\", the GNU dialect \
+         of C99, the newest that {} supports",
+        gcc.cc().display()
+    ));
+    assert!(p.read("legacy/Fracht.toml").contains("\nc-std = \"gnu99\"\n"));
+
+    p.fracht("build").dir(p.root().join("legacy")).toolchain(&gcc).assert().success();
+    assert!(gcc.compilation_of("src/main.c").has("-std=gnu99"));
+}
+
+#[test]
 fn init_adds_the_missing_entries_to_an_existing_gitignore() {
     let p = project().file("legacy/.gitignore", "my ignore\n/.cache").build();
     p.fracht("init --vcs none legacy")
