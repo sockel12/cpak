@@ -283,7 +283,10 @@ fn init_adds_no_code_next_to_existing_code() {
 #[test]
 fn init_takes_a_main_source_in_c_for_a_program() {
     let p = project().file("legacy/src/main.c", "int main(void) { return 0; }\n").build();
+    // `init` picks the C++ standard of the compiler it finds; GCC 13 has C++17.
+    let gcc = p.install(fakecc::gcc("13.2.0"));
     p.fracht("init --vcs none legacy")
+        .toolchain(&gcc)
         .assert()
         .success()
         .stderr_has("Created application `legacy`; added [..]")
@@ -292,7 +295,6 @@ fn init_takes_a_main_source_in_c_for_a_program() {
     let manifest = p.read("legacy/Fracht.toml");
     assert!(manifest.contains("\ncxx-std = \"17\"\nc-std = \"gnu11\"\n"), "{manifest}");
 
-    let gcc = p.install(fakecc::gcc("13.2.0"));
     p.fracht("build").dir(p.root().join("legacy")).toolchain(&gcc).assert().success();
     assert!(gcc.compilation_of("src/main.c").has("-std=gnu11"));
     assert_eq!(gcc.link_of("bin/legacy").program, "gcc");
