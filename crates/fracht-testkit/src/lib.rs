@@ -4,6 +4,7 @@
 
 pub mod fakecc;
 pub mod lsp;
+pub mod machine;
 
 mod bins;
 mod cmd;

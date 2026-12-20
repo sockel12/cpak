@@ -5,8 +5,8 @@ use fracht_core::archive::{self, Entry};
 use fracht_core::checksum::Sha256;
 use fracht_registry::{ServerConfig, serve};
 use fracht_testkit::{
-    FileHost, Flavor, HostRules, Project, ProjectBuilder, RegistryBuilder, fakecc, package,
-    registry,
+    FileHost, Flavor, HostRules, Project, ProjectBuilder, RegistryBuilder, fakecc, machine,
+    package, registry,
 };
 
 fn app(dependencies: &str) -> ProjectBuilder {
@@ -216,8 +216,7 @@ fn url_dependency_that_is_no_package_is_refused_each_time() {
 
 #[test]
 fn git_dependency_is_pinned_to_a_commit() {
-    if !std::path::Path::new("/usr/bin/git").is_file() {
-        eprintln!("SKIPPED: no git in /usr/bin");
+    if machine::git().is_none() {
         return;
     }
     let p = app("").build();

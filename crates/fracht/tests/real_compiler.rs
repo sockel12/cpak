@@ -1,42 +1,11 @@
 //! The same commands with the compiler and tools of this machine. Skipped,
 //! visibly, where they are missing.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use fracht_testkit::{fakecc, package, project, registry};
-
-fn compiler_present() -> bool {
-    let works = |program: &str| {
-        let path = Path::new("/usr/bin").join(program);
-        path.is_file()
-            && Command::new(path)
-                .arg("--version")
-                .output()
-                .is_ok_and(|output| output.status.success())
-    };
-    // `ar` has no option that every implementation answers, so its presence has to do.
-    let present =
-        ["c++", "g++", "clang++"].into_iter().any(works) && Path::new("/usr/bin/ar").is_file();
-    if !present {
-        eprintln!("SKIPPED: no C++ compiler in /usr/bin");
-    }
-    present
-}
-
-/// A tool that is not part of every system, looked for where package managers put it.
-fn installed(program: &str) -> Option<PathBuf> {
-    let dirs = ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
-    let found = dirs.iter().map(|dir| Path::new(dir).join(program)).find(|path| path.is_file());
-    if found.is_none() {
-        eprintln!("SKIPPED: no {program} in {}", dirs.join(", "));
-    }
-    found
-}
+use fracht_testkit::{fakecc, machine, package, project, registry};
 
 #[test]
 fn new_package_builds_runs_and_passes_its_test() {
-    if !compiler_present() {
+    if machine::cxx().is_none() {
         return;
     }
     let p = project().build();
@@ -62,7 +31,7 @@ fn new_package_builds_runs_and_passes_its_test() {
 
 #[test]
 fn headers_are_tracked_and_own_headers_need_quotes() {
-    if !compiler_present() {
+    if machine::cxx().is_none() {
         return;
     }
     let p = project().build();
@@ -82,7 +51,7 @@ fn headers_are_tracked_and_own_headers_need_quotes() {
 
 #[test]
 fn path_dependency_links_into_the_program() {
-    if !compiler_present() {
+    if machine::cxx().is_none() {
         return;
     }
     let p = project().build();
@@ -104,18 +73,11 @@ fn path_dependency_links_into_the_program() {
 
 #[test]
 fn exported_link_flags_come_after_the_library_that_needs_them() {
-    if !compiler_present() {
-        return;
-    }
+    let Some(cxx) = machine::cxx() else { return };
     let p = project().build();
     // An archive that only the exported link flags bring in. A single-pass
     // linker finds `extra_value` only if `-lextra` follows libwrapper.a.
     p.write("prebuilt/extra.cpp", "extern \"C\" int extra_value() { return 21; }\n");
-    let cxx = ["c++", "g++", "clang++"]
-        .into_iter()
-        .map(|program| Path::new("/usr/bin").join(program))
-        .find(|path| path.is_file())
-        .unwrap();
     p.command(&cxx).args("-c prebuilt/extra.cpp -o prebuilt/extra.o").assert().success();
     p.command("/usr/bin/ar").args("rcs prebuilt/libextra.a prebuilt/extra.o").assert().success();
 
@@ -147,7 +109,7 @@ fn exported_link_flags_come_after_the_library_that_needs_them() {
 
 #[test]
 fn target_tables_follow_the_machine_the_compiler_builds_for() {
-    if !compiler_present() {
+    if machine::cxx().is_none() {
         return;
     }
     let p = project().build();
@@ -172,7 +134,7 @@ fn target_tables_follow_the_machine_the_compiler_builds_for() {
 
 #[test]
 fn new_package_is_formatted_the_way_its_own_style_asks() {
-    let Some(clang_format) = installed("clang-format") else { return };
+    let Some(clang_format) = machine::tool("clang-format") else { return };
     let p = project().build();
     p.fracht("new app").assert().success();
     p.fracht("-C app fmt --check")
@@ -184,8 +146,8 @@ fn new_package_is_formatted_the_way_its_own_style_asks() {
 
 #[test]
 fn library_built_by_cmake_links_into_the_program() {
-    let Some(cmake) = installed("cmake") else { return };
-    if !compiler_present() {
+    let Some(cmake) = machine::tool("cmake") else { return };
+    if machine::cxx().is_none() {
         return;
     }
     let p = project().build();
@@ -266,8 +228,8 @@ fn library_built_by_cmake_links_into_the_program() {
 
 #[test]
 fn building_dependencies_changes_nothing_in_the_home_directory() {
-    let Some(cmake) = installed("cmake") else { return };
-    if !compiler_present() {
+    let Some(cmake) = machine::tool("cmake") else { return };
+    if machine::cxx().is_none() {
         return;
     }
     let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
@@ -320,7 +282,7 @@ fn building_dependencies_changes_nothing_in_the_home_directory() {
 
 #[test]
 fn programs_of_src_bin_and_test_programs_of_test_tables_build_and_run() {
-    if !compiler_present() {
+    if machine::cxx().is_none() {
         return;
     }
     let p = project().build();
@@ -367,7 +329,7 @@ fn programs_of_src_bin_and_test_programs_of_test_tables_build_and_run() {
 
 #[test]
 fn program_knows_its_version_and_tests_find_their_helpers_and_data() {
-    if !compiler_present() {
+    if machine::cxx().is_none() {
         return;
     }
     let p = project().build();
@@ -418,7 +380,7 @@ fn program_knows_its_version_and_tests_find_their_helpers_and_data() {
 
 #[test]
 fn c_program_that_init_finds_builds_with_the_gnu_dialect_and_runs() {
-    if !compiler_present() {
+    if machine::cxx().is_none() {
         return;
     }
     let p = project()
@@ -439,18 +401,19 @@ fn target_is_built_by_the_cross_compiler_for_its_processor() {
         "x86_64" => ("aarch64-linux-gnu", 183),
         _ => ("x86_64-linux-gnu", 62),
     };
-    // Set in the CI job that installs the cross compiler, so that the test cannot skip there.
-    let required = std::env::var_os("FRACHT_TEST_CROSS_COMPILER").is_some();
-    let cross = if compiler_present() && std::env::consts::OS == "linux" {
-        installed(&format!("{triple}-g++"))
+    let program = format!("{triple}-g++");
+    let cross = if std::env::consts::OS == "linux" {
+        machine::installed(&program).ok_or_else(|| format!("no {program} found"))
     } else {
-        eprintln!("SKIPPED: cross compiling is tested on Linux");
-        None
+        Err("cross compiling is tested on Linux".to_owned())
     };
-    let Some(cross) = cross else {
-        assert!(!required, "FRACHT_TEST_CROSS_COMPILER is set, but {triple}-g++ is missing");
+    let cross = match cross {
+        Ok(cross) => cross,
+        Err(reason) => return machine::skip("cross-compiler", &reason),
+    };
+    if machine::cxx().is_none() {
         return;
-    };
+    }
     let mut path = std::env::split_paths("/usr/bin:/bin").collect::<Vec<_>>();
     path.insert(0, cross.parent().unwrap().to_owned());
     let path = std::env::join_paths(path).unwrap();
@@ -467,7 +430,8 @@ fn target_is_built_by_the_cross_compiler_for_its_processor() {
 
     // A machine with an emulator registered for the processor runs the program.
     let run = p.fracht(&format!("-C app run --target {triple}")).env("PATH", &path).assert();
-    if required || !run.succeeded() {
+    // The CI job that requires the cross compiler has no emulator.
+    if machine::required("cross-compiler") || !run.succeeded() {
         run.failure()
             .stderr_has(&format!(
                 "error: cannot run [..]/build/target/{triple}/dev/bin/app: Exec format error (os error 8)"

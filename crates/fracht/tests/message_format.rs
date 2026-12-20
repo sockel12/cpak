@@ -1,8 +1,5 @@
-use std::path::Path;
-use std::process::Command;
-
 use fracht_testkit::fakecc::{self, clang_tools};
-use fracht_testkit::{Assert, package, project};
+use fracht_testkit::{Assert, machine, package, project};
 use serde_json::{Value, json};
 
 fn with_reason<'a>(lines: &'a [Value], reason: &str) -> Vec<&'a Value> {
@@ -276,28 +273,9 @@ fn compilers_are_asked_for_english_without_changing_the_other_categories() {
     assert_eq!(compile.locale.get("LC_COLLATE").map(String::as_str), Some("de_DE.UTF-8"));
 }
 
-/// As in `real_compiler.rs`: the compiler of this machine, or a visible skip.
-fn compiler_present() -> bool {
-    let works = |program: &str| {
-        let path = Path::new("/usr/bin").join(program);
-        path.is_file()
-            && Command::new(path)
-                .arg("--version")
-                .output()
-                .is_ok_and(|output| output.status.success())
-    };
-    // `ar` has no option that every implementation answers, so its presence has to do.
-    let present =
-        ["c++", "g++", "clang++"].into_iter().any(works) && Path::new("/usr/bin/ar").is_file();
-    if !present {
-        eprintln!("SKIPPED: no C++ compiler in /usr/bin");
-    }
-    present
-}
-
 #[test]
 fn a_real_compilers_warning_is_read_and_repeated() {
-    if !compiler_present() {
+    if machine::cxx().is_none() {
         return;
     }
     let p = project().build();
@@ -324,7 +302,7 @@ fn a_real_compilers_warning_is_read_and_repeated() {
 
 #[test]
 fn a_real_compilers_error_is_read() {
-    if !compiler_present() {
+    if machine::cxx().is_none() {
         return;
     }
     let p = project().build();

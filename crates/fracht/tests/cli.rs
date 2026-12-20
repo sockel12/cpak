@@ -1,5 +1,5 @@
 use fracht_testkit::fakecc;
-use fracht_testkit::{package, project};
+use fracht_testkit::{machine, package, project};
 
 #[test]
 fn closed_output_neither_hangs_nor_fails_a_build_and_releases_the_build_directory() {
@@ -340,7 +340,7 @@ fn cxx_may_hold_a_program_with_arguments() {
     assert!(!gcc.compilations().is_empty(), "other arguments are another compiler");
 
     // `env` stands in for a launcher such as ccache, which takes the compiler as its first argument.
-    if std::path::Path::new("/usr/bin/env").exists() {
+    if machine::env() {
         gcc.clear_invocations();
         let launched = format!("/usr/bin/env {}", gcc.cxx().display());
         p.fracht("build -v").env("CXX", &launched).assert().success().stderr_has(&format!(
@@ -348,8 +348,6 @@ fn cxx_may_hold_a_program_with_arguments() {
             gcc.cc().display()
         ));
         assert!(!gcc.compilations().is_empty());
-    } else {
-        eprintln!("skipped the launcher case: this system has no /usr/bin/env");
     }
 
     p.fracht("build")
