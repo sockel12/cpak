@@ -70,10 +70,12 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `package.manifest` | The path of `Fracht.toml`. |
 | `package.cxx-std` | `cxx-std` as the manifest spells it, such as `17` or `gnu17`. Left out if the manifest has none. |
 | `package.c-std` | `c-std` as the manifest spells it, such as `11` or `gnu11`. Left out if the manifest has none. |
+| `package.features` | The [`[features]`]({{< relref "reference/manifest.md#features" >}}) table as the manifest writes it: each feature with the features it lists. Left out if the package declares none. |
 | `build.profile` | `dev`, or `release` with `--release`. |
 | `build.target` | The triple given with `--target`. Left out without `--target`: then the target is the compiler's, which this command does not ask. |
 | `build.directory` | The [output directory]({{< relref "reference/build-output.md" >}}) of that profile and target: `build/<profile>`, or `build/target/<triple>/<profile>`. |
 | `build.compile-commands` | The path of `build/compile_commands.json`. It may not exist yet. |
+| `build.features` | The features that are on with the same `--features`, `--all-features` and `--no-default-features`, sorted, including those that others list. Left out if the package declares none. |
 | `programs` | The programs, in the order `fracht run` lists them: the one of `src/main.*` first, then those of `src/bin/` by name, then those of `[[bin]]` in the order of the manifest. Empty if there are none. |
 | `programs[].name` | What `fracht run --bin <name>` takes. The program of `src/main.*` has the package's name. |
 | `programs[].path` | Where a build with the same `--release` and `--target` puts the program. The file may not exist yet. |
@@ -99,6 +101,9 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `-C, --directory <DIR>` | Run as if started in this directory. |
 | `--release` | Give the paths of the release build, in build/release. |
 | `--target <TRIPLE>` | Give the paths of a build for this target, in `build/target/<TRIPLE>`. It must be a triple that `fracht build --target` accepts; its compiler is not looked for. |
+| `--features <FEATURES>` | Switch on these [features]({{< relref "reference/manifest.md#features" >}}) of the package, separated by commas or spaces. May be given more than once. |
+| `--all-features` | Switch on every feature of the package. |
+| `--no-default-features` | Leave the package's `default` feature off. |
 | `-v, --verbose` | Show the commands that are run. |
 | `-h, --help` | Print help. |
 

@@ -139,6 +139,9 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
         ManifestError::TargetSourcesWithoutSources { cfg } => {
             vec![Place::new(keys(&["target", cfg, "build", "sources"]), Spot::Key)]
         }
+        ManifestError::UnknownCfgFeature { cfg, .. } => {
+            vec![Place::new(keys(&["target", cfg]), Spot::Key)]
+        }
     }
 }
 

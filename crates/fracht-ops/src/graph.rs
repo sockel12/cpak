@@ -9,6 +9,7 @@ use std::rc::Rc;
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::cycle;
+use fracht_core::feature::{FeatureSet, Selection, SelectionError};
 use fracht_core::index::IndexEntry;
 use fracht_core::language;
 use fracht_core::lockfile::{
@@ -19,7 +20,7 @@ use fracht_core::name::{PackageName, package_id};
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError};
 use fracht_core::settings::DEFAULT_REGISTRY;
-use fracht_core::target::{CompilerKind, Target};
+use fracht_core::target::{CfgFacts, CompilerKind, Target};
 use fracht_core::version::{Version, VersionReq};
 
 use crate::builtin::{self, Builtin, BuiltinError};
@@ -385,24 +386,39 @@ impl Graph {
         &self.nodes[0].package
     }
 
+    /// The features that are on for each node: for the root those that
+    /// `selection` asks for, for every other package its defaults.
+    pub fn features(&self, selection: &Selection) -> Result<Vec<FeatureSet>, SelectionError> {
+        let root = &self.root().manifest;
+        let mut features = vec![root.features.select(&root.package.name, selection)?];
+        features
+            .extend(self.nodes[1..].iter().map(|node| node.package.manifest.features.defaults()));
+        Ok(features)
+    }
+
     /// The packages as the build planner sees them, all with the settings
-    /// for one target, since one compiler builds them all. `own_dir` names the
-    /// output directory of a package that is built from sources that cannot
-    /// change; it is given the package and what [`Graph::fixed_inputs`] says.
+    /// for one target, since one compiler builds them all, and each with the
+    /// `features` that are on for it. `own_dir` names the output directory of
+    /// a package that is built from sources that cannot change; it is given
+    /// the package and what [`Graph::fixed_inputs`] says.
     pub fn units(
         &self,
         target: &Target,
         compiler: CompilerKind,
+        features: &[FeatureSet],
         own_dir: impl Fn(&Node, &str) -> PathBuf,
     ) -> Result<Vec<Unit>, IoError> {
         let mut units = Vec::new();
+        let none = FeatureSet::new();
         for (index, node) in self.nodes.iter().enumerate() {
+            let features = features.get(index).unwrap_or(&none);
+            let facts = CfgFacts { target, compiler, features };
             let fixed = self.fixed_inputs(index);
             let mut unit = Unit {
                 dependencies: node.dependencies.clone(),
                 dev_dependencies: node.dev_dependencies.clone(),
                 out_dir: fixed.map(|inputs| own_dir(node, &inputs)),
-                ..node.package.for_target(target, compiler).unit()
+                ..node.package.for_target(&facts).unit()
             };
             if let (Some(cmake), None) = (&mut unit.cmake, &unit.out_dir) {
                 cmake.inputs = node.package.tracked_files()?;

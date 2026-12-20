@@ -173,6 +173,11 @@ mod tests {
         ("[[test]]\nname = \"hello\"\nsources = [\"tests/a.cpp\"]\n", "\"hello\""),
         ("[[test]]\nname = \"long\"\nsources = [\"tests/l/**\", \"slow/**\"]\n", "\"slow/**\""),
         ("[target.'cfg(windows)'.build]\nsources = [\"src/w.c\"]\n", "sources"),
+        (
+            "[features]\ntls = []\n[target.'cfg(feature = \"tsl\")'.build]\n",
+            "'cfg(feature = \"tsl\")'",
+        ),
+        ("[features]\nTLS = []\n", "TLS"),
     ];
 
     #[test]
@@ -415,6 +420,6 @@ mod tests {
         ] {
             count(&check(kind, text).unwrap());
         }
-        assert_eq!((placed, kinds), (54, 57), "{placed} of {kinds} kinds of error are placed");
+        assert_eq!((placed, kinds), (56, 59), "{placed} of {kinds} kinds of error are placed");
     }
 }

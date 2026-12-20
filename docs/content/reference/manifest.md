@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
+Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
 
 ## [package]
 
@@ -352,9 +352,41 @@ the entry "framework Cocoa" of `exports.system-libs` contains whitespace; it tak
 
 `build/compile_commands.json` shows the exported flags as they are used. For what a package built with CMake gets, see [Recipes]({{< relref "reference/recipes.md" >}}).
 
+## [features]
+
+Named options of the package. A feature changes the build only through the [target tables](#target) whose condition names it with `cfg(feature = "…")`; fracht defines no macro for it. The syntax is Cargo's.
+
+```toml
+[features]
+default  = ["tls"]
+tls      = []
+compress = []
+full     = ["tls", "compress"]
+
+[target.'cfg(feature = "tls")'.exports]
+defines = ["HTTP_TLS"]
+
+[target.'cfg(not(feature = "tls"))'.build]
+exclude = ["src/tls/**"]
+```
+
+- Each key is a feature, its value the list of other features of the package that it switches on as well. Here `full` switches on `tls` and `compress`.
+- `default` is the feature that is on unless the command line says `--no-default-features`, and with it what it lists. A package without `default` has no feature on by default.
+- A feature name has lowercase ASCII letters, digits, `-` and `_`, starts with a letter or a digit and has at most 64 characters.
+- A list that names a feature the table does not declare is an error that lists the declared ones:
+
+  ```text
+  the feature `full` under [features] lists `zip`, which is not a feature of this package
+    its features are `compress`, `default`, `full` and `tls`; list only features declared under [features]
+  ```
+
+The package you build gets the features of `--features`, `--all-features` and `--no-default-features`; see [`fracht build`]({{< relref "commands/fracht-build.md" >}}). Every dependency is built with its default features. `--features` with a name the package does not declare is an error that lists the declared ones; in a package without `[features]`, `--features` is an error and the other two flags change nothing.
+
+A program cannot link one library built in two ways, so every package is built once per build, with one set of features. Write features so that they only add: switching one on should never take away what code that does not ask for it relies on.
+
 ## [target]
 
-Settings for some systems only. A table `[target.'cfg(…)'.build]` or `[target.'cfg(…)'.exports]` adds to `[build]` or `[exports]` where its condition holds. The syntax is Cargo's.
+Settings for some systems or [features](#features) only. A table `[target.'cfg(…)'.build]` or `[target.'cfg(…)'.exports]` adds to `[build]` or `[exports]` where its condition holds. The syntax is Cargo's.
 
 ```toml
 [target.'cfg(os = "macos")'.exports]
@@ -385,6 +417,7 @@ The key of a target table is `cfg(` followed by one condition and `)`, in quotes
 | `os = "<value>"` | the target system is that one |
 | `arch = "<value>"` | the target processor is that one |
 | `compiler = "<value>"` | the compiler is of that kind |
+| `feature = "<name>"` | the [feature](#features) of that name is on for the package |
 | `unix` | the target system is Linux, macOS or FreeBSD |
 | `windows` | the target system is Windows, the same as `os = "windows"` |
 | `all(<condition>, …)` | every condition in the list holds; `all()` always holds |
@@ -398,6 +431,7 @@ Conditions nest, the items of a list are separated by commas, and a comma after 
 | `os` | `"linux"`, `"macos"`, `"windows"`, `"freebsd"` |
 | `arch` | `"x86"`, `"x86_64"`, `"arm"`, `"aarch64"` |
 | `compiler` | `"gcc"`, `"clang"`, `"msvc"` |
+| `feature` | the features the package declares under [`[features]`](#features) |
 
 The keys and values are a closed set and are written in lowercase. Anything else is an error that lists the choices, so that a typo cannot make a table silently never apply:
 
@@ -409,11 +443,18 @@ error: /home/you/app/Fracht.toml: TOML parse error at line 12, column 9
 unknown value "macOS" for `os`; the values are "linux", "macos", "windows" and "freebsd"
 ```
 
+A `feature` the package does not declare is an error as well, also in a dependency:
+
+```text
+[target.'cfg(feature = "compres")'] names the feature `compres`, which this package does not declare, so the table would never apply
+  its features are `compress`, `default`, `full` and `tls`; correct the name or declare the feature under [features]
+```
+
 `compiler = "clang"` includes Apple Clang. `"msvc"` is accepted, but fracht cannot drive Visual C++ yet, so it never holds. A target triple as the key, as in Cargo's `[target.x86_64-pc-linux-gnu]`, is an error.
 
 ### What a condition is evaluated against
 
-Conditions describe the system the compiler builds for, not the system fracht runs on. fracht asks the compiler with `-dumpmachine` and reads the operating system and processor from the answer, so a cross compiler set with `CXX` gets the tables of its target. `compiler` is the kind of compiler fracht detected. [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) shows these facts in its `cfg` line.
+`feature` is evaluated against the features that are on for the package in this build. `os`, `arch` and `compiler` describe the system the compiler builds for, not the system fracht runs on. fracht asks the compiler with `-dumpmachine` and reads the operating system and processor from the answer, so a cross compiler set with `CXX` gets the tables of its target. `compiler` is the kind of compiler fracht detected. [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) shows these facts in its `cfg` line.
 
 | `-dumpmachine` prints, for example | `os` | `arch` |
 |---|---|---|
@@ -459,7 +500,7 @@ How the tables combine:
 - `sources` adds to the `sources` of `[build]` and needs them; in the fixed layout it is an error. Each entry must match a file whether or not its table holds.
 - For a package built with CMake, `exclude` is an error as in `[build]`, and `defines`, `flags`, `link-flags` and `sources` are ignored as they are in `[build]`. `options` and the `[exports]` keys apply.
 
-Commands that need no compiler, such as `fracht package`, `fracht publish` and `fracht tree`, read target tables as data. They and every other command check each condition when the manifest is read. A changed table that holds rebuilds what its lists reach, because the lists are part of the command lines; a changed table that does not hold rebuilds nothing.
+Commands that need no compiler, such as `fracht package`, `fracht publish` and `fracht tree`, read target tables as data. The `exclude` and `sources` of every table count for them, whatever features are on. They and every other command check each condition when the manifest is read. A changed table that holds rebuilds what its lists reach, because the lists are part of the command lines; a changed table that does not hold rebuilds nothing.
 
 ## [source]
 

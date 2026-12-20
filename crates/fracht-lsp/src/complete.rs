@@ -23,6 +23,8 @@ pub struct Item {
     pub replace: Range<usize>,
 }
 
+const FEATURE: &str = "feature of this package";
+
 pub fn complete(kind: FileKind, text: &str, offset: usize) -> Vec<Item> {
     match context::at(text, offset) {
         Context::Header { array, before, typed, last } => {
@@ -30,7 +32,16 @@ pub fn complete(kind: FileKind, text: &str, offset: usize) -> Vec<Item> {
             unique_headers(text, array, items)
         }
         Context::Condition { typed, quote, closing } => {
-            let items = schema::conditions().into_iter().map(|condition| {
+            if let Some(word) = feature_value(&text[typed.start..offset]) {
+                let after = &text[offset..typed.end];
+                let rest = after.len() - after.trim_start_matches(is_feature_char).len();
+                let replace = offset - word..offset + rest;
+                return feature_items(text, &replace);
+            }
+            let mut conditions = schema::conditions();
+            let declared = declared_features(text);
+            conditions.extend(declared.iter().map(|name| format!("cfg(feature = \"{name}\")")));
+            let items = conditions.into_iter().map(|condition| {
                 let escaped =
                     if quote == '"' { condition.replace('"', "\\\"") } else { condition.clone() };
                 Item {
@@ -70,6 +81,30 @@ pub fn complete(kind: FileKind, text: &str, offset: usize) -> Vec<Item> {
                 })
                 .collect()
         }
+        Context::Value { table, typed, quoted, closing, .. }
+            if kind == FileKind::Manifest && table == ["features"] =>
+        {
+            let line_start = text[..typed.start].rfind('\n').map_or(0, |at| at + 1);
+            let line = context::keys_set(&text[line_start..typed.start], usize::MAX);
+            let own = line.into_iter().next().and_then(|keys| keys.into_iter().next());
+            let closing = closing.map(String::from).unwrap_or_default();
+            let names = declared_features(text).into_iter();
+            names
+                .filter(|name| Some(name) != own.as_ref())
+                .map(|name| Item {
+                    insert: if quoted {
+                        format!("{name}{closing}")
+                    } else {
+                        spaced(text, &typed, &format!("\"{name}\""))
+                    },
+                    label: format!("\"{name}\""),
+                    kind: ItemKind::Value,
+                    detail: FEATURE.to_owned(),
+                    documentation: String::new(),
+                    replace: typed.clone(),
+                })
+                .collect()
+        }
         Context::Value { table, key, typed, quoted, closing } => {
             let Some(doc) = schema::table(kind, &table) else { return Vec::new() };
             let Some(key) = doc.key(&key) else { return Vec::new() };
@@ -93,6 +128,48 @@ pub fn complete(kind: FileKind, text: &str, offset: usize) -> Vec<Item> {
         }
         Context::Nothing => Vec::new(),
     }
+}
+
+fn is_feature_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// The length of the feature name typed at the end of `before`, if it is the
+/// value of `feature = "…"` in a condition.
+fn feature_value(before: &str) -> Option<usize> {
+    let word = before.len() - before.trim_end_matches(is_feature_char).len();
+    let rest = before[..before.len() - word].strip_suffix('"')?;
+    let rest = rest.strip_suffix('\\').unwrap_or(rest);
+    let rest = rest.trim_end().strip_suffix('=')?.trim_end().strip_suffix("feature")?;
+    rest.chars().next_back().is_none_or(|c| !is_feature_char(c)).then_some(word)
+}
+
+/// The features the file declares under `[features]`, sorted.
+fn declared_features(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = context::keys_set(text, usize::MAX)
+        .into_iter()
+        .filter_map(|keys| match keys.as_slice() {
+            [table, name] if table == "features" => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn feature_items(text: &str, replace: &Range<usize>) -> Vec<Item> {
+    declared_features(text)
+        .into_iter()
+        .map(|name| Item {
+            label: name.clone(),
+            kind: ItemKind::Value,
+            detail: FEATURE.to_owned(),
+            documentation: String::new(),
+            insert: name,
+            replace: replace.clone(),
+        })
+        .collect()
 }
 
 /// A space after `=`, `{` or `,`, where completion was asked for right after typing it.
@@ -259,6 +336,37 @@ mod tests {
         assert_eq!(labels(FileKind::Settings, "[|"), ["registries", "mirrors", "http"]);
     }
 
+    const FEATURES: &str = "[features]\ndefault = [\"tls\"]\ntls = []\nzip-std = []\n";
+
+    #[test]
+    fn declared_features_are_offered_in_conditions_and_feature_lists() {
+        let inside = labels(
+            FileKind::Manifest,
+            &format!("{FEATURES}[target.'cfg(all(unix, feature = \"z|\"))'.build]\n"),
+        );
+        assert_eq!(inside, ["default", "tls", "zip-std"]);
+        let escaped = labels(
+            FileKind::Manifest,
+            &format!("{FEATURES}[target.\"cfg(feature = \\\"t|\\\")\"]"),
+        );
+        assert_eq!(escaped, ["default", "tls", "zip-std"]);
+        let conditions = labels(FileKind::Manifest, &format!("{FEATURES}[target.'|']\n"));
+        assert!(conditions.contains(&"cfg(feature = \"zip-std\")".to_owned()), "{conditions:?}");
+        assert!(conditions.contains(&"cfg(unix)".to_owned()), "{conditions:?}");
+
+        assert_eq!(
+            labels(FileKind::Manifest, &format!("{FEATURES}full = [\"tls\", |")),
+            ["\"default\"", "\"tls\"", "\"zip-std\""]
+        );
+        assert_eq!(
+            labels(FileKind::Manifest, "[features]\ntls = [\"|\"]\nzip = []\n"),
+            ["\"zip\""]
+        );
+        let text = "[features]\ntls = []\nfull = [\"t\n";
+        let items = complete(FileKind::Manifest, text, text.len() - 1);
+        assert_eq!((items[0].insert.as_str(), &text[items[0].replace.clone()]), ("tls\"", "t"));
+    }
+
     #[test]
     fn a_quoted_value_replaces_what_is_typed_inside_the_quotes() {
         let text = "[profile.release]\nlink = \"st\"\n";
@@ -277,7 +385,9 @@ mod tests {
              [build]\nsystem = \"native\"\nflags = [\"-Wall\", \"-O2\"] # warnings\n\
              [build.test]\nflags = [\"-g\"]\n\
              [profile.release]\nopt-level = 3\ndebug = true\nlink = \"static\"\n\
+             [features]\ndefault = [\"tls\"]\ntls = []\nfull = [\"tls\"]\n\
              [target.'cfg(unix)'.build]\nflags = [\"-pthread\"]\n\
+             [target.'cfg(feature = \"tls\")'.build.test]\ndefines = [\"TLS\"]\n\
              [target.\"cfg(os = \\\"macos\\\")\".exports]\nlink-flags = [\"-framework\", \"Cocoa\"]\n\
              [[bin]]\nname = \"tool\"\nsources = [\"tools/*.cpp\"]\n\
              [[test]]\nname = \"slow\"\nsources = [\"tests/slow/**\"]\n",

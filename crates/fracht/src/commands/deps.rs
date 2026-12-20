@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use fracht_core::brand;
+use fracht_core::feature::{FeatureName, FeatureSet};
 use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{self, DEPENDENCIES, DEV_DEPENDENCIES, NewDependency};
 use fracht_core::name::{PackageName, package_id};
@@ -11,11 +12,19 @@ use fracht_ops::graph::{self, Graph, Locking, Node, Origin};
 use fracht_ops::package::{UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
-use crate::workspace::{self, NetworkOptions};
+use crate::workspace::{self, FeatureOptions, NetworkOptions};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
 pub struct NetworkArgs {
+    #[command(flatten)]
+    network: NetworkOptions,
+}
+
+#[derive(clap::Args)]
+pub struct TreeArgs {
+    #[command(flatten)]
+    features: FeatureOptions,
     #[command(flatten)]
     network: NetworkOptions,
 }
@@ -71,9 +80,10 @@ pub struct RemoveArgs {
     network: NetworkOptions,
 }
 
-pub fn tree(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
+pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
     let (graph, _) = workspace::load_graph(context, &args.network, &Locking::Keep)?;
-    let _ = shell::stdout(&render(&graph));
+    let features = graph.features(&args.features.selection())?;
+    let _ = shell::stdout(&render(&graph, &features));
     Ok(())
 }
 
@@ -329,8 +339,20 @@ fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> boo
     changed
 }
 
-fn render(graph: &Graph) -> String {
-    fn line(graph: &Graph, index: usize, note: &str, prefix: &str, branch: &str, out: &mut String) {
+fn render(graph: &Graph, features: &[FeatureSet]) -> String {
+    struct Tree<'a> {
+        graph: &'a Graph,
+        features: &'a [FeatureSet],
+    }
+    fn line(
+        tree: &Tree<'_>,
+        index: usize,
+        note: &str,
+        prefix: &str,
+        branch: &str,
+        out: &mut String,
+    ) {
+        let graph = tree.graph;
         let node = &graph.nodes[index];
         let package = &node.package.manifest.package;
         let origin = match &node.origin {
@@ -344,9 +366,15 @@ fn render(graph: &Graph) -> String {
             }
             Origin::Vendored(_) => format!(" ({VENDOR_DIR})"),
         };
+        let on = tree.features.get(index).filter(|on| !on.is_empty()).map(|on| {
+            let names: Vec<&str> = on.iter().map(FeatureName::as_str).collect();
+            format!(" features: {}", names.join(", "))
+        });
         out.push_str(&format!(
-            "{prefix}{branch}{} {}{origin}{note}\n",
-            package.name, package.version
+            "{prefix}{branch}{} {}{origin}{note}{}\n",
+            package.name,
+            package.version,
+            on.unwrap_or_default()
         ));
 
         let dependencies = node.dependencies.iter().map(|&dependency| (dependency, ""));
@@ -359,11 +387,11 @@ fn render(graph: &Graph) -> String {
         };
         for (position, (child, note)) in children.iter().enumerate() {
             let branch = if position + 1 == children.len() { "└── " } else { "├── " };
-            line(graph, *child, note, &below, branch, out);
+            line(tree, *child, note, &below, branch, out);
         }
     }
     let mut out = String::new();
-    line(graph, 0, "", "", "", &mut out);
+    line(&Tree { graph, features }, 0, "", "", "", &mut out);
     out
 }
 

@@ -52,7 +52,7 @@ enum Command {
     /// Print the package, its programs and its test programs as JSON
     Metadata(commands::metadata::MetadataArgs),
     /// Show the package's dependencies as a tree
-    Tree(deps::NetworkArgs),
+    Tree(deps::TreeArgs),
     /// Add a dependency to Fracht.toml
     Add(deps::AddArgs),
     /// Remove a dependency from Fracht.toml

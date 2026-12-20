@@ -5,6 +5,7 @@ use fracht_core::target::TargetName;
 use fracht_ops::graph;
 use fracht_ops::package::{self, Package};
 
+use crate::workspace::FeatureOptions;
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -15,6 +16,8 @@ pub struct MetadataArgs {
     /// Give the paths of a build for this target, in build/target/<TRIPLE>
     #[arg(long, value_name = "TRIPLE")]
     target: Option<TargetName>,
+    #[command(flatten)]
+    features: FeatureOptions,
 }
 
 pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
@@ -24,6 +27,8 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
             context.shell.warn(format!("{error}\n  the output leaves out `dependencies`"));
             None
         });
+    let manifest = &package.manifest;
+    let features = manifest.features.select(&manifest.package.name, &args.features.selection())?;
     let profile = if args.release { ProfileKind::Release } else { ProfileKind::Dev };
     let metadata = metadata::describe(&Input {
         root: &package.root,
@@ -31,6 +36,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         sources: &package.sources,
         profile,
         target: args.target.as_ref(),
+        features: &features,
         lockfile: lockfile.as_ref(),
     })?;
     shell::stdout(&metadata.render());

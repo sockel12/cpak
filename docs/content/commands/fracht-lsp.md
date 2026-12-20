@@ -31,13 +31,13 @@ Files are recognized by their path; the language the editor gives them does not 
 |---|---|
 | Diagnostics | The mistake `fracht build` reports for the file, in its words, at the key, value or table header it concerns. A mistake that concerns no part of the file, such as a missing `[package]`, is shown on the first line. Like fracht, it reports the first mistake of a file. |
 | Package checks | When a `Fracht.toml` without mistakes is opened or saved, what fracht checks in the package's directory before it looks for a compiler: the directories of the fixed layout, that every pattern of `exclude`, `[[bin]]`, `[[test]]` and conditional `sources` matches a file, programs that clash, and a missing `cxx-std` or `c-std` for the package's sources. Also each `path` dependency: that its directory holds a `Fracht.toml` that reads, of the package the dependency names, in the words of `fracht build`, at the `path` value. Git, URL and registry dependencies are not checked, as that needs the network. |
-| Completion | Table names, the keys of a table, and values from a fixed set: `cxx-std`, `c-std`, `system`, `opt-level`, `debug`, `link`, `auth`, and the conditions of `[target.'cfg(…)']`. No package names or versions. |
+| Completion | Table names, the keys of a table, and values from a fixed set: `cxx-std`, `c-std`, `system`, `opt-level`, `debug`, `link`, `auth`, the conditions of `[target.'cfg(…)']`, and the features the file declares under `[features]`, in `cfg(feature = "…")` and in the lists of `[features]`. No package names or versions. |
 | Hover | What a key or table means, its values, and a link to the reference. On the name of a dependency: where it comes from, and for a `path` dependency the name and version of the package there. |
 | Outline | Tables and keys, as described below. |
 | Go to definition | On the `path` of a dependency: that package's `Fracht.toml`. |
 | Links | The `path` of a dependency, and `git`, `url` and `index` values that start with `https://` or `http://`. |
 
-Completion replaces the whole word at the cursor, also the part after it, and offers nothing where accepting an item would break the line. Inside the quotes of `[target.'cfg(…)']` it offers the conditions.
+Completion replaces the whole word at the cursor, also the part after it, and offers nothing where accepting an item would break the line. Inside the quotes of `[target.'cfg(…)']` it offers the conditions, one `cfg(feature = "…")` for each declared feature among them, and after `feature = "` the declared features alone.
 
 The outline, the protocol's document symbols, has this shape, which editors and extensions may rely on:
 

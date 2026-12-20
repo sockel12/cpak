@@ -72,6 +72,44 @@ fn path_dependency_links_into_the_program() {
 }
 
 #[test]
+fn a_feature_adds_a_source_and_a_define_and_a_dependency_gets_its_defaults() {
+    if machine::cxx().is_none() {
+        return;
+    }
+    let p = project().build();
+    p.fracht("new tone --lib").assert().success();
+    p.fracht("new app").assert().success();
+    p.write(
+        "tone/Fracht.toml",
+        &(p.read("tone/Fracht.toml")
+            + "\n[features]\ndefault = [\"warm\"]\nwarm = []\n\n\
+               [target.'cfg(feature = \"warm\")'.exports]\ndefines = [\"TONE_WARM\"]\n"),
+    );
+    p.write(
+        "app/Fracht.toml",
+        &(p.read("app/Fracht.toml")
+            .replace("[dependencies]\n", "[dependencies]\ntone = { path = \"../tone\" }\n")
+            + "\n[features]\nshout = []\n\n\
+               [target.'cfg(feature = \"shout\")'.build]\ndefines = [\"APP_SHOUT\"]\n\n\
+               [target.'cfg(not(feature = \"shout\"))'.build]\nexclude = [\"src/shout.cpp\"]\n"),
+    );
+    p.write("app/src/shout.cpp", "const char* shout() { return \"LOUD\"; }\n");
+    p.write(
+        "app/src/main.cpp",
+        "#include <iostream>\nconst char* shout();\nint main() {\n\
+         #ifdef APP_SHOUT\n  std::cout << shout() << '\\n';\n#else\n  std::cout << \"quiet\\n\";\n#endif\n\
+         #ifdef TONE_WARM\n  std::cout << \"warm\\n\";\n#endif\n}\n",
+    );
+    p.fracht("-C app run").assert().success().stdout_has("quiet").stdout_has("warm");
+    p.fracht("-C app run --features shout")
+        .assert()
+        .success()
+        .stdout_has("LOUD")
+        .stdout_has("warm")
+        .stderr_has("Compiling app src/shout.cpp");
+}
+
+#[test]
 fn exported_link_flags_come_after_the_library_that_needs_them() {
     let Some(cxx) = machine::cxx() else { return };
     let p = project().build();
