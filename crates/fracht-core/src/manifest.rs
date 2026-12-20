@@ -53,12 +53,12 @@ pub enum ManifestError {
     )]
     RecipeOnly { key: &'static str },
     #[error("`{key}` under {table} has no effect, because {reason}\n  {advice}")]
-    NoEffect { key: &'static str, table: String, reason: String, advice: &'static str },
+    NoEffect { key: &'static str, table: Table, reason: String, advice: &'static str },
     #[error(
         "`{list}` under {table} has an empty entry\n  \
          on the command line it would take the next argument with it; remove the entry"
     )]
-    EmptyEntry { list: &'static str, table: String },
+    EmptyEntry { list: &'static str, table: Table },
     #[error(
         "`exclude` under [build] chooses among the files fracht compiles, but CMake builds this package\n  \
          leave the files out in its CMakeLists.txt or switch them off through `options` under [build.cmake]"
@@ -157,17 +157,17 @@ impl Manifest {
     /// an empty `-D` would swallow the argument after it.
     fn check_empty_entries(&self) -> Result<(), ManifestError> {
         let (build, exports) = (&self.build, &self.exports);
-        let mut tables: Vec<(String, &Lists<Expandable>)> = vec![
-            ("[build]".to_owned(), &build.lists),
-            ("[build.test]".to_owned(), &build.test.lists),
-            ("[exports]".to_owned(), &exports.lists),
+        let mut tables: Vec<(Table, &Lists<Expandable>)> = vec![
+            (Table::Build(None), &build.lists),
+            (Table::BuildTest(None), &build.test.lists),
+            (Table::Exports(None), &exports.lists),
         ];
         for table in self.target.iter() {
-            let name = |below: &str| format!("[target.'{}'.{below}]", table.cfg);
+            let cfg = || Some(table.cfg.clone());
             tables.extend([
-                (name("build"), &table.build.lists),
-                (name("build.test"), &table.build.test.lists),
-                (name("exports"), &table.exports.lists),
+                (Table::Build(cfg()), &table.build.lists),
+                (Table::BuildTest(cfg()), &table.build.test.lists),
+                (Table::Exports(cfg()), &table.exports.lists),
             ]);
         }
         let empty = tables.into_iter().find_map(|(table, lists)| {
@@ -177,14 +177,15 @@ impl Manifest {
                 .find(|(_, entries)| entries.iter().any(|entry| entry.as_str().is_empty()))?;
             Some((table, list))
         });
-        let profiles = [("dev", &self.profile.dev), ("release", &self.profile.release)];
-        let empty_in_profile = profiles.into_iter().find_map(|(name, profile)| {
+        let profiles =
+            [(ProfileKind::Dev, &self.profile.dev), (ProfileKind::Release, &self.profile.release)];
+        let empty_in_profile = profiles.into_iter().find_map(|(kind, profile)| {
             let (list, _) = profile
                 .lists
                 .named()
                 .into_iter()
                 .find(|(_, entries)| entries.iter().any(String::is_empty))?;
-            Some((format!("[profile.{name}]"), list))
+            Some((Table::Profile(kind), list))
         });
         match empty.or(empty_in_profile) {
             Some((table, list)) => Err(ManifestError::EmptyEntry { list, table }),
@@ -219,7 +220,7 @@ impl Manifest {
 
         /// What one table, unconditional or below `[target.'cfg(…)']`, sets.
         struct Section<'a> {
-            prefix: String,
+            cfg: Option<&'a Cfg>,
             lists: &'a Lists<Expandable>,
             sources: bool,
             options: bool,
@@ -227,14 +228,14 @@ impl Manifest {
         }
         let build = &self.build;
         let mut sections = vec![Section {
-            prefix: String::new(),
+            cfg: None,
             lists: &build.lists,
             sources: build.sources.is_some(),
             options: !build.cmake.options.is_empty(),
             libs: !self.exports.libs.is_empty(),
         }];
         sections.extend(self.target.iter().map(|table| Section {
-            prefix: format!("target.'{}'.", table.cfg),
+            cfg: Some(&table.cfg),
             lists: &table.build.lists,
             sources: !table.build.sources.is_empty(),
             options: !table.build.cmake.options.is_empty(),
@@ -248,41 +249,43 @@ impl Manifest {
             format!("this package {}, so it has no programs to link", self.layout_reason());
         let nothing_compiled = "this recipe names no `sources`, so none of it is compiled";
         let mut unused = Vec::new();
-        let mut check = |is_set: bool, key, table: String, reason: &str, advice| {
+        let mut check = |is_set: bool, key, table: Table, reason: &str, advice| {
             if is_set {
                 let reason = reason.to_owned();
                 unused.push(ManifestError::NoEffect { key, table, reason, advice });
             }
         };
         for section in sections {
-            let table = |name: &str| format!("[{}{name}]", section.prefix);
+            let cfg = || section.cfg.cloned();
             let set = |list: &[Expandable]| !list.is_empty();
             let lists = section.lists;
             if cmake {
                 for (key, list) in lists.named() {
-                    check(set(list), key, table("build"), BY_CMAKE, TO_OPTIONS);
+                    check(set(list), key, Table::Build(cfg()), BY_CMAKE, TO_OPTIONS);
                 }
                 let advice = "its CMakeLists.txt chooses the sources; switch parts off through \
                               `options` under [build.cmake]";
-                check(section.sources, "sources", table("build"), BY_CMAKE, advice);
+                check(section.sources, "sources", Table::Build(cfg()), BY_CMAKE, advice);
                 continue;
             }
-            check(section.options, "options", table("build.cmake"), BY_FRACHT, NEEDS_CMAKE);
+            let options = Table::BuildCMake(cfg());
+            check(section.options, "options", options, BY_FRACHT, NEEDS_CMAKE);
             let advice = "it names what a CMake build installs; the library fracht makes is \
                           linked without it";
-            check(section.libs, "libs", table("exports"), BY_FRACHT, advice);
+            check(section.libs, "libs", Table::Exports(cfg()), BY_FRACHT, advice);
             if !fixed {
                 let advice =
                     "what the programs of its users need belongs in `link-flags` under [exports]";
-                check(set(&lists.link_flags), LINK_FLAGS, table("build"), &no_programs, advice);
+                let link_flags = set(&lists.link_flags);
+                check(link_flags, LINK_FLAGS, Table::Build(cfg()), &no_programs, advice);
             }
             if compiles_nothing {
                 for (key, list) in lists.for_compiling() {
-                    check(set(list), key, table("build"), nothing_compiled, TO_EXPORTS);
+                    check(set(list), key, Table::Build(cfg()), nothing_compiled, TO_EXPORTS);
                 }
             }
         }
-        let build_table = || "[build]".to_owned();
+        let build_table = || Table::Build(None);
         let private_dirs = !build.private_include_dirs.is_empty();
         if cmake {
             let advice = "the directories its users get are `include-dirs` under [exports], \
@@ -293,11 +296,11 @@ impl Manifest {
             check(private_dirs, "private-include-dirs", build_table(), BY_CMAKE, advice);
         } else {
             let minimum = build.cmake.minimum.is_some();
-            check(minimum, "minimum", "[build.cmake]".to_owned(), BY_FRACHT, NEEDS_CMAKE);
+            check(minimum, "minimum", Table::BuildCMake(None), BY_FRACHT, NEEDS_CMAKE);
             let advice =
                 if fixed { "its users get its include/ directory" } else { TO_BUILD_INCLUDE_DIRS };
             let exported_dirs = self.exports.include_dirs.is_some();
-            check(exported_dirs, "include-dirs", "[exports]".to_owned(), BY_FRACHT, advice);
+            check(exported_dirs, "include-dirs", Table::Exports(None), BY_FRACHT, advice);
             if compiles_nothing {
                 let (key, table) = ("private-include-dirs", build_table());
                 check(private_dirs, key, table, nothing_compiled, TO_BUILD_INCLUDE_DIRS);
@@ -370,10 +373,13 @@ impl Manifest {
         }
     }
 
-    /// The `exclude` lists of the target tables, each with the name of its table.
-    pub fn conditional_excludes(&self) -> Vec<(String, &[RelativePath])> {
-        let named = |table: &'_ TargetTable| format!("[target.'{}'.build]", table.cfg);
-        self.target.iter().map(|table| (named(table), &table.build.exclude[..])).collect()
+    /// Every `exclude` list, the unconditional one first, each with its table.
+    pub fn excludes(&self) -> Vec<(Table, &[RelativePath])> {
+        let conditional = self
+            .target
+            .iter()
+            .map(|table| (Table::Build(Some(table.cfg.clone())), &table.build.exclude[..]));
+        std::iter::once((Table::Build(None), &self.build.exclude[..])).chain(conditional).collect()
     }
 
     /// The manifest as it reads on `target` with a compiler of the kind
@@ -532,6 +538,33 @@ impl TryFrom<RawDependency> for Dependency {
 
 fn reject(condition: bool, message: &str) -> Result<(), String> {
     if condition { Err(message.to_owned()) } else { Ok(()) }
+}
+
+/// A table of the manifest that error messages name. A table that can be
+/// conditional has the condition of its `[target.'cfg(…)']` table, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Table {
+    Build(Option<Cfg>),
+    BuildTest(Option<Cfg>),
+    BuildCMake(Option<Cfg>),
+    Exports(Option<Cfg>),
+    Profile(ProfileKind),
+}
+
+impl fmt::Display for Table {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (cfg, name) = match self {
+            Self::Build(cfg) => (cfg, "build"),
+            Self::BuildTest(cfg) => (cfg, "build.test"),
+            Self::BuildCMake(cfg) => (cfg, "build.cmake"),
+            Self::Exports(cfg) => (cfg, "exports"),
+            Self::Profile(kind) => return write!(f, "[profile.{}]", kind.dir_name()),
+        };
+        match cfg {
+            Some(cfg) => write!(f, "[target.'{cfg}'.{name}]"),
+            None => write!(f, "[{name}]"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -1291,6 +1324,19 @@ mod tests {
             Lists { defines: vec!["A", "B"], flags: vec!["-f"], link_flags: vec!["-s"] }
         );
         assert!(!lists.is_empty() && Lists::<&str>::new().is_empty());
+    }
+
+    #[test]
+    fn tables_are_named_as_they_are_written() {
+        let unix: Cfg = "cfg(unix)".parse().unwrap();
+        assert_eq!(Table::Build(None).to_string(), "[build]");
+        assert_eq!(Table::BuildCMake(None).to_string(), "[build.cmake]");
+        assert_eq!(
+            Table::BuildTest(Some(unix.clone())).to_string(),
+            "[target.'cfg(unix)'.build.test]"
+        );
+        assert_eq!(Table::Exports(Some(unix)).to_string(), "[target.'cfg(unix)'.exports]");
+        assert_eq!(Table::Profile(ProfileKind::Release).to_string(), "[profile.release]");
     }
 
     #[test]

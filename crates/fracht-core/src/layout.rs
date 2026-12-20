@@ -4,11 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::manifest::{ProfileKind, ProgramTable, RelativePath};
+use crate::manifest::{ProfileKind, ProgramTable, RelativePath, Table};
 use crate::name::{InvalidName, PackageName};
 
-/// The table of the settings that apply on every system.
-pub const UNCONDITIONAL: &str = "[build]";
 pub const INCLUDE_DIR: &str = "include";
 pub const SOURCE_DIR: &str = "src";
 pub const TEST_DIR: &str = "tests";
@@ -91,10 +89,11 @@ fn excluded<P: AsRef<str>>(patterns: &[P], file: &str) -> bool {
 /// What the manifest says about a package in the fixed layout.
 pub struct Rules<'a> {
     pub package: &'a PackageName,
+    /// What is left out on every system.
     pub exclude: &'a [RelativePath],
-    /// The `exclude` lists of the target tables, each with the name of its table.
-    /// They are checked like `exclude`; which of them apply is decided later.
-    pub conditional_exclude: Vec<(String, &'a [RelativePath])>,
+    /// Every `exclude` list, each with its table. All of them are checked;
+    /// which of the conditional ones apply is decided later.
+    pub excludes: Vec<(Table, &'a [RelativePath])>,
     pub programs: &'a [ProgramTable],
     pub test_programs: &'a [ProgramTable],
 }
@@ -128,7 +127,7 @@ impl fmt::Display for Origin {
 pub enum LayoutError {
     /// Reported by the caller, which knows where the package lies.
     #[error("the `exclude` pattern `{pattern}` under {table} matches none of the sources")]
-    UnmatchedExclude { table: String, pattern: String },
+    UnmatchedExclude { table: Table, pattern: String },
     #[error(
         "{file} would make the program `{name}`, but that is not a valid name: {reason}\n  \
          program names follow the rules of package names; rename the {kind}"
@@ -211,13 +210,7 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
         .chain(&outside)
         .map(String::as_str)
         .collect();
-    let unconditional = (UNCONDITIONAL.to_owned(), rules.exclude);
-    for (table, exclude) in std::iter::once(&unconditional).chain(&rules.conditional_exclude) {
-        if let Some(pattern) = unmatched(exclude, &compiled) {
-            let (table, pattern) = (table.clone(), pattern.to_owned());
-            return Err(LayoutError::UnmatchedExclude { table, pattern });
-        }
-    }
+    check_excludes(&rules.excludes, &compiled)?;
     sources.exclude(rules.exclude);
     in_bin.retain(|file| !excluded(rules.exclude, file));
     outside.retain(|file| !excluded(rules.exclude, file));
@@ -382,8 +375,23 @@ fn claim(
     Ok(claimed.into_iter().collect())
 }
 
+/// Refuses an `exclude` pattern that matches none of `compiled`, the files
+/// that are compiled on some system: it would be a typo.
+pub fn check_excludes(
+    excludes: &[(Table, &[RelativePath])],
+    compiled: &[&str],
+) -> Result<(), LayoutError> {
+    for (table, exclude) in excludes {
+        if let Some(pattern) = unmatched(exclude, compiled) {
+            let (table, pattern) = (table.clone(), pattern.to_owned());
+            return Err(LayoutError::UnmatchedExclude { table, pattern });
+        }
+    }
+    Ok(())
+}
+
 /// The first of `patterns` that matches none of `files`.
-pub fn unmatched<'a, P: AsRef<str>>(patterns: &'a [P], files: &[&str]) -> Option<&'a str> {
+fn unmatched<'a, P: AsRef<str>>(patterns: &'a [P], files: &[&str]) -> Option<&'a str> {
     patterns.iter().map(AsRef::as_ref).find(|pattern| !files.iter().any(|file| fits(pattern, file)))
 }
 
@@ -673,7 +681,7 @@ mod tests {
         let rules = Rules {
             package: &manifest.package.name,
             exclude: &manifest.build.exclude,
-            conditional_exclude: manifest.conditional_excludes(),
+            excludes: manifest.excludes(),
             programs: &manifest.programs,
             test_programs: &manifest.test_programs,
         };
@@ -775,7 +783,7 @@ mod tests {
         assert_eq!(
             error.unwrap_err(),
             LayoutError::UnmatchedExclude {
-                table: "[build]".to_owned(),
+                table: Table::Build(None),
                 pattern: "src/legasy/**".to_owned()
             }
         );
