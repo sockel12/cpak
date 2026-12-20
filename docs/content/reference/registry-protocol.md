@@ -46,7 +46,7 @@ The file holds one JSON object per line, one line per version, in any order. Bla
 |---|---|
 | `name` | Package name: lowercase letters, digits, `-` and `_`; starts with a letter; at most 64 characters. |
 | `vers` | SemVer 2.0 version. |
-| `cxx-std` | The oldest C++ standard the version compiles with: `98`, `11`, `14`, `17`, `20`, `23` or `26`. |
+| `cxx-std` | Optional. The oldest C++ standard the version needs of the packages that use it: `98`, `11`, `14`, `17`, `20`, `23` or `26`. Absent for a package without `cxx-std`, and for a library in C whose only C++ is its tests. A version without it fits any standard. |
 | `deps` | Optional. Dependencies, each with `name`, `req` (a version requirement) and optionally `registry`, the configured name of another registry. Development dependencies are not listed. |
 | `sha256` | SHA-256 of the archive, 64 lowercase hexadecimal digits. |
 | `yanked` | Optional, default `false`. `true` hides the version from new resolutions. Lockfiles that name it keep working. |

@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fracht_core::cxx_std::CxxStd;
-use fracht_core::doctor::{self, Compiler, Facts, Lookup, Report, Requirement, Standard};
+use fracht_core::doctor::{
+    self, CStandard, Compiler, Facts, Lookup, Report, Requirement, Standard,
+};
 use fracht_core::tools::{self as tool, Tool};
 
 use crate::detect::{self, DetectError, Env, Support};
@@ -48,12 +50,20 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
 
 fn compiler(env: &Env) -> Result<Compiler, DetectError> {
     // Every compiler accepts C++98, so this finds the tools whatever a package asks for.
-    let toolchain = detect::detect(env, CxxStd::Cxx98)?;
+    let toolchain = detect::detect(env, Some(CxxStd::Cxx98))?;
     let standards = detect::supported_standards(&toolchain.cxx)?
         .into_iter()
         .map(|Support { standard, complete }| Standard { standard, complete })
         .collect();
-    Ok(Compiler { toolchain, standards })
+    // A C compiler that does not answer is reported as knowing no standard.
+    let c_id = detect::identify_c(&toolchain.cc).ok();
+    let c_standards = match c_id {
+        Some(_) => detect::supported_c_standards(&toolchain.cc).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let c_standards =
+        c_standards.into_iter().map(|(year, complete)| CStandard { year, complete }).collect();
+    Ok(Compiler { toolchain, standards, c_id, c_standards })
 }
 
 fn lookup(tool: &Tool, env: &Env) -> Lookup {
@@ -88,6 +98,7 @@ fn package(start: &Path, env: &Env) -> Option<Result<doctor::Package, String>> {
             name: manifest.package.name.to_string(),
             version: manifest.package.version.to_string(),
             cxx_std: manifest.package.cxx_std,
+            c_std: manifest.package.c_std,
             requirements: manifest.tools.into_iter().map(requirement).collect(),
         }
     }))

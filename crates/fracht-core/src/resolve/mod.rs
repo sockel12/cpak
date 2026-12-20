@@ -37,8 +37,8 @@ pub trait PackageSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub version: Version,
-    /// The oldest C++ standard this version compiles with.
-    pub cxx_std: CxxStd,
+    /// The oldest C++ standard this version compiles with, if it asks for one.
+    pub cxx_std: Option<CxxStd>,
     pub dependencies: Vec<(PackageName, VersionReq)>,
     pub yanked: bool,
 }
@@ -47,8 +47,8 @@ pub struct Candidate {
 pub struct Request<'a> {
     pub root: &'a PackageName,
     pub root_version: &'a Version,
-    /// The standard the project is compiled with.
-    pub cxx_std: CxxStd,
+    /// The standard the project is compiled with, if it names one.
+    pub cxx_std: Option<CxxStd>,
     pub dependencies: &'a [(PackageName, VersionReq)],
     /// Versions from the lockfile. Each is kept as long as it still satisfies
     /// every requirement.
@@ -68,6 +68,16 @@ pub enum ResolveError<E: std::error::Error + 'static> {
     NoSolution { explanation: String },
     #[error("cannot look up the versions of `{package}`: {source}")]
     Source { package: PackageName, source: E },
+}
+
+/// Whether a version that asks for the C++ standard `needed` may be used in a
+/// project compiled with `project`. A project that names no C++ standard
+/// takes any; whether it can build what it chose is decided when it builds.
+pub fn fits(needed: Option<CxxStd>, project: Option<CxxStd>) -> bool {
+    match (needed, project) {
+        (Some(needed), Some(project)) => needed <= project,
+        _ => true,
+    }
 }
 
 pub fn resolve<E: std::error::Error + 'static>(
@@ -137,8 +147,10 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         for candidate in candidates {
             if candidate.yanked && locked != Some(&candidate.version) {
                 listing.rejected.push((candidate.version, Rejection::Yanked));
-            } else if candidate.cxx_std > self.request.cxx_std {
-                listing.rejected.push((candidate.version, Rejection::NeedsStd(candidate.cxx_std)));
+            } else if let Some(needed) =
+                candidate.cxx_std.filter(|needed| !fits(Some(*needed), self.request.cxx_std))
+            {
+                listing.rejected.push((candidate.version, Rejection::NeedsStd(needed)));
             } else {
                 listing.usable.push(candidate);
             }

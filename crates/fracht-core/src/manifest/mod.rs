@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::c_std::CStd;
 use crate::checksum::Sha256;
 use crate::cxx_std::CxxStd;
 use crate::layout;
@@ -172,6 +173,17 @@ impl Manifest {
             && self.build.system == BuildSystem::Native
             && self.build.sources.is_none()
     }
+
+    /// What arranges the files of a package in the fixed layout.
+    pub fn layout_rules(&self) -> layout::Rules<'_> {
+        layout::Rules {
+            package: &self.package.name,
+            exclude: &self.build.exclude,
+            excludes: self.excludes(),
+            programs: &self.programs,
+            test_programs: &self.test_programs,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -179,8 +191,10 @@ impl Manifest {
 pub struct Package {
     pub name: PackageName,
     pub version: Version,
-    /// The oldest C++ standard the package compiles with.
-    pub cxx_std: CxxStd,
+    /// The oldest C++ standard the package compiles with. Required if it has C++ sources.
+    pub cxx_std: Option<CxxStd>,
+    /// The standard its C sources are compiled with. Required if it has C sources.
+    pub c_std: Option<CStd>,
     pub description: Option<String>,
     pub license: Option<String>,
     /// The upstream version when it is not valid SemVer, e.g. `1.1.1w`.
@@ -217,7 +231,8 @@ mod tests {
     fn minimal_manifest_is_a_native_package_with_default_profiles() {
         let manifest = parse_with("").unwrap();
         assert_eq!(manifest.package.name.as_str(), "hello");
-        assert_eq!(manifest.package.cxx_std, CxxStd::Cxx17);
+        assert_eq!(manifest.package.cxx_std, Some(CxxStd::Cxx17));
+        assert_eq!(manifest.package.c_std, None);
         assert!(manifest.uses_fixed_layout());
         assert_eq!(manifest.profile(ProfileKind::Dev).opt_level, OptLevel::O0);
         assert!(!manifest.profile(ProfileKind::Release).debug);

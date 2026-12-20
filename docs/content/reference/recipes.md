@@ -33,7 +33,7 @@ The published archive of a recipe holds only its `Fracht.toml` and the top-level
 [package]
 name = "tiny"
 version = "1.0.0"
-cxx-std = "98"
+c-std = "gnu99"
 
 [source]
 url = "https://example.com/tiny-1.0.tar.gz"
@@ -53,7 +53,7 @@ system-libs = ["m"]
 
 - An entry without `*` is a path and is used as written.
 - An entry with `*` is a pattern. `*` matches part of one file or directory name, and `**` matches any number of directories. A pattern selects only files ending in `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` or `.CPP`. Examples: `src/*.cc`, `src/**/*.cc`, `src/**/u*.cc`.
-- `.c` files are compiled with the C compiler and without `-std=`. The others are compiled with the C++ compiler and the standard of the package you build: one standard applies to the whole build, see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#cxx-std" >}}).
+- `.c` files are compiled with the C compiler and the recipe's own `c-std`, see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#c-std" >}}). The others are compiled with the C++ compiler and the standard of the package you build: one C++ standard applies to the whole build, see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#cxx-std" >}}).
 - Everything is compiled with `-w`, also when you build the recipe itself in its own directory: the warnings are upstream's. A package that names its `sources` but has no `[source]` table is your own code and gets `-Wall -Wextra` when you build it.
 
 `exclude` takes files out of what `sources` selects, such as the sources of another platform. Its entries are relative to the unpacked code as well, and each must match one of the selected files:
@@ -66,7 +66,7 @@ exclude = ["src/win32/*.c"]
 
 `include-dirs` are the directories dependents get on their include path. The default is `include`. `private-include-dirs` are used only to build the recipe. Both are relative to the unpacked code, and `"."` is its root. `defines`, `flags` and `link-flags` work as in [the manifest]({{< relref "reference/manifest.md" >}}).
 
-`cxx-std` is the oldest standard the upstream code builds with. It is a minimum: the recipe is compiled with the standard of the package you build, which must be at least this one. A recipe without `sources` and without `system = "cmake"` provides headers only. Nothing of it is compiled, so `defines`, `flags`, `link-flags` and `private-include-dirs` under `[build]` would have no effect and are an error; put what users need into `[exports]`. A recipe has no programs, so `[build] link-flags` is an error in any recipe.
+`c-std` is required if the recipe compiles C, `cxx-std` if it compiles C++. `cxx-std` is the oldest standard the upstream code builds with. It is a minimum: the recipe is compiled with the standard of the package you build, which must be at least this one. A recipe without `sources` and without `system = "cmake"` provides headers only. Nothing of it is compiled, so `defines`, `flags`, `link-flags` and `private-include-dirs` under `[build]` would have no effect and are an error; put what users need into `[exports]`. A recipe has no programs, so `[build] link-flags` is an error in any recipe.
 
 ### A library that needs frameworks or system switches
 
@@ -76,7 +76,7 @@ A library that its users can link only with extra linker arguments says so in `[
 [package]
 name = "window"
 version = "0.3.0"
-cxx-std = "11"
+c-std = "99"
 
 [source]
 url = "https://example.com/window-0.3.tar.gz"
@@ -214,9 +214,9 @@ system-libs = ["ws2_32", "crypt32"]
 | Setting | Value |
 |---|---|
 | `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, `CMAKE_AR` | The compiler and archiver fracht found. |
-| `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The `cxx-std` of the package you build, which applies to the whole build, `ON`, `OFF`. |
+| `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The `cxx-std` of the package you build, which applies to the whole build, `ON`, `OFF`. Not set if that package has no `cxx-std`. |
 | `CMAKE_CXX_FLAGS` | The `-std=` flag, which CMake older than 3.1 needs, followed by the exported flags described below. |
-| `CMAKE_C_FLAGS` | The exported flags, if there are any. |
+| `CMAKE_C_FLAGS` | The `-std=` flag of the recipe's own `c-std`, if it has one, followed by the exported flags. |
 | `CMAKE_C_STANDARD_LIBRARIES`, `CMAKE_CXX_STANDARD_LIBRARIES` | The exported link flags, if there are any. CMake appends them to every link command. |
 | `CMAKE_BUILD_TYPE` | Always `Release`. |
 | `CMAKE_C_FLAGS_RELEASE`, `CMAKE_CXX_FLAGS_RELEASE` | The flags of the profile: `-O0 -g` for dev, `-O2 -DNDEBUG` for release, followed by the profile's `defines` as `-D<define>` and its `flags`. |

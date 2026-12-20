@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
+use fracht_core::c_std::{CStd, CYear};
 use fracht_core::cxx_std::CxxStd;
 use fracht_core::license::{self, License};
 use fracht_core::manifest::Manifest;
 use fracht_core::name::PackageName;
 use fracht_core::template::TemplateFile;
-use fracht_core::{brand, layout, template};
+use fracht_core::{brand, layout, manifest_edit, template};
 use fracht_ops::detect::{self, Env};
 use fracht_ops::fsx;
 use fracht_ops::home::Home;
@@ -15,6 +16,10 @@ use fracht_ops::vcs::{self, Repository};
 use crate::{Context, templates};
 
 const DEFAULT_STANDARD: CxxStd = CxxStd::Cxx17;
+/// For C code that `init` finds. It was almost certainly built with the
+/// compiler's default, a GNU dialect, and the strict one hides POSIX
+/// functions such as `strdup`.
+const INIT_C_STANDARD: CStd = CStd::gnu(CYear::C11);
 const GITIGNORE: &str = ".gitignore";
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -94,7 +99,8 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         Some(manifest) => manifest_name(manifest, options.name.as_deref())?,
         None => package_name(&dir, options.name.as_deref())?,
     };
-    let known_std = options.cxx_std.or(existing.as_ref().map(|manifest| manifest.package.cxx_std));
+    let known_std =
+        options.cxx_std.or(existing.as_ref().and_then(|manifest| manifest.package.cxx_std));
     let cxx_std = known_std.unwrap_or_else(|| default_standard(context));
     let code = match mode {
         Mode::Create => Code::default(),
@@ -105,7 +111,16 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
     let files = templates::load(home.as_ref(), options.template.as_deref(), !lib)?;
 
     let values = template::Values { name: &name, cxx_std, license: &options.license };
-    let rendered = template::render(&files, &values)?;
+    let mut rendered = template::render(&files, &values)?;
+    let c_std = code.has_c.then_some(INIT_C_STANDARD);
+    if let Some(c_std) = c_std
+        && let Some(manifest) = rendered.iter_mut().find(|file| file.path == brand::MANIFEST_FILE)
+    {
+        let text = String::from_utf8_lossy(&manifest.contents).into_owned();
+        let edited =
+            manifest_edit::set_package_value(&text, "c-std", &c_std.spelling(), "cxx-std")?;
+        manifest.contents = edited.into_bytes();
+    }
     let gitignore = rendered
         .iter()
         .find(|file| file.path == GITIGNORE && dir.join(GITIGNORE).is_file())
@@ -150,6 +165,16 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         let paths: Vec<&str> = left_out.iter().map(|file| file.path.as_str()).collect();
         context.shell.note(code.explain(&paths));
     }
+    if let Some(c_std) = c_std
+        && to_write.iter().any(|file| file.path == brand::MANIFEST_FILE)
+    {
+        context.shell.note(format!(
+            "the package has C sources, so {} sets c-std = \"{}\", the GNU dialect of C11\n  \
+             change it to the standard the code is written for, such as \"99\" or \"gnu17\"",
+            brand::MANIFEST_FILE,
+            c_std.spelling()
+        ));
+    }
     Ok(())
 }
 
@@ -185,6 +210,8 @@ struct Code {
     in_tests: bool,
     /// Relative to `src/`.
     main: Option<String>,
+    /// Whether any of it is C.
+    has_c: bool,
 }
 
 impl Code {
@@ -195,8 +222,9 @@ impl Code {
         };
         let src = code_below(layout::SOURCE_DIR)?;
         let main = src.iter().find(|file| layout::is_main_source(file)).cloned();
-        let in_tests = !code_below(layout::TEST_DIR)?.is_empty();
-        Ok(Self { in_src: !src.is_empty(), in_tests, main })
+        let tests = code_below(layout::TEST_DIR)?;
+        let has_c = src.iter().chain(&tests).any(|file| layout::is_c_source(file));
+        Ok(Self { in_src: !src.is_empty(), in_tests: !tests.is_empty(), main, has_c })
     }
 
     fn keeps_out(&self, path: &str) -> bool {

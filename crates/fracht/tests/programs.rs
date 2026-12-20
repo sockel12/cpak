@@ -350,7 +350,8 @@ fn links_to_nothing_and_link_loops_do_not_stop_the_build() {
 
 #[test]
 fn program_written_in_c_is_linked_with_the_c_compiler() {
-    let manifest = "[package]\nname = \"cjson\"\nversion = \"1.7.18\"\ncxx-std = \"11\"\n";
+    let manifest =
+        "[package]\nname = \"cjson\"\nversion = \"1.7.18\"\ncxx-std = \"11\"\nc-std = \"99\"\n";
     let p = project()
         .file("Fracht.toml", manifest)
         .file("include/cjson/cjson.h", "int parse(void);\n")

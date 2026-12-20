@@ -249,8 +249,8 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
             return None;
         }
         let mut text = clauses.join(" and ");
-        if needs_newer_standard {
-            text.push_str(&format!(", but the project is set to {}", self.catalog.request.cxx_std));
+        if needs_newer_standard && let Some(project) = self.catalog.request.cxx_std {
+            text.push_str(&format!(", but the project is set to {project}"));
         }
         Some(text)
     }

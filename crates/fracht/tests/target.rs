@@ -250,7 +250,7 @@ fn recipe_sources_and_cmake_options_per_target() {
     let p = package("app").file("Fracht.toml", manifest).build();
     p.write(
         "../portable/Fracht.toml",
-        "[package]\nname = \"portable\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+        "[package]\nname = \"portable\"\nversion = \"1.0.0\"\nc-std = \"99\"\n\n\
          [build]\nsources = [\"lib/*.c\"]\ninclude-dirs = [\"lib\"]\n\n\
          [target.'cfg(unix)'.build]\nsources = [\"lib/unix/*.c\"]\n\n\
          [target.'cfg(windows)'.build]\nsources = [\"lib/win/io.c\"]\n",
