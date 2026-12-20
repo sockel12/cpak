@@ -369,6 +369,10 @@ impl Progress for Watching<'_> {
     fn diagnostics(&self, action: &Action, output: &str) {
         self.shell.diagnostics(action, output);
     }
+
+    fn repeated(&self, action: &Action, output: &str) {
+        self.shell.repeated(action, output);
+    }
 }
 
 fn unnamed_libraries(package: &str, unnamed: &[String], libs: &[String]) -> String {

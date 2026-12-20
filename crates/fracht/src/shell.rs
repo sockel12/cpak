@@ -105,6 +105,8 @@ impl Progress for Shell {
             stderr(output);
         }
     }
+
+    fn repeated(&self, _: &Action, _: &str) {}
 }
 
 #[cfg(test)]
