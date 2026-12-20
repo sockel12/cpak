@@ -69,6 +69,8 @@ $ clangd --query-driver=/opt/gcc-13/bin/*
 
 `fracht doctor` prints this argument with the right directory.
 
+For `Fracht.toml` and the settings files, an editor can run [`fracht lsp`]({{< relref "commands/fracht-lsp.md" >}}), which reports mistakes as `fracht build` does, completes tables, keys and values, and explains keys.
+
 Other tools learn the package's programs and test programs, and where a build puts them, from `fracht metadata`, which prints them as JSON without building. `fracht test --no-run` builds the test programs without running them.
 
 ## Clean

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 clap.workspace = true
 fracht-core.workspace = true
+fracht-lsp.workspace = true
 fracht-ops.workspace = true
 include_dir.workspace = true
 

@@ -31,7 +31,7 @@ pub enum CompilerKind {
 }
 
 impl Os {
-    const ALL: [(Self, &'static str); 4] = [
+    pub const ALL: [(Self, &'static str); 4] = [
         (Self::Linux, "linux"),
         (Self::Macos, "macos"),
         (Self::Windows, "windows"),
@@ -44,7 +44,7 @@ impl Os {
 }
 
 impl Arch {
-    const ALL: [(Self, &'static str); 4] = [
+    pub const ALL: [(Self, &'static str); 4] = [
         (Self::X86, "x86"),
         (Self::X86_64, "x86_64"),
         (Self::Arm, "arm"),
@@ -53,7 +53,7 @@ impl Arch {
 }
 
 impl CompilerKind {
-    const ALL: [(Self, &'static str); 3] =
+    pub const ALL: [(Self, &'static str); 3] =
         [(Self::Gcc, "gcc"), (Self::Clang, "clang"), (Self::Msvc, "msvc")];
 }
 
