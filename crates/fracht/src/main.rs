@@ -49,6 +49,8 @@ enum Command {
     Clean,
     /// Write build/compile_commands.json without compiling
     Compdb(build::CompdbArgs),
+    /// Print the package, its programs and its test programs as JSON
+    Metadata(commands::metadata::MetadataArgs),
     /// Show the package's dependencies as a tree
     Tree(deps::NetworkArgs),
     /// Add a dependency to Fracht.toml
@@ -114,6 +116,7 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
         Command::Test(args) => return build::test(&context, &args),
         Command::Clean => build::clean(&context)?,
         Command::Compdb(args) => build::compdb(&context, &args)?,
+        Command::Metadata(args) => commands::metadata::metadata(&context, &args)?,
         Command::Tree(args) => deps::tree(&context, &args)?,
         Command::Add(args) => deps::add(&context, &args)?,
         Command::Remove(args) => deps::remove(&context, &args)?,

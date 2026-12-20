@@ -15,6 +15,7 @@ pub mod license;
 pub mod lockfile;
 pub mod manifest;
 pub mod manifest_edit;
+pub mod metadata;
 pub mod name;
 pub mod path;
 pub mod placeholder;

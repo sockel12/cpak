@@ -9,6 +9,7 @@ Build and run the package's tests.
 
 ```text
 fracht test [OPTIONS] [--test <NAME>] [FILTER] [-- <ARGS>...]
+fracht test [OPTIONS] [--test <NAME>] --no-run
 ```
 
 ## Description
@@ -21,6 +22,8 @@ fracht test [OPTIONS] [--test <NAME>] [FILTER] [-- <ARGS>...]
 With `--target`, the test programs are below `build/target/<triple>/<profile>/bin/`, and one that this machine cannot execute gives the error of [cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}).
 
 The test programs run one after the other, the default one first, then the `[[test]]` tables in the order of the manifest. Each run starts with a `Running build/<profile>/bin/<file>` line, so the output that follows belongs to that program. `--test <name>` runs only one.
+
+`--no-run` builds the test programs and runs none. It ends with a `Built build/<profile>/bin/<file>` line for each test program, or with `--test <name>` for that one, and with exit code 0 once the build has succeeded. A `FILTER` or arguments after `--` together with `--no-run` are a usage error. [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) names the test programs and where they are.
 
 The test programs start in the directory `fracht test` was started in, or in the one given with `-C`. A test that opens files by relative paths therefore depends on where `fracht test` is run; `fracht -C <package> test` runs it from the package's root wherever you are.
 
@@ -47,6 +50,7 @@ The filter and the arguments after `--` go to every test program that runs. A `F
 | `[FILTER]` | Run only the matching tests: a googletest filter, or for other frameworks their test spec |
 | `[ARGS]...` | Arguments for every test program that runs, such as --gtest_repeat=10 |
 | `--test <NAME>` | Run only this test program; the default one has the package's name. |
+| `--no-run` | Build the test programs without running them. |
 | `-C, --directory <DIR>` | Run as if started in this directory. |
 | `--release` | Build with optimizations, into build/release. |
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
@@ -90,7 +94,14 @@ $ fracht test --release
 
 Runs the tests of the release build.
 
+```console
+$ fracht test --no-run
+```
+
+Builds the test programs, for running them under a debugger, for example.
+
 ## See also
 
 - [`fracht build`]({{< relref "commands/fracht-build.md" >}})
+- [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}})
 - [Testing]({{< relref "guide/testing.md" >}})

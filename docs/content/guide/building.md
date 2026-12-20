@@ -71,6 +71,8 @@ $ clangd --query-driver=/opt/gcc-13/bin/*
 
 For `Fracht.toml` and the settings files, an editor can run [`fracht lsp`]({{< relref "commands/fracht-lsp.md" >}}), which reports mistakes as `fracht build` does, completes tables, keys and values, and explains keys.
 
+Other tools learn the package's programs and test programs, and where a build puts them, from `fracht metadata`, which prints them as JSON without building. `fracht test --no-run` builds the test programs without running them.
+
 ## Clean
 
 ```console
@@ -82,4 +84,4 @@ This removes the build output in `build/`, and `build/` itself if nothing of you
 ## See also
 
 - [Build output and caches]({{< relref "reference/build-output.md" >}})
-- [`fracht build`]({{< relref "commands/fracht-build.md" >}}), [`fracht run`]({{< relref "commands/fracht-run.md" >}}), [`fracht compdb`]({{< relref "commands/fracht-compdb.md" >}}), [`fracht clean`]({{< relref "commands/fracht-clean.md" >}})
+- [`fracht build`]({{< relref "commands/fracht-build.md" >}}), [`fracht run`]({{< relref "commands/fracht-run.md" >}}), [`fracht compdb`]({{< relref "commands/fracht-compdb.md" >}}), [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}), [`fracht clean`]({{< relref "commands/fracht-clean.md" >}})

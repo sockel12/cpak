@@ -8,6 +8,7 @@ pub const LOCK_FILE: &str = "Fracht.lock";
 pub const ARCHIVE_EXTENSION: &str = "fracht";
 pub const HOME_ENV: &str = "FRACHT_HOME";
 pub const HOME_DIR_NAME: &str = ".fracht";
+pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 /// What `--version` prints after the tool name, for example `0.1.1 (667d087fc 2026-12-19)`.
 /// The commit is left out when the build could not find out which one it was.
@@ -15,7 +16,7 @@ pub fn version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| {
         let commit = option_env!("FRACHT_COMMIT").zip(option_env!("FRACHT_COMMIT_DATE"));
-        format_version(env!("CARGO_PKG_VERSION"), commit)
+        format_version(RELEASE, commit)
     })
 }
 

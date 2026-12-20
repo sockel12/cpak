@@ -9,7 +9,7 @@ use crate::c_std::CStd;
 use crate::checksum::Sha256;
 use crate::cmake::{self, ImportedPackage, ToolchainFile};
 use crate::cxx_std::{CxxStandard, CxxStd};
-use crate::layout::{self, Program};
+use crate::layout::{self, Linked, Program};
 use crate::manifest::{LinkMode, Lists, OptLevel, Profile};
 use crate::name::PackageName;
 use crate::toolchain::{StdFlag, Toolchain};
@@ -234,21 +234,13 @@ pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
 
     let package = root.label();
     let linked = link_order(input.units, input.root, false);
-    let main = root.main.iter().map(|main| (package, std::slice::from_ref(main)));
-    let others = root.programs.iter().map(|program| (program.name.as_str(), &program.sources[..]));
-    for (name, sources) in main.chain(others) {
-        let executable = planner.executable(name, name, sources, Role::Main, &linked);
+    for program in layout::programs(package, root.main.as_ref(), &root.programs) {
+        let executable = planner.executable(&program, Role::Main, &linked);
         planner.plan.programs.push(executable);
     }
     if with_dev {
-        let default = (!root.test_sources.is_empty())
-            .then(|| (package, layout::test_program_file(package, None), &root.test_sources[..]));
-        let others = root.test_programs.iter().map(|program| {
-            let name = program.name.as_str();
-            (name, layout::test_program_file(package, Some(name)), &program.sources[..])
-        });
-        for (name, file_name, sources) in default.into_iter().chain(others) {
-            let executable = planner.executable(name, &file_name, sources, Role::Test, &order);
+        for test in layout::test_programs(package, &root.test_sources, &root.test_programs) {
+            let executable = planner.executable(&test, Role::Test, &order);
             planner.plan.tests.push(executable);
         }
     }
@@ -516,22 +508,15 @@ impl Planner<'_> {
         })
     }
 
-    fn executable(
-        &mut self,
-        name: &str,
-        file_name: &str,
-        sources: &[String],
-        role: Role,
-        units: &[usize],
-    ) -> Executable {
+    fn executable(&mut self, linked: &Linked<'_>, role: Role, units: &[usize]) -> Executable {
         let root = self.input.root;
         let objects: Vec<usize> =
-            sources.iter().map(|source| self.compile(root, source, role)).collect();
-        let path = self.input.out_dir.join(layout::BIN_DIR).join(file_name);
-        let c_only = sources.iter().all(|source| layout::is_c_source(source))
+            linked.sources.iter().map(|source| self.compile(root, source, role)).collect();
+        let path = layout::executable_path(self.input.out_dir, &linked.file);
+        let c_only = linked.sources.iter().all(|source| layout::is_c_source(source))
             && units.iter().all(|&unit| is_c_only(&self.input.units[unit]));
         self.link(&objects, units, &path, c_only);
-        Executable { name: name.to_owned(), path }
+        Executable { name: linked.name.to_owned(), path }
     }
 
     /// A program of C only is linked with the C compiler, which leaves out the C++ runtime.

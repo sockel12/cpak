@@ -173,11 +173,7 @@ impl Workspace {
         let profile = manifest.profile(profile_kind);
         let identity = toolchain.identity();
         let configuration = profile.fingerprint();
-        let out_dir = graph
-            .root()
-            .root
-            .join(layout::BUILD_DIR)
-            .join(layout::profile_dir(options.target.as_ref(), profile_kind));
+        let out_dir = layout::out_dir(&graph.root().root, options.target.as_ref(), profile_kind);
         // The identity names the target and the compiler, so a dependency's
         // directory also stands for the target tables that applied to it.
         let target = toolchain.target.target();
@@ -236,7 +232,7 @@ impl Workspace {
     /// Writes `build/compile_commands.json`, covering the tests as well so
     /// that editors understand every file of the package.
     pub fn write_compile_commands(&self) -> crate::Result<PathBuf> {
-        let path = self.build_dir().join(layout::COMPILE_COMMANDS_FILE);
+        let path = layout::compile_commands_file(&self.root().root);
         let contents = compdb::compile_commands(&self.plan(true));
         // Rewriting an unchanged file would make editors reload it for nothing.
         if fsx::read_to_string(&path).ok().as_ref() != Some(&contents) {
