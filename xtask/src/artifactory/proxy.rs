@@ -63,8 +63,10 @@ impl Proxy {
                         ca: tls.join("ca.pem"),
                     };
                 }
-                // Another program took a port between our check and Docker's bind.
-                Err(error) if attempt < 3 && error.to_string().contains("already in use") => {}
+                // Another program may have taken a port between our check and
+                // Docker's bind. Docker says so only in prose, so any failure
+                // gets new ports; one that has another cause fails three times.
+                Err(_) if attempt < 3 => {}
                 Err(error) => return Err(error),
             }
         };

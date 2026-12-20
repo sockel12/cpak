@@ -259,8 +259,11 @@ pub struct Fracht {
 }
 
 pub struct Ran {
+    pub success: bool,
     pub stdout: String,
     pub stderr: String,
+    /// The command and where it ran, for messages.
+    pub what: String,
 }
 
 impl Ran {
@@ -305,39 +308,36 @@ impl Fracht {
         command
     }
 
-    fn run(&self, dir: &Path, args: &[&str]) -> Result<(bool, Ran, String)> {
+    fn run(&self, dir: &Path, args: &[&str]) -> Result<Ran> {
         let result = output(&mut self.command(dir, args))?;
-        let ran = Ran {
+        Ok(Ran {
+            success: result.status.success(),
             stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
-        };
-        Ok((
-            result.status.success(),
-            ran,
-            format!("`fracht {}` in {}", args.join(" "), dir.display()),
-        ))
+            what: format!("`fracht {}` in {}", args.join(" "), dir.display()),
+        })
     }
 
     pub fn ok(&self, dir: &Path, args: &[&str]) -> Result<Ran> {
-        let (success, ran, what) = self.run(dir, args)?;
-        if success {
+        let ran = self.run(dir, args)?;
+        if ran.success {
             Ok(ran)
         } else {
-            Err(format!("{what} failed:\n{}{}", ran.stdout, ran.stderr).into())
+            Err(format!("{} failed:\n{}{}", ran.what, ran.stdout, ran.stderr).into())
         }
     }
 
     pub fn fails(&self, dir: &Path, args: &[&str], needles: &[&str]) -> Result<Ran> {
-        let (success, ran, what) = self.run(dir, args)?;
-        if success {
+        let ran = self.run(dir, args)?;
+        if ran.success {
             return Err(format!(
-                "{what} succeeded but should have failed:\n{}{}",
-                ran.stdout, ran.stderr
+                "{} succeeded but should have failed:\n{}{}",
+                ran.what, ran.stdout, ran.stderr
             )
             .into());
         }
         for needle in needles {
-            ran.stderr_has(needle).map_err(|error| format!("{what}: {error}"))?;
+            ran.stderr_has(needle).map_err(|error| format!("{}: {error}", ran.what))?;
         }
         Ok(ran)
     }

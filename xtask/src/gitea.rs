@@ -8,8 +8,9 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fracht_core::index::index_path;
+use fracht_core::index::{ChangeState, IndexChange, index_path, parse_index};
 use fracht_core::name::PackageName;
+use fracht_core::version::Version;
 
 use crate::scenario::{
     Container, Fracht, Scenario, after_yank, bump_base, consume_greeter, expect_status, has,
@@ -107,18 +108,7 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
         &["does not accept PUT", "change the index by hand"],
     )?;
     let base_index = index_path(&"base".parse::<PackageName>()?);
-    let lines = fs::read_to_string(index.dir.join(&base_index))?;
-    let yanked: String = lines
-        .lines()
-        .map(|line| {
-            if line.contains("\"vers\":\"0.1.1\"") {
-                line.replace("\"yanked\":false", "\"yanked\":true")
-            } else {
-                line.to_owned()
-            }
-        })
-        .map(|line| line + "\n")
-        .collect();
+    let yanked = yank(&fs::read_to_string(index.dir.join(&base_index))?, "0.1.1")?;
     has(&yanked, "\"vers\":\"0.1.1\",\"cxx-std\":\"17\",\"deps\":[],\"sha256\"")?;
     has(&yanked, "\"yanked\":true")?;
     index.write(&base_index, &yanked)?;
@@ -220,6 +210,16 @@ fn publish_by_hand(
     )?;
     index.append(&index_path(&name.parse::<PackageName>()?), &line)?;
     index.commit(&format!("{name} {version}"))
+}
+
+/// The index file `lines` with `version` marked yanked, as a person edits it.
+fn yank(lines: &str, version: &str) -> Result<String> {
+    let mut entries = parse_index(lines)?;
+    let version: Version = version.parse()?;
+    match (IndexChange::Yank { version: &version, yanked: true }).apply(&mut entries) {
+        ChangeState::Holds => Ok(entries.iter().map(|entry| entry.to_line() + "\n").collect()),
+        state => Err(format!("cannot yank {version}: {state:?}").into()),
+    }
 }
 
 fn repository_json(name: &str, private: bool) -> String {
@@ -421,5 +421,34 @@ impl Checkout<'_> {
         git(&["add", "--all"])?;
         git(&["commit", "--quiet", "--message", message])?;
         git(&["push", "--quiet", "origin", "main"])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINES: &str = concat!(
+        r#"{"name":"base","vers":"0.1.0","cxx-std":"17","deps":[],"sha256":""#,
+        "1111111111111111111111111111111111111111111111111111111111111111",
+        r#"","yanked":false}"#,
+        "\n",
+        r#"{"name":"base","vers":"0.1.1","cxx-std":"17","deps":[],"sha256":""#,
+        "2222222222222222222222222222222222222222222222222222222222222222",
+        r#""}"#,
+        "\n",
+    );
+
+    #[test]
+    fn yank_marks_only_that_version() {
+        let entries = parse_index(&yank(LINES, "0.1.1").unwrap()).unwrap();
+        let yanked: Vec<_> =
+            entries.iter().map(|entry| (entry.vers.to_string(), entry.yanked)).collect();
+        assert_eq!(yanked, [("0.1.0".to_owned(), false), ("0.1.1".to_owned(), true)]);
+    }
+
+    #[test]
+    fn yank_of_a_missing_version_fails() {
+        assert!(yank(LINES, "0.2.0").is_err());
     }
 }
