@@ -110,6 +110,35 @@ impl Profile {
         }
         Ok(())
     }
+
+    /// Every setting, one line each, in the words of the manifest: part of
+    /// the name of a dependency's build directory, so it must change exactly
+    /// when a setting does. List entries are prefixed with their length, so
+    /// that no entry can pass for two.
+    pub fn fingerprint(&self) -> String {
+        let Self { opt_level, debug, link, lists } = self;
+        let opt_level = match opt_level {
+            OptLevel::O0 => "0",
+            OptLevel::O1 => "1",
+            OptLevel::O2 => "2",
+            OptLevel::O3 => "3",
+            OptLevel::Size => "s",
+        };
+        let link = match link {
+            LinkMode::Dynamic => "dynamic",
+            LinkMode::StaticRuntime => "static-runtime",
+            LinkMode::Static => "static",
+        };
+        let mut text = format!("opt-level {opt_level}\ndebug {debug}\nlink {link}\n");
+        for (key, list) in lists.named() {
+            text.push_str(key);
+            for entry in list {
+                text.push_str(&format!(" {}:{entry}", entry.len()));
+            }
+            text.push('\n');
+        }
+        text
+    }
 }
 
 /// How much of the C and C++ runtime is linked into executables.
@@ -177,6 +206,21 @@ mod tests {
         assert_eq!(release.check_target(&linux, ProfileKind::Release), Ok(()));
         let dev = manifest.profile(ProfileKind::Dev);
         assert_eq!(dev.check_target(&macos, ProfileKind::Dev), Ok(()));
+    }
+
+    #[test]
+    fn fingerprint_names_every_setting() {
+        let manifest =
+            parse_with("[profile.release]\nlink = \"static-runtime\"\nflags = [\"-g\", \"a b\"]\n")
+                .unwrap();
+        assert_eq!(
+            manifest.profile(ProfileKind::Release).fingerprint(),
+            "opt-level 2\ndebug false\nlink static-runtime\ndefines\nflags 2:-g 3:a b\nlink-flags\n"
+        );
+        assert_eq!(
+            manifest.profile(ProfileKind::Dev).fingerprint(),
+            "opt-level 0\ndebug true\nlink dynamic\ndefines\nflags\nlink-flags\n"
+        );
     }
 
     #[test]

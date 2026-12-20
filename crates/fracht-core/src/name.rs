@@ -3,6 +3,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::version::Version;
+
 const MAX_LENGTH: usize = 64;
 
 /// A package name: lowercase ASCII letters, digits, `-` and `_`, starting with a letter.
@@ -79,6 +81,11 @@ impl fmt::Display for PackageName {
     }
 }
 
+/// One version of a package as file and directory names spell it: `fmt-10.2.1`.
+pub fn package_id(name: &PackageName, version: &Version) -> String {
+    format!("{name}-{version}")
+}
+
 /// A library that is linked as `-l<name>`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
@@ -122,6 +129,15 @@ impl TryFrom<String> for SystemLib {
 mod tests {
     use super::*;
     use crate::manifest::testing::parse_with;
+
+    #[test]
+    fn package_id_joins_name_and_version_with_a_dash() {
+        let version = "1.0.0-rc.1+build.5".parse().unwrap();
+        assert_eq!(
+            package_id(&"yaml-cpp".parse().unwrap(), &version),
+            "yaml-cpp-1.0.0-rc.1+build.5"
+        );
+    }
 
     #[test]
     fn accepts_common_library_names() {

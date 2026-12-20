@@ -284,11 +284,16 @@ fn root_certificates(path: &Path) -> Result<RootCerts, HttpError> {
     Ok(RootCerts::new_with_certs(&certificates))
 }
 
+/// Whether `location` is a URL rather than a path: it names a scheme.
+pub fn has_scheme(location: &str) -> bool {
+    location.contains("://")
+}
+
 /// The file a `file://` URL or a plain path names; `None` for network URLs.
 pub fn local_path(url: &str) -> Option<PathBuf> {
     match url.strip_prefix("file://") {
         Some(path) => Some(PathBuf::from(path)),
-        None => (!url.contains("://")).then(|| PathBuf::from(url)),
+        None => (!has_scheme(url)).then(|| PathBuf::from(url)),
     }
 }
 
@@ -305,7 +310,7 @@ pub fn same_origin(a: &str, b: &str) -> bool {
 }
 
 fn resolve(base: &str, location: &str) -> String {
-    if location.contains("://") {
+    if has_scheme(location) {
         location.to_owned()
     } else if location.starts_with('/') {
         format!("{}{location}", origin(base))
@@ -385,6 +390,12 @@ mod tests {
         assert_eq!(resolve(base, "https://b.example/z"), "https://b.example/z");
         assert_eq!(resolve(base, "/z"), "https://a.example/z");
         assert_eq!(resolve(base, "z"), "https://a.example/dir/z");
+    }
+
+    #[test]
+    fn a_location_with_a_scheme_is_a_url() {
+        assert!(has_scheme("https://a.example/x") && has_scheme("file:///srv/registry"));
+        assert!(!has_scheme("/srv/registry") && !has_scheme("../archives/x.fracht"));
     }
 
     #[test]

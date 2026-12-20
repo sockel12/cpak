@@ -13,13 +13,10 @@ use fracht_core::index::{IndexEntry, IndexError};
 use fracht_core::layout;
 
 use crate::fsx::{self, IoError};
-use crate::graph::{UPSTREAM_DIR, VENDOR_DIR};
-use crate::package::Package;
+use crate::package::{OWN_DIRS, OWN_FILES, Package};
 
 /// Top-level files that travel with the sources if present.
 const DOCUMENT_PREFIXES: [&str; 4] = ["LICENSE", "COPYING", "NOTICE", "README"];
-/// Top-level directories that fracht fills itself, besides `build/`.
-const OWN_DIRS: [&str; 2] = [VENDOR_DIR, UPSTREAM_DIR];
 
 pub struct Packed {
     pub archive: Vec<u8>,
@@ -50,14 +47,8 @@ pub enum PackError {
 
 pub fn pack(package: &Package) -> Result<Packed, PackError> {
     let (ignored_by_git, notes) = git_files(&package.root)?;
-    // A CMake project may lie below `build/`, as zstd's does in `build/cmake`;
-    // then only what fracht itself writes there stays out.
-    let cmake_dir = package.cmake_source_dir();
-    let keeps_build = package.manifest.source.is_none()
-        && package.is_built_by_cmake()
-        && cmake_dir
-            .strip_prefix(&package.root)
-            .is_ok_and(|dir| dir.starts_with(layout::BUILD_DIR));
+    let keeps_build =
+        package.manifest.source.is_none() && package.cmake_project_in_build_dir().is_some();
     let all = collect(&package.root, ignored_by_git.as_ref(), keeps_build)?;
     let is_document = |name: &str| DOCUMENT_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
     let in_dir = |file: &str, dirs: &[&str]| {
@@ -202,9 +193,9 @@ impl Walk<'_> {
                 && layout::BUILD_OUTPUTS.contains(&name.as_str());
             let own = build_output
                 || prefix.is_empty()
-                    && (OWN_DIRS.contains(&name.as_str())
-                        || name == brand::LOCK_FILE
-                        || (name == layout::BUILD_DIR && !self.keeps_build));
+                    && (OWN_FILES.contains(&name.as_str())
+                        || OWN_DIRS.contains(&name.as_str())
+                            && (name != layout::BUILD_DIR || !self.keeps_build));
             if name.starts_with('.') || own {
                 continue;
             }

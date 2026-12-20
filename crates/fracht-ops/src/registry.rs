@@ -7,14 +7,14 @@ use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use fracht_core::archive;
 use fracht_core::checksum::Sha256;
 use fracht_core::index::{
     self, ChangeState, IndexChange, IndexEntry, IndexError, IndexFile, RegistryConfig,
 };
-use fracht_core::name::PackageName;
+use fracht_core::name::{PackageName, package_id};
 use fracht_core::settings::CredentialError;
 use fracht_core::version::Version;
-use fracht_core::{archive, brand};
 
 use crate::fsx::{self, IoError};
 use crate::http::{self, AuthHeader, HttpError};
@@ -435,7 +435,7 @@ impl<'a> RegistryClient<'a> {
 
     /// The archive of one version, from the cache or the registry, checked against the index.
     pub fn archive(&self, entry: &IndexEntry) -> Result<Vec<u8>, RegistryError> {
-        let file_name = format!("{}-{}.{}", entry.name, entry.vers, brand::ARCHIVE_EXTENSION);
+        let file_name = archive::file_name(&entry.name, &entry.vers);
         let cache_file = self.cache()?.join("archives").join(file_name);
         if let Ok(cached) = fsx::read(&cache_file)
             && Sha256::of(&cached) == entry.sha256
@@ -469,7 +469,7 @@ impl<'a> RegistryClient<'a> {
         // Named after the archive too: a registry that serves another archive
         // under the same version must not be answered with the old sources.
         let digest = &entry.sha256.as_str()[..SOURCE_DIGEST_LENGTH];
-        let id = format!("{}-{}-{digest}", entry.name, entry.vers);
+        let id = format!("{}-{digest}", package_id(&entry.name, &entry.vers));
         let destination = self.session.home.sources()?.join(&self.name).join(id);
         if !destination.is_dir() {
             let entries = archive::unpack(&self.archive(entry)?).map_err(|source| {
@@ -488,7 +488,7 @@ impl<'a> RegistryClient<'a> {
     fn archive_url(&self, entry: &IndexEntry) -> Result<String, RegistryError> {
         let template = self.config()?.download_url(entry);
         // A registry that is a plain directory can name its archives relative to the index.
-        let relative = !template.contains("://") && !template.starts_with('/');
+        let relative = !http::has_scheme(&template) && !template.starts_with('/');
         Ok(if relative { http::join(&self.index, &template) } else { template })
     }
 
