@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 fracht-core = { path = "crates/fracht-core" }
+fracht-lsp = { path = "crates/fracht-lsp" }
 fracht-ops = { path = "crates/fracht-ops" }
 fracht-registry = { path = "crates/fracht-registry" }
 fracht-testkit = { path = "crates/fracht-testkit" }

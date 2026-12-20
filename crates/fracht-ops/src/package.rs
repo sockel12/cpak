@@ -265,6 +265,20 @@ impl Package {
     /// The rules for a package under development, for its headers, library
     /// and program. Packages from a registry passed them when they were published.
     pub fn check_layout(&self) -> Result<(), PackageError> {
+        self.check_directories()?;
+        if !self.manifest.uses_fixed_layout() {
+            return Ok(());
+        }
+        let headers =
+            self.sources.headers.iter().map(|header| format!("{}/{header}", layout::INCLUDE_DIR));
+        let programs = self.sources.programs.iter().flat_map(|program| &program.sources);
+        let sources = self.sources.library.iter().chain(&self.sources.main).chain(programs);
+        self.check_includes(headers.chain(sources.cloned()))
+    }
+
+    /// The directories of the fixed layout, the part of [`Package::check_layout`]
+    /// that reads no file.
+    pub fn check_directories(&self) -> Result<(), PackageError> {
         if !self.manifest.uses_fixed_layout() {
             return Ok(());
         }
@@ -274,11 +288,7 @@ impl Package {
                 return Err(PackageError::MissingDirectory { name, dir });
             }
         }
-        let headers =
-            self.sources.headers.iter().map(|header| format!("{}/{header}", layout::INCLUDE_DIR));
-        let programs = self.sources.programs.iter().flat_map(|program| &program.sources);
-        let sources = self.sources.library.iter().chain(&self.sources.main).chain(programs);
-        self.check_includes(headers.chain(sources.cloned()))
+        Ok(())
     }
 
     /// The include rule of [`Package::check_layout`] for the test sources,

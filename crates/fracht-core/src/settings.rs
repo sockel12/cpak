@@ -129,6 +129,32 @@ impl Credentials {
     }
 }
 
+/// The message of an error in `credentials.toml` without the values it
+/// quotes, which may be secrets.
+pub fn credentials_message(error: &toml::de::Error) -> String {
+    without_values(error.message())
+}
+
+/// serde names the value it did not expect, as in ``invalid type: integer `123`, expected a string``.
+fn without_values(message: &str) -> String {
+    if !message.starts_with("invalid") {
+        return message.to_owned();
+    }
+    let (head, tail) = message.split_once(", expected").unwrap_or((message, ""));
+    let mut kept = String::new();
+    let mut quote = None;
+    for c in head.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '`' || c == '"' => quote = Some(c),
+            None => kept.push(c),
+        }
+    }
+    let separator = if tail.is_empty() { "" } else { ", expected" };
+    format!("{}{separator}{tail}", kept.trim_end())
+}
+
 /// The environment variable that can hold a registry's token: `FRACHT_REGISTRY_<NAME>_TOKEN`.
 pub fn token_variable(registry: &str) -> String {
     registry_variable(registry, "TOKEN")
