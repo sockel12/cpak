@@ -320,6 +320,35 @@ fn programs_of_a_dependency_are_never_built() {
 }
 
 #[test]
+fn links_to_nothing_and_link_loops_do_not_stop_the_build() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [[bin]]\nname = \"tool\"\nsources = [\"tools/*.cpp\"]\n\n\
+                    [[bin]]\nname = \"top\"\nsources = [\"top.cpp\"]\n";
+    let p = package("app")
+        .file("Fracht.toml", manifest)
+        .file("tools/t.cpp", "int main() {}\n")
+        .file("top.cpp", "int main() {}\n")
+        .build();
+    let link = |target: &str, link: &str| {
+        std::os::unix::fs::symlink(target, p.root().join(link)).unwrap();
+    };
+    link("build/compile_commands.json", "compile_commands.json");
+    link("elsewhere", "src/notes.txt");
+    link("../src", "src/loop");
+    link("../tools", "tools/again");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("Linking tool")
+        .stderr_has("Linking top")
+        .stderr_lacks("loop/");
+    p.fracht("compdb").toolchain(&gcc).assert().success();
+    assert!(p.root().join("compile_commands.json").is_file());
+}
+
+#[test]
 fn program_written_in_c_is_linked_with_the_c_compiler() {
     let manifest = "[package]\nname = \"cjson\"\nversion = \"1.7.18\"\ncxx-std = \"11\"\n";
     let p = project()

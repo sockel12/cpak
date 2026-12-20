@@ -52,8 +52,8 @@ system-libs = ["m"]
 `sources` lists files relative to the unpacked code:
 
 - An entry without `*` is a path and is used as written.
-- An entry with `*` is a pattern. `*` matches part of one file or directory name, and `**` matches any number of directories. A pattern selects only files ending in `.c`, `.cc`, `.cpp` or `.cxx`. Examples: `src/*.cc`, `src/**/*.cc`, `src/**/u*.cc`.
-- `.c` files are compiled with the C compiler and without `-std=`. The others are compiled with the C++ compiler and the recipe's `cxx-std`.
+- An entry with `*` is a pattern. `*` matches part of one file or directory name, and `**` matches any number of directories. A pattern selects only files ending in `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` or `.CPP`. Examples: `src/*.cc`, `src/**/*.cc`, `src/**/u*.cc`.
+- `.c` files are compiled with the C compiler and without `-std=`. The others are compiled with the C++ compiler and the standard of the package you build: one standard applies to the whole build, see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#cxx-std" >}}).
 - Everything is compiled with `-w`, also when you build the recipe itself in its own directory: the warnings are upstream's. A package that names its `sources` but has no `[source]` table is your own code and gets `-Wall -Wextra` when you build it.
 
 `exclude` takes files out of what `sources` selects, such as the sources of another platform. Its entries are relative to the unpacked code as well, and each must match one of the selected files:
@@ -66,7 +66,7 @@ exclude = ["src/win32/*.c"]
 
 `include-dirs` are the directories dependents get on their include path. The default is `include`. `private-include-dirs` are used only to build the recipe. Both are relative to the unpacked code, and `"."` is its root. `defines`, `flags` and `link-flags` work as in [the manifest]({{< relref "reference/manifest.md" >}}).
 
-`cxx-std` is the oldest standard the upstream code builds with. A recipe without `sources` and without `system = "cmake"` provides headers only.
+`cxx-std` is the oldest standard the upstream code builds with. It is a minimum: the recipe is compiled with the standard of the package you build, which must be at least this one. A recipe without `sources` and without `system = "cmake"` provides headers only. Nothing of it is compiled, so `defines`, `flags`, `link-flags` and `private-include-dirs` under `[build]` would have no effect and are an error; put what users need into `[exports]`. A recipe has no programs, so `[build] link-flags` is an error in any recipe.
 
 ### A library that needs frameworks or system switches
 
@@ -194,13 +194,18 @@ link-flags = ["-framework", "CoreFoundation", "-framework", "Security"]
 system-libs = ["ws2_32", "crypt32"]
 ```
 
-`minimum` and `source-dir` cannot be conditional. As in `[build]`, `exclude` in a target table is an error for a CMake build, and `defines`, `flags`, `link-flags` and `sources` there do not apply to it.
+`minimum` and `source-dir` cannot be conditional. As in `[build]`, `exclude`, `defines`, `flags`, `link-flags` and `sources` in a target table are an error for a CMake build.
 
 ### What the install produced
 
 `[exports]` tells fracht what the install produced:
 
-- `libs` names the static libraries in link order, without `lib` and `.a`. They must match what the project installs. An empty list is allowed for a library of headers only.
+- `libs` names the static libraries in link order, without `lib` and `.a`. They must match what the project installs. An empty list is allowed for a library of headers only. If the install puts a static library into `lib/` that `libs` does not name, nothing links it, and fracht warns after each CMake build of the package:
+
+  ```text
+  warning: package `greet` installed libgreet.a, which `libs` under [exports] does not name, so nothing links it
+    add it to its Fracht.toml: libs = ["greet"], in link order
+  ```
 - `include-dirs` are directories below the install prefix. The default is `include`. Dependents get them as system include directories.
 - `defines`, `flags`, `link-flags` and `system-libs` reach the packages that depend on it as for a native package.
 
@@ -209,7 +214,7 @@ system-libs = ["ws2_32", "crypt32"]
 | Setting | Value |
 |---|---|
 | `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, `CMAKE_AR` | The compiler and archiver fracht found. |
-| `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The package's `cxx-std`, `ON`, `OFF`. |
+| `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The `cxx-std` of the package you build, which applies to the whole build, `ON`, `OFF`. |
 | `CMAKE_CXX_FLAGS` | The `-std=` flag, which CMake older than 3.1 needs, followed by the exported flags described below. |
 | `CMAKE_C_FLAGS` | The exported flags, if there are any. |
 | `CMAKE_C_STANDARD_LIBRARIES`, `CMAKE_CXX_STANDARD_LIBRARIES` | The exported link flags, if there are any. CMake appends them to every link command. |
@@ -225,7 +230,7 @@ The build type is always Release because many projects derive library file names
 
 The exported flags are the `exports.flags` of every package the CMake package depends on, directly or not, deepest first, followed by its own. The exported link flags are the `exports.link-flags` of the package and of everything it depends on, in link order. They are in the toolchain file and not in the targets that `find_package` provides, so they apply to every target of the project. CMake removes repeated flags from a target's options and would break pairs such as `-include config.h`; the strings of the toolchain file reach the compiler as written. fracht joins the flags with spaces, so an entry cannot contain a space there. That includes the path of [`${package-dir}`]({{< relref "reference/manifest.md#placeholders" >}}) in a directory whose name has a space, and the profile's lists.
 
-The `[build]` keys `defines`, `flags` and `link-flags` do not apply to a CMake build. Set CMake options in `[build.cmake]` instead.
+The `[build]` keys `sources`, `include-dirs`, `private-include-dirs`, `defines`, `flags` and `link-flags` have no effect on a CMake build and are an error. Set CMake options in `[build.cmake]` instead, and put what the users of the package need into `[exports]`.
 
 The build does not download anything at configure time. A project that uses `FetchContent` needs its dependencies provided as fracht dependencies.
 

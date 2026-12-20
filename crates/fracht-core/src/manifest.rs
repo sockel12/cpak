@@ -12,7 +12,7 @@ use crate::cxx_std::CxxStd;
 use crate::layout;
 use crate::name::PackageName;
 use crate::placeholder::Expandable;
-use crate::target::{Cfg, CompilerKind, Target};
+use crate::target::{Cfg, CompilerKind, Os, Target};
 use crate::version::{Version, VersionReq};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -52,6 +52,13 @@ pub enum ManifestError {
          its public headers belong in include/, private ones next to the sources in src/"
     )]
     RecipeOnly { key: &'static str },
+    #[error("`{key}` under {table} has no effect, because {reason}\n  {advice}")]
+    NoEffect { key: &'static str, table: String, reason: String, advice: &'static str },
+    #[error(
+        "`{list}` under {table} has an empty entry\n  \
+         on the command line it would take the next argument with it; remove the entry"
+    )]
+    EmptyEntry { list: &'static str, table: String },
     #[error(
         "`exclude` under [build] chooses among the files fracht compiles, but CMake builds this package\n  \
          leave the files out in its CMakeLists.txt or switch them off through `options` under [build.cmake]"
@@ -62,6 +69,13 @@ pub enum ManifestError {
          it names the directory with the top-level CMakeLists.txt of a package that CMake builds"
     )]
     SourceDirWithoutCMake,
+    #[error(
+        "`source-dir` under [build.cmake] is `{dir}`, inside `{build}/{output}`, which fracht \
+         replaces when it builds and removes in `fracht clean`\n  \
+         keep the CMake project elsewhere in the package, such as in `{build}/cmake`",
+        build = layout::BUILD_DIR
+    )]
+    SourceDirInBuildOutput { dir: String, output: &'static str },
     #[error(
         "{table} needs the fixed layout, but this package {reason}\n  \
          programs and test programs are built only for a package in include/, src/ and tests/"
@@ -102,6 +116,7 @@ impl Manifest {
         if build.system == BuildSystem::Cmake && (!build.exclude.is_empty() || excludes) {
             return Err(ManifestError::ExcludeWithCMake);
         }
+        manifest.check_effects()?;
         if build.sources.is_none()
             && let Some(table) =
                 manifest.target.iter().find(|table| !table.build.sources.is_empty())
@@ -110,6 +125,19 @@ impl Manifest {
         }
         if build.system != BuildSystem::Cmake && build.cmake.source_dir.is_some() {
             return Err(ManifestError::SourceDirWithoutCMake);
+        }
+        if let Some(dir) = &build.cmake.source_dir {
+            let mut parts = dir.as_str().split('/').filter(|part| *part != ".");
+            let output = (parts.next() == Some(layout::BUILD_DIR))
+                .then(|| parts.next())
+                .flatten()
+                .and_then(|part| layout::BUILD_OUTPUTS.into_iter().find(|output| *output == part));
+            if let Some(output) = output {
+                return Err(ManifestError::SourceDirInBuildOutput {
+                    dir: dir.as_str().to_owned(),
+                    output,
+                });
+            }
         }
         if manifest.uses_fixed_layout() {
             let set = [
@@ -121,7 +149,56 @@ impl Manifest {
             }
         }
         manifest.check_targets()?;
+        manifest.check_empty_entries()?;
         Ok(manifest)
+    }
+
+    /// Defines, flags and link flags are passed one argument per entry, and
+    /// an empty `-D` would swallow the argument after it.
+    fn check_empty_entries(&self) -> Result<(), ManifestError> {
+        let (build, exports) = (&self.build, &self.exports);
+        let mut lists: Vec<(String, &'static str, &[Expandable])> = vec![
+            ("[build]".to_owned(), "defines", &build.defines),
+            ("[build]".to_owned(), "flags", &build.flags),
+            ("[build]".to_owned(), "link-flags", &build.link_flags),
+            ("[build.test]".to_owned(), "defines", &build.test.defines),
+            ("[build.test]".to_owned(), "flags", &build.test.flags),
+            ("[exports]".to_owned(), "defines", &exports.defines),
+            ("[exports]".to_owned(), "flags", &exports.flags),
+            ("[exports]".to_owned(), "link-flags", &exports.link_flags),
+        ];
+        for table in self.target.iter() {
+            let (build, exports) = (&table.build, &table.exports);
+            let name = |below: &str| format!("[target.'{}'.{below}]", table.cfg);
+            lists.extend([
+                (name("build"), "defines", &build.defines[..]),
+                (name("build"), "flags", &build.flags),
+                (name("build"), "link-flags", &build.link_flags),
+                (name("build.test"), "defines", &build.test.defines),
+                (name("build.test"), "flags", &build.test.flags),
+                (name("exports"), "defines", &exports.defines),
+                (name("exports"), "flags", &exports.flags),
+                (name("exports"), "link-flags", &exports.link_flags),
+            ]);
+        }
+        let empty = lists.into_iter().find_map(|(table, list, entries)| {
+            entries.iter().any(|entry| entry.as_str().is_empty()).then_some((table, list))
+        });
+        let profiles = [("dev", &self.profile.dev), ("release", &self.profile.release)];
+        let empty_in_profile = profiles.into_iter().find_map(|(name, profile)| {
+            let lists = [
+                ("defines", &profile.defines),
+                ("flags", &profile.flags),
+                ("link-flags", &profile.link_flags),
+            ];
+            let (list, _) =
+                lists.into_iter().find(|(_, entries)| entries.iter().any(String::is_empty))?;
+            Some((format!("[profile.{name}]"), list))
+        });
+        match empty.or(empty_in_profile) {
+            Some((table, list)) => Err(ManifestError::EmptyEntry { list, table }),
+            None => Ok(()),
+        }
     }
 
     /// Why a package does not have the fixed layout.
@@ -133,6 +210,112 @@ impl Manifest {
         } else {
             "names its `sources` under [build]"
         }
+    }
+
+    /// Refuses the keys that do nothing for this kind of package, so that a
+    /// setting meant for the other kind does not go unnoticed.
+    fn check_effects(&self) -> Result<(), ManifestError> {
+        const BY_CMAKE: &str = "CMake builds this package";
+        const BY_FRACHT: &str = "fracht compiles this package itself, not CMake";
+        const TO_OPTIONS: &str = "set it in the CMake project, or through `options` under \
+                                  [build.cmake], such as CMAKE_CXX_FLAGS; what the users of \
+                                  the package need belongs in [exports]";
+        const TO_EXPORTS: &str = "what the users of the package need belongs in [exports]";
+        const NEEDS_CMAKE: &str =
+            "it needs `system = \"cmake\"` under [build]; remove it otherwise";
+        const TO_BUILD_INCLUDE_DIRS: &str =
+            "the directories its users get are `include-dirs` under [build]";
+
+        /// What one table, unconditional or below `[target.'cfg(…)']`, sets.
+        struct Section {
+            prefix: String,
+            defines: bool,
+            flags: bool,
+            link_flags: bool,
+            sources: bool,
+            options: bool,
+            libs: bool,
+        }
+        let build = &self.build;
+        let mut sections = vec![Section {
+            prefix: String::new(),
+            defines: !build.defines.is_empty(),
+            flags: !build.flags.is_empty(),
+            link_flags: !build.link_flags.is_empty(),
+            sources: build.sources.is_some(),
+            options: !build.cmake.options.is_empty(),
+            libs: !self.exports.libs.is_empty(),
+        }];
+        sections.extend(self.target.iter().map(|table| Section {
+            prefix: format!("target.'{}'.", table.cfg),
+            defines: !table.build.defines.is_empty(),
+            flags: !table.build.flags.is_empty(),
+            link_flags: !table.build.link_flags.is_empty(),
+            sources: !table.build.sources.is_empty(),
+            options: !table.build.cmake.options.is_empty(),
+            libs: !table.exports.libs.is_empty(),
+        }));
+
+        let cmake = build.system == BuildSystem::Cmake;
+        let fixed = self.uses_fixed_layout();
+        let compiles_nothing = self.source.is_some() && !cmake && build.sources.is_none();
+        let no_programs =
+            format!("this package {}, so it has no programs to link", self.layout_reason());
+        let nothing_compiled = "this recipe names no `sources`, so none of it is compiled";
+        let mut unused = Vec::new();
+        let mut check = |is_set: bool, key, table: String, reason: &str, advice| {
+            if is_set {
+                let reason = reason.to_owned();
+                unused.push(ManifestError::NoEffect { key, table, reason, advice });
+            }
+        };
+        for section in sections {
+            let table = |name: &str| format!("[{}{name}]", section.prefix);
+            if cmake {
+                check(section.defines, "defines", table("build"), BY_CMAKE, TO_OPTIONS);
+                check(section.flags, "flags", table("build"), BY_CMAKE, TO_OPTIONS);
+                check(section.link_flags, "link-flags", table("build"), BY_CMAKE, TO_OPTIONS);
+                let advice = "its CMakeLists.txt chooses the sources; switch parts off through \
+                              `options` under [build.cmake]";
+                check(section.sources, "sources", table("build"), BY_CMAKE, advice);
+                continue;
+            }
+            check(section.options, "options", table("build.cmake"), BY_FRACHT, NEEDS_CMAKE);
+            let advice = "it names what a CMake build installs; the library fracht makes is \
+                          linked without it";
+            check(section.libs, "libs", table("exports"), BY_FRACHT, advice);
+            if !fixed {
+                let advice =
+                    "what the programs of its users need belongs in `link-flags` under [exports]";
+                check(section.link_flags, "link-flags", table("build"), &no_programs, advice);
+            }
+            if compiles_nothing {
+                check(section.defines, "defines", table("build"), nothing_compiled, TO_EXPORTS);
+                check(section.flags, "flags", table("build"), nothing_compiled, TO_EXPORTS);
+            }
+        }
+        let build_table = || "[build]".to_owned();
+        let private_dirs = !build.private_include_dirs.is_empty();
+        if cmake {
+            let advice = "the directories its users get are `include-dirs` under [exports], \
+                          below the install prefix";
+            check(build.include_dirs.is_some(), "include-dirs", build_table(), BY_CMAKE, advice);
+            let advice = "its CMakeLists.txt says where its own headers are; pass settings \
+                          through `options` under [build.cmake]";
+            check(private_dirs, "private-include-dirs", build_table(), BY_CMAKE, advice);
+        } else {
+            let minimum = build.cmake.minimum.is_some();
+            check(minimum, "minimum", "[build.cmake]".to_owned(), BY_FRACHT, NEEDS_CMAKE);
+            let advice =
+                if fixed { "its users get its include/ directory" } else { TO_BUILD_INCLUDE_DIRS };
+            let exported_dirs = self.exports.include_dirs.is_some();
+            check(exported_dirs, "include-dirs", "[exports]".to_owned(), BY_FRACHT, advice);
+            if compiles_nothing {
+                let (key, table) = ("private-include-dirs", build_table());
+                check(private_dirs, key, table, nothing_compiled, TO_BUILD_INCLUDE_DIRS);
+            }
+        }
+        unused.into_iter().next().map_or(Ok(()), Err)
     }
 
     fn check_targets(&self) -> Result<(), ManifestError> {
@@ -757,7 +940,7 @@ pub enum ProfileKind {
 }
 
 impl ProfileKind {
-    pub fn dir_name(self) -> &'static str {
+    pub const fn dir_name(self) -> &'static str {
         match self {
             Self::Dev => "dev",
             Self::Release => "release",
@@ -841,6 +1024,21 @@ impl TryFrom<toml::Value> for OptLevel {
     }
 }
 
+impl Profile {
+    /// Why the profile's settings cannot be used for `target`, if they cannot.
+    pub fn unsupported_on(&self, target: &Target, kind: ProfileKind) -> Option<String> {
+        (self.link == LinkMode::StaticRuntime && target.os == Some(Os::Macos)).then(|| {
+            format!(
+                "`link = \"static-runtime\"` under [profile.{}] is for GNU toolchains, \
+                 but this build is for macOS\n  \
+                 macOS has no static C++ runtime to link; remove the setting, \
+                 or build with it on Linux",
+                kind.dir_name()
+            )
+        })
+    }
+}
+
 /// How much of the C and C++ runtime is linked into executables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -886,6 +1084,128 @@ mod tests {
             (release.link, release.opt_level, release.debug),
             (LinkMode::Static, OptLevel::Size, false)
         );
+    }
+
+    #[test]
+    fn static_runtime_is_refused_for_macos_only() {
+        let manifest = parse_with("[profile.release]\nlink = \"static-runtime\"\n").unwrap();
+        let release = manifest.profile(ProfileKind::Release);
+        let macos = Target::from_triple("arm64-apple-darwin25.1.0");
+        let problem = release.unsupported_on(&macos, ProfileKind::Release).unwrap();
+        assert!(problem.starts_with("`link = \"static-runtime\"` under [profile.release]"));
+        let linux = Target::from_triple("x86_64-pc-linux-gnu");
+        assert_eq!(release.unsupported_on(&linux, ProfileKind::Release), None);
+        let dev = manifest.profile(ProfileKind::Dev);
+        assert_eq!(dev.unsupported_on(&macos, ProfileKind::Dev), None);
+    }
+
+    #[test]
+    fn keys_without_effect_for_the_kind_of_package_are_refused() {
+        let cmake = "[build]\nsystem = \"cmake\"\n";
+        let named = "[build]\nsources = [\"src/a.cpp\"]\n";
+        let recipe = "[source]\nurl = \"https://example.com/a.tar.gz\"\nsha256 = \"\
+                      0000000000000000000000000000000000000000000000000000000000000000\"\n";
+        let unix = "[target.'cfg(unix)'.build]\n";
+        for (tables, start) in [
+            (
+                format!("{cmake}flags = [\"-O3\"]\n"),
+                "`flags` under [build] has no effect, because CMake",
+            ),
+            (format!("{cmake}defines = [\"A\"]\n"), "`defines` under [build] has no effect"),
+            (format!("{cmake}link-flags = [\"-s\"]\n"), "`link-flags` under [build] has no effect"),
+            (format!("{cmake}sources = [\"a.c\"]\n"), "`sources` under [build] has no effect"),
+            (format!("{cmake}include-dirs = [\"x\"]\n"), "`include-dirs` under [build] has no"),
+            (
+                format!("{cmake}private-include-dirs = [\"x\"]\n"),
+                "`private-include-dirs` under [build]",
+            ),
+            (
+                format!("{cmake}{unix}flags = [\"-O3\"]\n"),
+                "`flags` under [target.'cfg(unix)'.build]",
+            ),
+            (
+                format!("{cmake}{unix}link-flags = [\"-s\"]\n"),
+                "`link-flags` under [target.'cfg(unix)'.build]",
+            ),
+            (
+                "[exports]\nlibs = [\"zzz\"]\n".to_owned(),
+                "`libs` under [exports] has no effect, because fracht compiles",
+            ),
+            (
+                "[exports]\ninclude-dirs = [\"x\"]\n".to_owned(),
+                "`include-dirs` under [exports] has no effect",
+            ),
+            (
+                "[target.'cfg(unix)'.exports]\nlibs = [\"z\"]\n".to_owned(),
+                "`libs` under [target.'cfg(unix)'.exports]",
+            ),
+            (
+                "[build.cmake]\noptions = { A = \"ON\" }\n".to_owned(),
+                "`options` under [build.cmake] has no",
+            ),
+            (
+                "[build.cmake]\nminimum = \"3.5\"\n".to_owned(),
+                "`minimum` under [build.cmake] has no",
+            ),
+            (
+                "[target.'cfg(unix)'.build.cmake]\noptions = { A = \"ON\" }\n".to_owned(),
+                "`options` under [target.'cfg(unix)'.build.cmake]",
+            ),
+            (
+                format!("{named}link-flags = [\"-s\"]\n"),
+                "`link-flags` under [build] has no effect, because this package names its `sources` under [build], so it has no programs",
+            ),
+            (
+                format!("{named}[exports]\ninclude-dirs = [\"x\"]\n"),
+                "`include-dirs` under [exports]",
+            ),
+            (
+                format!("{recipe}[build]\ndefines = [\"A\"]\n"),
+                "`defines` under [build] has no effect, because this recipe names no `sources`",
+            ),
+            (
+                format!("{recipe}[build]\nprivate-include-dirs = [\"x\"]\n"),
+                "`private-include-dirs` under [build] has no effect, because this recipe",
+            ),
+        ] {
+            let error = parse_with(&tables).unwrap_err().to_string();
+            assert!(error.starts_with(start), "{tables}\n{error}");
+        }
+        for fine in [
+            format!(
+                "{cmake}[build.cmake]\noptions = {{ A = \"ON\" }}\nminimum = \"3.5\"\n\
+                     [exports]\nlibs = [\"a\"]\ninclude-dirs = [\"inc\"]\nflags = [\"-fa\"]\n"
+            ),
+            format!(
+                "{named}include-dirs = [\"x\"]\nprivate-include-dirs = [\"y\"]\ndefines = [\"A\"]\nflags = [\"-O3\"]\n"
+            ),
+            "[build]\nlink-flags = [\"-s\"]\ndefines = [\"A\"]\n".to_owned(),
+            format!("{recipe}[build]\ninclude-dirs = [\"x\"]\n[exports]\ndefines = [\"A\"]\n"),
+        ] {
+            parse_with(&fine).unwrap();
+        }
+    }
+
+    #[test]
+    fn empty_defines_and_flags_are_refused() {
+        for (extra, message) in [
+            ("[build]\ndefines = [\"\"]\n", "`defines` under [build] has an empty entry"),
+            ("[build]\nflags = [\"-O1\", \"\"]\n", "`flags` under [build] has an empty entry"),
+            ("[build.test]\nflags = [\"\"]\n", "`flags` under [build.test] has an empty entry"),
+            ("[exports]\nlink-flags = [\"\"]\n", "`link-flags` under [exports] has an empty"),
+            ("[profile.release]\ndefines = [\"\"]\n", "`defines` under [profile.release] has"),
+            (
+                "[target.'cfg(unix)'.build.test]\ndefines = [\"\"]\n",
+                "`defines` under [target.'cfg(unix)'.build.test] has an empty entry",
+            ),
+            (
+                "[target.'cfg(unix)'.exports]\nflags = [\"\"]\n",
+                "`flags` under [target.'cfg(unix)'.exports] has an empty entry",
+            ),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.starts_with(message), "{extra}: {error}");
+        }
     }
 
     #[test]
@@ -956,6 +1276,12 @@ mod tests {
         let manifest =
             parse_with(&format!("{cmake}[build.cmake]\nsource-dir = \"build/cmake\"\n")).unwrap();
         assert_eq!(manifest.build.cmake.source_dir(), "build/cmake");
+        for dir in ["build/dev/cmake", "./build/release", "build/package"] {
+            let error = parse_with(&format!("{cmake}[build.cmake]\nsource-dir = \"{dir}\"\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("which fracht replaces when it builds"), "{error}");
+        }
     }
 
     #[test]

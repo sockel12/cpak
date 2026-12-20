@@ -106,7 +106,12 @@ pub enum Step {
         files: Vec<GeneratedFile>,
     },
     /// Builds and installs what was configured.
-    CMakeBuild,
+    CMakeBuild {
+        /// Where the build installs to.
+        prefix: PathBuf,
+        /// The static libraries of `[exports] libs`, which users link.
+        libs: Vec<String>,
+    },
 }
 
 impl Step {
@@ -116,14 +121,14 @@ impl Step {
             Self::Archive => "Archiving",
             Self::Link => "Linking",
             Self::CMakeConfigure { .. } => "Configuring",
-            Self::CMakeBuild => "Building",
+            Self::CMakeBuild { .. } => "Building",
         }
     }
 
     /// True for a step that hands the work to another build system, which
     /// runs its own parallel jobs and reports in its own words.
     pub fn is_external(&self) -> bool {
-        matches!(self, Self::CMakeConfigure { .. } | Self::CMakeBuild)
+        matches!(self, Self::CMakeConfigure { .. } | Self::CMakeBuild { .. })
     }
 }
 
@@ -140,6 +145,9 @@ pub struct Action {
     pub fingerprint: PathBuf,
     /// Indices of the actions whose output this one reads.
     pub needs: Vec<usize>,
+    /// Indices of actions that must finish first, but whose running does not
+    /// make this one stale: what it reads of their output, it records itself.
+    pub after: Vec<usize>,
 }
 
 impl Action {
@@ -302,6 +310,7 @@ impl Planner<'_> {
             depfile: None,
             fingerprint: self.fingerprint(index, &format!("lib/{file_name}")),
             needs: objects,
+            after: Vec::new(),
         });
         self.built[index] = Some(Built { libraries: vec![output], action });
     }
@@ -363,6 +372,7 @@ impl Planner<'_> {
             depfile: None,
             fingerprint: self.fingerprint(index, &format!("cmake/{}/configure", unit.label())),
             needs,
+            after: Vec::new(),
         });
 
         let libraries: Vec<PathBuf> =
@@ -370,7 +380,7 @@ impl Planner<'_> {
         let installed = libraries.first().cloned();
         let args = ["--build", &path_arg(&build_dir), "--target", "install"].map(str::to_owned);
         let action = self.push(Action {
-            step: Step::CMakeBuild,
+            step: Step::CMakeBuild { prefix: prefix.clone(), libs: build.libs.clone() },
             subject: unit.label().to_owned(),
             command: CommandSpec { program, args: args.to_vec(), cwd: build_dir.clone() },
             inputs: build.inputs.iter().map(|file| unit.root.join(file)).collect(),
@@ -378,6 +388,7 @@ impl Planner<'_> {
             depfile: None,
             fingerprint: self.fingerprint(index, &format!("cmake/{}/build", unit.label())),
             needs: vec![configure],
+            after: Vec::new(),
         });
         self.built[index] = Some(Built { libraries, action });
     }
@@ -394,8 +405,11 @@ impl Planner<'_> {
         links.extend(system_lib_flags(units, &closure));
         let include_dirs: Vec<PathBuf> =
             closure.iter().flat_map(|&unit| self.include_dirs(unit)).collect();
-        let defines: Vec<String> =
-            closure.iter().flat_map(|&unit| units[unit].exported_defines.iter().cloned()).collect();
+        let defines: Vec<String> = closure
+            .iter()
+            .rev()
+            .flat_map(|&unit| units[unit].exported_defines.iter().cloned())
+            .collect();
         ImportedPackage {
             name: units[index].label(),
             library: own.map(PathBuf::as_path),
@@ -457,23 +471,24 @@ impl Planner<'_> {
 
         let closure = link_order(input.units, index, is_test);
         let dependencies = closure.iter().filter(|&&other| other != index);
-        // Headers that CMake installs are not there before it has run.
-        let mut needs = Vec::new();
-        for &dependency in dependencies.clone() {
+        // Headers that CMake installs are not there before it has run. Which
+        // of them the source reads, and whether they changed, the depfile says.
+        let mut after = Vec::new();
+        for &dependency in dependencies {
             for dir in self.include_dirs(dependency) {
                 args.extend(["-isystem".to_owned(), path_arg(&dir)]);
             }
             if input.units[dependency].cmake.is_some() {
-                needs.extend(self.built[dependency].as_ref().map(|built| built.action));
+                after.extend(self.built[dependency].as_ref().map(|built| built.action));
             }
         }
-        let inherited =
-            dependencies.flat_map(|&dependency| &input.units[dependency].exported_defines);
         let none: &[String] = &[];
         let (test_defines, test_flags) =
             if is_test { (&unit.test_defines[..], &unit.test_flags[..]) } else { (none, none) };
-        let defines = profile.defines.iter().chain(&unit.defines).chain(test_defines);
-        for define in defines.chain(&unit.exported_defines).chain(inherited) {
+        // As flags: what the package inherits first, so that its own come last and win.
+        let exported = closure.iter().rev().flat_map(|&unit| &input.units[unit].exported_defines);
+        let defines = profile.defines.iter().chain(exported).chain(&unit.defines);
+        for define in defines.chain(test_defines) {
             args.push(format!("-D{define}"));
         }
         if closure.iter().any(|&unit| uses_threads(&input.units[unit])) {
@@ -499,7 +514,8 @@ impl Planner<'_> {
             output: object,
             depfile: Some(depfile),
             fingerprint: self.fingerprint(index, &relative),
-            needs,
+            needs: Vec::new(),
+            after,
         })
     }
 
@@ -570,6 +586,7 @@ impl Planner<'_> {
             depfile: None,
             fingerprint: input.out_dir.join(FINGERPRINT_DIR).join(format!("bin/{file_name}")),
             needs,
+            after: Vec::new(),
         });
     }
 
@@ -608,11 +625,16 @@ fn uses_threads(unit: &Unit) -> bool {
     unit.system_libs.iter().any(|lib| lib == "pthread")
 }
 
+/// In link order: each package's libraries as written, a package before its
+/// dependencies. A library named twice keeps its last place, so that it
+/// comes after everything that needs it, as a single-pass linker requires.
 fn system_lib_flags(units: &[Unit], linked: &[usize]) -> Vec<String> {
-    let libs: BTreeSet<&str> =
+    let libs: Vec<&str> =
         linked.iter().flat_map(|&unit| &units[unit].system_libs).map(String::as_str).collect();
-    let flag = |lib| if lib == "pthread" { "-pthread".to_owned() } else { format!("-l{lib}") };
-    libs.into_iter().map(flag).collect()
+    let last = |(index, lib): &(usize, &&str)| !libs[index + 1..].contains(lib);
+    let flag =
+        |lib: &str| if lib == "pthread" { "-pthread".to_owned() } else { format!("-l{lib}") };
+    libs.iter().enumerate().filter(last).map(|(_, lib)| flag(lib)).collect()
 }
 
 fn profile_flags(profile: &Profile) -> Vec<String> {
@@ -1017,6 +1039,51 @@ mod tests {
     }
 
     #[test]
+    fn defines_come_deepest_first_and_the_packages_own_last() {
+        let level = |name: &str| vec![format!("LEVEL={name}")];
+        let t = Unit {
+            dependencies: vec![1, 2],
+            exported_defines: level("t-exported"),
+            defines: level("t"),
+            ..native("t")
+        };
+        let a = Unit { dependencies: vec![3], exported_defines: level("a"), ..native("a") };
+        let b = Unit { dependencies: vec![3], exported_defines: level("b"), ..native("b") };
+        let d = Unit { exported_defines: level("d"), ..native("d") };
+        let plan = planned(&[t, a, b, d], false);
+        let compile = plan.actions.iter().find(|a| a.subject == "t src/t.cpp").unwrap();
+        assert!(
+            joined(compile)
+                .contains("-DLEVEL=d -DLEVEL=a -DLEVEL=b -DLEVEL=t-exported -DLEVEL=t -MD"),
+            "{}",
+            joined(compile)
+        );
+    }
+
+    #[test]
+    fn system_libs_keep_the_order_they_are_written_in_and_their_last_place() {
+        let libs = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            dependencies: vec![1, 2],
+            system_libs: libs(&["png", "z"]),
+            ..native("app")
+        };
+        let tls = Unit {
+            dependencies: vec![2],
+            system_libs: libs(&["ssl", "crypto", "z"]),
+            ..native("tls")
+        };
+        let low = Unit { system_libs: libs(&["pthread", "crypto", "dl"]), ..native("low") };
+        let plan = planned(&[app, tls, low], false);
+        let link = joined(plan.actions.last().unwrap());
+        assert!(
+            link.ends_with("-lpng -lssl -lz -pthread -lcrypto -ldl -o /work/app/build/dev/bin/app"),
+            "{link}"
+        );
+    }
+
+    #[test]
     fn profile_settings_and_test_settings_have_their_place_on_every_command_line() {
         let toolchain = toolchain();
         let manifest = "[package]\nname = \"x\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\
@@ -1028,6 +1095,7 @@ mod tests {
             test_sources: vec!["tests/t.cpp".to_owned()],
             test_programs: vec![program("long", &["tests/long.cpp"])],
             defines: vec!["OWN".to_owned()],
+            exported_defines: vec!["APP_API".to_owned()],
             test_defines: vec!["DATA=\"/work/app/tests/data\"".to_owned()],
             flags: vec!["-fown".to_owned()],
             test_flags: vec!["-ftest".to_owned()],
@@ -1057,7 +1125,7 @@ mod tests {
         );
         assert_eq!(
             from(library, "-DCHECKED"),
-            "-DCHECKED -DOWN -DLOW -fsanitize=address -flow -include low.h -fapp -include app.h \
+            "-DCHECKED -DLOW -DAPP_API -DOWN -fsanitize=address -flow -include low.h -fapp -include app.h \
              -fown -MD -MF /work/app/build/dev/obj/app/src/app.cpp.d \
              -c /work/app/src/app.cpp -o /work/app/build/dev/obj/app/src/app.cpp.o"
         );
@@ -1072,7 +1140,7 @@ mod tests {
             let tail = from(test, "-DCHECKED");
             assert!(
                 tail.starts_with(
-                    "-DCHECKED -DOWN -DDATA=\"/work/app/tests/data\" -DLOW -fsanitize=address \
+                    "-DCHECKED -DLOW -DAPP_API -DOWN -DDATA=\"/work/app/tests/data\" -fsanitize=address \
                      -flow -include low.h -fapp -include app.h -fown -ftest -MD"
                 ),
                 "{tail}"
@@ -1239,7 +1307,8 @@ mod tests {
 
         let compile = plan.actions.iter().find(|a| a.subject == "app src/app.cpp").unwrap();
         assert!(joined(compile).contains(&format!("-isystem {base}/prefix/include")));
-        assert_eq!(compile.needs, [1], "the headers are installed before they are read");
+        assert!(compile.needs.is_empty());
+        assert_eq!(compile.after, [1], "the headers are installed before they are read");
         let link = plan.actions.last().unwrap();
         assert!(joined(link).contains(&format!("libapp.a {base}/prefix/lib/libfmt.a")));
         assert!(link.needs.contains(&1));

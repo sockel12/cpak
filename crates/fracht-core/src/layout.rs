@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::manifest::{ProgramTable, RelativePath};
+use crate::manifest::{ProfileKind, ProgramTable, RelativePath};
 use crate::name::{InvalidName, PackageName};
 
 /// The table of the settings that apply on every system.
@@ -13,11 +13,23 @@ pub const INCLUDE_DIR: &str = "include";
 pub const SOURCE_DIR: &str = "src";
 pub const TEST_DIR: &str = "tests";
 pub const BUILD_DIR: &str = "build";
+pub const COMPILE_COMMANDS_FILE: &str = "compile_commands.json";
+pub const PACKAGE_OUTPUT_DIR: &str = "package";
+pub const BUILD_LOCK_FILE: &str = ".lock";
+/// Everything fracht writes directly below `build/`. Anything else there
+/// belongs to the user, such as a CMake project, and is left alone.
+pub const BUILD_OUTPUTS: [&str; 5] = [
+    ProfileKind::Dev.dir_name(),
+    ProfileKind::Release.dir_name(),
+    PACKAGE_OUTPUT_DIR,
+    COMPILE_COMMANDS_FILE,
+    BUILD_LOCK_FILE,
+];
 pub const REQUIRED_DIRS: [&str; 3] = [INCLUDE_DIR, SOURCE_DIR, TEST_DIR];
 
-const CXX_EXTENSIONS: [&str; 3] = ["cpp", "cc", "cxx"];
+/// Compared exactly, as GCC does: `.C` is C++ and `.c` is C.
+const CXX_EXTENSIONS: [&str; 6] = ["cpp", "cc", "cxx", "c++", "C", "CPP"];
 const C_EXTENSION: &str = "c";
-const MAIN_FILES: [&str; 4] = ["main.cpp", "main.cc", "main.cxx", "main.c"];
 
 /// A package's files by role. Paths are relative to the package root with `/` separators.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -174,7 +186,10 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
             continue;
         }
         if let Some(in_src) = file.strip_prefix("src/") {
-            if MAIN_FILES.contains(&in_src) {
+            let is_main = in_src
+                .strip_prefix("main.")
+                .is_some_and(|ext| ext == C_EXTENSION || CXX_EXTENSIONS.contains(&ext));
+            if is_main {
                 mains.push(file.clone());
             } else if in_src.starts_with("bin/") {
                 in_bin.push(file.clone());
@@ -370,6 +385,22 @@ fn extension(path: &str) -> Option<&str> {
     path.rsplit('/').next()?.rsplit_once('.').map(|(_, extension)| extension)
 }
 
+/// The directories below which the `sources` of `programs` can match: of
+/// each pattern, what comes before its first `*`. Relative to the package
+/// root, which is the empty string.
+pub fn program_dirs(programs: &[ProgramTable]) -> BTreeSet<String> {
+    let sources = programs.iter().flat_map(|program| &program.sources);
+    sources
+        .map(|pattern| {
+            let parts: Vec<&str> =
+                pattern.as_str().split('/').filter(|part| *part != ".").collect();
+            let file = parts.len().saturating_sub(1);
+            let fixed = parts.iter().position(|part| is_pattern(part)).unwrap_or(file);
+            parts[..fixed].join("/")
+        })
+        .collect()
+}
+
 pub fn is_pattern(entry: &str) -> bool {
     entry.contains('*')
 }
@@ -424,21 +455,85 @@ pub struct AngleInclude {
 
 /// Finds `#include <header>` lines that name one of the package's own headers.
 /// The compiler would reject them too, but only with "file not found".
+/// Lines in comments and in `#if 0` blocks are not compiled and do not count.
 pub fn angle_includes_of_own_headers(
     text: &str,
     own_headers: &BTreeSet<String>,
 ) -> Vec<AngleInclude> {
-    text.lines()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            let directive = line.trim_start().strip_prefix('#')?.trim_start();
-            let target = directive.strip_prefix("include")?.trim_start();
-            let header = target.strip_prefix('<')?.split('>').next()?;
-            own_headers
-                .contains(header)
-                .then(|| AngleInclude { line: index + 1, header: header.to_owned() })
-        })
-        .collect()
+    let mut found = Vec::new();
+    let mut in_comment = false;
+    // How many conditionals are open, and at which depth an `#if 0` began.
+    let mut depth = 0usize;
+    let mut disabled_at = None;
+    for (index, line) in text.lines().enumerate() {
+        let code = without_comments(line, &mut in_comment);
+        let Some(directive) = code.trim_start().strip_prefix('#').map(str::trim_start) else {
+            continue;
+        };
+        let end = directive.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(directive.len());
+        let (word, rest) = directive.split_at(end);
+        match word {
+            "if" | "ifdef" | "ifndef" => {
+                depth += 1;
+                if disabled_at.is_none() && word == "if" && rest.trim() == "0" {
+                    disabled_at = Some(depth);
+                }
+            }
+            "elif" | "else" | "elifdef" | "elifndef" if disabled_at == Some(depth) => {
+                disabled_at = None;
+            }
+            "endif" => {
+                if disabled_at == Some(depth) {
+                    disabled_at = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            "include" if disabled_at.is_none() => {
+                let header = rest.trim_start().strip_prefix('<').and_then(|t| t.split('>').next());
+                if let Some(header) = header.filter(|header| own_headers.contains(*header)) {
+                    found.push(AngleInclude { line: index + 1, header: header.to_owned() });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The line without its comments. `in_comment` says whether a block comment
+/// is open at the start of the line, and is updated for the next one.
+fn without_comments(line: &str, in_comment: &mut bool) -> String {
+    let mut code = String::new();
+    let mut chars = line.chars().peekable();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        if *in_comment {
+            if c == '*' && chars.next_if_eq(&'/').is_some() {
+                *in_comment = false;
+                code.push(' ');
+            }
+            continue;
+        }
+        if let Some(open) = quote {
+            code.push(c);
+            if c == '\\' {
+                code.extend(chars.next());
+            } else if c == open {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '/' if chars.next_if_eq(&'/').is_some() => break,
+            '/' if chars.next_if_eq(&'*').is_some() => *in_comment = true,
+            '"' | '\'' => {
+                quote = Some(c);
+                code.push(c);
+            }
+            _ => code.push(c),
+        }
+    }
+    code
 }
 
 #[cfg(test)]
@@ -478,6 +573,41 @@ mod tests {
             test_programs: &manifest.test_programs,
         };
         arrange(&files(paths), &rules)
+    }
+
+    #[test]
+    fn programs_are_looked_for_below_the_fixed_part_of_their_patterns() {
+        let text = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\
+                    [[bin]]\nname = \"a\"\nsources = [\"tools/a/**\", \"./tools/x/*.cpp\"]\n\
+                    [[bin]]\nname = \"b\"\nsources = [\"gen/b.cpp\", \"top.cpp\"]\n";
+        let manifest = crate::manifest::Manifest::parse(text).unwrap();
+        let dirs: Vec<String> = program_dirs(&manifest.programs).into_iter().collect();
+        assert_eq!(dirs, ["", "gen", "tools/a", "tools/x"]);
+    }
+
+    #[test]
+    fn extensions_are_compared_exactly() {
+        let sources = classify(&[
+            "src/a.cpp",
+            "src/b.cc",
+            "src/c.cxx",
+            "src/d.c++",
+            "src/e.C",
+            "src/f.CPP",
+            "src/g.c",
+            "src/h.Cpp",
+            "src/i.CC",
+            "src/j.h",
+        ]);
+        let library: Vec<&str> = sources.library.iter().map(String::as_str).collect();
+        assert_eq!(
+            library,
+            ["src/a.cpp", "src/b.cc", "src/c.cxx", "src/d.c++", "src/e.C", "src/f.CPP", "src/g.c"]
+        );
+        assert!(is_c_source("src/g.c") && !is_c_source("src/e.C"));
+        assert_eq!(classify(&["src/main.C"]).main.as_deref(), Some("src/main.C"));
+        assert_eq!(classify(&["src/main.c++"]).main.as_deref(), Some("src/main.c++"));
+        assert_eq!(classify(&["src/main.Cpp"]).main, None);
     }
 
     fn classify(paths: &[&str]) -> Sources {
@@ -556,7 +686,13 @@ mod tests {
 
     #[test]
     fn two_main_sources_are_named_both() {
-        for (first, second) in [("src/main.c", "src/main.cpp"), ("src/main.cc", "src/main.cpp")] {
+        let pairs = [
+            ("src/main.c", "src/main.cpp"),
+            ("src/main.cc", "src/main.cpp"),
+            // Two files on a file system that tells case apart: C++ and C.
+            ("src/main.C", "src/main.c"),
+        ];
+        for (first, second) in pairs {
             let error = error_of(&[first, second], "");
             assert!(
                 error.starts_with(&format!(
@@ -812,5 +948,37 @@ mod tests {
         let text = "#include <vector>\n  #  include <app/app.hpp>\n#include \"app/app.hpp\"\n// #include <app/app.hpp>\n";
         let found = angle_includes_of_own_headers(text, &own);
         assert_eq!(found, [AngleInclude { line: 2, header: "app/app.hpp".to_owned() }]);
+    }
+
+    #[test]
+    fn includes_in_comments_and_disabled_code_do_not_count() {
+        let own: BTreeSet<String> = ["app/app.hpp".to_owned()].into();
+        let text = "\
+/*
+#include <app/app.hpp>
+*/ #include <app/app.hpp>
+/* one */ #include <app/app.hpp> // two
+const char* s = \"/*\"; #include <app/app.hpp>
+#if 0
+#include <app/app.hpp>
+#  ifdef X
+#include <app/app.hpp>
+#  endif
+#include <app/app.hpp>
+#else
+#include <app/app.hpp>
+#endif
+#if 1
+#if 0 /* off */
+#include <app/app.hpp>
+#elif defined(Y)
+#include <app/app.hpp>
+#endif
+#endif
+#include_next <app/app.hpp>
+";
+        let lines: Vec<usize> =
+            angle_includes_of_own_headers(text, &own).iter().map(|found| found.line).collect();
+        assert_eq!(lines, [3, 4, 13, 19]);
     }
 }

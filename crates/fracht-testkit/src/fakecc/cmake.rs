@@ -6,7 +6,7 @@
 //! - `# fails: <message>` makes configuring fail with that message.
 //! - `# installs: <path>` makes building write that file below the install
 //!   prefix: a copy of the file with the same path in the source directory,
-//!   if there is one.
+//!   if there is one. A copy that is up to date is not written again.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -153,7 +153,10 @@ fn build(build_dir: &Path) -> Reply {
     for file in directives(&lists, "installs") {
         let contents = fs::read(source.join(&file)).unwrap_or_else(|_| b"fake cmake\n".to_vec());
         let target = prefix.join(&file);
-        write_output(&target, contents);
+        // As CMake's install, which leaves a file that is up to date untouched.
+        if fs::read(&target).ok() != Some(contents.clone()) {
+            write_output(&target, contents);
+        }
         manifest.push_str(&format!("{}\n", target.display()));
     }
     write_output(&build_dir.join("install_manifest.txt"), manifest);

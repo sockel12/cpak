@@ -497,6 +497,57 @@ fn recipe_excludes_some_of_the_sources_it_names() {
 }
 
 #[test]
+fn change_in_a_cmake_dependency_recompiles_only_what_reads_its_headers() {
+    let p = app_using_greet();
+    p.write("src/main.cpp", "#include <greet/greet.h>\nint main() {}\n");
+    p.write("../greet/README.md", "greet\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    let build = || p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
+    build();
+
+    p.write("../greet/README.md", "more\n");
+    build()
+        .stderr_has("Building greet")
+        .stderr_lacks("Compiling")
+        .stderr_lacks("Archiving")
+        .stderr_has("Linking app");
+    build().stderr_lacks("Building greet").stderr_lacks("Linking");
+
+    p.write("../greet/src/greet.cpp", "#include \"greet/greet.h\"\n// changed\n");
+    build().stderr_has("Building greet").stderr_lacks("Compiling").stderr_has("Linking app");
+
+    p.write("../greet/include/greet/greet.h", "#pragma once\nint greet();\n");
+    build()
+        .stderr_has("Building greet")
+        .stderr_has("Compiling app src/main.cpp")
+        .stderr_lacks("Compiling app src/app.cpp")
+        .stderr_has("Linking app");
+
+    p.write("../greet/NOTES.md", "added after the last build\n");
+    build().stderr_has("Building greet").stderr_lacks("Compiling");
+    std::fs::remove_file(p.root().join("../greet/NOTES.md")).unwrap();
+    build().stderr_has("Building greet").stderr_lacks("Compiling");
+}
+
+#[test]
+fn installed_library_that_libs_does_not_name_is_reported() {
+    let p = app_using_greet();
+    p.write("../greet/Fracht.toml", &GREET_MANIFEST.replace("libs = [\"greet\"]\n", ""));
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_has(
+        "warning: package `greet` installed libgreet.a, which `libs` under [exports] does not \
+         name, so nothing links it",
+    );
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+
+    p.write("../greet/CMakeLists.txt", "project(greet CXX)\n# installs: include/greet/greet.h\n");
+    p.fracht("clean").assert().success();
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+}
+
+#[test]
 fn source_in_another_format_is_named_not_called_damaged() {
     let p = package("app").build();
     let bzip2 = b"BZh91AY&SY not really compressed".to_vec();

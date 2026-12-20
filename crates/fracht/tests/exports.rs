@@ -162,3 +162,51 @@ fn system_lib_that_is_no_library_name_is_refused() {
              such as link-flags = [\"-framework\", \"Cocoa\"]",
         );
 }
+
+#[test]
+fn system_libs_are_linked_in_the_order_they_are_written() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dependencies]\ntls = { path = \"../tls\" }\n\n\
+                    [exports]\nsystem-libs = [\"png\", \"z\"]\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    library(&p, "tls", "[exports]\nsystem-libs = [\"ssl\", \"crypto\", \"z\"]\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let link = joined(&gcc.link_of("bin/app"));
+    assert!(link.contains("libtls.a -lpng -lssl -lcrypto -lz -o "), "{link}");
+}
+
+#[test]
+fn own_defines_override_what_dependencies_export() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dependencies]\nmid = { path = \"../mid\" }\n\n\
+                    [build]\ndefines = [\"LOG_LEVEL=2\"]\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    library(&p, "mid", "[exports]\ndefines = [\"LOG_LEVEL=0\", \"MID_API\"]\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let app = joined(&gcc.compilation_of("src/app.cpp"));
+    assert!(app.contains(" -DLOG_LEVEL=0 -DMID_API -DLOG_LEVEL=2 "), "{app}");
+}
+
+#[test]
+fn keys_meant_for_the_other_kind_of_package_are_errors() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [dependencies]\nd = { path = \"../d\" }\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    library(&p, "d", "[exports]\nlibs = [\"zzz\"]\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has(
+            "`libs` under [exports] has no effect, because fracht compiles this package itself, not CMake",
+        )
+        .stderr_has("  it names what a CMake build installs; the library fracht makes is linked without it");
+
+    library(&p, "d", "[build]\nsystem = \"cmake\"\ninclude-dirs = [\"extra\"]\n");
+    p.fracht("build").toolchain(&gcc).assert().failure().stderr_has(
+        "`include-dirs` under [build] has no effect, because CMake builds this package",
+    );
+}

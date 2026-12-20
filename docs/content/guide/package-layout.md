@@ -9,18 +9,18 @@ A package has a fixed layout. There is no list of source files in `Fracht.toml`;
 |---|---|
 | `include/` | Public headers. Packages that depend on this one get the directory on their include path. |
 | `src/` | Library sources and private headers. |
-| `src/main.cpp` | Makes the package a program. `main.cc`, `main.cxx` and, for a program in C, `main.c` also work. |
+| `src/main.cpp` | Makes the package a program. `main.cc`, `main.cxx`, `main.c++`, `main.C`, `main.CPP` and, for a program in C, `main.c` also work. |
 | `src/bin/` | Further programs, one per file or directory. |
 | `tests/` | Test sources and their helpers. Built only by `fracht test`. Test sources find headers here with quotes. |
 
 All three directories must exist. `fracht new` and `fracht init` create them.
 
-Sources end in `.cpp`, `.cc`, `.cxx` or `.c`. New files are found on the next build, and the manifest does not change when you add, rename or remove one.
+Sources end in `.cpp`, `.cc`, `.cxx`, `.c++`, `.C` or `.CPP`, which are compiled as C++, or in `.c`, which is compiled as C. The case counts, as for GCC: `.C` is C++, `.c` is C, and `.Cpp` is no source. New files are found on the next build, and the manifest does not change when you add, rename or remove one. Names that start with `.` are skipped, and so are symbolic links that lead nowhere or back into a directory they are in.
 
 ## What is built
 
 - Everything in `src/` except `src/main.*` and `src/bin/` goes into the static library `build/dev/lib/lib<name>.a`.
-- `src/main.cpp` is compiled separately and linked with the library into `build/dev/bin/<name>`. Two main sources, such as `src/main.c` next to `src/main.cpp`, are an error that names both; `exclude` can leave one out.
+- `src/main.cpp` is compiled separately and linked with the library into `build/dev/bin/<name>`. Two main sources, such as `src/main.c` next to `src/main.cpp`, or `src/main.c` next to `src/main.C` on a file system that tells case apart, are an error that names both; `exclude` can leave one out.
 - A program whose sources and libraries, those of its dependencies included, are all C is linked with the C compiler, without the C++ runtime. Any C++ source, or a dependency that CMake builds, makes the C++ compiler link it.
 - A `main.cpp` in a subdirectory of `src/` other than `src/bin/` is ordinary library code.
 - Everything in `tests/` is linked with the library and the dependencies, including `[dev-dependencies]`, into `build/dev/bin/<name>-tests`.
@@ -66,6 +66,8 @@ name = "long"
 sources = ["tests/long/**"]
 ```
 
+fracht looks for the files of a `[[bin]]` only in the directory its pattern names before the first `*`, here `tools/pack/`. A pattern such as `"*.cpp"` makes it look through the whole package, except `build/`, `vendor/` and the directories of the layout.
+
 `fracht build` builds the library and every program. `fracht run --bin <name>` runs one; with only one program, `fracht run` runs it. `fracht test` builds and runs every test program. Only the package you build gets its programs built: the programs of dependencies are not compiled.
 
 ## Leaving files out
@@ -104,6 +106,10 @@ fracht puts `include/` and `src/`, and for test sources also `tests/`, on the in
 error: headers of the package itself must be included with quotes
   src/main.cpp:1: write #include "hello/hello.hpp" instead of <hello/hello.hpp>
 ```
+
+The check skips comments and `#if 0` blocks, but does no other preprocessing: an include under `#ifdef` counts whether or not the macro is defined.
+
+Name an own header after a path no system or dependency header has, which `include/<package>/` makes sure of. A header such as `include/string.h` takes the name of the system's `<string.h>`, and `include/config.h` may take that of a dependency's. `#include <string.h>` then counts as an own header in angle brackets, and the package cannot reach the other header at all.
 
 The headers in `include/`, the sources in `src/` and the sources of every `[[bin]]` are checked by every command that builds the package. The sources in `tests/` are checked by the commands that compile them: `fracht test` and `fracht tidy`. `fracht package` and `fracht publish` check them as well.
 

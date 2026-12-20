@@ -413,11 +413,12 @@ fn collect_headers(file: &Path, search_dirs: &[PathBuf], found: &mut BTreeSet<Pa
     let own_dir = file.parent().map(Path::to_owned).unwrap_or_default();
     for line in text.lines() {
         let Some(target) = line.trim_start().strip_prefix("#include") else { continue };
-        let Some(name) = target.trim_start().strip_prefix('"').and_then(|t| t.split('"').next())
-        else {
-            continue;
-        };
-        let dirs = std::iter::once(&own_dir).chain(search_dirs);
+        let target = target.trim_start();
+        let quoted = target.strip_prefix('"').and_then(|t| t.split('"').next());
+        let angled = target.strip_prefix('<').and_then(|t| t.split('>').next());
+        let Some(name) = quoted.or(angled) else { continue };
+        let own_dir = quoted.is_some().then_some(&own_dir);
+        let dirs = own_dir.into_iter().chain(search_dirs);
         let Some(header) = dirs.map(|dir| dir.join(name)).find(|path| path.is_file()) else {
             continue;
         };

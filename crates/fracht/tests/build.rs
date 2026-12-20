@@ -172,6 +172,15 @@ fn own_header_in_angle_brackets_is_rejected_before_compiling() {
 }
 
 #[test]
+fn own_header_in_angle_brackets_in_a_comment_or_disabled_code_is_no_error() {
+    let main = "#include \"app/app.hpp\"\n/*\n#include <app/app.hpp>\n*/\n\
+                #if 0\n#include <app/app.hpp>\n#endif\nint main() {}\n";
+    let p = package("app").file("src/main.cpp", main).build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+}
+
+#[test]
 fn own_header_in_angle_brackets_in_a_test_concerns_only_the_commands_that_compile_tests() {
     let p = package("app").file("tests/app_test.cpp", "#include <app/app.hpp>\n").build();
     let gcc = p.install(fakecc::gcc("13.2.0"));
@@ -383,6 +392,62 @@ fn clean_removes_the_build_directory() {
 }
 
 #[test]
+fn clean_keeps_a_cmake_project_and_user_files_below_build() {
+    let manifest = "[package]\nname = \"zs\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+                    [build]\nsystem = \"cmake\"\n\n[build.cmake]\nsource-dir = \"build/cmake\"\n\n\
+                    [exports]\nlibs = [\"zs\"]\n";
+    let lists = "project(zs C)\n# installs: lib/libzs.a\n# installs: include/zs.h\n";
+    let p = project()
+        .file("Fracht.toml", manifest)
+        .file("build/cmake/CMakeLists.txt", lists)
+        .file("build/notes.txt", "mine\n")
+        .file("lib/zs.c", "int zs(void) { return 1; }\n")
+        .build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
+    p.fracht("package").assert().success();
+    for output in ["dev", "compile_commands.json", ".lock", "package"] {
+        assert!(p.root().join("build").join(output).exists(), "{output}");
+    }
+
+    p.fracht("clean").assert().success().stderr_has(
+        "Removed the build output in [..]build; kept cmake, notes.txt, which fracht did not write",
+    );
+    assert_eq!(p.read("build/cmake/CMakeLists.txt"), lists);
+    assert_eq!(p.read("build/notes.txt"), "mine\n");
+    for output in ["dev", "compile_commands.json", ".lock", "package"] {
+        assert!(!p.root().join("build").join(output).exists(), "{output}");
+    }
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_has("Configuring zs");
+}
+
+#[test]
+fn clean_does_not_follow_build_out_of_the_package() {
+    let p = package("app").build();
+    p.write("../elsewhere/dev/keep.txt", "kept\n");
+    std::os::unix::fs::symlink(p.root().join("../elsewhere"), p.root().join("build")).unwrap();
+    p.fracht("clean").assert().success().stderr_has(
+        "warning: [..]build leads out of the package, so fracht did not write it; left it alone",
+    );
+    assert_eq!(p.read("../elsewhere/dev/keep.txt"), "kept\n");
+
+    std::fs::remove_file(p.root().join("build")).unwrap();
+    p.write("build", "a file\n");
+    p.fracht("clean")
+        .assert()
+        .failure()
+        .stderr_has("[..]build is not a directory, but fracht keeps");
+    assert_eq!(p.read("build"), "a file\n");
+
+    std::fs::remove_file(p.root().join("build")).unwrap();
+    p.write("out/dev/old.o", "");
+    std::os::unix::fs::symlink("out", p.root().join("build")).unwrap();
+    p.fracht("clean").assert().success().stderr_has("Removed the build output in [..]build");
+    assert!(p.root().join("build").is_symlink() && !p.root().join("out/dev").exists());
+}
+
+#[test]
 fn dry_run_prints_the_commands_and_runs_none() {
     let p = package("app").build();
     let gcc = p.install(fakecc::gcc("13.2.0"));
@@ -455,6 +520,111 @@ fn exclude_pattern_that_matches_no_source_is_an_error() {
         .failure()
         .stderr_has("Fracht.toml: TOML parse error at line 7[..]")
         .stderr_has("`../src/app.cpp` leaves the package through `..`");
+}
+
+#[test]
+fn clean_and_compdb_wait_for_a_build_that_uses_the_directory() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    for command in ["compdb", "clean"] {
+        let lock = std::fs::File::open(p.root().join("build/.lock")).unwrap();
+        lock.lock().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(lock);
+        });
+        p.fracht(command)
+            .toolchain(&gcc)
+            .assert()
+            .success()
+            .stderr_has("Blocking waiting for another build of this directory");
+        release.join().unwrap();
+    }
+    assert!(!p.root().join("build").exists());
+}
+
+#[test]
+fn upper_case_and_plus_extensions_are_compiled_as_cpp() {
+    let p = package("app")
+        .file("src/Upper.C", "int up() { return 1; }\n")
+        .file("src/plus.c++", "int pp() { return 1; }\n")
+        .file("src/LOUD.CPP", "int loud() { return 1; }\n")
+        .file("src/plain.c", "int plain(void) { return 1; }\n")
+        .build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_has("Compiling app src/Upper.C");
+    for source in ["src/Upper.C", "src/plus.c++", "src/LOUD.CPP"] {
+        let compile = gcc.compilation_of(source);
+        assert!(compile.program.ends_with("g++") && compile.has("-std=c++17"), "{source}");
+    }
+    assert!(gcc.compilation_of("src/plain.c").program.ends_with("gcc"));
+}
+
+#[test]
+fn static_runtime_is_refused_when_building_for_macos() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [profile.release]\nlink = \"static-runtime\"\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    let mac = p.install(fakecc::clang("17.0.0").target("arm64-apple-darwin25.1.0"));
+    p.fracht("build").toolchain(&mac).assert().success();
+    p.fracht("build --release").toolchain(&mac).assert().failure().stderr_has(
+        "error: `link = \"static-runtime\"` under [profile.release] is for GNU toolchains, \
+             but this build is for macOS",
+    );
+
+    let linux = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build --release").toolchain(&linux).assert().success();
+    assert!(linux.link_of("bin/app").has("-static-libstdc++"));
+}
+
+#[test]
+fn empty_define_is_a_manifest_error() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                    [build]\ndefines = [\"\"]\nflags = [\"-DFROM_FLAGS\"]\n";
+    let p = package("app").file("Fracht.toml", manifest).build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("`defines` under [build] has an empty entry");
+    assert!(gcc.invocations().is_empty());
+}
+
+#[test]
+fn llvm_ar_next_to_a_clang_is_its_archiver() {
+    let p = project().build();
+    let clang = p.install(fakecc::clang("18.1.8"));
+    let llvm_ar = clang.cxx().with_file_name("llvm-ar");
+    std::fs::rename(clang.ar(), &llvm_ar).unwrap();
+    let doctor = |cxx: &str, path: &str| {
+        let doctor = p.fracht("doctor").env("CXX", cxx).env("PATH", path);
+        doctor.assert().success().stdout().to_owned()
+    };
+    let expected = format!("  ar         {}\n", llvm_ar.display());
+    let (cxx, path) = (clang.cxx().display().to_string(), "/usr/bin:/bin");
+    let shown = doctor(&cxx, path);
+    assert!(shown.contains(&expected), "{shown}");
+
+    // `env` stands in for a launcher such as ccache: the archiver is that of the
+    // compiler it launches, also when that is named without its directory.
+    if std::path::Path::new("/usr/bin/env").exists() {
+        let shown = doctor(&format!("/usr/bin/env {cxx}"), path);
+        assert!(shown.contains(&expected), "{shown}");
+        let dir = clang.cxx().parent().unwrap().display().to_string();
+        let shown = doctor("/usr/bin/env clang++", &format!("{dir}:/usr/bin:/bin"));
+        assert!(shown.contains(&expected), "{shown}");
+    } else {
+        eprintln!("skipped the launcher cases: this system has no /usr/bin/env");
+    }
+
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    std::fs::remove_file(gcc.ar()).unwrap();
+    std::fs::write(gcc.cxx().with_file_name("gcc-ar"), "").unwrap();
+    let shown = doctor(&gcc.cxx().display().to_string(), "/usr/bin:/bin");
+    let ar_line = shown.lines().find(|line| line.starts_with("  ar ")).unwrap_or_default();
+    assert!(!ar_line.contains("gcc-ar"), "a GCC without a prefix keeps `ar`: {shown}");
 }
 
 #[test]

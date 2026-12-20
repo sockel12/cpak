@@ -7,10 +7,11 @@ This page lists the files fracht writes in a package and in its home directory.
 
 ## In the package
 
-Everything fracht writes into a package is in `build/`, except `Fracht.lock` and `vendor/`. Everything fracht compiles is in `build/`, including the dependencies. `fracht clean` removes `build/`.
+Everything fracht writes into a package is in `build/`, except `Fracht.lock` and `vendor/`. Everything fracht compiles is in `build/`, including the dependencies. fracht writes only the entries shown here, and `fracht clean` removes only these; other files in `build/`, such as a CMake project in `build/cmake/`, are yours.
 
 ```text
 build/
+├── .lock            # held while a command uses build/
 ├── compile_commands.json
 ├── dev/             # or release/
 │   ├── bin/         # programs and test programs
@@ -46,9 +47,11 @@ It still resolves dependencies, so it may read the index and download sources.
 
 Every step records a fingerprint: a hash of the command line and the compiler, and the size and modification time of every input, including the headers the compiler reports. A step runs again when its output is missing, its command changed or an input changed. A step whose input steps ran again always runs again. An input that changed in the last two seconds is compared by content.
 
+A package that CMake builds is built again when any of its files outside `build/` changes, or when a file is added or removed. CMake then decides itself what to do. The packages that use it are linked again, but their sources are compiled again only if a header they include changed: the compiler reports the installed headers each source reads.
+
 Steps run in parallel, `-j N` at a time. Warnings of a successful compile are printed under the step. When a step fails, fracht prints its output and the list of failed steps.
 
-Two fracht processes never build in the same `build/` at once. The second prints `Blocking waiting for another build of this directory` and waits.
+Two fracht processes never build in the same `build/` at once. The second prints `Blocking waiting for another build of this directory` and waits. `fracht clean`, and `fracht compdb` and `fracht tidy` while they write `compile_commands.json`, wait the same way.
 
 ## Dependencies
 
@@ -78,7 +81,7 @@ The home directory holds no build output. A build reads the unpacked sources and
 
 ## Cleaning up
 
-`fracht clean` removes `build/` and with it all build output of the package. The next build compiles the package and its dependencies again.
+`fracht clean` removes the build output of the package: `build/dev/`, `build/release/`, `build/package/`, `build/compile_commands.json` and `build/.lock`. It removes `build/` itself only if nothing else is left in it, so a CMake project or any other file of yours below `build/` stays. If a build is running, `clean` waits until it has finished. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and says so; if it is a file, `clean` stops with an error, as a build does. The next build compiles the package and its dependencies again.
 
 [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes `registry/`, `src/` and `git/` from the home directory and keeps `config.toml`, `credentials.toml` and `templates/`. You can also delete any of the three directories by hand. fracht downloads and unpacks again what it needs. After that, a build usually compiles the dependencies again, because the unpacked sources are new files.
 

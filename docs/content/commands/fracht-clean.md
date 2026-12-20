@@ -1,9 +1,9 @@
 ---
 title: fracht clean
 weight: 6
-summary: Remove the build directory.
+summary: Remove the build output.
 ---
-Remove the build directory.
+Remove the build output.
 
 ## Synopsis
 
@@ -13,7 +13,9 @@ fracht clean [OPTIONS]
 
 ## Description
 
-`fracht clean` removes the `build/` directory of the package. It does not remove `Fracht.lock` or `vendor/`.
+`fracht clean` removes what fracht wrote into the `build/` directory of the package: `dev/`, `release/`, `package/`, `compile_commands.json` and `.lock`. Then it removes `build/` if it is empty. Anything else below `build/` is kept, such as a CMake project that `source-dir` names. It does not remove `Fracht.lock` or `vendor/`.
+
+If a build of the package is running, `clean` waits for it to finish. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and prints a warning. If it is a file, `clean` stops with an error and changes nothing.
 
 ## Options
 
@@ -31,13 +33,13 @@ The options `-C`, `-v` and `-h` are described on the [command overview]({{< relr
 $ fracht clean
 ```
 
-Removes `build/`.
+Removes the build output and `build/` with it, unless it holds files of yours.
 
 ```console
 $ fracht clean -C ../other
 ```
 
-Removes `build/` of the package in `../other`.
+Removes the build output of the package in `../other`.
 
 ## See also
 
