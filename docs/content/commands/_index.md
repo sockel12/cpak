@@ -32,7 +32,7 @@ Every command accepts these options. `-V` belongs to `fracht` itself.
 
 `fracht run`, and `fracht test` when it runs one test program, end with the exit code of that program instead. A program ended by a signal gives 128 plus the signal's number, as in a shell: 134 for `SIGABRT` (6), 139 for `SIGSEGV` (11); fracht prints which signal it was. `fracht test` running several test programs ends with 1 if any of them failed, however it failed.
 
-A closed standard output or standard error, as in `fracht build 2>&1 | head`, does not change the exit code: the command goes on and only its messages are lost. `fracht tree`, `fracht build --dry-run` and `fracht package --list`, whose purpose is that output, stop early with 0.
+A closed standard output or standard error, as in `fracht build 2>&1 | head`, does not change the exit code: the command goes on and only its messages are lost. `fracht tree`, `fracht build --dry-run`, `fracht metadata` and `fracht package --list`, whose purpose is that output, stop early with 0.
 
 ## Package
 
@@ -50,6 +50,7 @@ A closed standard output or standard error, as in `fracht build 2>&1 | head`, do
 | [`fracht test`]({{< relref "commands/fracht-test.md" >}}) | Build and run the package's tests |
 | [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}) | Remove the build output |
 | [`fracht compdb`]({{< relref "commands/fracht-compdb.md" >}}) | Write `build/compile_commands.json` without compiling |
+| [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) | Print the package, its programs and its test programs as JSON |
 
 ## Dependencies
 
