@@ -56,6 +56,20 @@ A package that CMake builds is built again when any of its files outside `build/
 
 Steps run in parallel, `-j N` at a time. Warnings of a successful compile are printed under the step. When a step fails, fracht prints its output and the list of failed steps.
 
+The fingerprint also keeps what the step printed, and lives as long as the step's output is valid: a step that runs again replaces it, and `fracht clean` removes it. A step that is up to date prints it again after the steps that ran, under a `Fresh` line, in the order of the build plan, so a warning stays in sight on every build until the source that causes it changes:
+
+```console
+$ fracht build
+       Fresh hello src/main.cpp
+/home/you/hello/src/main.cpp:2:9: warning: unused variable 'x' [-Wunused-variable]
+    2 |     int x;
+      |         ^
+1 warning generated.
+    Finished dev profile in 0.01s
+```
+
+With `--message-format json`, the same output comes as JSON lines; see [JSON messages]({{< relref "reference/message-format.md" >}}). A package that CMake builds shows its output only when a step fails or with `-v`, also when repeated.
+
 Two fracht processes never build in the same `build/` at once. The second prints `Blocking waiting for another build of this directory` and waits. `fracht clean`, and `fracht compdb` and `fracht tidy` while they write `compile_commands.json`, wait the same way.
 
 ## Dependencies
