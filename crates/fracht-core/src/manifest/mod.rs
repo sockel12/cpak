@@ -28,6 +28,8 @@ pub use self::tables::{Build, BuildSystem, BuildTest, CMake, Exports, Lists, Pro
 pub use crate::name::SystemLib;
 pub use crate::path::RelativePath;
 
+const GOOGLETEST: &str = "googletest";
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Manifest {
@@ -174,6 +176,14 @@ impl Manifest {
             && self.build.sources.is_none()
     }
 
+    /// Whether the test programs take a googletest filter. Other frameworks,
+    /// such as Catch2 and doctest, take a test spec as a positional argument
+    /// and refuse `--gtest_filter`.
+    pub fn uses_googletest(&self) -> bool {
+        let mut dependencies = self.dependencies.keys().chain(self.dev_dependencies.keys());
+        dependencies.any(|name| name.as_str() == GOOGLETEST)
+    }
+
     /// What arranges the files of a package in the fixed layout.
     pub fn layout_rules(&self) -> layout::Rules<'_> {
         layout::Rules {
@@ -238,6 +248,14 @@ mod tests {
         assert!(manifest.uses_fixed_layout());
         assert_eq!(manifest.profile(ProfileKind::Dev).opt_level, OptLevel::O0);
         assert!(!manifest.profile(ProfileKind::Release).debug);
+    }
+
+    #[test]
+    fn googletest_counts_as_a_dependency_of_either_kind() {
+        assert!(parse_with("[dev-dependencies]\ngoogletest = \"1\"\n").unwrap().uses_googletest());
+        assert!(parse_with("[dependencies]\ngoogletest = \"1\"\n").unwrap().uses_googletest());
+        assert!(!parse_with("[dev-dependencies]\ncatch2 = \"3\"\n").unwrap().uses_googletest());
+        assert!(!parse_with("").unwrap().uses_googletest());
     }
 
     #[test]

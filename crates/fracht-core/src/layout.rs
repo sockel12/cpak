@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::manifest::{ProfileKind, ProgramTable, Table};
 use crate::name::{InvalidName, PackageName};
@@ -40,6 +40,62 @@ pub fn profile_dir(target: Option<&TargetName>, profile: ProfileKind) -> PathBuf
         None => PathBuf::from(profile.dir_name()),
         Some(target) => [TARGET_DIR, target.as_str(), profile.dir_name()].iter().collect(),
     }
+}
+
+/// The output directory of a build of the package in `root`.
+pub fn out_dir(root: &Path, target: Option<&TargetName>, profile: ProfileKind) -> PathBuf {
+    root.join(BUILD_DIR).join(profile_dir(target, profile))
+}
+
+pub fn compile_commands_file(root: &Path) -> PathBuf {
+    root.join(BUILD_DIR).join(COMPILE_COMMANDS_FILE)
+}
+
+/// Where a program or test program whose file is called `file` is linked to.
+pub fn executable_path(out_dir: &Path, file: &str) -> PathBuf {
+    out_dir.join(BIN_DIR).join(file)
+}
+
+/// A program or test program of the package: the name that selects it,
+/// the name of its file and its sources.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Linked<'a> {
+    pub name: &'a str,
+    pub file: String,
+    pub sources: &'a [String],
+}
+
+/// The program of `main` first, named after the package, then `others` in their order.
+pub fn programs<'a>(
+    package: &'a str,
+    main: Option<&'a String>,
+    others: &'a [Program],
+) -> Vec<Linked<'a>> {
+    let main = main.map(|main| (package, std::slice::from_ref(main)));
+    let others = others.iter().map(|program| (program.name.as_str(), &program.sources[..]));
+    main.into_iter()
+        .chain(others)
+        .map(|(name, sources)| Linked { name, file: name.to_owned(), sources })
+        .collect()
+}
+
+/// The default test program of `tests`, if there are any, named after the
+/// package, then `others`, the `[[test]]` tables, in their order.
+pub fn test_programs<'a>(
+    package: &'a str,
+    tests: &'a [String],
+    others: &'a [Program],
+) -> Vec<Linked<'a>> {
+    let default = (!tests.is_empty()).then(|| Linked {
+        name: package,
+        file: test_program_file(package, None),
+        sources: tests,
+    });
+    let others = others.iter().map(|program| {
+        let name = program.name.as_str();
+        Linked { name, file: test_program_file(package, Some(name)), sources: &program.sources[..] }
+    });
+    default.into_iter().chain(others).collect()
 }
 
 /// Compared exactly, as GCC does: `.C` is C++ and `.c` is C.

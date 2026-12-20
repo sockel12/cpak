@@ -160,14 +160,8 @@ fn names(executables: &[Executable]) -> String {
     names.join(", ")
 }
 
-const GOOGLETEST: &str = "googletest";
-
-/// Other frameworks, such as Catch2 and doctest, take a test spec as a
-/// positional argument and refuse `--gtest_filter`.
 fn filter_arg(manifest: &Manifest, filter: &str) -> String {
-    let mut dependencies = manifest.dependencies.keys().chain(manifest.dev_dependencies.keys());
-    let uses_googletest = dependencies.any(|name| name.as_str() == GOOGLETEST);
-    if uses_googletest {
+    if manifest.uses_googletest() {
         format!("--gtest_filter={}", gtest_filter(filter))
     } else {
         filter.to_owned()
