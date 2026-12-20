@@ -119,6 +119,11 @@ fn package_outside_git_leaves_out_hidden_files_and_what_fracht_ignores() {
 fn package_outside_git_works_with_a_translated_git() {
     use std::os::unix::fs::PermissionsExt;
 
+    // The fake git is a shell script, and the kernel-smoke guest has no shell.
+    if !Path::new("/bin/sh").is_file() {
+        eprintln!("SKIPPED: no /bin/sh");
+        return;
+    }
     let p = cmake_package();
     let bin = p.root().with_file_name("translated-bin");
     fs::create_dir_all(&bin).unwrap();
