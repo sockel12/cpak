@@ -33,12 +33,13 @@ pub struct ToolchainFile<'a> {
     pub toolchain: &'a Toolchain,
     pub cxx_std: CxxStd,
     /// Optimization and debug flags of the profile, its defines as `-D` and its flags.
+    /// CMake puts them after `exported_flags`, unlike a native compile.
     pub flags: &'a [String],
     /// `link-flags` of the profile.
     pub link_flags: &'a [String],
-    /// `exports.flags` of the package and everything it depends on.
+    /// `exports.flags` of the package and everything it depends on, deepest first.
     pub exported_flags: &'a [String],
-    /// `exports.link-flags` of the package and everything it depends on.
+    /// `exports.link-flags` of the package and everything it depends on, in link order.
     pub exported_link_flags: &'a [String],
     /// Install prefixes of the dependencies. Packages are searched nowhere else.
     pub prefix_path: &'a [PathBuf],

@@ -339,7 +339,7 @@ impl Package {
             version: &version,
             package_dir: &package_dir,
         };
-        let expand = |list: &[Expandable]| list.iter().map(|entry| entry.expand(&facts)).collect();
+        let expand = |entry: &Expandable| entry.expand(&facts);
         Unit {
             name: Some(self.manifest.package.name.clone()),
             root: self.source_root.clone(),
@@ -348,18 +348,13 @@ impl Package {
             programs: self.sources.programs.clone(),
             test_sources: self.sources.tests.clone(),
             test_programs: self.sources.test_programs.clone(),
-            test_defines: expand(&build.test.lists.defines),
-            test_flags: expand(&build.test.lists.flags),
+            test: build.test.lists.map(expand),
             include_dirs,
             private_include_dirs,
             quote_own_includes: fixed,
             is_recipe: self.manifest.source.is_some(),
-            defines: expand(&build.lists.defines),
-            exported_defines: expand(&exports.lists.defines),
-            flags: expand(&build.lists.flags),
-            exported_flags: expand(&exports.lists.flags),
-            link_flags: expand(&build.lists.link_flags),
-            exported_link_flags: expand(&exports.lists.link_flags),
+            own: build.lists.map(expand),
+            exported: exports.lists.map(expand),
             system_libs: exports.system_libs.iter().map(|lib| lib.as_str().to_owned()).collect(),
             cmake,
             out_dir: None,

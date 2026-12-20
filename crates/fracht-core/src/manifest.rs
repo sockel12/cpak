@@ -580,6 +580,15 @@ impl<T> Lists<T> {
     pub fn is_empty(&self) -> bool {
         self.named().iter().all(|(_, list)| list.is_empty())
     }
+
+    pub fn map<U>(&self, mut entry: impl FnMut(&T) -> U) -> Lists<U> {
+        let mut each = |list: &[T]| list.iter().map(&mut entry).collect();
+        Lists {
+            defines: each(&self.defines),
+            flags: each(&self.flags),
+            link_flags: each(&self.link_flags),
+        }
+    }
 }
 
 impl<T: Clone> Lists<T> {
