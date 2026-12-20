@@ -385,6 +385,26 @@ fn package_and_publish_to_a_directory_registry() {
     );
 }
 
+/// SemVer: build metadata does not make another version, here as on the registry server.
+#[test]
+fn a_directory_registry_refuses_a_version_that_differs_only_in_build_metadata() {
+    let lib = package("mylib").build();
+    let reg = registry().package("zlib", "1.3.1").publish(&lib);
+    let manifest = lib.read("Fracht.toml");
+    lib.write("Fracht.toml", &manifest.replace("version = \"0.1.0\"", "version = \"0.1.0+a\""));
+    lib.fracht("publish").assert().success().stderr_has("Published mylib 0.1.0+a[..]");
+    lib.write("Fracht.toml", &manifest.replace("version = \"0.1.0\"", "version = \"0.1.0+b\""));
+    lib.fracht("publish").assert().failure().stderr_has(
+        "error: registry `default` refused mylib 0.1.0+b (409): this version is already published[..]",
+    );
+    assert!(!reg.archive_path("mylib", "0.1.0+b").exists());
+    lib.fracht("yank 0.1.0")
+        .assert()
+        .success()
+        .stderr_has("Yanked mylib 0.1.0 in registry `default`");
+    assert!(fs::read_to_string(reg.dir().join("my/li/mylib")).unwrap().contains("\"yanked\":true"));
+}
+
 /// A mirror stands in for its registry for writes as well as for reads, so
 /// that a publish checks the index file it wrote.
 #[test]

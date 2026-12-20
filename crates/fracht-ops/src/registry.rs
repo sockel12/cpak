@@ -507,7 +507,9 @@ impl<'a> RegistryClient<'a> {
         }
         let archive_url = self.archive_url(entry)?;
         let published = self.entries(name, |_| false)?;
-        if let Some(known) = published.iter().find(|known| known.vers == *version) {
+        if let Some(known) =
+            published.iter().find(|known| index::is_same_release(&known.vers, version))
+        {
             let mine = known.sha256 == entry.sha256;
             if !mine || self.archive_is(&archive_url, &entry.sha256)? {
                 let (registry, package, version) =

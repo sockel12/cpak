@@ -167,7 +167,7 @@ impl IndexChange<'_> {
     /// Changes `entries`; anything but [`ChangeState::Holds`] leaves them as they were.
     pub fn apply(&self, entries: &mut Vec<IndexEntry>) -> ChangeState {
         let version = self.version();
-        let position = entries.iter().position(|known| known.vers == *version);
+        let position = entries.iter().position(|known| is_same_release(&known.vers, version));
         match (self, position) {
             (Self::Yank { .. }, None) => ChangeState::NoSuchVersion,
             (Self::Yank { yanked, .. }, Some(at)) => {
@@ -321,6 +321,19 @@ mod tests {
         assert!(is_same_name(&name("my-lib_x"), &name("my_lib-x")));
         assert!(is_same_name(&name("ab"), &name("ab")));
         assert!(!is_same_name(&name("ab-c"), &name("abc")));
+    }
+
+    #[test]
+    fn a_version_with_other_build_metadata_is_the_same_version() {
+        let theirs = line("1.0.0+a", 'a');
+        let mine = line("1.0.0+b", 'b');
+        let mut entries = vec![theirs.clone()];
+        let taken = ChangeState::Taken { sha256: theirs.sha256.clone() };
+        assert_eq!(IndexChange::Claim(&mine).apply(&mut entries), taken);
+        let version = "1.0.0".parse().unwrap();
+        let yank = IndexChange::Yank { version: &version, yanked: true };
+        assert_eq!(yank.apply(&mut entries), ChangeState::Holds);
+        assert_eq!(entries, [IndexEntry { yanked: true, ..theirs }]);
     }
 
     #[test]
