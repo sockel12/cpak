@@ -466,6 +466,7 @@ mod tests {
         let dir = std::env::temp_dir().join("fracht-execute-test-that-does-not-exist");
         let action = |index: usize| Action {
             step: Step::Archive,
+            package: String::new(),
             subject: format!("action {index}"),
             command: CommandSpec { program: dir.join("tool"), args: Vec::new(), cwd: dir.clone() },
             inputs: Vec::new(),

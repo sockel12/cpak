@@ -1,0 +1,3 @@
+/usr/bin/ld: /tmp/link.o: in function `main':
+link.cpp:(.text+0x8): undefined reference to `helper()'
+collect2: error: ld returned 1 exit status

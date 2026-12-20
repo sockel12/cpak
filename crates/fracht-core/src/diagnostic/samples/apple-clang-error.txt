@@ -1,0 +1,4 @@
+/work/src/error.cpp:2:12: error: use of undeclared identifier 'y'
+    2 |     return y;
+      |            ^
+1 error generated.

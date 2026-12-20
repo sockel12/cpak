@@ -1,0 +1,5 @@
+/work/src/warn.cpp: In function 'int main()':
+/work/src/warn.cpp:2:9: error: unused variable 'x' [-Werror=unused-variable]
+    2 |     int x;
+      |         ^
+cc1plus: all warnings being treated as errors

@@ -1,0 +1,4 @@
+src/warn.cpp: In function 'int main()':
+src/warn.cpp:2:9: warning: unused variable 'x' [-Wunused-variable]
+    2 |     int x;
+      |         ^

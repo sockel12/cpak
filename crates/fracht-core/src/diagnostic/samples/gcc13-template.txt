@@ -1,0 +1,6 @@
+/work/src/template.cpp: In instantiation of 'int twice(T) [with T = std::__cxx11::basic_string<char>]':
+/work/src/template.cpp:3:55:   required from 'int call(T) [with T = std::__cxx11::basic_string<char>]'
+/work/src/template.cpp:6:16:   required from here
+/work/src/template.cpp:2:57: error: no match for 'operator*' (operand types are 'std::__cxx11::basic_string<char>' and 'int')
+    2 | template <typename T> int twice(T value) { return value * 2; }
+      |                                                   ~~~~~~^~~

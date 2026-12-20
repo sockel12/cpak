@@ -1,0 +1,6 @@
+2 warnings generated.
+/work/src/warn.cpp:2:9: warning: variable 'x' is not initialized [cppcoreguidelines-init-variables]
+    int x;
+        ^
+          = 0
+/work/src/warn.cpp:2:9: warning: variable name 'x' is too short, expected at least 3 characters [readability-identifier-length]

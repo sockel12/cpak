@@ -335,6 +335,7 @@ Error reading /p/.clang-format: Invalid argument
         let source = Path::new(root).join(source);
         Action {
             step: Step::Compile { source: source.clone() },
+            package: String::new(),
             subject: String::new(),
             command: CommandSpec { program: "g++".into(), args: Vec::new(), cwd: root.into() },
             inputs: vec![source],

@@ -1,0 +1,6 @@
+1 error generated.
+Error while processing /work/src/error.cpp.
+/work/src/error.cpp:2:12: error: use of undeclared identifier 'y' [clang-diagnostic-error]
+    2 |     return y;
+      |            ^
+Found compiler error(s).

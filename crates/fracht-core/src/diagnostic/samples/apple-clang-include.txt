@@ -1,0 +1,6 @@
+In file included from /work/src/include.cpp:1:
+In file included from /work/include/outer.hpp:1:
+/work/include/inner.hpp:1:26: warning: unused variable 'unused' [-Wunused-variable]
+    1 | inline int inner() { int unused; return 0; }
+      |                          ^~~~~~
+1 warning generated.

@@ -1,0 +1,4 @@
+/work/src/fatal.cpp:1:10: fatal error: 'missing.hpp' file not found
+    1 | #include "missing.hpp"
+      |          ^~~~~~~~~~~~~
+1 error generated.

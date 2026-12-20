@@ -8,6 +8,7 @@ use fracht_core::{brand, layout};
 use fracht_ops::execute::{self, Cleaned};
 use fracht_ops::package::{self, Package};
 
+use crate::shell::MessageFormat;
 use crate::workspace::{self, BuildOptions, Workspace};
 use crate::{Context, shell};
 
@@ -16,12 +17,18 @@ pub struct BuildArgs {
     /// Print the commands of a full build instead of running them
     #[arg(long)]
     dry_run: bool,
+    /// Print the messages of fracht and the compilers as JSON lines on stdout
+    #[arg(long, value_enum, value_name = "FORMAT", default_value_t, conflicts_with = "dry_run")]
+    pub message_format: MessageFormat,
     #[command(flatten)]
     options: BuildOptions,
 }
 
 #[derive(clap::Args)]
 pub struct CompdbArgs {
+    /// Print the messages of fracht and the compilers as JSON lines on stdout
+    #[arg(long, value_enum, value_name = "FORMAT", default_value_t)]
+    pub message_format: MessageFormat,
     #[command(flatten)]
     options: BuildOptions,
 }
@@ -48,6 +55,10 @@ pub struct TestArgs {
     /// Build the test programs without running them
     #[arg(long, conflicts_with_all = ["filter", "args"])]
     no_run: bool,
+    /// Print the messages of fracht and the compilers as JSON lines on stdout; needs --no-run,
+    /// since the tests write to stdout
+    #[arg(long, value_enum, value_name = "FORMAT", default_value_t, requires_if("json", "no_run"))]
+    pub message_format: MessageFormat,
     #[command(flatten)]
     options: BuildOptions,
     /// Arguments for every test program that runs, such as --gtest_repeat=10

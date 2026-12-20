@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 use fracht_core::brand;
 
 use crate::commands::{build, cache, deps, doctor, fmt, new, publish, self_test, tidy};
-use crate::shell::Shell;
+use crate::shell::{MessageFormat, Shell};
 
 pub type Error = Box<dyn std::error::Error>;
 pub type Result<T> = std::result::Result<T, Error>;
@@ -87,16 +87,33 @@ pub struct Context {
     pub shell: Shell,
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let shell = Shell::new(cli.verbose);
-    match run(cli.command, cli.directory, shell) {
-        Ok(code) => code,
-        Err(error) => {
-            Shell::new(false).error(error);
-            ExitCode::FAILURE
+impl Command {
+    fn message_format(&self) -> MessageFormat {
+        match self {
+            Self::Build(args) => args.message_format,
+            Self::Test(args) => args.message_format,
+            Self::Compdb(args) => args.message_format,
+            Self::Tidy(args) => args.message_format,
+            _ => MessageFormat::Human,
         }
     }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let format = cli.command.message_format();
+    let shell = Shell::new(cli.verbose, format);
+    let outcome = run(cli.command, cli.directory, shell);
+    let shell = Shell::new(false, format);
+    let code = match outcome {
+        Ok(code) => code,
+        Err(error) => {
+            shell.error_at(&error, workspace::place_of(error.as_ref()).as_ref());
+            ExitCode::FAILURE
+        }
+    };
+    shell.finished(code == ExitCode::SUCCESS);
+    code
 }
 
 fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<ExitCode> {

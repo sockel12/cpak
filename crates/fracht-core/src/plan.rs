@@ -137,6 +137,8 @@ impl Step {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Action {
     pub step: Step,
+    /// The name of the package it belongs to.
+    pub package: String,
     /// What is being made, as shown to the user after the step's verb.
     pub subject: String,
     pub command: CommandSpec,
@@ -302,6 +304,7 @@ impl Planner<'_> {
         args.extend(inputs.iter().map(|input| path_arg(input)));
         let action = self.push(Action {
             step: Step::Archive,
+            package: unit.label().to_owned(),
             subject: file_name.clone(),
             command: CommandSpec {
                 program: self.input.toolchain.ar.clone(),
@@ -369,6 +372,7 @@ impl Planner<'_> {
         let program = input.cmake.to_owned();
         let configure = self.push(Action {
             step: Step::CMakeConfigure { dir: base, files },
+            package: unit.label().to_owned(),
             subject: unit.label().to_owned(),
             command: CommandSpec { program: program.clone(), args, cwd: build_dir.clone() },
             inputs: vec![build.source_dir.join(cmake::LISTS_FILE)],
@@ -387,6 +391,7 @@ impl Planner<'_> {
         let args = ["--build", &path_arg(&build_dir), "--target", "install"].map(str::to_owned);
         let action = self.push(Action {
             step: Step::CMakeBuild { prefix: prefix.clone(), libs: build.libs.clone() },
+            package: unit.label().to_owned(),
             subject: unit.label().to_owned(),
             command: CommandSpec { program, args: args.to_vec(), cwd: build_dir.clone() },
             inputs: build.inputs.iter().map(|file| unit.root.join(file)).collect(),
@@ -497,6 +502,7 @@ impl Planner<'_> {
         let args = driver.args.iter().cloned().chain(args).collect();
         self.push(Action {
             step: Step::Compile { source: source_path.clone() },
+            package: unit.label().to_owned(),
             subject: format!("{} {source}", unit.label()),
             command: CommandSpec { program: driver.program.clone(), args, cwd: unit.root.clone() },
             inputs: vec![source_path],
@@ -551,6 +557,7 @@ impl Planner<'_> {
         let driver = input.toolchain.driver(c_only);
         self.push(Action {
             step: Step::Link,
+            package: root.label().to_owned(),
             subject: file_name.to_string(),
             command: CommandSpec {
                 program: driver.program.clone(),

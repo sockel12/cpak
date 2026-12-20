@@ -8,7 +8,9 @@ use std::time::Instant;
 
 use fracht_core::c_std::CStd;
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
-use fracht_core::manifest::{Profile, ProfileKind};
+use fracht_core::diagnostic::Place;
+use fracht_core::manifest::{ManifestError, Profile, ProfileKind};
+use fracht_core::message;
 use fracht_core::name::package_id;
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::target::{CompilerKind, TargetName};
@@ -19,13 +21,13 @@ use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, ExecuteError, Options, Progress};
 use fracht_ops::graph::{self, Graph, GraphError, Locking};
 use fracht_ops::home::Home;
-use fracht_ops::package::{self, Package, VENDOR_DIR};
+use fracht_ops::package::{self, Package, PackageError, VENDOR_DIR};
 use fracht_ops::session::Session;
 use fracht_ops::vendor::{self, Stale};
 use fracht_ops::{fsx, tools};
 
 use crate::Context;
-use crate::shell::{self, Shell};
+use crate::shell::Shell;
 
 #[derive(clap::Args)]
 pub struct BuildOptions {
@@ -150,6 +152,26 @@ impl std::fmt::Display for VendorHint {
 
 impl std::error::Error for VendorHint {}
 
+/// Where in a manifest the error is, if it is a TOML syntax error, the only
+/// kind whose position is known.
+pub fn place_of(error: &(dyn std::error::Error + 'static)) -> Option<Place> {
+    let graph = error
+        .downcast_ref::<VendorHint>()
+        .map(|hint| &hint.error)
+        .or_else(|| error.downcast_ref::<GraphError>());
+    let package = match graph {
+        Some(GraphError::Package(package)) => package,
+        Some(_) => return None,
+        None => error.downcast_ref::<PackageError>()?,
+    };
+    let PackageError::Manifest { path, source: ManifestError::Syntax(syntax) } = package else {
+        return None;
+    };
+    let offset = syntax.span()?.start;
+    let (line, column) = message::position(&fsx::read_to_string(path).ok()?, offset);
+    Some(Place { file: path.to_string_lossy().into_owned(), line, column: Some(column) })
+}
+
 impl Workspace {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
@@ -258,7 +280,9 @@ impl Workspace {
         let executed = execute::execute(plan, &options, &progress);
         if let Err(ExecuteError::Failed(failures)) = &executed {
             for failure in failures {
-                shell::stderr(&failure.output);
+                if let Some(action) = plan.actions.get(failure.action) {
+                    shell.step_output(action, &failure.output);
+                }
             }
         }
         // Also after a failure, which a library nothing links can be the cause of.

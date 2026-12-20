@@ -1,0 +1,9 @@
+/work/src/notes.cpp: In function 'int main()':
+/work/src/notes.cpp:3:16: error: invalid conversion from 'const char*' to 'int' [-fpermissive]
+    3 | int main() { f("x"); }
+      |                ^~~
+      |                |
+      |                const char*
+/work/src/notes.cpp:1:8: note:   initializing argument 1 of 'void f(int)'
+    1 | void f(int);
+      |        ^~~
