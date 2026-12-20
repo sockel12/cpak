@@ -1,5 +1,8 @@
 # fracht
 
+[![CI](https://github.com/sockel12/fracht/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sockel12/fracht/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/sockel12/fracht/badges/coverage.json)](https://github.com/sockel12/fracht/actions/workflows/ci.yml)
+
 fracht is a package manager and build tool for C++ in the style of Cargo. A
 package is a directory with a `Fracht.toml` and a fixed layout of `include/`,
 `src/` and `tests/`. fracht compiles it with the C++ compiler of the machine,
