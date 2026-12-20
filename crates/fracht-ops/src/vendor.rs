@@ -185,11 +185,11 @@ fn files_checksum(dir: &Path) -> Result<Sha256, IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdir::TestDir;
 
     #[test]
     fn copy_matches_until_its_files_or_the_lockfile_change() {
-        let dir = std::env::temp_dir().join(format!("fracht-vendor-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::new("vendor");
         fsx::write(&dir.join("Fracht.toml"), "[package]\n").unwrap();
         fsx::write(&dir.join("src/a.cpp"), "int a;\n").unwrap();
         let locked = LockedPackage {
@@ -222,8 +222,7 @@ mod tests {
 
     #[test]
     fn a_copy_recorded_after_it_was_checked_matches() {
-        let dir = std::env::temp_dir().join(format!("fracht-vendor-again-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::new("vendor-again");
         fsx::write(&dir.join("Fracht.toml"), "[package]\n").unwrap();
         let locked = LockedPackage {
             name: "a".parse().unwrap(),
@@ -235,6 +234,5 @@ mod tests {
         assert_eq!(checks.status(&dir, &locked).unwrap(), Status::Unrecorded);
         record(&dir, &locked).unwrap();
         assert_eq!(checks.status(&dir, &locked).unwrap(), Status::Matches);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

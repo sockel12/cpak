@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sha2::{Digest, Sha256};
+use fracht_core::checksum::Sha256;
 
 pub struct Config {
     /// Program and arguments that copy stdin to stdout.
@@ -214,8 +214,8 @@ fn file_lock(config: &Config) -> Result<(), Failure> {
 
 fn hashing(_: &Config) -> Result<(), Failure> {
     const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    let digest: String = Sha256::digest(b"abc").iter().map(|byte| format!("{byte:02x}")).collect();
-    ensure(digest == ABC_SHA256, "SHA-256 produced a wrong digest")?;
+    let digest = Sha256::of(b"abc");
+    ensure(digest.as_str() == ABC_SHA256, "SHA-256 produced a wrong digest")?;
 
     // HashMap seeds itself from the OS random source, which differs on old kernels.
     let squares: HashMap<u32, u32> = (0..1000).map(|n| (n, n * n)).collect();

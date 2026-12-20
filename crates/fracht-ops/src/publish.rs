@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use fracht_core::archive::{self, ArchiveError, Entry};
 use fracht_core::brand;
@@ -12,7 +11,8 @@ use fracht_core::checksum::Sha256;
 use fracht_core::index::{IndexEntry, IndexError};
 use fracht_core::layout;
 
-use crate::fsx::{self, IoError};
+use crate::fsx::{self, BadLink, BadLinks, Hidden, IoError, Kind, Links, Vanished, Walk};
+use crate::git::{Git, RunError};
 use crate::package::{OWN_DIRS, OWN_FILES, Package};
 
 /// Top-level files that travel with the sources if present.
@@ -86,29 +86,21 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
 type GitFiles = Option<BTreeSet<String>>;
 
 fn git_files(root: &Path) -> Result<(GitFiles, Vec<String>), PackError> {
-    let git = |args: &[&str]| Command::new("git").args(args).current_dir(root).output();
     let failed = |message: String| PackError::Git { dir: root.to_owned(), message };
     // git ends every fatal error with the same status, so only its message
     // tells "not a repository" apart, and only untranslated.
-    let probe = Command::new("git")
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(root)
-        .env("LC_ALL", "C")
-        .env_remove("LANGUAGE")
-        .output();
+    let probe =
+        Git::new().current_dir(root).untranslated().run(&["rev-parse", "--is-inside-work-tree"]);
     let inside = match probe {
-        Ok(output) if output.status.success() => {
-            String::from_utf8_lossy(&output.stdout).trim() == "true"
-        }
-        Ok(output) => {
-            let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Ok(stdout) => String::from_utf8_lossy(&stdout).trim() == "true",
+        Err(RunError::Failed { stderr, .. }) => {
             // Git before 1.8 wrote "Not a git repository".
-            if !message.to_lowercase().contains("not a git repository") {
-                return Err(failed(message));
+            if !stderr.to_lowercase().contains("not a git repository") {
+                return Err(failed(stderr));
             }
             false
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {
+        Err(RunError::Start(error)) if error.kind() == ErrorKind::NotFound => {
             let note = format!(
                 "git could not be run, so files that .gitignore names are packaged too; \
                  check the list with `{} package --list`",
@@ -116,18 +108,17 @@ fn git_files(root: &Path) -> Result<(GitFiles, Vec<String>), PackError> {
             );
             return Ok((None, vec![note]));
         }
-        Err(error) => return Err(failed(error.to_string())),
+        Err(RunError::Start(error)) => return Err(failed(error.to_string())),
     };
     if !inside {
         return Ok((None, Vec::new()));
     }
-    let output = git(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-        .map_err(|error| failed(error.to_string()))?;
-    if !output.status.success() {
-        return Err(failed(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
-    }
-    let files: BTreeSet<String> = output
-        .stdout
+    let listing = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+    let stdout = Git::new().current_dir(root).run(&listing).map_err(|error| match error {
+        RunError::Start(error) => failed(error.to_string()),
+        RunError::Failed { stderr, .. } => failed(stderr),
+    })?;
+    let files: BTreeSet<String> = stdout
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
         .map(|path| String::from_utf8_lossy(path).into_owned())
@@ -159,93 +150,60 @@ fn collect(
     git: Option<&BTreeSet<String>>,
     keeps_build: bool,
 ) -> Result<Vec<Found>, PackError> {
+    const PACKAGE: Walk = Walk {
+        hidden: Hidden::Skip,
+        links: Links::FollowInside,
+        bad_links: BadLinks::Report,
+        vanished: Vanished::Fail,
+    };
     let real_root = root.canonicalize().map_err(fsx::error("resolve", root))?;
     let mut found = Vec::new();
-    let mut walk =
-        Walk { real_root: &real_root, git, keeps_build, found: &mut found, ancestors: Vec::new() };
-    walk.dir(&real_root, "")?;
+    fsx::walk(&real_root, PACKAGE, |entry| {
+        let (parent, name) = entry.relative.rsplit_once('/').unwrap_or(("", &entry.relative));
+        let build_output = parent == layout::BUILD_DIR && layout::BUILD_OUTPUTS.contains(&name);
+        let own = build_output
+            || parent.is_empty()
+                && (OWN_FILES.contains(&name)
+                    || OWN_DIRS.contains(&name) && (name != layout::BUILD_DIR || !keeps_build));
+        if own {
+            return Ok(false);
+        }
+        if let Kind::BadLink(bad) = &entry.kind {
+            let why = match bad {
+                BadLink::Dangling(_) => "does not exist",
+                BadLink::LeadsOutside => "lies outside the package",
+                BadLink::LeadsBack => "contains the link itself",
+            };
+            let target = fs::read_link(&entry.path).unwrap_or_default();
+            return Err(PackError::Link { link: entry.relative, target, why });
+        }
+        let is_dir = matches!(entry.kind, Kind::Dir);
+        if !allowed_by_git(git, &entry.relative, is_dir && !entry.is_link) {
+            return Ok(false);
+        }
+        if let Kind::NotDir(metadata) = &entry.kind
+            && metadata.is_file()
+        {
+            let real = entry.target.unwrap_or(entry.path);
+            found.push(Found { path: entry.relative, real });
+        }
+        Ok(is_dir)
+    })?;
     found.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(found)
 }
 
-struct Walk<'a> {
-    real_root: &'a Path,
-    git: Option<&'a BTreeSet<String>>,
-    /// Whether `build/` is walked, without what fracht writes there.
-    keeps_build: bool,
-    found: &'a mut Vec<Found>,
-    /// The resolved directories being walked, to notice a link back to one of them.
-    ancestors: Vec<PathBuf>,
-}
-
-impl Walk<'_> {
-    fn dir(&mut self, dir: &Path, prefix: &str) -> Result<(), PackError> {
-        self.ancestors.push(dir.to_owned());
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(dir).map_err(fsx::error("list", dir))? {
-            entries.push(entry.map_err(fsx::error("list", dir))?);
-        }
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let relative = format!("{prefix}{name}");
-            let build_output = format!("{}/", layout::BUILD_DIR) == prefix
-                && layout::BUILD_OUTPUTS.contains(&name.as_str());
-            let own = build_output
-                || prefix.is_empty()
-                    && (OWN_FILES.contains(&name.as_str())
-                        || OWN_DIRS.contains(&name.as_str())
-                            && (name != layout::BUILD_DIR || !self.keeps_build));
-            if name.starts_with('.') || own {
-                continue;
-            }
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path).map_err(fsx::error("inspect", &path))?;
-            let is_link = metadata.is_symlink();
-            let (real, metadata) = if is_link {
-                let link = |why| {
-                    let target = fs::read_link(&path).unwrap_or_default();
-                    PackError::Link { link: relative.clone(), target, why }
-                };
-                let Ok(real) = path.canonicalize() else { return Err(link("does not exist")) };
-                if !real.starts_with(self.real_root) {
-                    return Err(link("lies outside the package"));
-                }
-                let metadata = fs::metadata(&real).map_err(fsx::error("inspect", &real))?;
-                if metadata.is_dir() && self.ancestors.contains(&real) {
-                    return Err(link("contains the link itself"));
-                }
-                (real, metadata)
-            } else {
-                (path, metadata)
-            };
-            if !self.allowed_by_git(&relative, metadata.is_dir() && !is_link) {
-                continue;
-            }
-            if metadata.is_dir() {
-                self.dir(&real, &format!("{relative}/"))?;
-            } else if metadata.is_file() {
-                self.found.push(Found { path: relative, real });
-            }
-        }
-        self.ancestors.pop();
-        Ok(())
-    }
-
-    /// Whether git lists the file or something it is part of; for a
-    /// directory, whether git lists anything below it.
-    fn allowed_by_git(&self, relative: &str, is_dir: bool) -> bool {
-        let Some(files) = self.git else { return true };
-        let listed = relative
-            .match_indices('/')
-            .map(|(at, _)| &relative[..at])
-            .chain([relative])
-            .any(|path| files.contains(path));
-        let below = format!("{relative}/");
-        listed
-            || (is_dir
-                && files.range(below.clone()..).next().is_some_and(|f| f.starts_with(&below)))
-    }
+/// Whether git lists the file or something it is part of; for a
+/// directory, whether git lists anything below it.
+fn allowed_by_git(git: Option<&BTreeSet<String>>, relative: &str, is_dir: bool) -> bool {
+    let Some(files) = git else { return true };
+    let listed = relative
+        .match_indices('/')
+        .map(|(at, _)| &relative[..at])
+        .chain([relative])
+        .any(|path| files.contains(path));
+    let below = format!("{relative}/");
+    listed || (is_dir && files.range(below.clone()..).next().is_some_and(|f| f.starts_with(&below)))
 }
 
 #[cfg(test)]
@@ -256,29 +214,14 @@ mod tests {
     fn git_decides_by_the_file_what_it_is_part_of_and_what_lies_below() {
         let files: BTreeSet<String> =
             ["src/a.cpp", "third_party/sub", "link"].map(str::to_owned).into();
-        let mut found = Vec::new();
-        let walk = Walk {
-            real_root: Path::new("/"),
-            git: Some(&files),
-            keeps_build: false,
-            found: &mut found,
-            ancestors: vec![],
-        };
-        assert!(walk.allowed_by_git("src", true));
-        assert!(walk.allowed_by_git("src/a.cpp", false));
-        assert!(!walk.allowed_by_git("src/secret.cpp", false));
-        assert!(!walk.allowed_by_git("sr", true));
-        assert!(walk.allowed_by_git("third_party/sub/x/y.h", false));
-        assert!(walk.allowed_by_git("link/inner.h", false));
-        assert!(!walk.allowed_by_git("cmake-build-debug", true));
-        let mut found = Vec::new();
-        let outside = Walk {
-            real_root: Path::new("/"),
-            git: None,
-            keeps_build: false,
-            found: &mut found,
-            ancestors: vec![],
-        };
-        assert!(outside.allowed_by_git("anything", false));
+        let git = Some(&files);
+        assert!(allowed_by_git(git, "src", true));
+        assert!(allowed_by_git(git, "src/a.cpp", false));
+        assert!(!allowed_by_git(git, "src/secret.cpp", false));
+        assert!(!allowed_by_git(git, "sr", true));
+        assert!(allowed_by_git(git, "third_party/sub/x/y.h", false));
+        assert!(allowed_by_git(git, "link/inner.h", false));
+        assert!(!allowed_by_git(git, "cmake-build-debug", true));
+        assert!(allowed_by_git(None, "anything", false));
     }
 }
