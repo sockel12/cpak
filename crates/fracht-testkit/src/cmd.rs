@@ -41,6 +41,21 @@ impl Cmd {
         self.env("CXX", toolchain.cxx()).env("CC", toolchain.cc()).env("AR", toolchain.ar())
     }
 
+    /// Puts the directories of these toolchains first in `PATH`, in this order.
+    pub fn on_path(self, toolchains: &[&Toolchain]) -> Self {
+        let dirs = toolchains.iter().map(|toolchain| toolchain.dir().to_owned());
+        let path = std::env::join_paths(dirs.chain(["/usr/bin".into(), "/bin".into()]))
+            .expect("join PATH");
+        self.env("PATH", path)
+    }
+
+    /// Makes the directories of these toolchains all there is in `PATH`, to
+    /// hide the compilers of the machine.
+    pub fn on_path_only(self, toolchains: &[&Toolchain]) -> Self {
+        let dirs = toolchains.iter().map(|toolchain| toolchain.dir().to_owned());
+        self.env("PATH", std::env::join_paths(dirs).expect("join PATH"))
+    }
+
     pub fn cmake(self, cmake: &CMake) -> Self {
         self.env("CMAKE", cmake.program())
     }
@@ -111,6 +126,10 @@ impl Assert {
     pub fn success(self) -> Self {
         assert!(self.status.success(), "expected success\n{}", self.report());
         self
+    }
+
+    pub fn succeeded(&self) -> bool {
+        self.status.success()
     }
 
     #[track_caller]

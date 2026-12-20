@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fracht_testkit::{package, project, registry};
+use fracht_testkit::{fakecc, package, project, registry};
 
 fn compiler_present() -> bool {
     let works = |program: &str| {
@@ -430,4 +430,50 @@ fn c_program_that_init_finds_builds_with_the_gnu_dialect_and_runs() {
         .build();
     p.fracht("init --vcs none legacy").assert().success();
     p.fracht("-C legacy run").assert().success().stdout_has("from C");
+}
+
+#[test]
+fn target_is_built_by_the_cross_compiler_for_its_processor() {
+    // The `e_machine` numbers of the ELF format.
+    let (triple, machine) = match std::env::consts::ARCH {
+        "x86_64" => ("aarch64-linux-gnu", 183),
+        _ => ("x86_64-linux-gnu", 62),
+    };
+    // Set in the CI job that installs the cross compiler, so that the test cannot skip there.
+    let required = std::env::var_os("FRACHT_TEST_CROSS_COMPILER").is_some();
+    let cross = if compiler_present() && std::env::consts::OS == "linux" {
+        installed(&format!("{triple}-g++"))
+    } else {
+        eprintln!("SKIPPED: cross compiling is tested on Linux");
+        None
+    };
+    let Some(cross) = cross else {
+        assert!(!required, "FRACHT_TEST_CROSS_COMPILER is set, but {triple}-g++ is missing");
+        return;
+    };
+    let mut path = std::env::split_paths("/usr/bin:/bin").collect::<Vec<_>>();
+    path.insert(0, cross.parent().unwrap().to_owned());
+    let path = std::env::join_paths(path).unwrap();
+    let p = project().build();
+    p.fracht("new app").assert().success();
+
+    p.fracht(&format!("-C app build --target {triple}"))
+        .env("PATH", &path)
+        .assert()
+        .success()
+        .stderr_has(&format!("Finished dev profile for {triple} in [..]"));
+    let program = p.root().join(format!("app/build/target/{triple}/dev/bin/app"));
+    assert_eq!(fakecc::elf_machine(&program), Some(machine), "{program:?}");
+
+    // A machine with an emulator registered for the processor runs the program.
+    let run = p.fracht(&format!("-C app run --target {triple}")).env("PATH", &path).assert();
+    if required || !run.succeeded() {
+        run.failure()
+            .stderr_has(&format!(
+                "error: cannot run [..]/build/target/{triple}/dev/bin/app: Exec format error (os error 8)"
+            ))
+            .stderr_has(&format!(
+                "  it was built for {triple} and cannot run on this machine; [..]"
+            ));
+    }
 }

@@ -26,6 +26,8 @@ error: package `app` has several programs: app, pack, zip, pe_pack
 
 A package without any program has nothing to run, and the command fails.
 
+With `--target`, the program is `build/target/<triple>/<profile>/bin/<name>`. If this machine cannot execute it, the error says that it was built for that target and where it is; see [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}).
+
 ## Options
 
 | Option | Description |
@@ -37,6 +39,7 @@ A package without any program has nothing to run, and the command fails.
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
 | `-v, --verbose` | Show the commands that are run. |
 | `--locked` | Fail if Fracht.lock would have to change. |
+| `--target <TRIPLE>` | Build for this target with its cross compiler `<TRIPLE>-g++`, into `build/target/<TRIPLE>`. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-h, --help` | Print help. |
 

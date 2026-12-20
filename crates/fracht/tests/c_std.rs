@@ -228,3 +228,36 @@ fn doctor_shows_the_c_standards_and_the_packages_own() {
         .stdout_has("  c-std    GNU C11, supported by GCC 4.6.4 only as a draft (-std=gnu1x)")
         .stdout_lacks("cxx-std");
 }
+
+#[test]
+fn c_package_builds_where_there_is_no_cxx_compiler() {
+    let p = c_package(C_PACKAGE);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    std::fs::remove_file(gcc.cxx()).unwrap();
+    p.fracht("build").on_path_only(&[&gcc]).assert().success().stderr_has("Linking cjson");
+    assert_eq!(gcc.link_of("bin/cjson").program, "gcc");
+    assert_eq!(gcc.compiled_sources(), ["cjson.c", "main.c"]);
+
+    let arm = "aarch64-fake-linux-gnu";
+    let cross = p.install(fakecc::gcc("13.2.0").cross(arm));
+    std::fs::remove_file(cross.cxx()).unwrap();
+    p.fracht(&format!("build --target {arm}")).on_path_only(&[&cross]).assert().success();
+    assert_eq!(cross.link_of("bin/cjson").program, format!("{arm}-gcc"));
+    let archive = cross.invocations().into_iter().find(|call| call.has("rcs")).unwrap();
+    assert_eq!(archive.program, format!("{arm}-ar"));
+}
+
+#[test]
+fn cxx_compiler_is_missed_once_something_is_compiled_as_cxx() {
+    let p = c_package(&format!("{C_PACKAGE}cxx-std = \"17\"\n"));
+    p.write("src/extra.cpp", "int extra() { return 1; }\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    std::fs::remove_file(gcc.cxx()).unwrap();
+    p.fracht("build")
+        .on_path_only(&[&gcc])
+        .assert()
+        .failure()
+        .stderr_has("error: no C++ compiler found")
+        .stderr_has("  looked for c++, g++ and clang++ in PATH; set CXX to choose one");
+    assert!(gcc.compilations().is_empty());
+}

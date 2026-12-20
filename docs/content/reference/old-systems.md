@@ -9,6 +9,10 @@ This page covers running fracht on CentOS 6 with kernel 2.6.32, and building wit
 
 Use the static `i686-unknown-linux-musl` binary from the release archive. It needs nothing from the machine's C library, so the old glibc does not matter. On 64-bit machines the `x86_64-unknown-linux-musl` binary works the same way. `fracht-registry` is built the same way. See [Installation]({{< relref "getting-started/installation.md" >}}).
 
+## Programs for CentOS 6
+
+A program built on a current system needs its newer glibc and C++ runtime and does not start on CentOS 6. A program linked statically with musl needs neither; see [Portable binaries]({{< relref "guide/portable-binaries.md" >}}). Build it on a current machine and copy it.
+
 ## GCC 4.4.7
 
 GCC 4.4.7 knows C++98, and C++11 only as the draft `-std=c++0x`.

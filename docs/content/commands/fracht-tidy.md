@@ -15,7 +15,7 @@ fracht tidy [OPTIONS] [FILES]...
 
 `fracht tidy` writes `build/compile_commands.json` and runs clang-tidy on every source file the package compiles, programs and test programs included, or on the files you name. Dependencies and files left out with `exclude` in `[build]` are not checked. The checks come from the package's `.clang-tidy`. Like `fracht test`, it first checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/`.
 
-With `--fix`, fracht applies the suggested fixes with `clang-apply-replacements`. The command needs the dependency graph, so it accepts `--release`, `--locked` and `--offline` like `fracht build`.
+With `--fix`, fracht applies the suggested fixes with `clang-apply-replacements`. The command needs the dependency graph, so it accepts `--release`, `--target`, `--locked` and `--offline` like `fracht build`.
 
 ## Options
 
@@ -28,6 +28,7 @@ With `--fix`, fracht applies the suggested fixes with `clang-apply-replacements`
 | `-v, --verbose` | Show the commands that are run. |
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
 | `--locked` | Fail if Fracht.lock would have to change. |
+| `--target <TRIPLE>` | Build for this target with its cross compiler `<TRIPLE>-g++`, into `build/target/<TRIPLE>`. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-h, --help` | Print help. |
 

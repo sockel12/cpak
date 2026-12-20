@@ -32,6 +32,12 @@ jobs:
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-deny
+      - name: Install a cross compiler for the test of --target
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes g++-aarch64-linux-gnu
+          echo FRACHT_TEST_CROSS_COMPILER=1 >> "$GITHUB_ENV"
       - run: cargo xtask ci
 
   coverage:

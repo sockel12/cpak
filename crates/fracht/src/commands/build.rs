@@ -3,6 +3,7 @@ use std::process::{Command, ExitCode, ExitStatus};
 
 use fracht_core::manifest::Manifest;
 use fracht_core::plan::Executable;
+use fracht_core::target::TargetName;
 use fracht_core::{brand, layout};
 use fracht_ops::execute::{self, Cleaned};
 use fracht_ops::package::{self, Package};
@@ -87,7 +88,8 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
         }
     };
     workspace.build(context, &plan)?;
-    Ok(exit_code(context, &program.path, execute(context, &program.path, &args.args)?))
+    let status = execute(context, workspace.target(), &program.path, &args.args)?;
+    Ok(exit_code(context, &program.path, status))
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
@@ -113,11 +115,12 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     }
     test_args.extend(args.args.iter().cloned());
     if let [only] = selected {
-        return Ok(exit_code(context, &only.path, execute(context, &only.path, &test_args)?));
+        let status = execute(context, workspace.target(), &only.path, &test_args)?;
+        return Ok(exit_code(context, &only.path, status));
     }
     let mut failed = Vec::new();
     for test in selected {
-        let status = execute(context, &test.path, &test_args)?;
+        let status = execute(context, workspace.target(), &test.path, &test_args)?;
         if !status.success() {
             failed.push(format!("{} ({status})", shown(context, &test.path).display()));
         }
@@ -198,12 +201,51 @@ fn shown<'a>(context: &Context, executable: &'a Path) -> &'a Path {
     executable.strip_prefix(&context.cwd).unwrap_or(executable)
 }
 
-fn execute(context: &Context, executable: &Path, args: &[String]) -> crate::Result<ExitStatus> {
+fn execute(
+    context: &Context,
+    target: Option<&TargetName>,
+    executable: &Path,
+    args: &[String],
+) -> crate::Result<ExitStatus> {
     context.shell.status("Running", shown(context, executable).display());
-    Ok(Command::new(executable)
-        .args(args)
-        .status()
-        .map_err(|error| format!("cannot run {}: {error}", executable.display()))?)
+    let not_here = |target| {
+        format!(
+            "it was built for {target} and cannot run on this machine; \
+             copy it to a machine of that target and run it there"
+        )
+    };
+    let status = Command::new(executable).args(args).status().map_err(|error| {
+        let path = executable.display();
+        match target.filter(|_| is_foreign(&error, executable)) {
+            Some(target) => format!("cannot run {path}: {error}\n  {}", not_here(target)),
+            None => format!("cannot run {path}: {error}"),
+        }
+    })?;
+    // Where the system's posix_spawnp hands a file it cannot execute to
+    // /bin/sh, as on macOS, the shell refuses it with 126.
+    if let Some(target) = target.filter(|_| status.code() == Some(SHELL_CANNOT_EXECUTE)) {
+        context.shell.error(format!(
+            "{} could not be executed (exit status {SHELL_CANNOT_EXECUTE})\n  {}",
+            executable.display(),
+            not_here(target)
+        ));
+    }
+    Ok(status)
+}
+
+const SHELL_CANNOT_EXECUTE: i32 = 126;
+
+/// Whether starting a program failed because this system cannot execute
+/// it: it is for another processor or system (`ENOEXEC`, on macOS also
+/// `EBADARCH`), or it names a loader, such as musl's, that is not installed,
+/// for which the system reports the program itself as not found.
+fn is_foreign(error: &std::io::Error, executable: &Path) -> bool {
+    // ENOEXEC is 8 on Linux and macOS; EBADARCH exists only on macOS.
+    const ENOEXEC: i32 = 8;
+    const EBADARCH: i32 = 86;
+    let foreign_format = matches!(error.raw_os_error(), Some(ENOEXEC))
+        || (cfg!(target_os = "macos") && error.raw_os_error() == Some(EBADARCH));
+    foreign_format || (error.kind() == std::io::ErrorKind::NotFound && executable.is_file())
 }
 
 /// The exit code of a program that was run, as that of the command. A

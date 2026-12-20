@@ -39,6 +39,10 @@ flags = ["-fsanitize=address"]
 link-flags = ["-fsanitize=address"]
 ```
 
+## Other targets
+
+`--target <triple>` builds with a cross compiler, such as `aarch64-linux-gnu-g++` for `--target aarch64-linux-gnu`, into `build/target/<triple>/<profile>`. See [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}), and [Portable binaries]({{< relref "guide/portable-binaries.md" >}}) for programs that run on any Linux.
+
 ## See the commands
 
 ```console

@@ -8,7 +8,8 @@
 //! in the dependency file. A "linked" program is a copy of this executable,
 //! which prints its name, arguments and directory when run, and fails if its name is
 //! in the comma-separated list of [`FAILING_PROGRAMS`] and aborts if it is
-//! in [`ABORTING_PROGRAMS`].
+//! in [`ABORTING_PROGRAMS`]. A compiler made with [`Identity::foreign`]
+//! "links" a program that no system can execute instead.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -47,6 +48,11 @@ pub struct Identity {
     vendor: Vendor,
     version: String,
     target: String,
+    /// Installed as `<prefix>-g++`, `<prefix>-gcc` and `<prefix>-ar`.
+    prefix: Option<String>,
+    /// Installed as `c++` and `cc` instead of the vendor's names.
+    generic: bool,
+    foreign: bool,
 }
 
 pub fn gcc(version: &str) -> Identity {
@@ -54,6 +60,9 @@ pub fn gcc(version: &str) -> Identity {
         vendor: Vendor::Gcc,
         version: version.to_owned(),
         target: "x86_64-pc-linux-gnu".to_owned(),
+        prefix: None,
+        generic: false,
+        foreign: false,
     }
 }
 
@@ -62,6 +71,9 @@ pub fn clang(version: &str) -> Identity {
         vendor: Vendor::Clang,
         version: version.to_owned(),
         target: "x86_64-unknown-linux-gnu".to_owned(),
+        prefix: None,
+        generic: false,
+        foreign: false,
     }
 }
 
@@ -70,6 +82,23 @@ impl Identity {
     pub fn target(mut self, triple: &str) -> Self {
         triple.clone_into(&mut self.target);
         self
+    }
+
+    /// A cross compiler: reports `triple` and is installed with it as prefix,
+    /// as `x86_64-linux-musl-g++`.
+    pub fn cross(self, triple: &str) -> Self {
+        Self { prefix: Some(triple.to_owned()), ..self.target(triple) }
+    }
+
+    /// Installed as `c++` and `cc`, or `<prefix>-c++` and `<prefix>-cc`.
+    pub fn generic(self) -> Self {
+        Self { generic: true, ..self }
+    }
+
+    /// The programs it links are ELF files for a processor that does not
+    /// exist, which every system refuses to execute.
+    pub fn foreign(self) -> Self {
+        Self { foreign: true, ..self }
     }
 }
 
@@ -103,7 +132,7 @@ impl Toolchain {
         fs::create_dir_all(&dir).expect("create toolchain directory");
         let (cxx, cc) = identity.driver_names();
         // Copied, not linked: the program finds its identity file next to its own path.
-        for tool in [cxx, cc, ARCHIVER] {
+        for tool in [cxx, cc, identity.archiver_name()] {
             fs::copy(bins::fakecc(), dir.join(tool)).expect("copy fake compiler");
         }
         let identity_json = serde_json::to_string(&identity).expect("serialize identity");
@@ -120,7 +149,12 @@ impl Toolchain {
     }
 
     pub fn ar(&self) -> PathBuf {
-        self.dir.join(ARCHIVER)
+        self.dir.join(self.identity.archiver_name())
+    }
+
+    /// The directory of the tools, for `PATH`.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Every call made to these tools so far, oldest first.
@@ -199,17 +233,39 @@ impl Identity {
             Vendor::Gcc => gcc(&self.version),
             Vendor::Clang => clang(&self.version),
         };
-        if self.target == default.target {
-            format!("{vendor}-{}", self.version)
-        } else {
-            format!("{vendor}-{}-{}", self.version, self.target)
+        let mut name = format!("{vendor}-{}", self.version);
+        if self.target != default.target {
+            name = format!("{name}-{}", self.target);
         }
+        if let Some(prefix) = &self.prefix {
+            name = format!("{prefix}-{name}");
+        }
+        if self.generic {
+            name.push_str("-generic");
+        }
+        if self.foreign {
+            name.push_str("-foreign");
+        }
+        name
     }
 
-    fn driver_names(&self) -> (&'static str, &'static str) {
-        match self.vendor {
+    fn driver_names(&self) -> (String, String) {
+        let (cxx, cc) = match self.vendor {
+            _ if self.generic => ("c++", "cc"),
             Vendor::Gcc => ("g++", "gcc"),
             Vendor::Clang => ("clang++", "clang"),
+        };
+        (self.prefixed(cxx), self.prefixed(cc))
+    }
+
+    fn archiver_name(&self) -> String {
+        self.prefixed(ARCHIVER)
+    }
+
+    fn prefixed(&self, name: &str) -> String {
+        match &self.prefix {
+            Some(prefix) => format!("{prefix}-{name}"),
+            None => name.to_owned(),
         }
     }
 
@@ -337,7 +393,7 @@ impl Identity {
     }
 
     fn reply(&self, program: &str, args: &[String], stdin: impl FnOnce() -> String) -> Reply {
-        if program == ARCHIVER {
+        if program == self.archiver_name() {
             return archive(args);
         }
         if let Some(answer) = self.query(program, args) {
@@ -351,6 +407,7 @@ impl Identity {
         }
         match (args.iter().any(|arg| arg == "-c"), value_of(args, "-o")) {
             (true, Some(output)) => compile(args, Path::new(output)),
+            (false, Some(output)) if self.foreign => link_foreign(Path::new(output)),
             (false, Some(output)) => link(Path::new(output)),
             _ => Reply::default(),
         }
@@ -387,6 +444,40 @@ fn link(output: &Path) -> Reply {
     let myself = std::env::current_exe().expect("locate fake compiler");
     fs::copy(myself, output).expect("write fake program");
     Reply::default()
+}
+
+/// The ELF header of an executable for machine 0xbeef, which is no processor.
+fn link_foreign(output: &Path) -> Reply {
+    let mut header = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    header.extend(2u16.to_le_bytes());
+    header.extend(0xbeefu16.to_le_bytes());
+    header.extend(1u32.to_le_bytes());
+    header.resize(52, 0);
+    header.extend(64u16.to_le_bytes());
+    header.resize(64, 0);
+    write_output(output, header);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(output, fs::Permissions::from_mode(0o755)).expect("make executable");
+    }
+    Reply::default()
+}
+
+/// The `e_machine` field of an ELF file, which names its processor: 62 for
+/// x86_64, 183 for AArch64. `None` for a file that is no ELF file.
+pub fn elf_machine(path: &Path) -> Option<u16> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.get(..4) != Some(b"\x7fELF".as_slice()) {
+        return None;
+    }
+    let field = [*bytes.get(18)?, *bytes.get(19)?];
+    // Byte 5 says the byte order: 1 for little endian, 2 for big endian.
+    Some(if bytes.get(5) == Some(&2) {
+        u16::from_be_bytes(field)
+    } else {
+        u16::from_le_bytes(field)
+    })
 }
 
 fn compile(args: &[String], output: &Path) -> Reply {
@@ -538,6 +629,23 @@ mod tests {
         let mingw = gcc("13.2.0").target("x86_64-w64-mingw32");
         assert_eq!(reply(&mingw, "g++", "-dumpmachine").stdout, "x86_64-w64-mingw32\n");
         assert_ne!(mingw.dir_name(), gcc("13.2.0").dir_name());
+    }
+
+    #[test]
+    fn cross_compiler_is_named_after_its_target() {
+        let cross = gcc("13.2.0").cross("aarch64-linux-gnu");
+        assert_eq!(
+            cross.driver_names(),
+            ("aarch64-linux-gnu-g++".to_owned(), "aarch64-linux-gnu-gcc".to_owned())
+        );
+        assert_eq!(cross.archiver_name(), "aarch64-linux-gnu-ar");
+        assert_eq!(
+            reply(&cross, "aarch64-linux-gnu-g++", "-dumpmachine").stdout,
+            "aarch64-linux-gnu\n"
+        );
+        let generic = cross.clone().generic();
+        assert_eq!(generic.driver_names().0, "aarch64-linux-gnu-c++");
+        assert_ne!(generic.dir_name(), cross.dir_name());
     }
 
     #[test]
