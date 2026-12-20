@@ -7,16 +7,15 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{Artifactory, Auth, Network, REPOSITORY, quote, registry_toml, step};
-use crate::scenario::{Fracht, has, remove_container, stdout_of, write};
+use super::{ARTIFACTORY, Artifactory, Auth, Network, REPOSITORY, quote, step};
+use crate::scenario::{Container, Fracht, has, registry_toml, stdout_of, write};
 use crate::shell::{self, Result};
 
 const IMAGE: &str = "nginx:1.31.11-alpine";
 const PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
 
-/// The proxy container, removed when this value goes away.
 pub struct Proxy {
-    container: String,
+    _container: Container,
     https_port: u16,
     http_port: u16,
     /// The certificate of the authority that issued the proxy's certificate.
@@ -29,7 +28,7 @@ impl Proxy {
         fs::create_dir_all(&tls)?;
         step("a certificate authority made for this run issues a certificate for 127.0.0.1");
         issue_certificates(&tls)?;
-        let container = format!("{}-proxy", artifactory.container);
+        let name = format!("{}-proxy", artifactory.container.name);
         let mut attempt = 0;
         let proxy = loop {
             attempt += 1;
@@ -39,35 +38,33 @@ impl Proxy {
             drop((https, http));
             // The proxy listens on the ports the host publishes, so that `$server_port`
             // in the base URL it passes on is the one clients use.
-            let conf = nginx_conf(https_port, http_port, &artifactory.container);
+            let conf = nginx_conf(https_port, http_port, &artifactory.container.name);
             write(&tls.join("nginx.conf"), &conf)?;
             step(&format!(
-                "starting {IMAGE} as container {container} on https://127.0.0.1:{https_port}"
+                "starting {IMAGE} as container {name} on https://127.0.0.1:{https_port}"
             ));
-            let proxy = Proxy {
-                container: container.clone(),
-                https_port,
-                http_port,
-                ca: tls.join("ca.pem"),
-            };
             let mount =
                 |file: &str, target: &str| format!("{}:{target}:ro", tls.join(file).display());
-            let started = shell::run_quiet(
-                Command::new("docker")
-                    .args(["run", "--detach", "--name", &container, "--network", &network.name])
+            let started = Container::start(&ARTIFACTORY, name.clone(), |run| {
+                run.args(["--network", &network.name])
                     .args(["--publish", &format!("127.0.0.1:{https_port}:{https_port}")])
                     .args(["--publish", &format!("127.0.0.1:{http_port}:{http_port}")])
                     .args(["--volume", &mount("nginx.conf", "/etc/nginx/nginx.conf")])
                     .args(["--volume", &mount("server.pem", "/etc/nginx/server.pem")])
                     .args(["--volume", &mount("server.key", "/etc/nginx/server.key")])
-                    .arg(IMAGE),
-            );
+                    .arg(IMAGE);
+            });
             match started {
-                Ok(()) => break proxy,
-                // Another program took a port between our check and Docker's bind.
-                Err(error) if attempt < 3 && error.to_string().contains("already in use") => {
-                    drop(proxy);
+                Ok(container) => {
+                    break Proxy {
+                        _container: container,
+                        https_port,
+                        http_port,
+                        ca: tls.join("ca.pem"),
+                    };
                 }
+                // Another program took a port between our check and Docker's bind.
+                Err(error) if attempt < 3 && error.to_string().contains("already in use") => {}
                 Err(error) => return Err(error),
             }
         };
@@ -87,19 +84,6 @@ impl Proxy {
 
     fn tls(&self) -> Vec<String> {
         vec!["--cacert".to_owned(), self.ca.to_string_lossy().into_owned()]
-    }
-}
-
-impl Drop for Proxy {
-    fn drop(&mut self) {
-        if remove_container(&self.container) {
-            step(&format!("removed container {}", self.container));
-        } else {
-            eprintln!(
-                "artifactory: could not remove container {}; run `docker rm -f -v {0}`",
-                self.container
-            );
-        }
     }
 }
 

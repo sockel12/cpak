@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
-use super::{Artifactory, Auth, quote, registry_toml, set_version, step};
-use crate::scenario::{Fracht, has, write};
+use super::{Artifactory, Auth, quote, step};
+use crate::scenario::{Fracht, has, registry_toml, set_version, write};
 use crate::shell::Result;
 
 const ROUNDS: usize = 5;

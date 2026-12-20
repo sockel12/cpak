@@ -7,15 +7,13 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
 
 use fracht_core::index::index_path;
 use fracht_core::name::PackageName;
 
-use crate::docker;
 use crate::scenario::{
-    APP_MAIN, Fracht, GREETER_CPP, GREETER_TEST, build_fracht, expect_status, has, output,
-    remove_container, stdout_of, write,
+    Container, Fracht, Scenario, after_yank, bump_base, consume_greeter, expect_status, has,
+    make_greeter, registry_toml, stdout_of, write,
 };
 use crate::shell::{self, Result};
 
@@ -24,47 +22,24 @@ const USER: &str = "tester";
 const EMAIL: &str = "tester@example.invalid";
 const PASSWORD: &str = "tester-password-1";
 const ORG: &str = "corp";
+static GITEA: Scenario = Scenario { name: "gitea", host: "Gitea" };
 
 pub fn run() -> Result<()> {
-    docker::require()?;
-    for tool in ["git", "curl", "c++"] {
-        if !shell::on_path(tool) {
-            return Err(format!("`{tool}` is not on PATH; the Gitea scenario needs it").into());
-        }
-    }
-    let program = build_fracht()?;
-
-    let started = Instant::now();
-    let scratch = std::env::temp_dir().join(format!("fracht-gitea-{}", std::process::id()));
-    if scratch.exists() {
-        fs::remove_dir_all(&scratch)?;
-    }
-    fs::create_dir_all(&scratch)?;
-    let gitea = Gitea::start()?;
-    match scenario(&gitea, &scratch, &program) {
-        Ok(()) => {
-            fs::remove_dir_all(&scratch)?;
-            println!("gitea: all steps passed in {} s", started.elapsed().as_secs());
-            Ok(())
-        }
-        Err(error) => {
-            gitea.show_log();
-            eprintln!("gitea: kept {} for inspection", scratch.display());
-            Err(error)
-        }
-    }
+    GITEA.run(&["git", "curl", "c++"], |scratch, program| {
+        let gitea = Gitea::start()?;
+        scenario(&gitea, scratch, program).inspect_err(|_| gitea.container.show_log())?;
+        Ok(String::new())
+    })
 }
 
 fn step(what: &str) {
-    println!("gitea: {what}");
+    GITEA.step(what);
 }
 
 fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     let git = Git { token: gitea.repository_token.clone(), config: scratch.join("gitconfig") };
     fs::write(&git.config, "")?;
     let base = scratch.join("base");
-    let greeter = scratch.join("greeter");
-    let app = scratch.join("app");
 
     step("index repository with config.json, committed with git");
     gitea.api("POST", "/api/v1/user/repos", &repository_json("fracht-index", false))?;
@@ -74,7 +49,10 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
 
     let home = scratch.join("home");
     let fracht = Fracht::new(program, &home);
-    write(&home.join("config.toml"), &registry_toml(&gitea.index_url(USER, "fracht-index")))?;
+    write(
+        &home.join("config.toml"),
+        &registry_toml(&gitea.index_url(USER, "fracht-index"), "bearer"),
+    )?;
     write(
         &home.join("credentials.toml"),
         &format!("[registries.default]\ntoken = \"{}\"\n", gitea.read_token),
@@ -85,11 +63,7 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     publish_by_hand(&fracht, gitea, &index, &base, USER, "base", "0.1.0")?;
 
     step("greeter 0.1.0 depends on base; `fracht publish` stops at the index and uploads nothing");
-    fracht.ok(scratch, &["new", "greeter", "--lib", "--vcs", "none"])?;
-    fracht.ok(&greeter, &["add", "base@0.1"])?;
-    write(&greeter.join("src/greeter.cpp"), GREETER_CPP)?;
-    write(&greeter.join("tests/greeter_test.cpp"), GREETER_TEST)?;
-    fracht.ok(&greeter, &["test"])?;
+    let greeter = make_greeter(&fracht, scratch)?;
     let archive_url = gitea.archive_url(USER, "greeter", "0.1.0");
     let upload_only = gitea.token("upload-only", "write:package")?;
     fracht.with_token(&upload_only).fails(
@@ -115,25 +89,11 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     index.commit("greeter 0.1.0")?;
 
     step("publish base 0.1.1 by hand");
-    let manifest = fs::read_to_string(base.join("Fracht.toml"))?;
-    write(
-        &base.join("Fracht.toml"),
-        &manifest.replace("version = \"0.1.0\"", "version = \"0.1.1\""),
-    )?;
-    for file in ["src/base.cpp", "tests/base_test.cpp"] {
-        let text = fs::read_to_string(base.join(file))?;
-        write(&base.join(file), &text.replace("Hello from base!", "Hello from base 0.1.1!"))?;
-    }
+    bump_base(&base)?;
     publish_by_hand(&fracht, gitea, &index, &base, USER, "base", "0.1.1")?;
 
     step("an application resolves, fetches, builds, runs and tests against the registry");
-    fracht.ok(scratch, &["new", "app", "--vcs", "none"])?;
-    fracht.ok(&app, &["add", "greeter"])?;
-    write(&app.join("src/main.cpp"), APP_MAIN)?;
-    fracht.ok(&app, &["fetch"])?.stderr_has("Fetched 3 packages")?;
-    fracht.ok(&app, &["run"])?.stdout_has("Hello from base 0.1.1! via greeter")?;
-    fracht.ok(&app, &["test"])?;
-    has(&fs::read_to_string(app.join("Fracht.lock"))?, "name = \"base\"\nversion = \"0.1.1\"")?;
+    let app = consume_greeter(&fracht, scratch)?;
 
     step("--offline after fetch");
     fracht.ok(&app, &["clean"])?;
@@ -163,12 +123,7 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     has(&yanked, "\"yanked\":true")?;
     index.write(&base_index, &yanked)?;
     index.commit("yank base 0.1.1")?;
-    fracht.ok(&app, &["build"])?;
-    has(&fs::read_to_string(app.join("Fracht.lock"))?, "name = \"base\"\nversion = \"0.1.1\"")?;
-    fracht.ok(&app, &["update"])?.stderr_has("Updating base 0.1.1 -> 0.1.0")?;
-    fracht.ok(&app, &["run"])?.stdout_has("Hello from base! via greeter")?;
-    fracht.ok(scratch, &["new", "newcomer", "--vcs", "none"])?;
-    fracht.ok(&scratch.join("newcomer"), &["add", "greeter"])?.stderr_has("Adding base 0.1.0")?;
+    after_yank(&fracht, scratch, &app)?;
 
     step("private organization and repository: 404 without a token, works with one");
     gitea.api(
@@ -200,7 +155,10 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     )?;
 
     let reader = Fracht::new(program, &scratch.join("private-home"));
-    write(&reader.home.join("config.toml"), &registry_toml(&gitea.index_url(ORG, "fracht-index")))?;
+    write(
+        &reader.home.join("config.toml"),
+        &registry_toml(&gitea.index_url(ORG, "fracht-index"), "bearer"),
+    )?;
     fracht.ok(scratch, &["new", "inside", "--vcs", "none"])?;
     let inside = scratch.join("inside");
     let manifest = fs::read_to_string(inside.join("Fracht.toml"))?;
@@ -225,7 +183,10 @@ fn scenario(gitea: &Gitea, scratch: &Path, program: &Path) -> Result<()> {
     split.write(&base_index, &fs::read_to_string(private.dir.join(&base_index))?)?;
     split.commit("index with archives on another origin")?;
     let splitter = Fracht::new(program, &scratch.join("split-home"));
-    write(&splitter.home.join("config.toml"), &registry_toml(&gitea.index_url(ORG, "split")))?;
+    write(
+        &splitter.home.join("config.toml"),
+        &registry_toml(&gitea.index_url(ORG, "split"), "bearer"),
+    )?;
     splitter.with_token(&gitea.read_token).fails(
         &inside,
         &["fetch"],
@@ -265,13 +226,8 @@ fn repository_json(name: &str, private: bool) -> String {
     format!(r#"{{"name":"{name}","auto_init":true,"default_branch":"main","private":{private}}}"#)
 }
 
-fn registry_toml(index: &str) -> String {
-    format!("[registries.default]\nindex = \"{index}\"\nauth = \"bearer\"\n")
-}
-
-/// A Gitea container that is removed when this value goes away, on failure too.
 struct Gitea {
-    container: String,
+    container: Container,
     url: String,
     /// For setting up users, organizations and repositories through the API.
     admin_token: String,
@@ -285,8 +241,8 @@ impl Gitea {
     fn start() -> Result<Gitea> {
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let url = format!("http://127.0.0.1:{port}");
-        let container = format!("fracht-gitea-{}", std::process::id());
-        step(&format!("starting {IMAGE} as container {container} on {url}"));
+        let name = GITEA.run_name();
+        step(&format!("starting {IMAGE} as container {name} on {url}"));
         let settings = [
             "GITEA__database__DB_TYPE=sqlite3".to_owned(),
             "GITEA__security__INSTALL_LOCK=true".to_owned(),
@@ -294,13 +250,13 @@ impl Gitea {
             "GITEA__log__LEVEL=Warn".to_owned(),
             format!("GITEA__server__ROOT_URL={url}/"),
         ];
-        let mut run = Command::new("docker");
-        run.args(["run", "--detach", "--name", &container]);
-        run.args(["--publish", &format!("127.0.0.1:{port}:3000")]);
-        for setting in &settings {
-            run.args(["--env", setting]);
-        }
-        shell::run_quiet(run.arg(IMAGE))?;
+        let container = Container::start(&GITEA, name, |run| {
+            run.args(["--publish", &format!("127.0.0.1:{port}:3000")]);
+            for setting in &settings {
+                run.args(["--env", setting]);
+            }
+            run.arg(IMAGE);
+        })?;
         let mut gitea = Gitea {
             container,
             url,
@@ -358,21 +314,9 @@ impl Gitea {
     fn admin(&self, args: &[&str]) -> Result<String> {
         stdout_of(
             Command::new("docker")
-                .args(["exec", "--user", "git", &self.container, "gitea", "admin"])
+                .args(["exec", "--user", "git", &self.container.name, "gitea", "admin"])
                 .args(args),
         )
-    }
-
-    fn show_log(&self) {
-        if let Ok(log) =
-            output(Command::new("docker").args(["logs", "--tail", "40", &self.container]))
-        {
-            eprintln!(
-                "gitea: last lines of the container log:\n{}{}",
-                String::from_utf8_lossy(&log.stdout),
-                String::from_utf8_lossy(&log.stderr)
-            );
-        }
     }
 
     fn api(&self, method: &str, path: &str, json: &str) -> Result<String> {
@@ -428,19 +372,6 @@ impl Gitea {
         format!(
             "{{\"dl\": \"{origin}/api/packages/{owner}/generic/{{name}}/{{version}}/{{name}}-{{version}}.fracht\"}}\n"
         )
-    }
-}
-
-impl Drop for Gitea {
-    fn drop(&mut self) {
-        if remove_container(&self.container) {
-            step(&format!("removed container {}", self.container));
-        } else {
-            eprintln!(
-                "gitea: could not remove container {}; run `docker rm -f -v {0}`",
-                self.container
-            );
-        }
     }
 }
 
