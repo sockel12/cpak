@@ -69,7 +69,7 @@ mod tests {
     use super::*;
 
     fn hover_at(kind: FileKind, text_with_cursor: &str) -> Option<(String, String)> {
-        let offset = text_with_cursor.find('|').unwrap();
+        let offset = text_with_cursor.find('|').unwrap_or(text_with_cursor.len());
         let text = text_with_cursor.replacen('|', "", 1);
         hover(kind, &text, offset).map(|found| (found.markdown, text[found.span].to_owned()))
     }

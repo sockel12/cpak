@@ -133,7 +133,7 @@ mod tests {
     use super::*;
 
     fn labels(kind: FileKind, text_with_cursor: &str) -> Vec<String> {
-        let offset = text_with_cursor.find('|').unwrap();
+        let offset = text_with_cursor.find('|').unwrap_or(text_with_cursor.len());
         let text = text_with_cursor.replacen('|', "", 1);
         complete(kind, &text, offset).into_iter().map(|item| item.label).collect()
     }
