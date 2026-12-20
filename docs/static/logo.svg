@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 8 112 112" role="img" aria-label="fracht">
+  <rect x="38" y="30" width="52" height="32" rx="3" fill="#8cc4ff"/>
+  <rect x="10" y="66" width="52" height="32" rx="3" fill="#0b4a8f"/>
+  <rect x="66" y="66" width="52" height="32" rx="3" fill="#1f6fc5"/>
+  <g stroke-width="2.4" stroke-linecap="round">
+    <path d="M47 37v18M55.5 37v18M64 37v18M72.5 37v18M81 37v18" stroke="#1f6fc5"/>
+    <path d="M19 73v18M27.5 73v18M36 73v18M44.5 73v18M53 73v18" stroke="#1f6fc5"/>
+    <path d="M75 73v18M83.5 73v18M92 73v18M100.5 73v18M109 73v18" stroke="#8cc4ff"/>
+  </g>
+</svg>
