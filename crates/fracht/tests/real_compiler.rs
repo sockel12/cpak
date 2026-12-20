@@ -468,8 +468,12 @@ fn target_is_built_by_the_cross_compiler_for_its_processor() {
     // A machine with an emulator registered for the processor runs the program.
     let run = p.fracht(&format!("-C app run --target {triple}")).env("PATH", &path).assert();
     if required || !run.succeeded() {
-        run.failure().stderr_has(&format!(
-            "  it was built for {triple} and cannot run on this machine; [..]"
-        ));
+        run.failure()
+            .stderr_has(&format!(
+                "error: cannot run [..]/build/target/{triple}/dev/bin/app: Exec format error (os error 8)"
+            ))
+            .stderr_has(&format!(
+                "  it was built for {triple} and cannot run on this machine; [..]"
+            ));
     }
 }
