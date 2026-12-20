@@ -1258,7 +1258,6 @@ dependencies = [
  "flate2",
  "fracht-core",
  "serde_json",
- "sha2",
  "tar",
 ]
 
