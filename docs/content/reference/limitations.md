@@ -13,6 +13,7 @@ This page lists what fracht does not do.
 - **The target is given on the command line only.** There is no setting for it in a configuration file or the environment, and no `cfg(…)` condition on the C library, such as musl or glibc.
 - **A target is compared by processor, operating system and C library.** The C library is compared only when the triple names one (`musl…` or `gnu…`), and only these two are known. A compiler whose triple claims another C library than it uses, such as the `musl-gcc` wrapper, which reports the GNU triple, is refused for a musl target; name it with `CC` and build without `--target`.
 - **macOS release binaries are not notarized.**
+- **The language server needs a 64-bit build and, on Linux, CentOS 7 or newer.** [`fracht lsp`]({{< relref "commands/fracht-lsp.md#where-it-is-available" >}}) is left out of the i686 binary. On x86_64 it is tested on the CentOS 7 kernel, 3.10; on older 64-bit systems it is not supported, and arm64 is not tested on an old kernel.
 
 ## Manifest
 

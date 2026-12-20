@@ -53,7 +53,13 @@ pub enum Item {
 /// Relative paths are taken as relative to `cwd`. The rendered diagnostics
 /// and texts together are `output`, in order.
 pub fn read(output: &str, cwd: &Path) -> Vec<Item> {
-    let mut reader = Reader { cwd, items: Vec::new(), current: None, pending: Pending::default() };
+    let mut reader = Reader {
+        cwd,
+        items: Vec::new(),
+        current: None,
+        pending: Pending::default(),
+        after_nested_note: false,
+    };
     for line in output.split_inclusive('\n') {
         reader.line(line);
     }
@@ -101,6 +107,8 @@ pub fn without_escapes(text: &str) -> String {
 struct Pending {
     text: String,
     notes: Vec<Note>,
+    /// GCC 9 and newer may show the source of a `required from` line below it.
+    after_instantiation: bool,
 }
 
 struct Reader<'a> {
@@ -109,6 +117,8 @@ struct Reader<'a> {
     current: Option<Diagnostic>,
     /// Context lines that introduce the next diagnostic, or a note of the current one.
     pending: Pending,
+    /// The last line was a nested note of GCC 16 and later, whose place may follow on its own line.
+    after_nested_note: bool,
 }
 
 enum Line<'a> {
@@ -131,7 +141,10 @@ enum Line<'a> {
 impl Reader<'_> {
     fn line(&mut self, raw: &str) {
         let line = raw.trim_end_matches(['\n', '\r']);
-        match classify(line, self.cwd) {
+        let after_nested_note = std::mem::take(&mut self.after_nested_note);
+        let classified = classify(line, self.cwd);
+        self.pending.after_instantiation &= matches!(classified, Line::Other);
+        match classified {
             Line::Header { place, severity: Severity::Note, text } if self.current.is_some() => {
                 let pending = std::mem::take(&mut self.pending);
                 if let Some(current) = &mut self.current {
@@ -145,7 +158,7 @@ impl Reader<'_> {
             }
             Line::Header { place, severity, text } => {
                 self.close();
-                let Pending { text: mut rendered, notes } = std::mem::take(&mut self.pending);
+                let Pending { text: mut rendered, notes, .. } = std::mem::take(&mut self.pending);
                 rendered.push_str(raw);
                 let (message, option) = split_option(text.trim());
                 self.current = Some(Diagnostic {
@@ -160,6 +173,7 @@ impl Reader<'_> {
             // The diagnostic before stays open: GCC also puts include context before a note.
             Line::Instantiation { place, text } => {
                 self.pending.text.push_str(raw);
+                self.pending.after_instantiation = true;
                 self.pending
                     .notes
                     .push(Note { message: text.trim().to_owned(), place: Some(place) });
@@ -170,8 +184,22 @@ impl Reader<'_> {
                 self.flush_pending();
                 self.text(raw);
             }
+            Line::Other if self.pending.after_instantiation && is_source_excerpt(line) => {
+                self.pending.text.push_str(raw);
+            }
             Line::Other => match &mut self.current {
-                Some(current) if self.pending.text.is_empty() => current.rendered.push_str(raw),
+                Some(current) if self.pending.text.is_empty() => {
+                    current.rendered.push_str(raw);
+                    if let Some(message) = nested_note(line) {
+                        current.notes.push(Note { message: message.to_owned(), place: None });
+                        self.after_nested_note = true;
+                    } else if after_nested_note {
+                        let unplaced = current.notes.last_mut().filter(|note| note.place.is_none());
+                        if let (Some(note), Some(place)) = (unplaced, place_line(line, self.cwd)) {
+                            note.place = Some(place);
+                        }
+                    }
+                }
                 _ => {
                     self.close();
                     self.flush_pending();
@@ -275,6 +303,43 @@ fn located<'a>(line: &'a str, cwd: &Path) -> Option<Line<'a>> {
     None
 }
 
+/// GCC's source line or caret line with its `NN |` gutter, as GCC 9 and newer print them.
+fn is_source_excerpt(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.len() < line.len()
+        && trimmed.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().starts_with('|')
+}
+
+/// GCC 16's nested notes, such as `    • candidate 1: 'int pick(int)'`. With
+/// `-fdiagnostics-text-art-charset=ascii` the bullet is `*`, which cannot be
+/// told apart from a line of a comment, so only `•` counts.
+fn nested_note(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let message = trimmed.strip_prefix("• ").filter(|_| trimmed.len() < line.len())?;
+    Some(message.trim()).filter(|message| !message.is_empty())
+}
+
+/// The indented `file:line:column:` alone on the line after a nested note.
+fn place_line(line: &str, cwd: &Path) -> Option<Place> {
+    let trimmed = line.trim_start();
+    if trimmed.len() == line.len() {
+        return None;
+    }
+    let path_and_numbers = trimmed.strip_suffix(':')?;
+    let (rest, last) = path_and_numbers.rsplit_once(':')?;
+    let last: u32 = last.parse().ok()?;
+    let (file, line, column) = match rest.rsplit_once(':') {
+        Some((file, number)) if number.parse::<u32>().is_ok() => {
+            (file, number.parse().ok()?, Some(last))
+        }
+        _ => (rest, last, None),
+    };
+    if file.is_empty() {
+        return None;
+    }
+    Some(Place { file: cwd.join(file).to_string_lossy().into_owned(), line, column })
+}
+
 /// A number and the `:` after it, and what follows.
 fn numbered(text: &str) -> Option<(u32, &str)> {
     let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -317,7 +382,7 @@ fn split_option(text: &str) -> (&str, Option<&str>) {
     };
     let option = &text[open + 2..text.len() - 1];
     let valid = option.contains('-')
-        && option.chars().all(|c| c.is_ascii_alphanumeric() || "-_=.,+".contains(c));
+        && option.chars().all(|c| c.is_ascii_alphanumeric() || "-_=.,+#".contains(c));
     if valid { (&text[..open], Some(option)) } else { (text, None) }
 }
 

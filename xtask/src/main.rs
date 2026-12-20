@@ -20,7 +20,9 @@ usage: cargo xtask <command>
   ci            format check, clippy and all tests on this machine
   dist          build the static Linux binaries (in Docker)
   centos6       run the i686 binaries in a CentOS 6 container (old userland, GCC 4.4.7)
-  kernel-smoke  run the i686 binaries on kernel 2.6.32 under QEMU
+  kernel-smoke [3.10]
+                run the i686 binaries on kernel 2.6.32 under QEMU, or with 3.10
+                the x86_64 binaries on kernel 3.10
   gitea         publish to and consume from a registry hosted on Gitea (in Docker)
   artifactory   publish to and consume from a registry hosted on Artifactory OSS (in Docker)
   vendor-googletest <version>
@@ -34,7 +36,7 @@ fn main() -> ExitCode {
         Some("ci") => ci::run(),
         Some("dist") => dist::run(&args[1..]),
         Some("centos6") => centos6::run(),
-        Some("kernel-smoke") => kernel_smoke::run(),
+        Some("kernel-smoke") => kernel_smoke::run(&args[1..]),
         Some("gitea") => gitea::run(),
         Some("artifactory") => artifactory::run(),
         Some("vendor-googletest") => vendor_googletest::run(&args[1..]),

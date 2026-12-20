@@ -7,7 +7,7 @@ This page covers running fracht on CentOS 6 with kernel 2.6.32, and building wit
 
 ## The binary
 
-Use the static `i686-unknown-linux-musl` binary from the release archive. It needs nothing from the machine's C library, so the old glibc does not matter. On 64-bit machines the `x86_64-unknown-linux-musl` binary works the same way. `fracht-registry` is built the same way. See [Installation]({{< relref "getting-started/installation.md" >}}).
+Use the static `i686-unknown-linux-musl` binary from the release archive. It needs nothing from the machine's C library, so the old glibc does not matter. On 64-bit machines the `x86_64-unknown-linux-musl` binary works the same way. `fracht-registry` is built the same way. The i686 binary has every command except [`fracht lsp`]({{< relref "commands/fracht-lsp.md#where-it-is-available" >}}), the language server, which is supported from CentOS 7 (kernel 3.10) on and tested on that kernel; the x86_64 binary contains it, but on CentOS 6 it is neither supported nor tested. See [Installation]({{< relref "getting-started/installation.md" >}}).
 
 ## Programs for CentOS 6
 

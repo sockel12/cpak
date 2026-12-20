@@ -1,21 +1,12 @@
 use std::fs;
-use std::path::Path;
 
 use fracht_core::archive;
 use fracht_core::checksum::Sha256;
 use fracht_registry::{ServerConfig, serve};
-use fracht_testkit::{Project, package, project, unchecked_archive};
+use fracht_testkit::{Project, machine, package, project, unchecked_archive};
 
 const CMAKE_MANIFEST: &str = "[package]\nname = \"pk\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
                               [build]\nsystem = \"cmake\"\n";
-
-fn has_git() -> bool {
-    let found = Path::new("/usr/bin/git").is_file();
-    if !found {
-        eprintln!("SKIPPED: no git in /usr/bin");
-    }
-    found
-}
 
 /// A package that CMake builds, with what a working tree collects around it.
 fn cmake_package() -> Project {
@@ -44,7 +35,7 @@ fn listed(p: &Project) -> Vec<String> {
 #[cfg(unix)]
 #[test]
 fn package_in_a_git_work_tree_holds_what_git_does_not_ignore_and_keeps_executable_bits() {
-    if !has_git() {
+    if machine::git().is_none() {
         return;
     }
     let p = cmake_package();
@@ -120,8 +111,7 @@ fn package_outside_git_works_with_a_translated_git() {
     use std::os::unix::fs::PermissionsExt;
 
     // The fake git is a shell script, and the kernel-smoke guest has no shell.
-    if !Path::new("/bin/sh").is_file() {
-        eprintln!("SKIPPED: no /bin/sh");
+    if !machine::shell() {
         return;
     }
     let p = cmake_package();
@@ -151,7 +141,7 @@ fn package_outside_git_works_with_a_translated_git() {
 
 #[test]
 fn fixed_layout_package_skips_ignored_and_hidden_files_too() {
-    if !has_git() {
+    if machine::git().is_none() {
         return;
     }
     let p =

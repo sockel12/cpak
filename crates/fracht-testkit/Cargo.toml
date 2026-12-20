@@ -13,5 +13,9 @@ serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true
 
+[features]
+# Messages of the Language Server Protocol, for the tests of `fracht lsp`.
+lsp = []
+
 [lints]
 workspace = true

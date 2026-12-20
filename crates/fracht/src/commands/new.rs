@@ -113,8 +113,8 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
 
     let values = template::Values { name: &name, cxx_std, license: &options.license };
     let mut rendered = template::render(&files, &values)?;
-    let c_std = code.has_c.then_some(INIT_C_STANDARD);
-    if let Some(c_std) = c_std
+    let c_std = code.has_c.then(init_c_standard);
+    if let Some((c_std, _)) = c_std
         && let Some(manifest) = rendered.iter_mut().find(|file| file.path == brand::MANIFEST_FILE)
     {
         let text = String::from_utf8_lossy(&manifest.contents).into_owned();
@@ -166,14 +166,17 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         let paths: Vec<&str> = left_out.iter().map(|file| file.path.as_str()).collect();
         context.shell.note(code.explain(&paths));
     }
-    if let Some(c_std) = c_std
+    if let Some((c_std, lowered_for)) = c_std
         && to_write.iter().any(|file| file.path == brand::MANIFEST_FILE)
     {
+        let newest =
+            lowered_for.map(|cc| format!(", the newest that {cc} supports")).unwrap_or_default();
         context.shell.note(format!(
-            "the package has C sources, so {} sets c-std = \"{}\", the GNU dialect of C11\n  \
+            "the package has C sources, so {} sets c-std = \"{}\", the GNU dialect of C{}{newest}\n  \
              change it to the standard the code is written for, such as \"99\" or \"gnu17\"",
             brand::MANIFEST_FILE,
-            c_std.spelling()
+            c_std.spelling(),
+            c_std.year.year()
         ));
     }
     Ok(())
@@ -342,6 +345,29 @@ fn check_name(name: &PackageName, files: &[TemplateFile]) -> crate::Result<()> {
         )
         .into()),
         None => Ok(()),
+    }
+}
+
+/// [`INIT_C_STANDARD`], or the newest GNU C that the C compiler of a build
+/// knows completely if that is older, with that compiler.
+fn init_c_standard() -> (CStd, Option<String>) {
+    let env = Env::from_process();
+    let toolchain =
+        detect::detect(&env, None).or_else(|missing| detect::detect_c_only(&env, missing));
+    let Ok(toolchain) = toolchain else { return (INIT_C_STANDARD, None) };
+    let Ok(supported) = detect::supported_c_standards(&toolchain.cc) else {
+        return (INIT_C_STANDARD, None);
+    };
+    let newest = supported
+        .into_iter()
+        .filter(|(year, complete)| *complete && *year <= INIT_C_STANDARD.year)
+        .map(|(year, _)| year)
+        .max();
+    match newest {
+        Some(year) if year < INIT_C_STANDARD.year => {
+            (CStd::gnu(year), Some(toolchain.cc.to_string()))
+        }
+        _ => (INIT_C_STANDARD, None),
     }
 }
 

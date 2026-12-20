@@ -228,6 +228,31 @@ fn two_registries(name: &PackageName, first: &Want, second: &Want) -> String {
     )
 }
 
+/// The directory a `path` dependency of the package in `root` names.
+pub fn path_dependency_dir(root: &Path, path: &str) -> PathBuf {
+    let path = root.join(path);
+    path.canonicalize().unwrap_or(path)
+}
+
+/// The package in a dependency's directory, read as a build reads it, if
+/// it is the one the dependent names. A recipe there is not given its code.
+pub fn package_in(
+    dependent: &PackageName,
+    name: &PackageName,
+    dir: PathBuf,
+) -> Result<Package, GraphError> {
+    let package = Package::load(&dir)?;
+    if package.manifest.package.name != *name {
+        return Err(GraphError::WrongPackage {
+            dependent: dependent.clone(),
+            name: name.clone(),
+            path: dir,
+            found: package.manifest.package.name,
+        });
+    }
+    Ok(package)
+}
+
 pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph, GraphError> {
     let lock_path = root.root.join(brand::LOCK_FILE);
     let recorded = read_lockfile(&lock_path)?;
@@ -560,8 +585,7 @@ impl<'a> Loader<'a> {
             let (dir, origin, checksum) = match (dependency, vendored) {
                 (Dependency::Registry { .. }, _) => continue,
                 (Dependency::Path { path, .. }, _) => {
-                    let path = dependent.root.join(path);
-                    (path.canonicalize().unwrap_or(path), Origin::Path, None)
+                    (path_dependency_dir(&dependent.root, path), Origin::Path, None)
                 }
                 (_, Some((dir, locked))) => {
                     (dir, Origin::Vendored(locked.source.clone()), locked.checksum.clone())
@@ -592,15 +616,7 @@ impl<'a> Loader<'a> {
                 }
                 continue;
             }
-            let package = self.package(&dir)?;
-            if package.manifest.package.name != *name {
-                return Err(GraphError::WrongPackage {
-                    dependent: manifest.package.name.clone(),
-                    name: name.clone(),
-                    path: dir,
-                    found: package.manifest.package.name,
-                });
-            }
+            let package = self.sourced(package_in(&manifest.package.name, name, dir)?)?;
             self.placed.insert(name.clone(), Placed { package: package.clone(), origin, checksum });
             self.collect_placed(&package, false)?;
         }

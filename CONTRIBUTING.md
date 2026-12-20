@@ -23,8 +23,9 @@ Dependencies point inward: `fracht` uses `fracht-ops` and `fracht-core`; `fracht
 |---|---|---|
 | `cargo xtask ci` | Format check, clippy, all tests, that `LICENSE_THIRD_PARTY.txt` is current, and `cargo deny check` if `cargo-deny` is installed, as it is in CI | Rust |
 | `cargo xtask dist` | Static i686, x86_64 and arm64 musl binaries in `target/dist/`, with the license files next to them | Docker |
-| `cargo xtask centos6` | Runs the i686 binaries and tests in a CentOS 6 container, then builds and tests a new project there with GCC 4.4.7 | Docker, `dist` |
+| `cargo xtask centos6` | Runs the i686 binaries and tests in a CentOS 6 container, then the tests again and a new project with GCC 4.4.7 there | Docker, `dist` |
 | `cargo xtask kernel-smoke` | Runs them on kernel 2.6.32 in QEMU | Docker or QEMU, `dist` |
+| `cargo xtask kernel-smoke 3.10` | Runs the x86_64 binaries and tests, the language server's included, on kernel 3.10 (CentOS 7) in QEMU | Docker or QEMU, `dist` |
 | `cargo xtask gitea` | Publishes to and consumes from a registry hosted on a Gitea in a throwaway container, as the registry hosting documentation describes, and removes the container again | Docker, git, curl, a C++ compiler |
 | `cargo xtask artifactory` | The same against Artifactory OSS in a throwaway container: `fracht publish` and `fracht yank` write the registry there | Docker, curl, a C++ compiler |
 | `cargo xtask vendor-googletest <version>` | Adds a googletest release to the built-in packages | Network |
@@ -33,7 +34,9 @@ Dependencies point inward: `fracht` uses `fracht-ops` and `fracht-core`; `fracht
 CentOS 6 with kernel 2.6.32 is the oldest supported host, and Rust does not
 officially support kernels below 3.2. A container shares the host's kernel, so
 `centos6` checks the old userland and only `kernel-smoke` checks the kernel.
-Run both after changing anything that touches the operating system, and add a
+`kernel-smoke 3.10` does the same for the floor of the language server,
+CentOS 7 with kernel 3.10, with the x86_64 binaries. Run all three after
+changing anything that touches the operating system, and add a
 check to `fracht self-test` when fracht starts using a new OS facility.
 
 ## CI and releases
@@ -42,7 +45,7 @@ The workflows in `.github/workflows/` call the same commands as above.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6` and `kernel-smoke`; the static arm64 binaries on an arm64 machine; the documentation build and the check of its Markdown; `gitea` and `artifactory`; test coverage, which a push to `main` publishes to the `badges` branch |
+| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6`, `kernel-smoke` and `kernel-smoke 3.10`; the static arm64 binaries on an arm64 machine; the documentation build and the check of its Markdown; `gitea` and `artifactory`; test coverage, which a push to `main` publishes to the `badges` branch |
 | `docs.yml` | push to `main` that changes `docs/` | Publishes the documentation to GitHub Pages |
 | `audit.yml` | weekly | `cargo deny check advisories` |
 | `windows.yml` | push to a branch `windows/**`, by hand | Builds on Windows and runs the `fracht-core` tests, which may fail, and a lab of experiments; nothing in it blocks a merge |
@@ -121,7 +124,9 @@ fn fake_compiler_records_what_it_was_asked() {
 - `registry().package("fmt", "10.2.1").dep("zlib", "^1").publish(&p)` writes a
   directory registry and makes it the project's default.
 - `tests/real_compiler.rs` runs with the compiler, CMake and clang-format of
-  the machine and prints `SKIPPED` where one is missing.
+  the machine. `fracht_testkit::machine` finds them and git, `/bin/sh` and
+  `/usr/bin/env`; a test without one prints `SKIPPED <test>: <reason>`, or
+  fails if `FRACHT_TEST_REQUIRE` names the requirement (see the testing page).
 - Run `cargo test -p fracht`, not a single `--test`: only the former rebuilds
   the fake tools, which are an example program of the `fracht` crate.
 - Helpers in a test file must not panic (the lints only allow it inside

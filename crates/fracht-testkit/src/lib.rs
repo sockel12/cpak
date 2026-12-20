@@ -3,7 +3,9 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 pub mod fakecc;
+#[cfg(feature = "lsp")]
 pub mod lsp;
+pub mod machine;
 
 mod bins;
 mod cmd;

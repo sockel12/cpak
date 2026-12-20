@@ -1,8 +1,8 @@
 //! Where dependencies come from, and how `Fracht.lock` follows them.
 
-use std::path::Path;
-
-use fracht_testkit::{Project, ProjectBuilder, RegistryBuilder, fakecc, package, registry};
+use fracht_testkit::{
+    Project, ProjectBuilder, RegistryBuilder, fakecc, machine, package, registry,
+};
 
 fn app(dependencies: &str) -> ProjectBuilder {
     let manifest = format!(
@@ -206,10 +206,7 @@ fn dependency_cycles_are_refused_by_name() {
 
 /// A repository `../g` with tags v1.0.0 and v2.0.0 and a branch `dev` at 3.0.0.
 fn git_repository(p: &Project) -> Option<impl Fn(&str) + '_> {
-    if !Path::new("/usr/bin/git").is_file() {
-        eprintln!("SKIPPED: no git in /usr/bin");
-        return None;
-    }
+    machine::git()?;
     let git = |args: &str| {
         let command = p
             .command("/usr/bin/git")

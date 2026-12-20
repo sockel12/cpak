@@ -1,8 +1,8 @@
 //! `fracht lsp` as an editor runs it: the built program, spoken to over pipes.
 
 use fracht_testkit::lsp::{
-    answer, at, change, diagnostics, exit, file_uri, initialize, initialized, input, messages,
-    open, shutdown,
+    answer, at, change, diagnostics, exit, file_uri, in_document, initialize, initialized, input,
+    messages, open, shutdown,
 };
 use fracht_testkit::project;
 use serde_json::json;
@@ -58,10 +58,64 @@ fn a_session_over_pipes_writes_only_messages_and_ends_with_exit() {
     let items = answer(&messages, 2)["result"].as_array().unwrap();
     let inserted: Vec<&str> =
         items.iter().map(|item| item["textEdit"]["newText"].as_str().unwrap()).collect();
-    assert_eq!(inserted, ["dynamic", "static-runtime", "static"]);
+    assert_eq!(inserted, ["dynamic\"", "static-runtime\"", "static\""], "they close the string");
     let hover = answer(&messages, 3)["result"]["contents"]["value"].as_str().unwrap();
     assert!(hover.starts_with("`link` in `[profile.…]`"), "{hover}");
     assert_eq!(answer(&messages, 4)["result"], json!(null));
+}
+
+#[test]
+fn a_path_dependency_that_does_not_read_is_reported_as_the_build_reports_it() {
+    for (path, other) in [
+        ("../nope", None),
+        ("../bad", Some("[package\n")),
+        ("../other", Some("[package]\nname = \"other\"\nversion = \"1.0.0\"\n")),
+    ] {
+        let text = format!("{MANIFEST}[dependencies]\nzip = {{ path = \"{path}\" }}\n");
+        let mut builder = project()
+            .file("Fracht.toml", &text)
+            .file("include/app.hpp", "")
+            .file("src/app.cpp", "")
+            .file("tests/app_test.cpp", "");
+        if let Some(other) = other {
+            builder = builder.file(&format!("{path}/Fracht.toml"), other);
+            for dir in ["include", "src", "tests"] {
+                builder = builder.file(&format!("{path}/{dir}/.keep"), "");
+            }
+        }
+        let p = builder.build();
+        let build = p.fracht("build").assert().failure();
+        let uri = file_uri(&p.root().canonicalize().unwrap().join("Fracht.toml"));
+        let session = input(&[initialize(1), open(&uri, &text), shutdown(2), exit()]);
+        let lsp = p.fracht("lsp").assert_with_input(&session).success();
+        let messages = messages(lsp.stdout().as_bytes());
+        let found = diagnostics(&messages, &uri);
+        assert_eq!(found.len(), 1, "{path}: {found:?}");
+        let message = found[0]["message"].as_str().unwrap();
+        assert!(build.stderr().contains(message), "{message}\n---\n{}", build.stderr());
+        let line = text.lines().position(|line| line.starts_with("zip")).unwrap();
+        let column = text.lines().nth(line).unwrap().find('"').unwrap();
+        assert_eq!(found[0]["range"]["start"], json!({ "line": line, "character": column }));
+    }
+}
+
+/// Language clients built on Microsoft's library for Node pass `--stdio`.
+#[test]
+fn the_stdio_option_of_language_clients_changes_nothing() {
+    let p = project().file("Fracht.toml", MANIFEST).build();
+    let uri = file_uri(&p.root().join("Fracht.toml"));
+    let session = input(&[
+        initialize(1),
+        open(&uri, &format!("{MANIFEST}[build]\nflag = []\n")),
+        in_document(2, "textDocument/documentSymbol", &uri),
+        shutdown(3),
+        exit(),
+    ]);
+    let plain = p.fracht("lsp").assert_with_input(&session).success();
+    let stdio = p.fracht("lsp --stdio").assert_with_input(&session).success();
+    assert_eq!(stdio.stdout(), plain.stdout());
+    assert_eq!(stdio.stderr(), "");
+    assert_eq!(answer(&messages(stdio.stdout().as_bytes()), 2)["result"][1]["name"], "build");
 }
 
 #[test]

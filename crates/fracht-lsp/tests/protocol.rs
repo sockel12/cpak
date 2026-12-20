@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use fracht_lsp::{Ending, FramingError, serve};
 use fracht_testkit::lsp::{
-    answer, at, change, diagnostics, exit, file_uri, in_document, initialize, initialized, input,
-    messages, notification, open, request, save, shutdown,
+    accept, answer, at, change, diagnostics, exit, file_uri, in_document, initialize, initialized,
+    input, messages, notification, open, request, save, shutdown,
 };
 use fracht_testkit::project;
 use serde_json::{Value, json};
@@ -81,7 +81,9 @@ fn a_session_opens_changes_completes_hovers_navigates_and_shuts_down() {
     assert_eq!(first["source"], "fracht");
     let typing = &published[1]["params"];
     assert_eq!(typing["version"], 2);
-    assert_eq!(typing["diagnostics"][0]["range"]["start"], json!({ "line": 7, "character": 9 }));
+    let range = &typing["diagnostics"][0]["range"];
+    assert_eq!(range["start"], json!({ "line": 7, "character": 8 }), "the last character");
+    assert_eq!(range["end"], json!({ "line": 7, "character": 9 }));
     assert_eq!(published[2]["params"]["diagnostics"], json!([]), "a fixed manifest has none");
 
     let items = answer(&messages, 2)["result"].as_array().unwrap();
@@ -325,4 +327,182 @@ fn documents_in_two_workspace_folders_are_served_each_on_its_own() {
     assert_eq!(diagnostics(&messages, &uri_a)[0]["message"], "missing field `version`");
     let message = diagnostics(&messages, &uri_b)[0]["message"].as_str().unwrap();
     assert!(message.starts_with("invalid package name `B`"), "{message}");
+}
+
+/// The completion items for the cursor at `line` and `character` of a manifest.
+fn completions(text: &str, line: u32, character: u32) -> (String, Vec<Value>) {
+    let p = project().build();
+    let root = p.root().canonicalize().unwrap_or_else(|_| p.root().to_path_buf());
+    let uri = file_uri(&root.join("Fracht.toml"));
+    let (_, output) = run(
+        &[initialize(1), open(&uri, text), at(2, "textDocument/completion", &uri, line, character)],
+        None,
+    );
+    let items = answer(&messages(&output), 2)["result"].as_array().cloned().unwrap_or_default();
+    (text.to_owned(), items)
+}
+
+fn parses(text: &str) -> bool {
+    text.parse::<toml::Table>().is_ok()
+}
+
+#[test]
+fn completion_inside_a_condition_offers_conditions_and_replaces_only_the_condition() {
+    for table in ["dependencies", "build"] {
+        let text = format!("{MANIFEST}[target.'cfg()'.{table}]\n");
+        let (text, items) = completions(&text, 4, 13);
+        let labels: Vec<&str> = items.iter().map(|item| item["label"].as_str().unwrap()).collect();
+        assert!(labels.contains(&"cfg(unix)"), "{labels:?}");
+        assert!(labels.iter().all(|label| label.starts_with("cfg(")), "{labels:?}");
+        let unix = items.iter().find(|item| item["label"] == "cfg(unix)").unwrap();
+        assert!(accept(&text, unix).ends_with(&format!("[target.'cfg(unix)'.{table}]\n")));
+        for item in &items {
+            assert!(parses(&accept(&text, item)), "{item}");
+        }
+    }
+}
+
+/// The completion items where `^` marks the cursor; the text without it.
+fn completions_at(marked: &str) -> (String, Vec<Value>) {
+    let offset = marked.find('^').unwrap_or(marked.len());
+    let line = marked[..offset].matches('\n').count();
+    let character = offset - marked[..offset].rfind('\n').map_or(0, |at| at + 1);
+    let (line, character) =
+        (u32::try_from(line).unwrap_or(0), u32::try_from(character).unwrap_or(0));
+    completions(&marked.replacen('^', "", 1), line, character)
+}
+
+#[test]
+fn completion_in_the_middle_of_a_word_replaces_the_whole_word() {
+    let package = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    for (marked, label, accepted) in [
+        ("[bu^.cmake]\n", "build", "[build.cmake]"),
+        ("[profile.re^.x]\n", "release", "[profile.release.x]"),
+        ("[target.'cfg(^)'.build]\n", "cfg(unix)", "[target.'cfg(unix)'.build]"),
+        (
+            "[target.\"cfg(^)\".build]\n",
+            "cfg(os = \"linux\")",
+            "[target.\"cfg(os = \\\"linux\\\")\".build]",
+        ),
+        ("c^-s = \"11\"\n", "c-std", "c-std = \"11\""),
+        ("cxx-std = \"1^x\"\n", "\"17\"", "cxx-std = \"17\""),
+        ("[profile.dev]\nlink = \"st^ic\"\n", "\"static\"", "link = \"static\""),
+        ("[profile.dev]\nopt-level = 1^ # quick\n", "3", "opt-level = 3 # quick"),
+    ] {
+        let (text, items) = completions_at(&format!("{package}{marked}"));
+        let item = items.iter().find(|item| item["label"] == label);
+        let item = item.unwrap_or_else(|| panic!("{marked}: no {label} in {items:?}"));
+        let after = accept(&text, item);
+        assert!(after.ends_with(&format!("{accepted}\n")), "{marked}: {after}");
+        for item in &items {
+            assert!(parses(&accept(&text, item)), "{marked}: {item}");
+        }
+    }
+}
+
+#[test]
+fn a_path_dependency_whose_package_does_not_read_is_reported_at_its_path() {
+    let text = format!("{MANIFEST}[dev-dependencies]\nzip = {{ path = \"../nope\" }}\n");
+    let p = project()
+        .file("Fracht.toml", &text)
+        .file("include/app.hpp", "")
+        .file("src/app.cpp", "")
+        .file("tests/app_test.cpp", "")
+        .build();
+    let root = p.root().canonicalize().unwrap();
+    let uri = file_uri(&root.join("Fracht.toml"));
+    let session = || messages(&run(&[initialize(1), open(&uri, &text), save(&uri)], None).1);
+    let first = session();
+    let found = diagnostics(&first, &uri);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let missing = root.join("../nope/Fracht.toml");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.starts_with(&format!("cannot read {}: ", missing.display())), "{message}");
+    assert_eq!(found[0]["range"]["start"], json!({ "line": 5, "character": 15 }));
+    assert_eq!(found[0]["range"]["end"], json!({ "line": 5, "character": 24 }));
+
+    p.write("../nope/Fracht.toml", "[package]\nname = \"zip\"\nversion = \"0.1.0\"\n");
+    for dir in ["include", "src", "tests"] {
+        p.write(format!("../nope/{dir}/.keep"), "");
+    }
+    assert!(diagnostics(&session(), &uri).is_empty());
+}
+
+#[test]
+fn a_string_left_open_is_marked_on_a_character() {
+    let p = project().build();
+    let uri = file_uri(&p.root().canonicalize().unwrap().join("Fracht.toml"));
+    let text = format!("{MANIFEST}license = \"MIT\n");
+    let (_, output) = run(&[initialize(1), open(&uri, &text)], None);
+    let messages = messages(&output);
+    let found = &diagnostics(&messages, &uri)[0];
+    assert_eq!(found["range"]["start"], json!({ "line": 4, "character": 13 }));
+    assert_eq!(found["range"]["end"], json!({ "line": 4, "character": 14 }));
+}
+
+#[test]
+fn hover_on_a_dependency_name_tells_what_it_names() {
+    let p = project()
+        .file("../zip/Fracht.toml", "[package]\nname = \"zip\"\nversion = \"0.3.1\"\n")
+        .build();
+    let uri = file_uri(&p.root().canonicalize().unwrap().join("Fracht.toml"));
+    let text = format!("{MANIFEST}[dependencies]\nzip = {{ path = \"../zip\" }}\nfmt = \"10\"\n");
+    let (_, output) = run(
+        &[
+            initialize(1),
+            open(&uri, &text),
+            at(2, "textDocument/hover", &uri, 5, 1),
+            at(3, "textDocument/hover", &uri, 6, 0),
+        ],
+        None,
+    );
+    let messages = messages(&output);
+    let zip = &answer(&messages, 2)["result"];
+    let markdown = zip["contents"]["value"].as_str().unwrap();
+    assert!(markdown.starts_with("`zip` in `[dependencies]`\n\nThe package in the directory `../zip`.\n\nThere: `zip` 0.3.1."), "{markdown}");
+    assert_eq!(
+        zip["range"],
+        json!({ "start": { "line": 5, "character": 0 }, "end": { "line": 5, "character": 3 } })
+    );
+    let fmt = answer(&messages, 3)["result"]["contents"]["value"].as_str().unwrap();
+    assert!(fmt.contains("From the registry `default`, versions `^10`."), "{fmt}");
+}
+
+/// The shape the documentation states, which the extension relies on.
+#[test]
+fn the_outline_nests_keys_under_their_tables() {
+    let p = project().build();
+    let uri = file_uri(&p.root().canonicalize().unwrap().join("Fracht.toml"));
+    let text = format!(
+        "{MANIFEST}[dependencies]\nzip = {{ path = \"../zip\" }}\n[build]\ncmake.source-dir = \"c\"\n\
+         [[bin]]\nname = \"tool\"\nsources = [\"t/*.cpp\"]\n[[bin]]\nsources = [\"u/*.cpp\"]\n"
+    );
+    let (_, output) = run(
+        &[initialize(1), open(&uri, &text), in_document(2, "textDocument/documentSymbol", &uri)],
+        None,
+    );
+    let messages = messages(&output);
+    fn shape(symbol: &Value) -> Value {
+        let children: Vec<Value> =
+            symbol["children"].as_array().unwrap().iter().map(shape).collect();
+        json!([symbol["name"], symbol["kind"], children])
+    }
+    let outline: Vec<Value> =
+        answer(&messages, 2)["result"].as_array().unwrap().iter().map(shape).collect();
+    assert_eq!(
+        json!(outline),
+        json!([
+            ["package", 3, [["name", 7, []], ["version", 7, []], ["cxx-std", 7, []]]],
+            ["dependencies", 3, [["zip", 3, [["path", 7, []]]]]],
+            ["build", 3, [["cmake", 3, [["source-dir", 7, []]]]]],
+            [
+                "bin",
+                18,
+                [
+                    ["tool", 19, [["name", 7, []], ["sources", 7, []]]],
+                    ["#2", 19, [["sources", 7, []]]],
+                ]
+            ],
+        ])
+    );
 }

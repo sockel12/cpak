@@ -1,0 +1,11 @@
+In file included from /work/src/template.cpp:1:
+/work/include/shapes/measure.hpp: In instantiation of 'int shapes::size_of(const T&) [with T = Point]':
+/work/include/shapes/measure.hpp:12:19:   required from 'int shapes::measure(const T&) [with T = Point]'
+   12 |     return size_of(value);
+      |            ~~~~~~~^~~~~~~
+/work/src/template.cpp:9:27:   required from here
+    9 |     return shapes::measure(point);
+      |            ~~~~~~~~~~~~~~~^~~~~~~
+/work/include/shapes/measure.hpp:7:18: error: 'const struct Point' has no member named 'size'
+    7 |     return value.size();
+      |            ~~~~~~^~~~

@@ -4,7 +4,9 @@ use super::*;
 /// names: Apple clang 21 and Homebrew GCC 16 on macOS, GCC 13.3 and
 /// clang-tidy 18 on Ubuntu 24.04, clang-tidy 14 on Debian 12. The directory
 /// of the macOS captures is replaced by `/work`, where the others ran. The
-/// clang-tidy captures hold its standard output and error together.
+/// clang-tidy captures hold its standard output and error together. The
+/// GCC 16 template and overload captures and Apple clang's `#pragma message`
+/// come from the sources `template.cpp` and `overload.cpp` of the same names.
 const SAMPLES: &[(&str, &str, &[&str])] = &[
     (
         "gcc13-warn",
@@ -190,6 +192,39 @@ const SAMPLES: &[(&str, &str, &[&str])] = &[
         include_str!("samples/clang-tidy18-include.txt"),
         &["text: 1 warning generated."],
     ),
+    (
+        "gcc16-template",
+        include_str!("samples/gcc16-template.txt"),
+        &[
+            "Error /work/include/shapes/measure.hpp:7:18 'const struct Point' has no member named 'size'",
+            "  note /work/include/shapes/measure.hpp:12:19 required from 'int shapes::measure(const T&) [with T = Point]'",
+            "  note /work/src/template.cpp:9:27 required from here",
+        ],
+    ),
+    (
+        "gcc16-overload",
+        include_str!("samples/gcc16-overload.txt"),
+        &[
+            "Note /work/src/overload.cpp:1:37 '#pragma message: remember the units'",
+            "Warning /work/src/overload.cpp:4:17 unused parameter 'value' [-Wunused-parameter]",
+            "Error /work/src/overload.cpp:7:16 call of overloaded 'pick(long int)' is ambiguous",
+            "  note  there are 2 candidates",
+            "  note /work/src/overload.cpp:3:5 candidate 1: 'int pick(int)'",
+            "  note /work/src/overload.cpp:4:5 candidate 2: 'int pick(double)'",
+        ],
+    ),
+    (
+        "apple-clang-pragma",
+        include_str!("samples/apple-clang-pragma.txt"),
+        &[
+            "Warning /work/src/overload.cpp:1:9 remember the units [-W#pragma-messages]",
+            "Warning /work/src/overload.cpp:4:17 unused parameter 'value' [-Wunused-parameter]",
+            "Error /work/src/overload.cpp:7:12 call to 'pick' is ambiguous",
+            "  note /work/src/overload.cpp:3:5 candidate function",
+            "  note /work/src/overload.cpp:4:5 candidate function",
+            "text: 2 warnings and 1 error generated.",
+        ],
+    ),
 ];
 
 /// One line per item: a diagnostic as `severity file:line:column message [option]`
@@ -295,6 +330,13 @@ fn a_bracket_is_an_option_only_if_it_looks_like_one() {
         ("candidate f(T) [with T = int]", None)
     );
     assert_eq!(split_option("expected ']'"), ("expected ']'", None));
+    assert_eq!(split_option("m [-W#pragma-messages]"), ("m", Some("-W#pragma-messages")));
+    assert_eq!(
+        split_option("m [clang-diagnostic-#warnings]"),
+        ("m", Some("clang-diagnostic-#warnings"))
+    );
+    assert_eq!(split_option("m [-Wc++98-compat]"), ("m", Some("-Wc++98-compat")));
+    assert_eq!(split_option("m [-Wformat=2]"), ("m", Some("-Wformat=2")));
 }
 
 #[test]
@@ -308,4 +350,30 @@ fn a_note_without_a_diagnostic_before_stands_alone() {
 fn context_that_introduces_nothing_is_text() {
     let items = read_sample("In file included from a.cpp:1:\nsomething else\n");
     assert_eq!(items, [Item::Text("In file included from a.cpp:1:\nsomething else\n".into())]);
+}
+
+#[test]
+fn gcc_16_source_below_a_required_from_line_belongs_to_the_diagnostic() {
+    let text = include_str!("samples/gcc16-template.txt");
+    let items = read_sample(text);
+    assert_eq!(items.len(), 1, "{items:?}");
+    let error = first_diagnostic(text).unwrap();
+    assert!(error.rendered.starts_with("In file included from /work/src/template.cpp:1:\n"));
+    assert!(error.rendered.contains("   12 |     return size_of(value);\n"));
+}
+
+#[test]
+fn a_nested_note_without_a_place_line_has_no_place_and_a_star_is_no_bullet() {
+    let text = "a.cpp:1:2: error: e\n  • first\n    • second\n      not a place\n  * star\n";
+    let error = first_diagnostic(text).unwrap();
+    let notes: Vec<(&str, bool)> =
+        error.notes.iter().map(|note| (note.message.as_str(), note.place.is_some())).collect();
+    assert_eq!(notes, [("first", false), ("second", false)]);
+    assert_eq!(error.rendered, text);
+}
+
+#[test]
+fn source_lines_after_context_without_a_required_from_line_stay_text() {
+    let text = "In file included from a.cpp:1:\n    1 | x\n";
+    assert_eq!(read_sample(text), [Item::Text(text.into())]);
 }

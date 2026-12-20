@@ -26,7 +26,7 @@ $ fracht tidy src/main.cpp
 $ fracht tidy --fix
 ```
 
-`fracht tidy` runs clang-tidy on every source file the package compiles, tests included. It does not check dependencies. Headers are checked through the sources that include them, and naming a header on the command line is an error. The checks come from the package's `.clang-tidy`. New packages get one that enables `bugprone-*`, `performance-*` and most of `readability-*`.
+`fracht tidy` runs clang-tidy on every source file the package compiles, tests included. It does not check dependencies. Headers are checked through the sources that include them, and naming a header on the command line is an error. The checks come from the package's `.clang-tidy`. New packages get one that enables `bugprone-*`, `performance-*` and most of `readability-*`, and reports findings as warnings, which do not make `fracht tidy` fail. Add `WarningsAsErrors: '*'` to `.clang-tidy` to make it fail on any finding.
 
 With `--fix`, fracht applies the fixes clang-tidy suggests, using `clang-apply-replacements`. `fracht tidy` accepts `--release`, `--locked` and `--offline` like `fracht build`, because it needs the dependency graph.
 

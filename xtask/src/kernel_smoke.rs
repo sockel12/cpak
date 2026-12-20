@@ -1,6 +1,6 @@
-//! Boots the CentOS 6 kernel (2.6.32) in QEMU with the i686 binaries as its
-//! entire userland. Containers share the host's kernel, so only a VM can show
-//! that the binaries run on a kernel this old.
+//! Boots an old CentOS kernel in QEMU with the static binaries of one target
+//! as its entire userland. Containers share the host's kernel, so only a VM
+//! can show that the binaries run on a kernel this old.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -15,29 +15,59 @@ use crate::cpio::Archive;
 use crate::shell::{self, Result, root};
 use crate::{dist, docker};
 
-const KERNEL_URL: &str = "https://vault.centos.org/6.10/os/i386/images/pxeboot/vmlinuz";
-const KERNEL_SHA256: &str = "36468214f2442b021f531c5ed20367abce696c76321ac0f0334cc016b4322750";
-const EXPECTED_KERNEL: &str = "2.6.32";
-/// Must match `MARKER` in xtask/guest-init.
-const MARKER: &str = "KERNEL-SMOKE:";
-const QEMU: &str = "qemu-system-i386";
-const TIME_LIMIT: Duration = Duration::from_secs(600);
-
-pub fn run() -> Result<()> {
-    let binaries = dist::built_baseline()?;
-    let work = root().join("target/kernel-smoke");
-    fs::create_dir_all(&work)?;
-    fetch_kernel(&work.join("kernel"))?;
-    fs::write(work.join("initramfs.cpio"), initramfs(&binaries)?)?;
-
-    let console = boot(&work)?;
-    fs::write(work.join("console.log"), &console)?;
-    judge(&console)
+struct Guest {
+    kernel: &'static str,
+    kernel_url: &'static str,
+    kernel_sha256: &'static str,
+    qemu: &'static str,
+    target: &'static str,
 }
 
-fn fetch_kernel(dir: &Path) -> Result<()> {
+/// CentOS 6.10, the oldest supported system, with the 32-bit build.
+const CENTOS_6: Guest = Guest {
+    kernel: "2.6.32",
+    kernel_url: "https://vault.centos.org/6.10/os/i386/images/pxeboot/vmlinuz",
+    kernel_sha256: "36468214f2442b021f531c5ed20367abce696c76321ac0f0334cc016b4322750",
+    qemu: "qemu-system-i386",
+    target: dist::BASELINE,
+};
+/// CentOS 7.9, the oldest system that the language server supports, with the 64-bit build.
+const CENTOS_7: Guest = Guest {
+    kernel: "3.10",
+    kernel_url: "https://vault.centos.org/7.9.2009/os/x86_64/images/pxeboot/vmlinuz",
+    kernel_sha256: "ab8ea479170dc4b74d20074e399701ca87e3a8057224f5ab30794de23ee72e90",
+    qemu: "qemu-system-x86_64",
+    target: dist::X86_64,
+};
+const GUESTS: [Guest; 2] = [CENTOS_6, CENTOS_7];
+/// Must match `MARKER` in xtask/guest-init.
+const MARKER: &str = "KERNEL-SMOKE:";
+const TIME_LIMIT: Duration = Duration::from_secs(600);
+
+pub fn run(args: &[String]) -> Result<()> {
+    let guest = match args {
+        [] => &CENTOS_6,
+        [kernel] => GUESTS.iter().find(|guest| guest.kernel == kernel).ok_or_else(|| {
+            let known: Vec<&str> = GUESTS.iter().map(|guest| guest.kernel).collect();
+            format!("no kernel {kernel}; choose one of {}", known.join(", "))
+        })?,
+        _ => return Err("usage: cargo xtask kernel-smoke [<kernel version>]".into()),
+    };
+    let binaries = dist::built(guest.target)?;
+    let work = root().join("target/kernel-smoke").join(guest.kernel);
+    fs::create_dir_all(&work)?;
+    fetch_kernel(guest, &work.join("kernel"))?;
+    fs::write(work.join("initramfs.cpio"), initramfs(&binaries)?)?;
+
+    let console = boot(guest, &work)?;
+    let log = work.join("console.log");
+    fs::write(&log, &console)?;
+    judge(guest, &console, &log)
+}
+
+fn fetch_kernel(guest: &Guest, dir: &Path) -> Result<()> {
     let path = dir.join("vmlinuz");
-    if path.is_file() && sha256(&path)? == KERNEL_SHA256 {
+    if path.is_file() && sha256(&path)? == guest.kernel_sha256 {
         return Ok(());
     }
     fs::create_dir_all(dir)?;
@@ -46,12 +76,13 @@ fn fetch_kernel(dir: &Path) -> Result<()> {
             .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https"])
             .arg("--output")
             .arg(&path)
-            .arg(KERNEL_URL),
+            .arg(guest.kernel_url),
     )?;
     let actual = sha256(&path)?;
-    if actual != KERNEL_SHA256 {
+    if actual != guest.kernel_sha256 {
         fs::remove_file(&path)?;
-        return Err(format!("{KERNEL_URL} has sha256 {actual}, expected {KERNEL_SHA256}").into());
+        let (url, expected) = (guest.kernel_url, guest.kernel_sha256);
+        return Err(format!("{url} has sha256 {actual}, expected {expected}").into());
     }
     Ok(())
 }
@@ -86,12 +117,13 @@ fn initramfs(binaries: &Path) -> Result<Vec<u8>> {
 }
 
 /// Runs the VM to completion and returns everything it wrote to its console.
-fn boot(work: &Path) -> Result<String> {
+fn boot(guest: &Guest, work: &Path) -> Result<String> {
+    let qemu = guest.qemu;
     // The host's QEMU is used if present, otherwise one in a container.
     let container =
-        (!shell::on_path(QEMU)).then(|| format!("fracht-kernel-smoke-{}", std::process::id()));
+        (!shell::on_path(qemu)).then(|| format!("fracht-kernel-smoke-{}", std::process::id()));
     let (mut command, vm_dir) = match &container {
-        None => (Command::new(QEMU), work.to_owned()),
+        None => (Command::new(qemu), work.to_owned()),
         Some(name) => {
             docker::require()?;
             let image = docker::build_image("qemu")?;
@@ -99,7 +131,7 @@ fn boot(work: &Path) -> Result<String> {
             command
                 .args(["run", "--rm", "--name", name, "--volume"])
                 .arg(docker::mount(work, "/vm:ro"))
-                .args([&image, QEMU]);
+                .args([&image, qemu]);
             (command, PathBuf::from("/vm"))
         }
     };
@@ -165,27 +197,103 @@ fn wait(vm: &mut Child) -> Result<bool> {
     Ok(true)
 }
 
-fn judge(console: &str) -> Result<()> {
+fn judge(guest: &Guest, console: &str, log: &Path) -> Result<()> {
     let kernel_line = format!("{MARKER} KERNEL ");
     let kernel = console
         .lines()
         .find_map(|line| line.strip_prefix(&kernel_line))
         .ok_or_else(|| format!("the guest never reported its kernel\n{}", tail(console)))?;
-    if !kernel.starts_with(EXPECTED_KERNEL) {
-        return Err(format!("the VM ran kernel {kernel}, not {EXPECTED_KERNEL}").into());
+    if !kernel.starts_with(guest.kernel) {
+        return Err(format!("the VM ran kernel {kernel}, not {}", guest.kernel).into());
     }
+    let tally = Tally::of(console);
+    for skip in &tally.skips {
+        println!("skipped: {skip}");
+    }
+    println!(
+        "kernel {kernel}: fracht self-test and {} test programs; {} tests passed, {} failed, \
+         {} ignored; {} skip messages",
+        tally.programs,
+        tally.passed,
+        tally.failed,
+        tally.ignored,
+        tally.skips.len()
+    );
     if console.lines().any(|line| line == format!("{MARKER} RESULT PASS")) {
         println!("all checks passed on kernel {kernel}");
         Ok(())
     } else {
-        Err(format!(
-            "checks failed on kernel {kernel}; full log in target/kernel-smoke/console.log"
-        )
-        .into())
+        Err(format!("checks failed on kernel {kernel}; full log in {}", log.display()).into())
     }
+}
+
+/// What the guest ran, counted from its console, so that a change that
+/// quietly runs fewer tests shows in the numbers.
+#[derive(Default)]
+struct Tally {
+    programs: usize,
+    passed: usize,
+    failed: usize,
+    ignored: usize,
+    skips: Vec<String>,
+}
+
+impl Tally {
+    fn of(console: &str) -> Tally {
+        let program_line = format!("{MARKER} RUN /tests/");
+        let mut tally = Tally::default();
+        for line in console.lines() {
+            if line.starts_with(&program_line) {
+                tally.programs += 1;
+            } else if let Some(result) = line.strip_prefix("test result: ") {
+                tally.passed += count(result, "passed");
+                tally.failed += count(result, "failed");
+                tally.ignored += count(result, "ignored");
+            } else if line.contains("SKIPPED") || line.contains("skipped the ") {
+                tally.skips.push(line.to_owned());
+            }
+        }
+        tally
+    }
+}
+
+/// The number before `what` in a libtest summary such as
+/// `ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.50s`.
+fn count(result: &str, what: &str) -> usize {
+    result
+        .split(';')
+        .filter_map(|part| part.trim().rsplit_once(' '))
+        .find(|(_, word)| *word == what)
+        .and_then(|(number, _)| number.rsplit(' ').next()?.parse().ok())
+        .unwrap_or(0)
 }
 
 fn tail(console: &str) -> String {
     let lines: Vec<&str> = console.lines().collect();
     lines[lines.len().saturating_sub(30)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tally_counts_programs_tests_and_skips_from_the_console() {
+        let console = "\
+KERNEL-SMOKE: RUN fracht self-test
+KERNEL-SMOKE: PASS fracht self-test
+KERNEL-SMOKE: RUN /tests/fracht-cli
+test a ... ok
+test b ... SKIPPED: no /bin/sh
+test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.50s
+KERNEL-SMOKE: RUN /tests/fracht-build
+skipped the launcher cases: this system has no /usr/bin/env
+test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
+";
+        let tally = Tally::of(console);
+        assert_eq!(
+            (tally.programs, tally.passed, tally.failed, tally.ignored, tally.skips.len()),
+            (2, 15, 2, 1, 2)
+        );
+    }
 }

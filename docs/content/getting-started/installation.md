@@ -17,7 +17,7 @@ Download the archive for your platform from the project's release page, and its 
 | `aarch64-apple-darwin` | macOS on Apple silicon |
 | `x86_64-apple-darwin` | macOS on Intel |
 
-The archives are named `fracht-<version>-<target>.tar.gz`. Each holds `fracht`, `fracht-registry` and the license files.
+The archives are named `fracht-<version>-<target>.tar.gz`. Each holds `fracht`, `fracht-registry` and the license files. The `i686` binary has every command except the language server, [`fracht lsp`]({{< relref "commands/fracht-lsp.md#where-it-is-available" >}}).
 
 ```console
 $ sha256sum -c --ignore-missing SHA256SUMS
