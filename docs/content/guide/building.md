@@ -69,6 +69,8 @@ $ clangd --query-driver=/opt/gcc-13/bin/*
 
 `fracht doctor` prints this argument with the right directory.
 
+For `Fracht.toml` and the settings files, an editor can run [`fracht lsp`]({{< relref "commands/fracht-lsp.md" >}}), which reports mistakes as `fracht build` does, completes tables, keys and values, and explains keys.
+
 ## Clean
 
 ```console

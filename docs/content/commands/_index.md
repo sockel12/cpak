@@ -5,7 +5,7 @@ summary: One page for every fracht command.
 compact: true
 nolist: true
 ---
-`fracht [OPTIONS] <COMMAND>` runs a command. Commands that need a package look for `Fracht.toml` in the current directory and its parents. `new`, `init`, `doctor` and `cache` also work without one.
+`fracht [OPTIONS] <COMMAND>` runs a command. Commands that need a package look for `Fracht.toml` in the current directory and its parents. `new`, `init`, `doctor`, `cache` and `lsp` also work without one.
 
 ## Global options
 
@@ -30,7 +30,7 @@ Every command accepts these options. `-V` belongs to `fracht` itself.
 | 1 | An error, which fracht has printed. |
 | 2 | A usage error: an unknown command or option, or a missing or invalid argument. |
 
-`fracht run`, and `fracht test` when it runs one test program, end with the exit code of that program instead. A program ended by a signal gives 128 plus the signal's number, as in a shell: 134 for `SIGABRT` (6), 139 for `SIGSEGV` (11); fracht prints which signal it was. `fracht test` running several test programs ends with 1 if any of them failed, however it failed.
+`fracht run`, and `fracht test` when it runs one test program, end with the exit code of that program instead. A program ended by a signal gives 128 plus the signal's number, as in a shell: 134 for `SIGABRT` (6), 139 for `SIGSEGV` (11); fracht prints which signal it was. `fracht test` running several test programs ends with 1 if any of them failed, however it failed. `fracht lsp` ends with 1 without a message when the editor ends the session without the protocol's `shutdown`.
 
 A closed standard output or standard error, as in `fracht build 2>&1 | head`, does not change the exit code: the command goes on and only its messages are lost. `fracht tree`, `fracht build --dry-run` and `fracht package --list`, whose purpose is that output, stop early with 0.
 
@@ -78,5 +78,6 @@ A closed standard output or standard error, as in `fracht build 2>&1 | head`, do
 | [`fracht tidy`]({{< relref "commands/fracht-tidy.md" >}}) | Check the package's sources with clang-tidy |
 | [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) | Show the compiler and tools found on this machine and what is wrong with them |
 | [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) | Remove the downloads and unpacked sources in the home directory |
+| [`fracht lsp`]({{< relref "commands/fracht-lsp.md" >}}) | Run a language server for `Fracht.toml` and the settings files |
 
 `fracht help [COMMAND]` prints the help of a command.
