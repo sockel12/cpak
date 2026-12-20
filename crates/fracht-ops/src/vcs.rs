@@ -2,7 +2,8 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+use crate::git::{Git, RunError};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Repository {
@@ -28,13 +29,9 @@ pub fn init_git(dir: &Path) -> Result<Repository, InitError> {
         return Ok(Repository::Present);
     }
     let failed = |message: String| InitError { dir: dir.to_owned(), message };
-    match Command::new("git").args(["init", "--quiet"]).current_dir(dir).output() {
-        Ok(output) if output.status.success() => Ok(Repository::Created),
-        Ok(output) => {
-            let text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            Err(failed(if text.is_empty() { output.status.to_string() } else { text }))
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Repository::NoGit),
+    match Git::new().current_dir(dir).run(&["init", "--quiet"]) {
+        Ok(_) => Ok(Repository::Created),
+        Err(RunError::Start(error)) if error.kind() == ErrorKind::NotFound => Ok(Repository::NoGit),
         Err(error) => Err(failed(error.to_string())),
     }
 }

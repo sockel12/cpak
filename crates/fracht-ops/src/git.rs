@@ -1,8 +1,10 @@
 //! `git` dependencies, through the `git` program: a bare clone per
 //! repository under the home directory and one exported tree per commit.
+//! Every run of `git` in fracht goes through [`Git`].
 
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 use fracht_core::archive;
 use fracht_core::manifest::GitReference;
@@ -50,7 +52,7 @@ pub fn checkout(
     // Other fracht processes may clone or fetch the same repository.
     let _lock = fsx::lock(&store::lock_file(&repository), || {})?;
     let offline = session.http.offline();
-    let git = |args: &[&str]| run(url, &repository, args);
+    let git = |args: &[&str]| run(url, Git::new().git_dir(&repository), args);
     store::remove_partials(&repository)?;
     let usable = || {
         repository.join("HEAD").is_file()
@@ -66,7 +68,7 @@ pub fn checkout(
         }
         let partial = store::partial(&repository);
         let target = partial.to_string_lossy().into_owned();
-        let cloned = run(url, Path::new("."), &["clone", "--bare", "--quiet", &fetch_url, &target])
+        let cloned = run(url, Git::new(), &["clone", "--bare", "--quiet", &fetch_url, &target])
             .and_then(|_| {
                 std::fs::rename(&partial, &repository)
                     .map_err(|error| GitError::Io(fsx::error("create", &repository)(error)))
@@ -108,23 +110,101 @@ pub fn checkout(
     Ok(Checkout { dir: destination, commit })
 }
 
-fn run(url: &str, repository: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
-    let mut command = Command::new("git");
-    if repository != Path::new(".") {
-        command.arg("--git-dir").arg(repository);
+fn run(url: &str, git: Git, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    git.run(args).map_err(|error| match error {
+        RunError::Start(error) => {
+            GitError::NoGit { url: url.to_owned(), message: error.to_string() }
+        }
+        RunError::Failed { status, stderr } => {
+            let output = if stderr.is_empty() {
+                format!("{status} (no such commit, tag or branch?)")
+            } else {
+                stderr
+            };
+            GitError::Failed { url: url.to_owned(), command: args.join(" "), output }
+        }
+    })
+}
+
+/// A run of the `git` program.
+pub(crate) struct Git {
+    command: Command,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RunError {
+    /// `git` could not be started; of kind `NotFound` if there is none.
+    #[error("{0}")]
+    Start(io::Error),
+    /// `git` ran and failed; `stderr` is what it wrote there, trimmed.
+    #[error("{}", if stderr.is_empty() { status.to_string() } else { stderr.clone() })]
+    Failed { status: ExitStatus, stderr: String },
+}
+
+impl Git {
+    pub(crate) fn new() -> Self {
+        let mut command = Command::new("git");
+        // No prompt may appear in the middle of a build; missing credentials are an error.
+        command.env("GIT_TERMINAL_PROMPT", "0");
+        Self { command }
     }
-    // No prompt may appear in the middle of a build; missing credentials are an error.
-    let output = command
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|error| GitError::NoGit { url: url.to_owned(), message: error.to_string() })?;
-    if output.status.success() {
-        return Ok(output.stdout);
+
+    /// The repository to work on instead of the one around the working directory.
+    pub(crate) fn git_dir(mut self, dir: &Path) -> Self {
+        self.command.arg("--git-dir").arg(dir);
+        self
     }
-    let mut text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if text.is_empty() {
-        text = format!("{} (no such commit, tag or branch?)", output.status);
+
+    pub(crate) fn current_dir(mut self, dir: &Path) -> Self {
+        self.command.current_dir(dir);
+        self
     }
-    Err(GitError::Failed { url: url.to_owned(), command: args.join(" "), output: text })
+
+    /// For a run whose messages fracht reads: git translates them.
+    pub(crate) fn untranslated(mut self) -> Self {
+        self.command.env("LC_ALL", "C").env_remove("LANGUAGE");
+        self
+    }
+
+    /// What git wrote to standard output.
+    pub(crate) fn run(mut self, args: &[&str]) -> Result<Vec<u8>, RunError> {
+        let output = self.command.args(args).output().map_err(RunError::Start)?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Err(RunError::Failed { status: output.status, stderr })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+
+    #[test]
+    fn git_never_prompts_and_speaks_english_where_its_words_are_read() {
+        let envs = |git: Git| -> Vec<(String, Option<String>)> {
+            let text = |value: &OsStr| value.to_string_lossy().into_owned();
+            git.command.get_envs().map(|(name, value)| (text(name), value.map(text))).collect()
+        };
+        let prompt = ("GIT_TERMINAL_PROMPT".to_owned(), Some("0".to_owned()));
+        assert_eq!(envs(Git::new()), std::slice::from_ref(&prompt));
+        let mut untranslated = envs(Git::new().untranslated());
+        untranslated.sort();
+        assert_eq!(
+            untranslated,
+            [prompt, ("LANGUAGE".to_owned(), None), ("LC_ALL".to_owned(), Some("C".to_owned()))]
+        );
+    }
+
+    #[test]
+    fn a_failed_run_says_what_git_wrote_or_how_it_ended() {
+        let status = ExitStatus::from_raw(128 << 8);
+        let failed = |stderr: &str| RunError::Failed { status, stderr: stderr.to_owned() };
+        assert_eq!(failed("fatal: no").to_string(), "fatal: no");
+        assert_eq!(failed("").to_string(), "exit status: 128");
+    }
 }

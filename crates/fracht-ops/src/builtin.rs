@@ -12,7 +12,8 @@ use crate::fsx::IoError;
 use crate::home::Home;
 use crate::store;
 
-pub const REGISTRY: &str = "builtin";
+/// Below the sources of the home directory.
+const SOURCES_DIR: &str = "builtin";
 
 pub struct Builtin {
     pub name: &'static str,
@@ -49,8 +50,8 @@ impl Builtin {
     pub fn unpack(&self, home: &Home) -> Result<PathBuf, BuiltinError> {
         // A later release may ship a corrected archive under the same version.
         let digest = Sha256::of(self.archive);
-        let dir = format!("{}-{}", self.id(), &digest.as_str()[..12]);
-        let destination = home.sources()?.join(REGISTRY).join(dir);
+        let dir = format!("{}-{}", self.id(), digest.abbreviated(12));
+        let destination = home.sources()?.join(SOURCES_DIR).join(dir);
         if !destination.is_dir() {
             store::place(&destination, &archive::unpack(self.archive)?)?;
         }

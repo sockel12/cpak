@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use fracht_core::layout;
 use fracht_core::template::TemplateFile;
 
-use crate::fsx::{self, IoError};
+use crate::fsx::{self, BadLink, BadLinks, Hidden, IoError, Kind, Links, Vanished, Walk};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScaffoldError {
@@ -53,25 +53,47 @@ pub fn ensure_layout(dir: &Path) -> Result<(), IoError> {
 /// Reads one layer of a template kept on disk. Unlike source scanning this
 /// includes hidden files, which templates use for `.gitignore` and the like.
 pub fn read_layer(dir: &Path) -> Result<Vec<TemplateFile>, IoError> {
+    const TEMPLATE: Walk = Walk {
+        hidden: Hidden::Include,
+        links: Links::Follow,
+        bad_links: BadLinks::Report,
+        vanished: Vanished::Fail,
+    };
     let mut files = Vec::new();
-    collect(dir, "", &mut files)?;
+    if dir.is_dir() {
+        fsx::walk(dir, TEMPLATE, |entry| match entry.kind {
+            Kind::Dir => Ok(true),
+            Kind::NotDir(_) => {
+                let contents = fsx::read(&entry.path)?;
+                files.push(TemplateFile { path: entry.relative, contents });
+                Ok(false)
+            }
+            Kind::BadLink(BadLink::Dangling(source)) => {
+                Err(fsx::error("read", &entry.path)(source))
+            }
+            Kind::BadLink(_) => Err(fsx::error("read", &entry.path)(fsx::too_many_links())),
+        })?;
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
 
-fn collect(dir: &Path, prefix: &str, files: &mut Vec<TemplateFile>) -> Result<(), IoError> {
-    if !dir.is_dir() {
-        return Ok(());
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::testdir::TestDir;
+
+    #[test]
+    fn a_layer_with_a_link_back_into_itself_is_refused_at_the_link() {
+        let layer = TestDir::new("scaffold-cycle");
+        fsx::write(&layer.join("src/main.cpp"), "").unwrap();
+        symlink("..", layer.join("src/up")).unwrap();
+
+        let error = read_layer(&layer).unwrap_err().to_string();
+
+        let link = layer.join("src/up");
+        assert!(error.starts_with(&format!("cannot read {}: ", link.display())), "{error}");
     }
-    for entry in dir.read_dir().map_err(fsx::error("list", dir))? {
-        let entry = entry.map_err(fsx::error("list", dir))?;
-        let path = entry.path();
-        let relative = format!("{prefix}{}", entry.file_name().to_string_lossy());
-        if path.is_dir() {
-            collect(&path, &format!("{relative}/"), files)?;
-        } else {
-            files.push(TemplateFile { path: relative, contents: fsx::read(&path)? });
-        }
-    }
-    Ok(())
 }

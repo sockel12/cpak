@@ -21,6 +21,11 @@ impl Sha256 {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The first `digits` hex digits, for a name that needs to be unique but short.
+    pub fn abbreviated(&self, digits: usize) -> &str {
+        self.0.get(..digits).unwrap_or(&self.0)
+    }
 }
 
 impl FromStr for Sha256 {
@@ -61,6 +66,13 @@ mod tests {
     fn digest_of_known_input() {
         let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(Sha256::of(b"abc").as_str(), expected);
+    }
+
+    #[test]
+    fn an_abbreviation_is_the_start_of_the_digest_and_at_most_all_of_it() {
+        let digest = Sha256::of(b"abc");
+        assert_eq!(digest.abbreviated(12), "ba7816bf8f01");
+        assert_eq!(digest.abbreviated(100), digest.as_str());
     }
 
     #[test]

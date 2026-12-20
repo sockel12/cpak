@@ -9,6 +9,7 @@ use std::time::Instant;
 use fracht_core::c_std::CStd;
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::manifest::{Profile, ProfileKind};
+use fracht_core::name::package_id;
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
@@ -16,9 +17,9 @@ use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, language, layout};
 use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, ExecuteError, Options, Progress};
-use fracht_ops::graph::{self, Graph, GraphError, Locking, VENDOR_DIR};
+use fracht_ops::graph::{self, Graph, GraphError, Locking};
 use fracht_ops::home::Home;
-use fracht_ops::package::{self, Package};
+use fracht_ops::package::{self, Package, VENDOR_DIR};
 use fracht_ops::session::Session;
 use fracht_ops::vendor::{self, Stale};
 use fracht_ops::{fsx, tools};
@@ -171,8 +172,7 @@ impl Workspace {
         let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
         let profile = manifest.profile(profile_kind);
         let identity = toolchain.identity();
-        // Every setting of the profile, its defines and flags included.
-        let configuration = format!("{profile:?}");
+        let configuration = profile.fingerprint();
         let out_dir = graph
             .root()
             .root
@@ -185,7 +185,7 @@ impl Workspace {
         let compiler = CompilerKind::from(toolchain.id.vendor);
         let units = graph.units(&target, compiler, |node, fixed_inputs| {
             let package = &node.package.manifest.package;
-            let id = format!("{}-{}", package.name, package.version);
+            let id = package_id(&package.name, &package.version);
             plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
         })?;
         language::check(&units, 0)?;

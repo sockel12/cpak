@@ -14,6 +14,13 @@ use flate2::write::GzEncoder;
 
 use crate::brand;
 use crate::manifest::{Manifest, ManifestError};
+use crate::name::{PackageName, package_id};
+use crate::version::Version;
+
+/// The name of the archive of one version of a package: `fmt-10.2.1.fracht`.
+pub fn file_name(name: &PackageName, version: &Version) -> String {
+    format!("{}.{}", package_id(name, version), brand::ARCHIVE_EXTENSION)
+}
 
 /// How much an archive may unpack to, as a guard against decompression bombs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +288,12 @@ mod tests {
     }
 
     const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n";
+
+    #[test]
+    fn file_name_is_the_package_id_with_the_archive_extension() {
+        let (name, version) = ("fmt".parse().unwrap(), "10.2.1".parse().unwrap());
+        assert_eq!(file_name(&name, &version), "fmt-10.2.1.fracht");
+    }
 
     #[test]
     fn pack_then_unpack_returns_the_entries_in_path_order() {

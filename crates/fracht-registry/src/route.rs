@@ -2,7 +2,7 @@
 //! parsed package name and version, never text from the request, so nothing
 //! a client sends can name a file outside the registry's layout.
 
-use fracht_core::brand;
+pub use fracht_core::archive::file_name as archive_file_name;
 use fracht_core::index::index_path;
 use fracht_core::name::PackageName;
 use fracht_core::version::Version;
@@ -87,10 +87,6 @@ pub fn route(method: Method, target: &str) -> Result<Route, RouteError> {
         }
         _ => Err(RouteError::NotFound),
     }
-}
-
-pub fn archive_file_name(name: &PackageName, version: &Version) -> String {
-    format!("{name}-{version}.{}", brand::ARCHIVE_EXTENSION)
 }
 
 fn read(method: Method, route: Route) -> Result<Route, RouteError> {

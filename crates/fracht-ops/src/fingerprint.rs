@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use fracht_core::checksum::Sha256;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// Some file systems store modification times in whole seconds, and a file can
 /// change twice within one. Inputs younger than this are compared by content.
@@ -34,12 +34,12 @@ pub enum Verdict {
 }
 
 pub fn command_hash(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
-    let mut hasher = Sha256::new();
+    let mut bytes = Vec::new();
     for part in parts {
-        hasher.update(part.as_ref());
-        hasher.update([0]);
+        bytes.extend_from_slice(part.as_ref());
+        bytes.push(0);
     }
-    hex(&hasher.finalize())
+    Sha256::of(&bytes).into()
 }
 
 impl Fingerprint {
@@ -109,10 +109,6 @@ impl Stamp {
         if let Some(hash) = &self.hash {
             return Some(hash.clone());
         }
-        Some(hex(&Sha256::digest(fs::read(&self.path).ok()?)))
+        Some(Sha256::of(&fs::read(&self.path).ok()?).into())
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

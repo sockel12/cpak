@@ -20,3 +20,5 @@ pub mod vcs;
 pub mod vendor;
 
 mod fingerprint;
+#[cfg(test)]
+mod testdir;

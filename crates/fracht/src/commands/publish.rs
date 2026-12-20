@@ -1,9 +1,9 @@
-use fracht_core::brand;
 use fracht_core::layout;
 use fracht_core::manifest::Dependency;
 use fracht_core::name::PackageName;
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
+use fracht_core::{archive, brand};
 use fracht_ops::fsx;
 use fracht_ops::package;
 use fracht_ops::publish::{self, Packed};
@@ -65,7 +65,7 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
         return Ok(());
     }
     let Packed { archive, entry, files, .. } = &packed;
-    let file_name = format!("{}-{}.{}", entry.name, entry.vers, brand::ARCHIVE_EXTENSION);
+    let file_name = archive::file_name(&entry.name, &entry.vers);
     let path = root.root.join(layout::BUILD_DIR).join(layout::PACKAGE_OUTPUT_DIR).join(file_name);
     fsx::write(&path, archive)?;
     context.shell.status(

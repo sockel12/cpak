@@ -14,14 +14,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
-use fracht_core::lockfile::{LockedPackage, Lockfile};
-use fracht_core::name::PackageName;
+use fracht_core::lockfile::{LockedPackage, LockedSource, Lockfile};
+use fracht_core::name::{PackageName, package_id};
 use fracht_core::version::Version;
 use serde::{Deserialize, Serialize};
 
-use crate::builtin;
 use crate::fsx::{self, IoError};
-use crate::graph::VENDOR_DIR;
+use crate::package::VENDOR_DIR;
 
 /// Inside each copy. Hidden, so that no build and no package picks it up.
 pub const RECORD_FILE: &str = ".fracht-vendored";
@@ -31,7 +30,7 @@ const RECORD_HEADER: &str = "# Written by `fracht vendor`. Builds use this direc
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
-    source: Option<String>,
+    source: Option<LockedSource>,
     checksum: Option<Sha256>,
     files: Sha256,
 }
@@ -58,7 +57,7 @@ pub struct Stale {
 
 impl fmt::Display for Stale {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let dir = format!("{VENDOR_DIR}/{}", dir_name(&self.name, &self.version));
+        let dir = format!("{VENDOR_DIR}/{}", package_id(&self.name, &self.version));
         let (name, version) = (&self.name, &self.version);
         match self.status {
             Status::Matches => write!(f, "{name} {version}: {dir} is up to date"),
@@ -79,10 +78,6 @@ impl fmt::Display for Stale {
             ),
         }
     }
-}
-
-pub fn dir_name(name: &PackageName, version: &Version) -> String {
-    format!("{name}-{version}")
 }
 
 /// Records what a copy that was just made came from.
@@ -110,7 +105,8 @@ impl Checks {
     /// Whether `dir` holds the copy of `locked` as `fracht vendor` made it.
     pub fn status(&self, dir: &Path, locked: &LockedPackage) -> Result<Status, IoError> {
         let record = fsx::read_to_string(&dir.join(RECORD_FILE)).ok();
-        let key = (dir.to_owned(), locked.source.clone(), locked.checksum.clone(), record);
+        let source = locked.source.as_ref().map(LockedSource::to_string);
+        let key = (dir.to_owned(), source, locked.checksum.clone(), record);
         if let Some(status) = self.known().get(&key) {
             return Ok(*status);
         }
@@ -160,10 +156,10 @@ pub fn stale(project: &Path, checks: &Checks) -> Result<Vec<Stale>, IoError> {
     let mut stale = Vec::new();
     for locked in &lockfile.packages {
         // Path dependencies have no source, and built-in packages travel with the executable.
-        if locked.source.as_deref().is_none_or(|source| source == builtin::REGISTRY) {
+        if matches!(locked.source, None | Some(LockedSource::Builtin)) {
             continue;
         }
-        let dir = vendor_dir.join(dir_name(&locked.name, &locked.version));
+        let dir = vendor_dir.join(package_id(&locked.name, &locked.version));
         let status = checks.status(&dir, locked)?;
         if status != Status::Matches {
             let (name, version) = (locked.name.clone(), locked.version.clone());
@@ -189,17 +185,17 @@ fn files_checksum(dir: &Path) -> Result<Sha256, IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdir::TestDir;
 
     #[test]
     fn copy_matches_until_its_files_or_the_lockfile_change() {
-        let dir = std::env::temp_dir().join(format!("fracht-vendor-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::new("vendor");
         fsx::write(&dir.join("Fracht.toml"), "[package]\n").unwrap();
         fsx::write(&dir.join("src/a.cpp"), "int a;\n").unwrap();
         let locked = LockedPackage {
             name: "a".parse().unwrap(),
             version: "1.0.0".parse().unwrap(),
-            source: Some("default".to_owned()),
+            source: Some(LockedSource::Registry("default".to_owned())),
             checksum: Some(Sha256::of(b"archive")),
         };
         assert_eq!(check(&dir, &locked).unwrap(), Status::Unrecorded);
@@ -208,7 +204,8 @@ mod tests {
 
         let other = LockedPackage { checksum: Some(Sha256::of(b"other")), ..locked.clone() };
         assert_eq!(check(&dir, &other).unwrap(), Status::OtherSource);
-        let elsewhere = LockedPackage { source: Some("company".to_owned()), ..locked.clone() };
+        let company = Some(LockedSource::Registry("company".to_owned()));
+        let elsewhere = LockedPackage { source: company, ..locked.clone() };
         assert_eq!(check(&dir, &elsewhere).unwrap(), Status::OtherSource);
 
         fsx::write(&dir.join("src/b.cpp"), "").unwrap();
@@ -225,19 +222,17 @@ mod tests {
 
     #[test]
     fn a_copy_recorded_after_it_was_checked_matches() {
-        let dir = std::env::temp_dir().join(format!("fracht-vendor-again-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::new("vendor-again");
         fsx::write(&dir.join("Fracht.toml"), "[package]\n").unwrap();
         let locked = LockedPackage {
             name: "a".parse().unwrap(),
             version: "1.0.0".parse().unwrap(),
-            source: Some("default".to_owned()),
+            source: Some(LockedSource::Registry("default".to_owned())),
             checksum: Some(Sha256::of(b"archive")),
         };
         let checks = Checks::default();
         assert_eq!(checks.status(&dir, &locked).unwrap(), Status::Unrecorded);
         record(&dir, &locked).unwrap();
         assert_eq!(checks.status(&dir, &locked).unwrap(), Status::Matches);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -6,15 +6,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use fracht_core::archive::Entry;
+use fracht_core::checksum::Sha256;
 
-use crate::fingerprint;
 use crate::fsx::{self, IoError};
 
 const PARTIAL: &str = ".partial-";
 
 /// A short name for a directory derived from a longer identity such as a URL.
 pub fn key(identity: &str) -> String {
-    fingerprint::command_hash([identity])[..16].to_owned()
+    Sha256::of(format!("{identity}\0").as_bytes()).abbreviated(16).to_owned()
 }
 
 /// Where a process creates `destination` before renaming it into place.
@@ -100,24 +100,20 @@ fn make_executable(_path: &Path) -> Result<(), IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdir::{TestDir, names};
 
     fn entry(path: &str, executable: bool) -> Entry {
         Entry { path: path.to_owned(), contents: b"x".to_vec(), executable }
     }
 
-    fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
+    #[test]
+    fn a_key_stays_what_it_was_or_existing_caches_are_fetched_again() {
+        assert_eq!(key("https://example.com/fmt.git"), "52044b19d89b2174");
     }
 
     #[test]
     fn failed_and_interrupted_unpacks_leave_nothing_behind() {
-        let root = std::env::temp_dir().join(format!("fracht-store-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TestDir::new("store");
         let destination = root.join("pkg-1.0.0");
         fsx::write(&root.join("pkg-1.0.0.partial-1/half.h"), "").unwrap();
         fsx::write(&root.join("pkg-1.0.0-other.partial-1/half.h"), "").unwrap();
@@ -137,6 +133,5 @@ mod tests {
             assert_eq!(mode("run.sh"), 0o755);
             assert_eq!(mode("src/a.cpp") & 0o111, 0);
         }
-        fs::remove_dir_all(&root).unwrap();
     }
 }
