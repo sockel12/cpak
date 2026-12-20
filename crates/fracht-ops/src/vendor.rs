@@ -14,12 +14,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
-use fracht_core::lockfile::{LockedPackage, Lockfile};
+use fracht_core::lockfile::{LockedPackage, LockedSource, Lockfile};
 use fracht_core::name::PackageName;
 use fracht_core::version::Version;
 use serde::{Deserialize, Serialize};
 
-use crate::builtin;
 use crate::fsx::{self, IoError};
 use crate::graph::VENDOR_DIR;
 
@@ -31,7 +30,7 @@ const RECORD_HEADER: &str = "# Written by `fracht vendor`. Builds use this direc
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
-    source: Option<String>,
+    source: Option<LockedSource>,
     checksum: Option<Sha256>,
     files: Sha256,
 }
@@ -110,7 +109,8 @@ impl Checks {
     /// Whether `dir` holds the copy of `locked` as `fracht vendor` made it.
     pub fn status(&self, dir: &Path, locked: &LockedPackage) -> Result<Status, IoError> {
         let record = fsx::read_to_string(&dir.join(RECORD_FILE)).ok();
-        let key = (dir.to_owned(), locked.source.clone(), locked.checksum.clone(), record);
+        let source = locked.source.as_ref().map(LockedSource::to_string);
+        let key = (dir.to_owned(), source, locked.checksum.clone(), record);
         if let Some(status) = self.known().get(&key) {
             return Ok(*status);
         }
@@ -160,7 +160,7 @@ pub fn stale(project: &Path, checks: &Checks) -> Result<Vec<Stale>, IoError> {
     let mut stale = Vec::new();
     for locked in &lockfile.packages {
         // Path dependencies have no source, and built-in packages travel with the executable.
-        if locked.source.as_deref().is_none_or(|source| source == builtin::REGISTRY) {
+        if matches!(locked.source, None | Some(LockedSource::Builtin)) {
             continue;
         }
         let dir = vendor_dir.join(dir_name(&locked.name, &locked.version));
@@ -199,7 +199,7 @@ mod tests {
         let locked = LockedPackage {
             name: "a".parse().unwrap(),
             version: "1.0.0".parse().unwrap(),
-            source: Some("default".to_owned()),
+            source: Some(LockedSource::Registry("default".to_owned())),
             checksum: Some(Sha256::of(b"archive")),
         };
         assert_eq!(check(&dir, &locked).unwrap(), Status::Unrecorded);
@@ -208,7 +208,8 @@ mod tests {
 
         let other = LockedPackage { checksum: Some(Sha256::of(b"other")), ..locked.clone() };
         assert_eq!(check(&dir, &other).unwrap(), Status::OtherSource);
-        let elsewhere = LockedPackage { source: Some("company".to_owned()), ..locked.clone() };
+        let company = Some(LockedSource::Registry("company".to_owned()));
+        let elsewhere = LockedPackage { source: company, ..locked.clone() };
         assert_eq!(check(&dir, &elsewhere).unwrap(), Status::OtherSource);
 
         fsx::write(&dir.join("src/b.cpp"), "").unwrap();
@@ -231,7 +232,7 @@ mod tests {
         let locked = LockedPackage {
             name: "a".parse().unwrap(),
             version: "1.0.0".parse().unwrap(),
-            source: Some("default".to_owned()),
+            source: Some(LockedSource::Registry("default".to_owned())),
             checksum: Some(Sha256::of(b"archive")),
         };
         let checks = Checks::default();

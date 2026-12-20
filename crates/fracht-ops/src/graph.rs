@@ -10,7 +10,9 @@ use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::cycle;
 use fracht_core::index::IndexEntry;
-use fracht_core::lockfile::{self, GitSource, LockedPackage, Lockfile, LockfileError};
+use fracht_core::lockfile::{
+    self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
+};
 use fracht_core::manifest::{Dependency, GitReference, Manifest};
 use fracht_core::name::PackageName;
 use fracht_core::plan::Unit;
@@ -52,39 +54,31 @@ pub struct Node {
 pub enum Origin {
     Root,
     Path,
+    /// Shipped inside the executable.
+    Builtin,
     Registry(String),
     Url(String),
-    Git {
-        url: String,
-        reference: GitReference,
-        commit: String,
-    },
+    Git(GitSource),
     /// Taken from the project's vendor directory; holds what the lockfile says it came from.
-    Vendored(Option<String>),
+    Vendored(Option<LockedSource>),
 }
 
 impl Origin {
     /// As recorded in the lockfile.
-    pub fn source(&self) -> Option<String> {
+    pub fn source(&self) -> Option<LockedSource> {
         match self {
             Self::Root | Self::Path => None,
-            Self::Registry(registry) => Some(registry.clone()),
-            Self::Url(url) => Some(format!("url+{url}")),
-            Self::Git { url, reference, commit } => Some(
-                GitSource {
-                    url: url.clone(),
-                    reference: reference.clone(),
-                    commit: commit.clone(),
-                }
-                .render(),
-            ),
+            Self::Builtin => Some(LockedSource::Builtin),
+            Self::Registry(registry) => Some(LockedSource::Registry(registry.clone())),
+            Self::Url(url) => Some(LockedSource::Url(url.clone())),
+            Self::Git(git) => Some(LockedSource::Git(git.clone())),
             Self::Vendored(source) => source.clone(),
         }
     }
 
     /// True if the source can never change.
     pub fn is_immutable(&self) -> bool {
-        matches!(self, Self::Registry(_) | Self::Url(_) | Self::Git { .. })
+        matches!(self, Self::Builtin | Self::Registry(_) | Self::Url(_) | Self::Git(_))
     }
 }
 
@@ -584,7 +578,8 @@ impl<'a> Loader<'a> {
                         git::checkout(self.session, url, reference, locked_commit.as_deref())
                             .map_err(|source| GraphError::Git { name: name.clone(), source })?;
                     let (url, reference) = (url.clone(), reference.clone());
-                    (checkout.dir, Origin::Git { url, reference, commit: checkout.commit }, None)
+                    let git = GitSource { url, reference, commit: checkout.commit };
+                    (checkout.dir, Origin::Git(git), None)
                 }
             };
             if let Some(known) = self.placed.get(name) {
@@ -621,7 +616,7 @@ impl<'a> Loader<'a> {
         reference: &GitReference,
     ) -> Result<Option<String>, GraphError> {
         let recorded = self.recorded.get(name).filter(|_| !self.locking.refreshes(name));
-        let Some(source) = recorded.and_then(|locked| GitSource::parse(locked.source.as_deref()?))
+        let Some(LockedSource::Git(source)) = recorded.and_then(|locked| locked.source.clone())
         else {
             return Ok(None);
         };
@@ -842,15 +837,16 @@ impl<'a> Loader<'a> {
             },
             Listed::Builtin(builtin) => Placed {
                 package: self.package(&builtin.unpack(&self.session.home)?)?,
-                origin: Origin::Registry(builtin::REGISTRY.to_owned()),
+                origin: Origin::Builtin,
                 checksum: None,
             },
             Listed::Registry { registry, entry } => {
                 let unchanged = recorded
                     .and_then(|locked| locked.checksum.as_ref())
                     .is_none_or(|checksum| *checksum == entry.sha256);
-                let from_same =
-                    recorded.is_none_or(|locked| locked.source.as_deref() == Some(&registry));
+                let from_same = recorded.is_none_or(|locked| {
+                    locked.source == Some(LockedSource::Registry(registry.clone()))
+                });
                 if let (false, true, Some(locked)) = (unchanged, from_same, recorded) {
                     return Err(GraphError::ChecksumChanged {
                         name: name.clone(),
