@@ -127,6 +127,38 @@ pub enum RegistryError {
         status: u16,
         detail: String,
     },
+    #[error(
+        "registry `{registry}` refused {package} {version} (409): someone else published this version at the same moment, with the archive {sha256}"
+    )]
+    VersionTaken { registry: String, package: PackageName, version: Version, sha256: Sha256 },
+    #[error(
+        "registry `{registry}` refused {package} {version} (404): this version is not in the registry"
+    )]
+    NoSuchVersion { registry: String, package: PackageName, version: Version },
+    #[error(
+        "registry `{registry}` refused {package} {version} (409): this version is already published and versions are immutable"
+    )]
+    AlreadyPublished { registry: String, package: PackageName, version: Version },
+    #[error(
+        "registry `{registry}` refused {package} {version} (409): this version is published and yanked; `fracht yank --undo` puts it back"
+    )]
+    PublishedAndYanked { registry: String, package: PackageName, version: Version },
+    #[error(
+        "registry `{registry}` refused {package} {version} (409): {url} changed under every one of {attempts} attempts to write it; \
+         other publishes or yanks of {package} are running, try again once they are done"
+    )]
+    IndexContended {
+        registry: String,
+        package: PackageName,
+        version: Version,
+        url: String,
+        attempts: u32,
+    },
+    #[error(
+        "{source}\n  the archive at {archive_url} is now this one, which does not match the index; \
+         whoever published the other one must upload it again, or yank the version"
+    )]
+    ArchiveReplaced { source: Box<RegistryError>, archive_url: String },
     #[error(transparent)]
     Io(#[from] IoError),
 }
@@ -388,12 +420,13 @@ impl<'a> RegistryClient<'a> {
         if let Some(known) = published.iter().find(|known| known.vers == *version) {
             let mine = known.sha256 == entry.sha256;
             if !mine || self.archive_is(&archive_url, &entry.sha256)? {
-                let detail = if mine && known.yanked {
-                    "this version is published and yanked; `fracht yank --undo` puts it back"
+                let (registry, package, version) =
+                    (self.name.clone(), name.clone(), version.clone());
+                return Err(if mine && known.yanked {
+                    RegistryError::PublishedAndYanked { registry, package, version }
                 } else {
-                    "this version is already published and versions are immutable"
-                };
-                return Err(self.refused(name, version, 409, detail.to_owned()));
+                    RegistryError::AlreadyPublished { registry, package, version }
+                });
             }
             written.resumed = true;
         } else {
@@ -425,21 +458,15 @@ impl<'a> RegistryClient<'a> {
         archive_url: &str,
         entry: &IndexEntry,
     ) -> RegistryError {
-        match error {
-            RegistryError::Refused { registry, package, version, status: 409, detail } => {
-                let replaced = self.archive_is(archive_url, &entry.sha256).unwrap_or(true);
-                let detail = if replaced {
-                    format!(
-                        "{detail}\n  the archive at {archive_url} is now this one, which does not match the index; \
-                         whoever published the other one must upload it again, or yank the version"
-                    )
-                } else {
-                    detail
-                };
-                RegistryError::Refused { registry, package, version, status: 409, detail }
-            }
-            other => other,
+        let contested = matches!(
+            error,
+            RegistryError::VersionTaken { .. } | RegistryError::IndexContended { .. }
+        );
+        if contested && self.archive_is(archive_url, &entry.sha256).unwrap_or(true) {
+            let archive_url = archive_url.to_owned();
+            return RegistryError::ArchiveReplaced { source: Box::new(error), archive_url };
         }
+        error
     }
 
     fn archive_is(&self, url: &str, sha256: &Sha256) -> Result<bool, RegistryError> {
@@ -508,11 +535,13 @@ impl<'a> RegistryClient<'a> {
                 return Ok(());
             }
         }
-        let detail = format!(
-            "{url} changed under every one of {INDEX_WRITES} attempts to write it; \
-             other publishes or yanks of {name} are running, try again once they are done"
-        );
-        Err(self.refused(name, version, 409, detail))
+        Err(RegistryError::IndexContended {
+            registry: self.name.clone(),
+            package: name.clone(),
+            version: version.clone(),
+            url,
+            attempts: INDEX_WRITES,
+        })
     }
 
     fn index_shows(
@@ -534,15 +563,16 @@ impl<'a> RegistryClient<'a> {
         name: &PackageName,
         version: &Version,
     ) -> Result<(), RegistryError> {
-        let detail = match state {
-            ChangeState::Holds | ChangeState::Missing => return Ok(()),
-            ChangeState::NoSuchVersion => "this version is not in the registry".to_owned(),
-            ChangeState::Taken { sha256 } => format!(
-                "someone else published this version at the same moment, with the archive {sha256}"
-            ),
-        };
-        let status = if detail.starts_with("this version") { 404 } else { 409 };
-        Err(self.refused(name, version, status, detail))
+        let (registry, package, version) = (self.name.clone(), name.clone(), version.clone());
+        match state {
+            ChangeState::Holds | ChangeState::Missing => Ok(()),
+            ChangeState::NoSuchVersion => {
+                Err(RegistryError::NoSuchVersion { registry, package, version })
+            }
+            ChangeState::Taken { sha256 } => {
+                Err(RegistryError::VersionTaken { registry, package, version, sha256 })
+            }
+        }
     }
 
     /// The index file as it is now, past any cache.
