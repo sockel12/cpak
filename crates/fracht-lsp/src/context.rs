@@ -69,9 +69,12 @@ fn dotted(text: &str) -> Option<(Vec<String>, Vec<Range<usize>>)> {
     let mut spans = Vec::new();
     let mut start = 0;
     let mut quote = None;
+    let mut escaped = false;
     let mut parts = Vec::new();
     for (at, c) in text.char_indices() {
         match (quote, c) {
+            (Some('"'), _) if escaped => escaped = false,
+            (Some('"'), '\\') => escaped = true,
             (Some(open), c) if c == open => quote = None,
             (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
@@ -91,7 +94,9 @@ fn dotted(text: &str) -> Option<(Vec<String>, Vec<Range<usize>>)> {
         let lead = raw.len() - raw.trim_start().len();
         let word = raw.trim();
         let span = part.start + lead..part.start + lead + word.len();
-        let key = if word.len() >= 2 && (word.starts_with('"') || word.starts_with('\'')) {
+        let key = if word.len() >= 2 && word.starts_with('"') {
+            basic_string(word)?
+        } else if word.len() >= 2 && word.starts_with('\'') {
             word[1..word.len() - 1].to_owned()
         } else if !word.is_empty() && word.chars().all(is_bare) {
             word.to_owned()
@@ -102,6 +107,12 @@ fn dotted(text: &str) -> Option<(Vec<String>, Vec<Range<usize>>)> {
         spans.push(span);
     }
     Some((keys, spans))
+}
+
+/// The text of a double-quoted key, with its escapes resolved as TOML does.
+fn basic_string(quoted: &str) -> Option<String> {
+    let table: toml::Table = format!("key = {quoted}").parse().ok()?;
+    table.get("key")?.as_str().map(str::to_owned)
 }
 
 fn is_bare(c: char) -> bool {
@@ -574,6 +585,11 @@ mod tests {
         assert_eq!(super::header("[[bin]]").unwrap().path, path(&["bin"]));
         assert_eq!(super::header("[build"), None);
         assert_eq!(super::header("[a b]"), None);
+        let escaped = super::header("[target.\"cfg(os = \\\"linux\\\")\".build]").unwrap();
+        assert_eq!(escaped.path, path(&["target", "cfg(os = \"linux\")", "build"]));
+        assert_eq!(escaped.spans[1], 8..29);
+        let dotted = super::header("[target.\"cfg(a.b = \\\"x.y\\\")\".build]").unwrap();
+        assert_eq!(dotted.path, path(&["target", "cfg(a.b = \"x.y\")", "build"]));
     }
 
     #[test]
