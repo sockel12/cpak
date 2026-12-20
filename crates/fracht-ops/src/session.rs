@@ -321,6 +321,9 @@ mod tests {
         syntax_error_without_source(PathBuf::from("/h/credentials.toml"), text, &error).to_string()
     }
 
+    /// `without_values` depends on how toml and serde word their messages,
+    /// which they do not promise to keep: this runs the real parser on each
+    /// kind of mistake that can put a secret into a message.
     #[test]
     fn syntax_errors_in_credentials_show_no_values() {
         let typo = error_of("[registries.a]\ntoken = \"SECRET1\"\ntokn = \"SECRET2\"\n");
@@ -331,6 +334,12 @@ mod tests {
             "[registries.a]\ntoken = \"SECRET4\n",
             "[registries]\na = \"SECRET5\"\n",
             "[registries.a]\ntoken = 'x'\ntoken = 'SECRET6'\n",
+            "[registries.a]\nSECRET7\n",
+            "[registries.a]\ntoken = [\"SECRET8\"]\n",
+            "[registries.a]\ntoken = \"SECRET9\" \"SECRET10\"\n",
+            "[registries.a]\ntoken = \"\"\"SECRET11\n",
+            "[registries.a]\ntoken = { value = \"SECRET12\" }\n",
+            "registries = \"SECRET14\"\n",
         ] {
             let error = error_of(text);
             assert!(!error.contains("SECRET") && !error.contains("123456789"), "{error}");
