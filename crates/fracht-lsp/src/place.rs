@@ -200,6 +200,14 @@ pub fn of_layout_error(error: &LayoutError) -> Vec<Place> {
     }
 }
 
+/// The `path` of a dependency, with the dependency's name if it has none.
+pub fn of_path_dependency(section: &str, name: &str) -> Vec<Place> {
+    vec![
+        Place::new(keys(&[section, name, "path"]), Spot::Value),
+        Place::new(keys(&[section, name]), Spot::Key),
+    ]
+}
+
 pub fn of_standard_error(error: &StandardError) -> Vec<Place> {
     match error {
         StandardError::MissingC { .. }

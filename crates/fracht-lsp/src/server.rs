@@ -8,6 +8,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use fracht_core::brand;
+use fracht_core::manifest::Manifest;
 use serde_json::{Value, json};
 
 use crate::complete::{self, ItemKind};
@@ -234,7 +235,9 @@ impl<W: Write> Server<W> {
     fn check_on_disk(&mut self, uri: &str) {
         let Some(document) = self.documents.get_mut(uri) else { return };
         if document.kind == FileKind::Manifest {
-            document.on_disk = package::check(&document.path).into_iter().collect();
+            let mut found: Vec<Located> = package::check(&document.path).into_iter().collect();
+            found.extend(package::check_path_dependencies(&document.path));
+            document.on_disk = found;
         }
     }
 
@@ -318,7 +321,12 @@ impl<W: Write> Server<W> {
     }
 
     fn hover(&self, document: &Document, offset: usize) -> Value {
-        let Some(found) = hover::hover(document.kind, &document.text, offset) else {
+        let read = |dir: &str| {
+            let text = std::fs::read_to_string(manifest_of(&document.path, dir)?).ok()?;
+            let package = Manifest::parse(&text).ok()?.package;
+            Some((package.name.to_string(), package.version.to_string()))
+        };
+        let Some(found) = hover::hover(document.kind, &document.text, offset, &read) else {
             return Value::Null;
         };
         let lines = Lines::new(&document.text);
