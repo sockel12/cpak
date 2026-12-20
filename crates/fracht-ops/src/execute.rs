@@ -1,7 +1,7 @@
 //! Runs the out-of-date actions of a build plan, several at a time.
 
 use std::collections::VecDeque;
-use std::fs::{self, File, TryLockError};
+use std::fs;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
 use fracht_core::{depfile, layout};
 
 use crate::fingerprint::{self, Fingerprint, Verdict};
-use crate::fsx::{self, IoError};
+use crate::fsx::{self, FileLock, IoError};
 
 pub struct Options<'a> {
     pub jobs: usize,
@@ -59,23 +59,10 @@ fn summarize(failures: &[Failure]) -> String {
 }
 
 /// Held while a build directory is in use, so two builds cannot interleave.
-pub struct BuildLock {
-    _file: File,
-}
+pub type BuildLock = FileLock;
 
 pub fn lock_build_dir(dir: &Path, on_wait: impl FnOnce()) -> Result<BuildLock, IoError> {
-    fsx::create_dir_all(dir)?;
-    let path = dir.join(layout::BUILD_LOCK_FILE);
-    let file = File::create(&path).map_err(fsx::error("create", &path))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            on_wait();
-            file.lock().map_err(fsx::error("lock", &path))?;
-        }
-        Err(TryLockError::Error(source)) => return Err(fsx::error("lock", &path)(source)),
-    }
-    Ok(BuildLock { _file: file })
+    fsx::lock(&dir.join(layout::BUILD_LOCK_FILE), on_wait)
 }
 
 #[derive(Debug, PartialEq, Eq)]
