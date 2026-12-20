@@ -99,8 +99,9 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         Some(manifest) => manifest_name(manifest, options.name.as_deref())?,
         None => package_name(&dir, options.name.as_deref())?,
     };
-    let known_std =
-        options.cxx_std.or(existing.as_ref().and_then(|manifest| manifest.package.cxx_std));
+    let known_std = options
+        .cxx_std
+        .or(existing.as_ref().and_then(|manifest| manifest.package.cxx_std).map(|std| std.level));
     let cxx_std = known_std.unwrap_or_else(|| default_standard(context));
     let code = match mode {
         Mode::Create => Code::default(),

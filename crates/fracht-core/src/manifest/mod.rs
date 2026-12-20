@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::c_std::CStd;
 use crate::checksum::Sha256;
-use crate::cxx_std::CxxStd;
+use crate::cxx_std::CxxStandard;
 use crate::layout;
 use crate::name::PackageName;
 use crate::version::{Version, VersionReq};
@@ -191,8 +191,9 @@ impl Manifest {
 pub struct Package {
     pub name: PackageName,
     pub version: Version,
-    /// The oldest C++ standard the package compiles with. Required if it has C++ sources.
-    pub cxx_std: Option<CxxStd>,
+    /// The oldest C++ standard the package compiles with, and the dialect of
+    /// its own C++ sources. Required if it has C++ sources.
+    pub cxx_std: Option<CxxStandard>,
     /// The standard its C sources are compiled with. Required if it has C sources.
     pub c_std: Option<CStd>,
     pub description: Option<String>,
@@ -226,12 +227,13 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::parse_with;
     use super::*;
+    use crate::cxx_std::CxxStd;
 
     #[test]
     fn minimal_manifest_is_a_native_package_with_default_profiles() {
         let manifest = parse_with("").unwrap();
         assert_eq!(manifest.package.name.as_str(), "hello");
-        assert_eq!(manifest.package.cxx_std, Some(CxxStd::Cxx17));
+        assert_eq!(manifest.package.cxx_std, Some(CxxStd::Cxx17.into()));
         assert_eq!(manifest.package.c_std, None);
         assert!(manifest.uses_fixed_layout());
         assert_eq!(manifest.profile(ProfileKind::Dev).opt_level, OptLevel::O0);

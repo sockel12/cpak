@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::c_std::CStd;
 use crate::checksum::Sha256;
 use crate::cmake::{self, ImportedPackage, ToolchainFile};
-use crate::cxx_std::CxxStd;
+use crate::cxx_std::{CxxStandard, CxxStd};
 use crate::layout::{self, Program};
 use crate::manifest::{LinkMode, Lists, OptLevel, Profile};
 use crate::name::PackageName;
@@ -50,8 +50,9 @@ pub struct Unit {
     pub dev_dependencies: Vec<usize>,
     /// The standard of its C sources.
     pub c_std: Option<CStd>,
-    /// The standard it names for C++. What it is compiled with is the root's.
-    pub cxx_std: Option<CxxStd>,
+    /// The standard it names for C++. It is compiled with the level of the root,
+    /// in this unit's dialect.
+    pub cxx_std: Option<CxxStandard>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -355,6 +356,7 @@ impl Planner<'_> {
         let contents = ToolchainFile {
             toolchain: input.toolchain,
             cxx_std: input.cxx_std,
+            cxx_gnu: is_gnu(unit),
             c_std_flag: self.c_std_flag(index),
             flags: &flags,
             link_flags: &profile.lists.link_flags,
@@ -458,7 +460,8 @@ impl Planner<'_> {
         let depfile = object.with_extension("d");
 
         let mut args = Vec::new();
-        let std_flag = if is_c { self.c_std_flag(index) } else { toolchain.cxx_std.as_ref() };
+        let cxx_std = if is_gnu(unit) { &toolchain.cxx_std_gnu } else { &toolchain.cxx_std };
+        let std_flag = if is_c { self.c_std_flag(index) } else { cxx_std.as_ref() };
         args.extend(std_flag.map(|std| std.flag.clone()));
         args.extend(profile_flags(profile));
         // Warnings in someone else's code are not the user's to fix.
@@ -632,6 +635,10 @@ impl Planner<'_> {
     }
 }
 
+fn is_gnu(unit: &Unit) -> bool {
+    unit.cxx_std.is_some_and(|std| std.gnu)
+}
+
 /// What CMake builds may be C++ even if its project declares only C.
 fn is_c_only(unit: &Unit) -> bool {
     unit.cmake.is_none() && unit.library_sources.iter().all(|source| layout::is_c_source(source))
@@ -753,6 +760,7 @@ mod tests {
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
             target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
             cxx_std: Some(StdFlag { flag: "-std=c++17".to_owned(), complete: true }),
+            cxx_std_gnu: Some(StdFlag { flag: "-std=gnu++17".to_owned(), complete: true }),
             c_stds: [(
                 CStd::gnu(CYear::C99),
                 StdFlag { flag: "-std=gnu99".to_owned(), complete: true },
@@ -1332,6 +1340,27 @@ mod tests {
         );
         assert!(args("app src/main.cpp").starts_with("-std=c++17 -O0"));
         assert!(args("zlib src/zlib.c").starts_with("-O0"), "a unit without c-std gets no flag");
+    }
+
+    #[test]
+    fn cxx_sources_get_the_graphs_level_in_their_units_dialect() {
+        let gnu17 = Some(CxxStandard { level: CxxStd::Cxx17, gnu: true });
+        let app =
+            Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+        let low = Unit { cxx_std: gnu17, ..native("low") };
+        let plan = planned(&[app.clone(), low.clone()], false);
+        let args = |plan: &BuildPlan, subject: &str| {
+            let action = plan.actions.iter().find(|a| a.subject == subject).unwrap();
+            joined(action)
+        };
+        assert!(args(&plan, "low src/low.cpp").starts_with("-std=gnu++17 -O0"));
+        assert!(args(&plan, "app src/app.cpp").starts_with("-std=c++17 -O0"));
+        assert!(args(&plan, "app src/main.cpp").starts_with("-std=c++17 -O0"));
+
+        let gnu_app = Unit { cxx_std: gnu17, ..app };
+        let plan = planned(&[gnu_app, Unit { cxx_std: None, ..low }], false);
+        assert!(args(&plan, "app src/main.cpp").starts_with("-std=gnu++17 -O0"));
+        assert!(args(&plan, "low src/low.cpp").starts_with("-std=c++17 -O0"));
     }
 
     #[test]

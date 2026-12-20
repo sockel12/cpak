@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::brand;
 use crate::c_std::{CStd, CYear};
-use crate::cxx_std::CxxStd;
+use crate::cxx_std::{CxxStandard, CxxStd};
 use crate::target::{CompilerKind, Os};
 use crate::toolchain::{CompilerId, Toolchain, Vendor};
 use crate::tools::Tool;
@@ -79,7 +79,7 @@ pub enum Lookup {
 pub struct Package {
     pub name: String,
     pub version: String,
-    pub cxx_std: Option<CxxStd>,
+    pub cxx_std: Option<CxxStandard>,
     pub c_std: Option<CStd>,
     /// The manifest's `[tools]` table with what was found for each entry.
     pub requirements: Vec<Requirement>,
@@ -164,7 +164,7 @@ impl Report {
             Some(Ok(package)) => {
                 if let Ok(compiler) = &self.compiler
                     && let Some(cxx_std) = package.cxx_std
-                    && compiler.support(cxx_std).is_none()
+                    && compiler.support(cxx_std.level).is_none()
                 {
                     problems.push(format!(
                         "{} ({}) does not support {cxx_std}, which package `{}` requires",
@@ -390,7 +390,11 @@ fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<Strin
     let mut rows = vec![row(["name", &package.name]), row(["version", &package.version])];
     if let Some(cxx_std) = package.cxx_std {
         let support = compiler.map(|compiler| {
-            let known = compiler.support(cxx_std).map(|known| (known.complete, known.draft_flag()));
+            let draft = || {
+                let names = cxx_std.flag_names();
+                format!("-std={}", names.last().map_or("", String::as_str))
+            };
+            let known = compiler.support(cxx_std.level).map(|known| (known.complete, draft()));
             verdict(compiler.toolchain.id.to_string(), known)
         });
         rows.push(row(["cxx-std", &format!("{cxx_std}{}", support.unwrap_or_default())]));
@@ -456,6 +460,7 @@ mod tests {
                 id: CompilerId { vendor: Vendor::Gcc, version: [4, 4, 7] },
                 target: Triple::new("x86_64-redhat-linux".to_owned()),
                 cxx_std: None,
+                cxx_std_gnu: None,
                 c_stds: Default::default(),
             },
             standards: vec![
@@ -486,7 +491,7 @@ mod tests {
         Package {
             name: "app".to_owned(),
             version: "0.1.0".to_owned(),
-            cxx_std: Some(cxx_std),
+            cxx_std: Some(cxx_std.into()),
             c_std: None,
             requirements,
         }
@@ -624,6 +629,21 @@ Problems
         };
         assert!(render(&report).contains("  cxx-std  C++17\n"));
         assert_eq!(report.problems(), ["no C++ compiler found"]);
+    }
+
+    #[test]
+    fn gnu_dialect_of_the_package_is_shown_with_its_draft_flag() {
+        let gnu11 = CxxStandard { level: CxxStd::Cxx11, gnu: true };
+        let package = Package { cxx_std: Some(gnu11), ..package(CxxStd::Cxx11, Vec::new()) };
+        let report = Report { package: Some(Ok(package)), ..report() };
+        let text = render(&report);
+        assert!(
+            text.contains(
+                "  cxx-std  GNU C++11, supported by GCC 4.4.7 only as a draft (-std=gnu++0x)\n"
+            ),
+            "{text}"
+        );
+        assert!(report.problems().is_empty());
     }
 
     #[test]

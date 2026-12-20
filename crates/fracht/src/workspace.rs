@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use fracht_core::c_std::CStd;
+use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::manifest::{Profile, ProfileKind};
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::target::CompilerKind;
@@ -150,19 +151,9 @@ impl Workspace {
         check_build_dir(&graph.root().root.join(layout::BUILD_DIR))?;
         let manifest = &graph.root().manifest;
 
-        let required = manifest.package.cxx_std;
+        let level = manifest.package.cxx_std.map(|std| std.level);
         let env = Env::from_process();
-        let mut toolchain = detect::detect(&env, required)?;
-        if let (Some(required), Some(std)) = (required, &toolchain.cxx_std)
-            && !std.complete
-        {
-            context.shell.warn(format!(
-                "{} knows {required} only as a draft ({}); parts of the standard may be missing\n  \
-                 a dependency written for the finished standard may not compile; \
-                 an older release of it can be chosen with a range such as \"~1.8\"",
-                toolchain.id, std.flag
-            ));
-        }
+        let mut toolchain = detect::detect(&env, level)?;
 
         let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
         let profile = manifest.profile(profile_kind);
@@ -181,6 +172,7 @@ impl Workspace {
             plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
         })?;
         language::check(&units, 0)?;
+        add_cxx_dialects(context, &mut toolchain, &units, level)?;
         add_c_standards(context, &mut toolchain, &units)?;
         let cmake = find_cmake(&graph, &env)?;
         let cpus = || std::thread::available_parallelism().ok().map(usize::from);
@@ -205,7 +197,7 @@ impl Workspace {
             units: &self.units,
             root: 0,
             toolchain: &self.toolchain,
-            cxx_std: self.root().manifest.package.cxx_std,
+            cxx_std: self.root().manifest.package.cxx_std.map(|std| std.level),
             cmake: &self.cmake,
             profile: &self.profile,
             out_dir: &self.build_dir().join(self.profile_kind.dir_name()),
@@ -262,6 +254,41 @@ impl Workspace {
         shell.status("Finished", format!("{profile} profile in {seconds:.2}s"));
         Ok(())
     }
+}
+
+/// Asks for the GNU dialect of the graph's C++ standard if a package that
+/// compiles C++ wants it, and warns about a dialect in use that the
+/// compiler knows only as a draft.
+fn add_cxx_dialects(
+    context: &Context,
+    toolchain: &mut Toolchain,
+    units: &[Unit],
+    level: Option<CxxStd>,
+) -> crate::Result<()> {
+    let Some(level) = level else { return Ok(()) };
+    let compiling =
+        units.iter().enumerate().filter(|(index, unit)| language::compiles_cxx(unit, *index == 0));
+    let is_gnu = |unit: &Unit| unit.cxx_std.is_some_and(|std| std.gnu);
+    let gnu = compiling.clone().any(|(_, unit)| is_gnu(unit));
+    let strict = !gnu || compiling.clone().any(|(_, unit)| !is_gnu(unit));
+    if gnu {
+        detect::add_cxx_gnu(toolchain, level)?;
+    }
+    let dialects = [
+        (strict, &toolchain.cxx_std, CxxStandard::strict(level)),
+        (gnu, &toolchain.cxx_std_gnu, CxxStandard { level, gnu: true }),
+    ];
+    for (used, std, standard) in dialects {
+        if let Some(std) = std.as_ref().filter(|std| used && !std.complete) {
+            context.shell.warn(format!(
+                "{} knows {standard} only as a draft ({}); parts of the standard may be missing\n  \
+                 a dependency written for the finished standard may not compile; \
+                 an older release of it can be chosen with a range such as \"~1.8\"",
+                toolchain.id, std.flag
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Asks the C compiler for the standards that the packages compiling C

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use fracht_core::c_std::{CStd, CYear};
-use fracht_core::cxx_std::CxxStd;
+use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::target::Triple;
 use fracht_core::toolchain::{self, CompilerId, Driver, StdFlag, Toolchain, Vendor};
 
@@ -98,7 +98,7 @@ pub enum DetectError {
     UnsupportedStandard {
         compiler: CompilerId,
         program: PathBuf,
-        required: CxxStd,
+        required: CxxStandard,
         newest: Option<Support>,
     },
     #[error("{}", unsupported_c(compiler, program, *required, package, *newest))]
@@ -135,7 +135,7 @@ fn unsupported_c(
 fn unsupported(
     compiler: &CompilerId,
     program: &Path,
-    required: CxxStd,
+    required: CxxStandard,
     newest: Option<Support>,
 ) -> String {
     let mut text = format!(
@@ -143,6 +143,7 @@ fn unsupported(
         program.display()
     );
     if let Some(Support { standard, complete }) = newest {
+        let standard = CxxStandard { level: standard, ..required };
         let partially = if complete { "" } else { ", and that only partially" };
         text.push_str(&format!("\n  the newest standard it accepts is {standard}{partially}"));
     }
@@ -171,18 +172,7 @@ pub fn detect(env: &Env, required: Option<CxxStd>) -> Result<Toolchain, DetectEr
     let id = identify(&cxx)?;
     let cxx_std = match required {
         None => None,
-        Some(required) => match accepted_flag(&cxx, required)? {
-            Some((flag, complete)) => Some(StdFlag { flag, complete }),
-            None => {
-                let newest = newest_standard_below(&cxx, required)?;
-                return Err(DetectError::UnsupportedStandard {
-                    compiler: id,
-                    program: cxx.program,
-                    required,
-                    newest,
-                });
-            }
-        },
+        Some(required) => Some(cxx_flag(&cxx, &id, required.into())?),
     };
 
     // With a launcher such as `ccache g++`, the driver is the first argument.
@@ -225,7 +215,39 @@ pub fn detect(env: &Env, required: Option<CxxStd>) -> Result<Toolchain, DetectEr
             .unwrap_or_else(|| PathBuf::from("ar")),
     };
     let target = Triple::new(run(&cxx, &["-dumpmachine"], "")?.stdout.trim().to_owned());
-    Ok(Toolchain { cxx, cc, ar, id, target, cxx_std, c_stds: Default::default() })
+    Ok(Toolchain {
+        cxx,
+        cc,
+        ar,
+        id,
+        target,
+        cxx_std,
+        cxx_std_gnu: None,
+        c_stds: Default::default(),
+    })
+}
+
+/// The flag for `required`, or the error that names the newest standard in its dialect.
+fn cxx_flag(cxx: &Driver, id: &CompilerId, required: CxxStandard) -> Result<StdFlag, DetectError> {
+    if let Some((flag, complete)) = accepted_flag(cxx, required)? {
+        return Ok(StdFlag { flag, complete });
+    }
+    let older = CxxStd::ALL.iter().rev().copied().filter(|standard| *standard < required.level);
+    let newest = newest_among(cxx, older.map(|level| CxxStandard { level, ..required }))?;
+    Err(DetectError::UnsupportedStandard {
+        compiler: id.clone(),
+        program: cxx.program.clone(),
+        required,
+        newest,
+    })
+}
+
+/// Adds the flag for the graph's C++ standard in the GNU dialect, for the
+/// packages that ask for it.
+pub fn add_cxx_gnu(toolchain: &mut Toolchain, level: CxxStd) -> Result<(), DetectError> {
+    let gnu = CxxStandard { level, gnu: true };
+    toolchain.cxx_std_gnu = Some(cxx_flag(&toolchain.cxx, &toolchain.id, gnu)?);
+    Ok(())
 }
 
 /// Asks the C compiler for each C standard that a package names, the
@@ -293,7 +315,7 @@ fn accepted_c_flag(cc: &Driver, standard: CStd) -> Result<Option<StdFlag>, Detec
 pub fn newest_complete_standard(cxx: &Driver) -> Result<Option<CxxStd>, DetectError> {
     identify(cxx)?;
     for standard in CxxStd::ALL.into_iter().rev() {
-        if accepted_flag(cxx, standard)?.is_some_and(|(_, complete)| complete) {
+        if accepted_flag(cxx, standard.into())?.is_some_and(|(_, complete)| complete) {
             return Ok(Some(standard));
         }
     }
@@ -304,24 +326,20 @@ pub fn newest_complete_standard(cxx: &Driver) -> Result<Option<CxxStd>, DetectEr
 pub fn supported_standards(cxx: &Driver) -> Result<Vec<Support>, DetectError> {
     let mut supported = Vec::new();
     for standard in CxxStd::ALL {
-        if let Some((_, complete)) = accepted_flag(cxx, standard)? {
+        if let Some((_, complete)) = accepted_flag(cxx, standard.into())? {
             supported.push(Support { standard, complete });
         }
     }
     Ok(supported)
 }
 
-fn newest_standard_below(cxx: &Driver, limit: CxxStd) -> Result<Option<Support>, DetectError> {
-    newest_among(cxx, CxxStd::ALL.iter().rev().copied().filter(|standard| *standard < limit))
-}
-
 fn newest_among(
     cxx: &Driver,
-    standards: impl Iterator<Item = CxxStd>,
+    standards: impl Iterator<Item = CxxStandard>,
 ) -> Result<Option<Support>, DetectError> {
     for standard in standards {
         if let Some((_, complete)) = accepted_flag(cxx, standard)? {
-            return Ok(Some(Support { standard, complete }));
+            return Ok(Some(Support { standard: standard.level, complete }));
         }
     }
     Ok(None)
@@ -345,7 +363,10 @@ fn identify_as(
     })
 }
 
-fn accepted_flag(cxx: &Driver, standard: CxxStd) -> Result<Option<(String, bool)>, DetectError> {
+fn accepted_flag(
+    cxx: &Driver,
+    standard: CxxStandard,
+) -> Result<Option<(String, bool)>, DetectError> {
     for (position, name) in standard.flag_names().iter().enumerate() {
         let flag = format!("-std={name}");
         if run(cxx, &[&flag, "-E", "-x", "c++", "-"], "")?.success {
