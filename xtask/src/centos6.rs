@@ -15,10 +15,12 @@ cat /etc/redhat-release
 /fracht/fracht self-test
 for test in /fracht/tests/*; do "$test"; done"#;
 
-/// A new project has to build and pass its tests with the distribution's
-/// GCC 4.4.7, both as C++98 and in the compiler's draft of C++11.
+/// The tests run again with the distribution's GCC 4.4.7, which the tests of
+/// the real compiler must find. A new project has to build and pass its tests
+/// with it, both as C++98 and in the compiler's draft of C++11.
 const GCC_SCRIPT: &str = r#"set -e
 g++ --version | head -n 1
+for test in /fracht/tests/*; do FRACHT_TEST_REQUIRE=cxx,env,sh "$test"; done
 export HOME=/tmp/home
 mkdir -p /tmp/work
 cd /tmp/work

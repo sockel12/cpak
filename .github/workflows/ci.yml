@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes g++-aarch64-linux-gnu
-          echo FRACHT_TEST_CROSS_COMPILER=1 >> "$GITHUB_ENV"
+          echo FRACHT_TEST_REQUIRE=cross-compiler,cxx,env,git,sh >> "$GITHUB_ENV"
       - run: cargo xtask ci
 
   coverage:
