@@ -18,12 +18,15 @@ This page describes the forms of a dependency in `Fracht.toml`, the syntax of ve
 | Git branch | `mylib = { git = "https://example.com/mylib.git", branch = "main" }` |
 | Git with a requirement | `mylib = { git = "...", tag = "v1.2.0", version = "1" }` |
 | Archive | `mylib = { url = "https://example.com/mylib-1.0.tar.gz", sha256 = "<64 hex digits>" }` |
+| With features | `curl = { version = "8", features = ["http2"], default-features = false }` |
+| Optional | `openssl = { version = "3", optional = true }` |
 
 `fracht add` writes these forms for you.
 
 Rules:
 
 - A table needs `version`, `path`, `git` or `url`. `path`, `git` and `url` exclude each other.
+- `optional`, `features` and `default-features` combine with every form; see [Features of dependencies]({{< relref "reference/manifest.md#features-of-dependencies" >}}) and [Optional dependencies]({{< relref "reference/manifest.md#optional-dependencies" >}}). `optional` is for `[dependencies]` only. The rules below leave them out.
 - `registry` combines only with `version`.
 - `path` combines only with `version`. A relative path starts at the directory of the manifest that names it.
 - `git` needs exactly one of `tag`, `rev` or `branch`, and combines only with `version`. `Fracht.lock` records the commit together with the reference, as in `git+https://example.com/mylib.git?tag=v1.2.0#<commit>`. A branch moves only on `fracht update`. A changed `tag`, `rev` or `branch` takes effect on the next build, and `--locked` refuses it and names both references. fracht runs the `git` program and does not fetch submodules.
@@ -55,6 +58,8 @@ The whole dependency graph uses one version of each package. fracht picks the ne
 - versions whose `cxx-std` is newer than the standard of your package.
 
 A locked version is kept as long as it satisfies every requirement, until `fracht update`.
+
+Features do not choose versions. The graph is resolved as if every feature of your package were on, with the dev-dependencies, so `--features` never changes `Fracht.lock`. An optional dependency of a dependency takes part only if a feature that somebody asks for switches it on. A feature asked of a version that does not declare it is an error once the versions are chosen, not a reason to choose another version.
 
 A dependency needs the same or an older standard than your package. A package set to C++17 never uses a version that needs C++20, and falls back to an older version if the requirement allows it.
 

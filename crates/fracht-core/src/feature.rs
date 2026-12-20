@@ -85,9 +85,79 @@ impl fmt::Display for FeatureName {
 /// The features that are on for one package in a build.
 pub type FeatureSet = BTreeSet<FeatureName>;
 
-/// `[features]`: each feature with the features it switches on as well.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Features(BTreeMap<FeatureName, Vec<FeatureName>>);
+/// One entry of a feature's list.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FeatureEntry {
+    /// Another feature of the package.
+    Feature(FeatureName),
+    /// `dep:<name>`: switches on the optional dependency `<name>`.
+    Dependency(PackageName),
+    /// `<dependency>/<feature>`: a feature of a dependency, which is switched
+    /// on as well if it is optional.
+    DependencyFeature(PackageName, FeatureName),
+}
+
+const DEP_PREFIX: &str = "dep:";
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`{0}` is neither a feature, nor `dep:<dependency>`, nor `<dependency>/<feature>`\n  \
+     names have lowercase ASCII letters, digits, `-` and `_`"
+)]
+pub struct InvalidEntry(String);
+
+impl FromStr for FeatureEntry {
+    type Err = InvalidEntry;
+
+    fn from_str(text: &str) -> Result<Self, InvalidEntry> {
+        let invalid = || InvalidEntry(text.to_owned());
+        if let Some(dependency) = text.strip_prefix(DEP_PREFIX) {
+            return dependency.parse().map(Self::Dependency).map_err(|_| invalid());
+        }
+        if let Some((dependency, feature)) = text.split_once('/') {
+            let dependency = dependency.parse().map_err(|_| invalid())?;
+            let feature = feature.parse().map_err(|_| invalid())?;
+            return Ok(Self::DependencyFeature(dependency, feature));
+        }
+        text.parse().map(Self::Feature).map_err(|_| invalid())
+    }
+}
+
+impl fmt::Display for FeatureEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Feature(name) => write!(f, "{name}"),
+            Self::Dependency(name) => write!(f, "{DEP_PREFIX}{name}"),
+            Self::DependencyFeature(dependency, feature) => write!(f, "{dependency}/{feature}"),
+        }
+    }
+}
+
+impl Serialize for FeatureEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl FeatureEntry {
+    /// The dependency the entry names, if it names one.
+    pub fn dependency(&self) -> Option<&PackageName> {
+        match self {
+            Self::Feature(_) => None,
+            Self::Dependency(name) | Self::DependencyFeature(name, _) => Some(name),
+        }
+    }
+}
+
+/// `[features]`: each feature with what it switches on as well.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Features(BTreeMap<FeatureName, Vec<FeatureEntry>>);
+
+impl FromIterator<(FeatureName, Vec<FeatureEntry>)> for Features {
+    fn from_iter<I: IntoIterator<Item = (FeatureName, Vec<FeatureEntry>)>>(table: I) -> Self {
+        Self(table.into_iter().collect())
+    }
+}
 
 impl Features {
     pub fn is_empty(&self) -> bool {
@@ -102,8 +172,18 @@ impl Features {
         self.0.keys()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&FeatureName, &[FeatureName])> {
+    pub fn iter(&self) -> impl Iterator<Item = (&FeatureName, &[FeatureEntry])> {
         self.0.iter().map(|(name, entries)| (name, entries.as_slice()))
+    }
+
+    /// What the feature `name` lists, if the package declares it.
+    pub fn get(&self, name: &str) -> Option<&[FeatureEntry]> {
+        self.0.get(name).map(Vec::as_slice)
+    }
+
+    /// Every entry of every feature, with the feature that lists it.
+    pub fn entries(&self) -> impl Iterator<Item = (&FeatureName, &FeatureEntry)> {
+        self.0.iter().flat_map(|(name, entries)| entries.iter().map(move |entry| (name, entry)))
     }
 
     /// The declared features as a message lists them.
@@ -117,13 +197,17 @@ impl Features {
         self.closure(default.cloned())
     }
 
-    /// The features that `start` switches on, `start` included.
-    fn closure(&self, start: impl IntoIterator<Item = FeatureName>) -> FeatureSet {
+    /// The features of the package that `start` switches on, `start` included.
+    pub fn closure(&self, start: impl IntoIterator<Item = FeatureName>) -> FeatureSet {
         let mut on = FeatureSet::new();
         let mut pending: Vec<FeatureName> = start.into_iter().collect();
         while let Some(next) = pending.pop() {
             if let Some(entries) = self.0.get(&next) {
-                pending.extend(entries.iter().filter(|entry| !on.contains(*entry)).cloned());
+                let own = entries.iter().filter_map(|entry| match entry {
+                    FeatureEntry::Feature(name) if !on.contains(name) => Some(name.clone()),
+                    _ => None,
+                });
+                pending.extend(own);
             }
             on.insert(next);
         }
@@ -184,16 +268,17 @@ impl<'de> Deserialize<'de> for Features {
         for (name, entries) in &raw {
             let mut known = Vec::new();
             for entry in entries {
-                match raw.get_key_value(entry.as_str()) {
-                    Some((entry, _)) => known.push(entry.clone()),
-                    None => {
-                        return Err(de::Error::custom(format!(
-                            "the feature `{name}` under [features] lists `{entry}`, which is not a \
-                             feature of this package\n  \
-                             its features are {declared}; list only features declared under [features]"
-                        )));
-                    }
+                let entry: FeatureEntry = entry.parse().map_err(de::Error::custom)?;
+                if let FeatureEntry::Feature(feature) = &entry
+                    && !raw.contains_key(feature)
+                {
+                    return Err(de::Error::custom(format!(
+                        "the feature `{name}` under [features] lists `{feature}`, which is not a \
+                         feature of this package\n  \
+                         its features are {declared}; list only features declared under [features]"
+                    )));
                 }
+                known.push(entry);
             }
             features.insert(name.clone(), known);
         }
@@ -299,6 +384,24 @@ mod tests {
     }
 
     #[test]
+    fn entries_are_read_and_written_as_cargo_spells_them() {
+        let features = features("tls = [\"dep:openssl\", \"zlib/fast\", \"ssl\"]\nssl = []\n");
+        let entries: Vec<String> =
+            features.get("tls").unwrap().iter().map(ToString::to_string).collect();
+        assert_eq!(entries, ["dep:openssl", "zlib/fast", "ssl"]);
+        let named: Vec<&str> = features
+            .entries()
+            .filter_map(|(_, entry)| entry.dependency())
+            .map(|n| n.as_str())
+            .collect();
+        assert_eq!(named, ["openssl", "zlib"]);
+        assert_eq!(
+            serde_json::to_string(&features).unwrap(),
+            r#"{"ssl":[],"tls":["dep:openssl","zlib/fast","ssl"]}"#
+        );
+    }
+
+    #[test]
     fn feature_lists_are_split_at_commas_and_spaces_and_kept_once() {
         let selection = Selection::new(["tls,compress", " full  tls", ""], false, false);
         assert_eq!(selection.features, ["tls", "compress", "full"]);
@@ -348,7 +451,8 @@ mod tests {
                 "the feature `full` under [features] lists `tsl`, which is not a feature of this \
                  package\n  its features are `full` and `tls`; list only features declared under [features]",
             ),
-            ("tls = [\"dep:openssl\"]\n", "lists `dep:openssl`, which is not a feature"),
+            ("tls = [\"dep:Open\"]\n", "`dep:Open` is neither a feature"),
+            ("tls = [\"zlib?/x\"]\n", "`zlib?/x` is neither a feature"),
             ("TLS = []\n", "invalid feature name `TLS`"),
             ("tls = \"x\"\n", "invalid type"),
         ] {

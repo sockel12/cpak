@@ -1,6 +1,8 @@
 //! The compilation database (`compile_commands.json`) that clangd and
 //! clang-tidy read.
 
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 use crate::plan::{BuildPlan, Step};
@@ -14,12 +16,18 @@ struct Entry<'a> {
     output: &'a std::path::Path,
 }
 
+/// Each source once: where a plan compiles one twice, for the programs and
+/// in another form for the tests, the first command is the one listed.
 pub fn compile_commands(plan: &BuildPlan) -> String {
+    let mut seen = BTreeSet::new();
     let entries: Vec<Entry<'_>> = plan
         .actions
         .iter()
         .filter_map(|action| {
             let Step::Compile { source } = &action.step else { return None };
+            if !seen.insert(source) {
+                return None;
+            }
             let program = action.command.program.to_string_lossy().into_owned();
             let arguments =
                 std::iter::once(program).chain(action.command.args.iter().cloned()).collect();

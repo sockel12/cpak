@@ -20,7 +20,7 @@ use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, language, layout};
 use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, ExecuteError, Options, Progress};
-use fracht_ops::graph::{self, Graph, GraphError, Locking};
+use fracht_ops::graph::{self, Graph, GraphError, Locking, Need};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package, PackageError, VENDOR_DIR};
 use fracht_ops::session::Session;
@@ -81,6 +81,7 @@ pub struct Workspace {
     pub graph: Graph,
     pub toolchain: Toolchain,
     units: Vec<Unit>,
+    test_root: usize,
     cmake: PathBuf,
     profile_kind: ProfileKind,
     profile: Profile,
@@ -108,12 +109,16 @@ pub fn warn_about_withheld_credentials(context: &Context, session: &Session) {
     }
 }
 
+/// `features` chooses the root's features and has only what the build and
+/// the tests with them reach downloaded; without, every package in the
+/// lockfile is.
 pub fn load_graph(
     context: &Context,
     network: &NetworkOptions,
     locking: &Locking,
+    features: Option<&FeatureOptions>,
 ) -> crate::Result<(Graph, Session)> {
-    let (graph, session) = load_graph_ignoring_vendor_state(context, network, locking)?;
+    let (graph, session) = load_graph_ignoring_vendor_state(context, network, locking, features)?;
     let stale = vendor::stale(&graph.root().root, session.vendor_checks())?;
     if !stale.is_empty() {
         context.shell.warn(format!(
@@ -133,12 +138,22 @@ pub fn load_graph_ignoring_vendor_state(
     context: &Context,
     network: &NetworkOptions,
     locking: &Locking,
+    features: Option<&FeatureOptions>,
 ) -> crate::Result<(Graph, Session)> {
     let root = root_package(context)?;
+    // Before anything is downloaded, so that a mistyped name is not hidden
+    // behind a missing download.
+    let selected = match features {
+        Some(options) => {
+            root.manifest.features.select(&root.manifest.package.name, &options.selection())?
+        }
+        None => root.manifest.features.defaults(),
+    };
+    let need = Need { features: &selected, everything: features.is_none() };
     let project = root.root.clone();
     let session = open_session(Some(&project), network)?;
     warn_about_withheld_credentials(context, &session);
-    let graph = graph::load(root, &session, locking).map_err(|error| -> crate::Error {
+    let graph = graph::load(root, &session, locking, need).map_err(|error| -> crate::Error {
         match vendor::stale(&project, session.vendor_checks()) {
             Ok(stale) if !stale.is_empty() => Box::new(VendorHint { error, stale }),
             _ => Box::new(error),
@@ -198,7 +213,7 @@ pub fn place_of(error: &(dyn std::error::Error + 'static)) -> Option<Place> {
 impl Workspace {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
-        let (graph, _) = load_graph(context, &options.network, &locking)?;
+        let (graph, _) = load_graph(context, &options.network, &locking, Some(&options.features))?;
         check_build_dir(&graph.root().root.join(layout::BUILD_DIR))?;
         let manifest = &graph.root().manifest;
 
@@ -224,12 +239,13 @@ impl Workspace {
         let target = toolchain.target.target();
         profile.check_target(&target, profile_kind)?;
         let compiler = CompilerKind::from(toolchain.id.vendor);
-        let features = graph.features(&options.features.selection())?;
-        let units = graph.units(&target, compiler, &features, |node, fixed_inputs| {
-            let package = &node.package.manifest.package;
-            let id = package_id(&package.name, &package.version);
-            plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
-        })?;
+        let test_dir = out_dir.join(layout::TEST_VARIANT_DIR);
+        let graph::Units { units, test_root } =
+            graph.units(&target, compiler, &test_dir, |node, fixed_inputs| {
+                let package = &node.package.manifest.package;
+                let id = package_id(&package.name, &package.version);
+                plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
+            })?;
         language::check(&units, 0)?;
         let compiles_cxx =
             units.iter().enumerate().any(|(index, unit)| language::compiles_cxx(unit, index == 0));
@@ -242,7 +258,18 @@ impl Workspace {
         let cpus = || std::thread::available_parallelism().ok().map(usize::from);
         let jobs = options.jobs.or_else(cpus).unwrap_or(1).max(1);
         let target = options.target.clone();
-        Ok(Self { graph, toolchain, units, cmake, profile_kind, profile, target, out_dir, jobs })
+        Ok(Self {
+            graph,
+            toolchain,
+            units,
+            test_root,
+            cmake,
+            profile_kind,
+            profile,
+            target,
+            out_dir,
+            jobs,
+        })
     }
 
     pub fn root(&self) -> &Package {
@@ -266,6 +293,7 @@ impl Workspace {
         plan::plan(&PlanInput {
             units: &self.units,
             root: 0,
+            test_root: self.test_root,
             toolchain: &self.toolchain,
             cxx_std: self.root().manifest.package.cxx_std.map(|std| std.level),
             cmake: &self.cmake,

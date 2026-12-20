@@ -1,3 +1,4 @@
+pub mod activate;
 pub mod archive;
 pub mod brand;
 pub mod c_std;

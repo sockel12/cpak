@@ -182,6 +182,138 @@ fn new_package_is_formatted_the_way_its_own_style_asks() {
         .stderr_has("Checked 4 files; none needs formatting");
 }
 
+/// `fracht build`, `fracht test` and `fracht build` again, where a
+/// dev-dependency asks for one more feature of a dependency the program uses
+/// too: the third command compiles nothing, and the program and the test
+/// program see different defines.
+#[test]
+fn the_tests_see_a_feature_that_only_a_dev_dependency_asks_for() {
+    if machine::cxx().is_none() {
+        return;
+    }
+    let p = project().build();
+    for (name, kind) in [("tone", "--lib"), ("probe", "--lib"), ("app", "")] {
+        p.fracht(&format!("new {name} {kind}")).assert().success();
+    }
+    p.write(
+        "tone/Fracht.toml",
+        &(p.read("tone/Fracht.toml")
+            + "\n[features]\ndefault = [\"warm\"]\nwarm = []\nbright = []\n\n\
+               [target.'cfg(feature = \"warm\")'.exports]\ndefines = [\"TONE_WARM\"]\n\n\
+               [target.'cfg(feature = \"bright\")'.exports]\ndefines = [\"TONE_BRIGHT\"]\n"),
+    );
+    p.write(
+        "probe/Fracht.toml",
+        &p.read("probe/Fracht.toml").replace(
+            "[dependencies]\n",
+            "[dependencies]\ntone = { path = \"../tone\", features = [\"bright\"] }\n",
+        ),
+    );
+    p.write(
+        "app/Fracht.toml",
+        &p.read("app/Fracht.toml")
+            .replace("[dependencies]\n", "[dependencies]\ntone = { path = \"../tone\" }\n")
+            .replace(
+                "[dev-dependencies]\n",
+                "[dev-dependencies]\nprobe = { path = \"../probe\" }\n",
+            ),
+    );
+    p.write(
+        "app/src/main.cpp",
+        "#include <iostream>\nint main() {\n\
+         #ifdef TONE_BRIGHT\n  std::cout << \"bright\\n\";\n#else\n  std::cout << \"dim\\n\";\n#endif\n\
+         #ifdef TONE_WARM\n  std::cout << \"warm\\n\";\n#endif\n}\n",
+    );
+    p.write(
+        "app/tests/app_test.cpp",
+        "#include <gtest/gtest.h>\n\
+         TEST(Tone, IsBrightInTheTests) {\n#ifndef TONE_BRIGHT\n  FAIL() << \"no TONE_BRIGHT\";\n#endif\n}\n\
+         TEST(Tone, IsWarmEverywhere) {\n#ifndef TONE_WARM\n  FAIL() << \"no TONE_WARM\";\n#endif\n}\n",
+    );
+
+    p.fracht("-C app build").assert().success();
+    p.fracht("-C app test").assert().success().stdout_has("[  PASSED  ] 2 tests.");
+    p.fracht("-C app build").assert().success().stderr_lacks("Compiling").stderr_lacks("Linking");
+    p.fracht("-C app run")
+        .assert()
+        .success()
+        .stderr_lacks("Compiling")
+        .stdout_has("dim")
+        .stdout_has("warm");
+    p.fracht("-C app test").assert().success().stderr_lacks("Compiling");
+}
+
+/// A recipe's CMake option follows a feature, and the optional dependency
+/// that the feature switches on is what CMake finds; without the feature,
+/// CMake finds nothing of it.
+#[test]
+fn a_cmake_option_and_an_optional_dependency_follow_a_feature() {
+    let Some(cmake) = machine::tool("cmake") else { return };
+    if machine::cxx().is_none() {
+        return;
+    }
+    let p = project().build();
+    p.fracht("new app").assert().success();
+    p.fracht("new base --lib").assert().success();
+    p.write(
+        "greet/Fracht.toml",
+        "[package]\nname = \"greet\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+         [features]\nfancy = [\"dep:base\"]\n\n\
+         [dependencies]\nbase = { path = \"../base\", optional = true }\n\n\
+         [build]\nsystem = \"cmake\"\n\n[build.cmake]\noptions = { GREET_FANCY = \"OFF\" }\n\n\
+         [target.'cfg(feature = \"fancy\")'.build.cmake]\noptions = { GREET_FANCY = \"ON\" }\n\n\
+         [exports]\nlibs = [\"greet\"]\n",
+    );
+    p.write(
+        "greet/CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.5)\nproject(greet CXX)\n\
+         add_library(greet src/greet.cpp)\n\
+         target_include_directories(greet PUBLIC include)\n\
+         if(GREET_FANCY)\n  find_package(base REQUIRED)\n\
+         \x20 target_link_libraries(greet PRIVATE base::base)\n\
+         \x20 target_compile_definitions(greet PRIVATE GREET_FANCY)\n\
+         else()\n  find_package(base QUIET)\n\
+         \x20 if(base_FOUND)\n    message(FATAL_ERROR \"base is offered although it is off\")\n  endif()\n\
+         endif()\n\
+         install(TARGETS greet ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})\n\
+         install(DIRECTORY include/ DESTINATION include)\n",
+    );
+    p.write(
+        "greet/include/greet/greet.h",
+        "#pragma once\n#include <string>\nstd::string greet();\n",
+    );
+    p.write(
+        "greet/src/greet.cpp",
+        "#include \"greet/greet.h\"\n#ifdef GREET_FANCY\n#include <base/base.hpp>\n\
+         std::string greet() { return base::greeting() + \" fancy\"; }\n\
+         #else\nstd::string greet() { return \"plain\"; }\n#endif\n",
+    );
+    p.write(
+        "app/Fracht.toml",
+        &p.read("app/Fracht.toml")
+            .replace("[dependencies]\n", "[dependencies]\ngreet = { path = \"../greet\" }\n"),
+    );
+    p.write(
+        "app/src/main.cpp",
+        "#include <greet/greet.h>\n#include <iostream>\nint main() { std::cout << greet() << '\\n'; }\n",
+    );
+    p.fracht("-C app run").env("CMAKE", &cmake).assert().success().stdout_has("plain");
+    p.write(
+        "app/Fracht.toml",
+        &p.read("app/Fracht.toml").replace(
+            "greet = { path = \"../greet\" }",
+            "greet = { path = \"../greet\", features = [\"fancy\"] }",
+        ),
+    );
+    p.fracht("-C app run")
+        .env("CMAKE", &cmake)
+        .assert()
+        .success()
+        .stderr_has("Configuring greet")
+        .stderr_has("Compiling base src/base.cpp")
+        .stdout_has("Hello from base! fancy");
+}
+
 #[test]
 fn library_built_by_cmake_links_into_the_program() {
     let Some(cmake) = machine::tool("cmake") else { return };

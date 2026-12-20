@@ -14,7 +14,7 @@ fracht test [OPTIONS] [--test <NAME>] --no-run [--message-format <FORMAT>]
 
 ## Description
 
-`fracht test` builds the package, its programs and its test programs, and runs the test programs. Each test program is linked with the package's library and its dependencies including `[dev-dependencies]`.
+`fracht test` builds the package, its programs and its test programs, and runs the test programs. Each test program is linked with the package's library and its dependencies including `[dev-dependencies]`. Each package is built with the features that the dependencies and dev-dependencies ask for; where that differs from `fracht build`, the tests get a build of their own and `fracht build` keeps its own. See [Features]({{< relref "reference/build-output.md#features" >}}).
 
 - The sources in `tests/` that no `[[test]]` claims make the default test program `build/<profile>/bin/<name>-tests`. Its name for `--test` is the package's name.
 - Each [`[[test]]`]({{< relref "reference/manifest.md#bin-and-test" >}}) makes `build/<profile>/bin/<name>-<test>-tests`.

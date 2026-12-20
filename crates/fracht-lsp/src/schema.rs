@@ -157,7 +157,10 @@ const MANIFEST_TOP: &[KeyDoc] = &[
     key("bin", "A program besides `src/main.cpp` and `src/bin/`, as `[[bin]]`."),
     key("test", "A test program besides the default one, as `[[test]]`."),
     key("target", "Settings for some systems only, as `[target.'cfg(…)'.build]`."),
-    key("features", "Named options of the package that `cfg(feature = \"…\")` tables act on."),
+    key(
+        "features",
+        "Named options of the package: they switch on optional dependencies, features of dependencies and `cfg(feature = \"…\")` tables.",
+    ),
 ];
 const PACKAGE: &[KeyDoc] = &[
     NAME,
@@ -183,18 +186,29 @@ const DEPENDENCY: &[KeyDoc] = &[
     key("version", "The versions accepted, such as `\"10.2\"`, `\"~1.8\"` or `\">=1.12, <2\"`."),
     key(
         "registry",
-        "The registry to take the package from, as named in `config.toml`. Combines only with `version`.",
+        "The registry to take the package from, as named in `config.toml`. Combines only with `version` and the feature keys.",
     ),
     key(
         "path",
-        "A directory with the package, relative to this manifest. Combines only with `version`.",
+        "A directory with the package, relative to this manifest. Combines only with `version` and the feature keys.",
     ),
     key("git", "A git repository with the package. Needs exactly one of `tag`, `rev` or `branch`."),
     key("tag", "The tag of a `git` dependency."),
     key("rev", "The commit of a `git` dependency."),
     key("branch", "The branch of a `git` dependency, which moves only on `fracht update`."),
-    key("url", "A `.tar.gz` package archive to download. Needs `sha256` and nothing else."),
+    key("url", "A `.tar.gz` package archive to download. Needs `sha256`; no `version`."),
     key("sha256", "The SHA-256 of the `url` archive, 64 hexadecimal digits."),
+    choice(
+        "optional",
+        "Only a feature of this package that lists `dep:<name>` switches the dependency on. Not in `[dev-dependencies]`.",
+        Values::Bool,
+    ),
+    key("features", "Features of the dependency to switch on, such as `[\"tls\"]`."),
+    choice(
+        "default-features",
+        "`false` leaves the dependency's `default` feature off, unless another user switches it on.",
+        Values::Bool,
+    ),
 ];
 const PROFILE: &[KeyDoc] = &[
     choice(
@@ -730,10 +744,23 @@ mod tests {
         for table in TABLES {
             let Keys::Fixed(keys) = table.keys else { continue };
             for key in keys.iter().filter(|key| key.values != Values::Any) {
-                let index = if table.path == ["registries", "*"] { "index = \"i\"\n" } else { "" };
-                let text =
-                    |value: &str| format!("{}{index}{} = {value}\n", header(table), key.name);
+                let (before, index) = match table.path {
+                    ["registries", "*"] => ("", "index = \"i\"\n"),
+                    // An optional dependency needs a feature that switches it on.
+                    ["dependencies", "*"] => ("[features]\nf = [\"x/y\"]\n", "version = \"1\"\n"),
+                    ["dev-dependencies", "*"] => ("", "version = \"1\"\n"),
+                    _ => ("", ""),
+                };
+                let text = |value: &str| {
+                    format!("{before}{}{index}{} = {value}\n", header(table), key.name)
+                };
                 for value in key.values.literals() {
+                    if table.path[0] == "dev-dependencies"
+                        && key.name == "optional"
+                        && value == "true"
+                    {
+                        continue;
+                    }
                     parse(table.kind, &text(&value))
                         .unwrap_or_else(|error| panic!("{value}: {error}"));
                 }

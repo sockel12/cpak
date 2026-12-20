@@ -47,7 +47,7 @@ c-std = "99"
 
 ## [dependencies] and [dev-dependencies]
 
-Both tables map a package name to a dependency. `[dev-dependencies]` are used only to build the package's tests. They are not passed on to dependents and not listed when the package is published.
+Both tables map a package name to a dependency. `[dev-dependencies]` are used only to build the package's tests. They are not passed on to dependents and not listed when the package is published. A dependency under `[dependencies]` may be [optional](#optional-dependencies), and any dependency may ask for [features](#features-of-dependencies) of the package it names.
 
 ```toml
 [dependencies]
@@ -354,14 +354,19 @@ the entry "framework Cocoa" of `exports.system-libs` contains whitespace; it tak
 
 ## [features]
 
-Named options of the package. A feature changes the build only through the [target tables](#target) whose condition names it with `cfg(feature = "…")`; fracht defines no macro for it. The syntax is Cargo's.
+Named options of the package. A feature switches on other features of the package, [optional dependencies](#optional-dependencies), features of dependencies, and the [target tables](#target) whose condition names it with `cfg(feature = "…")`; fracht defines no macro for it. The syntax is Cargo's.
 
 ```toml
 [features]
 default  = ["tls"]
-tls      = []
-compress = []
+tls      = ["dep:openssl", "curl/ssl"]
+compress = ["zlib/simd"]
 full     = ["tls", "compress"]
+
+[dependencies]
+openssl = { version = "3", optional = true }
+curl    = "8"
+zlib    = { version = "1.3", optional = true, default-features = false }
 
 [target.'cfg(feature = "tls")'.exports]
 defines = ["HTTP_TLS"]
@@ -370,19 +375,66 @@ defines = ["HTTP_TLS"]
 exclude = ["src/tls/**"]
 ```
 
-- Each key is a feature, its value the list of other features of the package that it switches on as well. Here `full` switches on `tls` and `compress`.
+Each key is a feature. Its value lists what it switches on as well:
+
+| Entry | Switches on |
+|---|---|
+| `"tls"` | the feature `tls` of this package |
+| `"dep:openssl"` | the optional dependency `openssl` |
+| `"curl/ssl"` | the feature `ssl` of the dependency `curl`; if `curl` is optional, `curl` too |
+
 - `default` is the feature that is on unless the command line says `--no-default-features`, and with it what it lists. A package without `default` has no feature on by default.
 - A feature name has lowercase ASCII letters, digits, `-` and `_`, starts with a letter or a digit and has at most 64 characters.
-- A list that names a feature the table does not declare is an error that lists the declared ones:
+- An entry must name a declared feature, or a dependency under `[dependencies]`; `dep:` must name an optional one. Mistakes are errors that say what exists:
 
   ```text
   the feature `full` under [features] lists `zip`, which is not a feature of this package
     its features are `compress`, `default`, `full` and `tls`; list only features declared under [features]
   ```
 
-The package you build gets the features of `--features`, `--all-features` and `--no-default-features`; see [`fracht build`]({{< relref "commands/fracht-build.md" >}}). Every dependency is built with its default features. `--features` with a name the package does not declare is an error that lists the declared ones; in a package without `[features]`, `--features` is an error and the other two flags change nothing.
+  ```text
+  the feature `tls` under [features] lists `dep:curl`, but `curl` is not optional
+    it is always on; add `optional = true` to it under [dependencies], or remove `dep:curl`
+  ```
 
-A program cannot link one library built in two ways, so every package is built once per build, with one set of features. Write features so that they only add: switching one on should never take away what code that does not ask for it relies on.
+The package you build gets the features of `--features`, `--all-features` and `--no-default-features`; see [`fracht build`]({{< relref "commands/fracht-build.md" >}}). `--features` with a name the package does not declare is an error that lists the declared ones, reported before anything is downloaded; in a package without `[features]`, `--features` is an error and the other two flags change nothing.
+
+### Features of dependencies
+
+A dependency asks for features of the package it names with `features`, and leaves its `default` feature off with `default-features = false`:
+
+```toml
+[dependencies]
+curl = { version = "8", features = ["http2"], default-features = false }
+```
+
+A program cannot link one library built in two ways, so every package is built with one set of features per build: the union of what everything that uses it asks for, plus `default` unless every user says `default-features = false`. Write features so that they only add: switching one on must never take away what code that does not ask for it relies on.
+
+Asking for a feature that the package does not declare is an error, as is `default-features = false` for a package without `default`:
+
+```text
+`app` asks for the feature `http3` of `curl`, which `curl` does not declare
+  its features are `default`, `http2` and `ssl`; correct the name
+```
+
+`fracht build` and `fracht run` build what the package's `[dependencies]` reach; `fracht test` adds what its `[dev-dependencies]` reach and ask for. A package that the tests need with more features, or on top of a dependency that differs, is built a second time for the tests, so that the program and the test programs each get what they ask for and neither build undoes the other; see [Build output]({{< relref "reference/build-output.md#features" >}}).
+
+### Optional dependencies
+
+A dependency with `optional = true` is built only if a feature that is on switches it on, with `dep:<name>` or `<name>/<feature>`. There is no feature named after it unless you declare one.
+
+```toml
+[features]
+tls = ["dep:openssl"]
+
+[dependencies]
+openssl = { version = "3", optional = true }
+```
+
+- An optional dependency that no feature switches on is an error, and so is `optional` under `[dev-dependencies]`.
+- `Fracht.lock` holds an optional dependency of the package you build even while no feature switches it on: the lockfile is resolved as if every feature of that package were on, with the dev-dependencies, so that `--features` never changes it. Of a dependency's optional dependencies, it holds those that a feature somebody asks for switches on. Versions do not depend on features.
+- Only what a build needs is downloaded; `fracht fetch` and `fracht vendor` take everything in `Fracht.lock`.
+- A package built with CMake finds with `find_package` only the dependencies that are switched on.
 
 ## [target]
 

@@ -7,10 +7,21 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 
 use crate::checksum::Sha256;
+use crate::feature::{FeatureName, FeatureSet};
 use crate::version::VersionReq;
 
+/// A dependency: where it comes from and which of its features are asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Dependency {
+pub struct Dependency {
+    pub source: DependencySource,
+    /// Switched on only by a feature of the dependent.
+    pub optional: bool,
+    pub features: FeatureSet,
+    pub default_features: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DependencySource {
     Registry { req: VersionReq, registry: Option<String> },
     Path { path: String, req: Option<VersionReq> },
     Git { url: String, reference: GitReference, req: Option<VersionReq> },
@@ -18,6 +29,18 @@ pub enum Dependency {
 }
 
 impl Dependency {
+    /// A required dependency with its default features.
+    pub fn new(source: DependencySource) -> Self {
+        Self { source, optional: false, features: FeatureSet::new(), default_features: true }
+    }
+
+    /// The versions the dependent accepts.
+    pub fn requirement(&self) -> VersionReq {
+        self.source.requirement()
+    }
+}
+
+impl DependencySource {
     /// The versions the dependent accepts. A dependency pinned to a place
     /// without naming versions accepts whatever is there.
     pub fn requirement(&self) -> VersionReq {
@@ -50,6 +73,16 @@ struct DependencyTable {
     branch: Option<String>,
     url: Option<String>,
     sha256: Option<Sha256>,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    features: Vec<FeatureName>,
+    #[serde(default = "yes", rename = "default-features")]
+    default_features: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A string is a requirement on the default registry; a table is read
@@ -67,7 +100,7 @@ impl<'de> Deserialize<'de> for Dependency {
 
             fn visit_str<E: de::Error>(self, text: &str) -> Result<Dependency, E> {
                 let req = text.parse().map_err(E::custom)?;
-                Ok(Dependency::Registry { req, registry: None })
+                Ok(Dependency::new(DependencySource::Registry { req, registry: None }))
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Dependency, A::Error> {
@@ -82,8 +115,21 @@ impl<'de> Deserialize<'de> for Dependency {
 impl TryFrom<DependencyTable> for Dependency {
     type Error = String;
 
+    fn try_from(mut table: DependencyTable) -> Result<Self, Self::Error> {
+        let optional = table.optional;
+        let default_features = table.default_features;
+        let features = std::mem::take(&mut table.features).into_iter().collect();
+        let source = DependencySource::try_from(table)?;
+        Ok(Self { source, optional, features, default_features })
+    }
+}
+
+impl TryFrom<DependencyTable> for DependencySource {
+    type Error = String;
+
     fn try_from(table: DependencyTable) -> Result<Self, Self::Error> {
-        let DependencyTable { version, registry, path, git, tag, rev, branch, url, sha256 } = table;
+        let DependencyTable { version, registry, path, git, tag, rev, branch, url, sha256, .. } =
+            table;
         let has_reference = tag.is_some() || rev.is_some() || branch.is_some();
 
         match (path, git, url) {
@@ -141,25 +187,52 @@ mod tests {
     use crate::manifest::ManifestError;
     use crate::manifest::testing::parse_with;
 
-    fn dependency(spec: &str) -> Result<Dependency, ManifestError> {
+    fn dependency(spec: &str) -> Result<DependencySource, ManifestError> {
+        Ok(full(spec)?.source)
+    }
+
+    fn full(spec: &str) -> Result<Dependency, ManifestError> {
         let manifest = parse_with(&format!("[dependencies]\ndep = {spec}\n"))?;
         Ok(manifest.dependencies.into_values().next().unwrap())
     }
 
     #[test]
+    fn a_dependency_may_ask_for_features_and_be_optional() {
+        let plain = full("\"1\"").unwrap();
+        assert!(!plain.optional && plain.default_features && plain.features.is_empty());
+        let asking = full(
+            "{ version = \"1\", features = [\"tls\", \"zip\", \"tls\"], default-features = false }",
+        )
+        .unwrap();
+        let features: Vec<&str> = asking.features.iter().map(FeatureName::as_str).collect();
+        assert_eq!(features, ["tls", "zip"]);
+        assert!(!asking.default_features && !asking.optional);
+        let manifest = parse_with(
+            "[features]\nx = [\"dep:dep\"]\n[dependencies]\ndep = { path = \"../d\", optional = true }\n",
+        )
+        .unwrap();
+        assert!(manifest.dependencies.values().all(|dependency| dependency.optional));
+        let error = full("{ version = \"1\", features = [\"TLS\"] }").unwrap_err().to_string();
+        assert!(error.contains("TLS"), "{error}");
+    }
+
+    #[test]
     fn dependency_forms() {
         let registry = dependency("\"10.2\"").unwrap();
-        assert!(matches!(registry, Dependency::Registry { registry: None, .. }));
+        assert!(matches!(registry, DependencySource::Registry { registry: None, .. }));
         let named = dependency("{ version = \">=1.12, <2\", registry = \"company\" }").unwrap();
-        assert!(matches!(named, Dependency::Registry { registry: Some(_), .. }));
-        assert!(matches!(dependency("{ path = \"../dep\" }").unwrap(), Dependency::Path { .. }));
+        assert!(matches!(named, DependencySource::Registry { registry: Some(_), .. }));
+        assert!(matches!(
+            dependency("{ path = \"../dep\" }").unwrap(),
+            DependencySource::Path { .. }
+        ));
         let git = dependency("{ git = \"https://example.com/dep.git\", tag = \"v1\" }").unwrap();
-        assert!(matches!(git, Dependency::Git { reference: GitReference::Tag(_), .. }));
+        assert!(matches!(git, DependencySource::Git { reference: GitReference::Tag(_), .. }));
         let digest = "ab".repeat(32);
         let url = dependency(&format!(
             "{{ url = \"https://example.com/d.tar.gz\", sha256 = \"{digest}\" }}"
         ));
-        assert!(matches!(url.unwrap(), Dependency::Url { .. }));
+        assert!(matches!(url.unwrap(), DependencySource::Url { .. }));
     }
 
     #[test]

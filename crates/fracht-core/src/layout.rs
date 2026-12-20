@@ -16,6 +16,9 @@ pub const TEST_DIR: &str = "tests";
 pub const BUILD_DIR: &str = "build";
 /// Below the directory of a profile: the programs and test programs.
 pub const BIN_DIR: &str = "bin";
+/// Below the directory of a profile: the root and the path dependencies in
+/// the form that only the tests use, laid out like the profile directory.
+pub const TEST_VARIANT_DIR: &str = "test";
 pub const COMPILE_COMMANDS_FILE: &str = "compile_commands.json";
 pub const PACKAGE_OUTPUT_DIR: &str = "package";
 pub const BUILD_LOCK_FILE: &str = ".lock";

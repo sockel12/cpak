@@ -88,9 +88,11 @@ pub fn complete(kind: FileKind, text: &str, offset: usize) -> Vec<Item> {
             let line = context::keys_set(&text[line_start..typed.start], usize::MAX);
             let own = line.into_iter().next().and_then(|keys| keys.into_iter().next());
             let closing = closing.map(String::from).unwrap_or_default();
-            let names = declared_features(text).into_iter();
+            let names =
+                declared_features(text).into_iter().filter(|name| Some(name) != own.as_ref());
+            let optional = optional_dependencies(text, line_start);
             names
-                .filter(|name| Some(name) != own.as_ref())
+                .chain(optional.into_iter().map(|name| format!("dep:{name}")))
                 .map(|name| Item {
                     insert: if quoted {
                         format!("{name}{closing}")
@@ -156,6 +158,20 @@ fn declared_features(text: &str) -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// The optional dependencies, as far as the manifest without the line at
+/// `except`, the one being typed, reads.
+fn optional_dependencies(text: &str, except: usize) -> Vec<String> {
+    let end = text[except..].find('\n').map_or(text.len(), |at| except + at + 1);
+    let rest = format!("{}{}", &text[..except], &text[end..]);
+    let Ok(root) = rest.parse::<toml::Table>() else { return Vec::new() };
+    let Some(dependencies) = root.get("dependencies").and_then(toml::Value::as_table) else {
+        return Vec::new();
+    };
+    let optional =
+        |value: &toml::Value| value.get("optional").and_then(toml::Value::as_bool).unwrap_or(false);
+    dependencies.iter().filter(|(_, value)| optional(value)).map(|(name, _)| name.clone()).collect()
 }
 
 fn feature_items(text: &str, replace: &Range<usize>) -> Vec<Item> {
@@ -310,7 +326,19 @@ mod tests {
         );
         assert_eq!(
             labels(FileKind::Manifest, "[dependencies]\nfmt = { git = \"u\", |"),
-            ["version", "registry", "path", "tag", "rev", "branch", "url", "sha256"]
+            [
+                "version",
+                "registry",
+                "path",
+                "tag",
+                "rev",
+                "branch",
+                "url",
+                "sha256",
+                "optional",
+                "features",
+                "default-features"
+            ]
         );
         assert!(labels(FileKind::Manifest, "[dependencies]\n|").is_empty());
         assert!(labels(FileKind::Manifest, "|").is_empty());
@@ -361,6 +389,12 @@ mod tests {
         assert_eq!(
             labels(FileKind::Manifest, "[features]\ntls = [\"|\"]\nzip = []\n"),
             ["\"zip\""]
+        );
+        let optional = "[dependencies]\nssl = { version = \"3\", optional = true }\nzip = \"1\"\n\
+                        [dependencies.z]\nversion = \"1\"\noptional = true\n";
+        assert_eq!(
+            labels(FileKind::Manifest, &format!("{optional}[features]\ntls = [|\n")),
+            ["\"dep:ssl\"", "\"dep:z\""]
         );
         let text = "[features]\ntls = []\nfull = [\"t\n";
         let items = complete(FileKind::Manifest, text, text.len() - 1);

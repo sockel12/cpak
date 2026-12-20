@@ -19,6 +19,8 @@ fracht add [OPTIONS] <PACKAGE>
 
 `--path`, `--git` and `--url` select another source. They exclude each other, and `--registry` combines with none of them. `--git` needs exactly one of `--tag`, `--rev` or `--branch`. `--url` needs `--sha256`.
 
+`--features` and `--no-default-features` write [`features` and `default-features = false`]({{< relref "reference/manifest.md#features-of-dependencies" >}}); a feature the package does not declare fails the resolution, and the manifest is restored. `--optional` makes the dependency [optional]({{< relref "reference/manifest.md#optional-dependencies" >}}) and, unless a feature already lists `dep:<name>`, adds a feature named after it that switches it on.
+
 ## Options
 
 | Option | Description |
@@ -35,6 +37,9 @@ fracht add [OPTIONS] <PACKAGE>
 | `--branch <BRANCH>` | Git branch to use with `--git`; the commit it points to now is locked. |
 | `--url <URL>` | Take the package from an archive; needs --sha256. |
 | `--sha256 <HEX>` | SHA-256 of the archive, as 64 hexadecimal digits. Required with `--url`. |
+| `--features <FEATURES>` | Features of the package to switch on, separated by commas or spaces. May be given more than once. |
+| `--no-default-features` | Leave the package's `default` feature off. |
+| `--optional` | Switch the package on only through a feature, which is added with its name. Not with `--dev`. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-h, --help` | Print help. |
 
@@ -65,6 +70,20 @@ $ fracht add mylib --git https://example.com/mylib.git --tag v1.2.0
 ```
 
 Adds a git dependency at a tag.
+
+```console
+$ fracht add openssl@3 --optional
+       Added openssl to [dependencies]
+note: the feature `openssl` under [features] switches it on: `fracht build --features openssl`
+```
+
+Adds `openssl = { version = "3", optional = true }` and the feature `openssl = ["dep:openssl"]`.
+
+```console
+$ fracht add curl --features http2 --no-default-features
+```
+
+Adds `curl = { version = "…", features = ["http2"], default-features = false }`.
 
 ## See also
 

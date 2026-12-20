@@ -78,6 +78,9 @@ impl Unit {
 pub struct PlanInput<'a> {
     pub units: &'a [Unit],
     pub root: usize,
+    /// The root as the test programs use it, with the dev-dependencies:
+    /// `root`, unless the tests need it with other dependencies.
+    pub test_root: usize,
     pub toolchain: &'a Toolchain,
     /// The C++ standard of the whole graph, the root's.
     pub cxx_std: Option<CxxStd>,
@@ -225,24 +228,29 @@ pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
     let mut planner =
         Planner { input, plan: BuildPlan::default(), built: vec![None; input.units.len()] };
     let root = &input.units[input.root];
+    let tested = &input.units[input.test_root];
     let with_dev =
-        input.with_tests && (!root.test_sources.is_empty() || !root.test_programs.is_empty());
+        input.with_tests && (!tested.test_sources.is_empty() || !tested.test_programs.is_empty());
 
-    // `link_order` puts dependents first; libraries are built in the reverse order.
-    let order = link_order(input.units, input.root, with_dev);
-    for &unit in order.iter().rev() {
-        planner.library(unit);
+    // `link_order` puts dependents first; libraries are built in the reverse
+    // order. Those of the programs come first, so that where the tests need
+    // a unit in another form, the program's form is what is listed first.
+    let linked = link_order(input.units, input.root, false);
+    let order = if with_dev { link_order(input.units, input.test_root, true) } else { Vec::new() };
+    for &unit in linked.iter().rev().chain(order.iter().rev()) {
+        if planner.built[unit].is_none() {
+            planner.library(unit);
+        }
     }
 
     let package = root.label();
-    let linked = link_order(input.units, input.root, false);
     for program in layout::programs(package, root.main.as_ref(), &root.programs) {
-        let executable = planner.executable(&program, Role::Main, &linked);
+        let executable = planner.executable(input.root, &program, Role::Main, &linked);
         planner.plan.programs.push(executable);
     }
     if with_dev {
-        for test in layout::test_programs(package, &root.test_sources, &root.test_programs) {
-            let executable = planner.executable(&test, Role::Test, &order);
+        for test in layout::test_programs(package, &tested.test_sources, &tested.test_programs) {
+            let executable = planner.executable(input.test_root, &test, Role::Test, &order);
             planner.plan.tests.push(executable);
         }
     }
@@ -448,7 +456,7 @@ impl Planner<'_> {
         let unit = &input.units[index];
         let toolchain = input.toolchain;
         let profile = input.profile;
-        let is_root = index == input.root;
+        let is_root = index == input.root || index == input.test_root;
         let is_test = role == Role::Test;
         let is_c = layout::is_c_source(source);
         let source_path = unit.root.join(source);
@@ -514,8 +522,13 @@ impl Planner<'_> {
         })
     }
 
-    fn executable(&mut self, linked: &Linked<'_>, role: Role, units: &[usize]) -> Executable {
-        let root = self.input.root;
+    fn executable(
+        &mut self,
+        root: usize,
+        linked: &Linked<'_>,
+        role: Role,
+        units: &[usize],
+    ) -> Executable {
         let objects: Vec<usize> =
             linked.sources.iter().map(|source| self.compile(root, source, role)).collect();
         let path = layout::executable_path(self.input.out_dir, &linked.file);
@@ -784,6 +797,7 @@ mod tests {
         plan(&PlanInput {
             units,
             root: 0,
+            test_root: 0,
             toolchain: &toolchain,
             cxx_std: Some(CxxStd::Cxx17),
             cmake: Path::new("/tc/cmake"),
@@ -795,6 +809,94 @@ mod tests {
 
     fn joined(action: &Action) -> String {
         action.command.args.join(" ")
+    }
+
+    #[test]
+    fn tests_that_need_a_dependency_in_another_form_get_the_root_in_another_form_too() {
+        let out_dir = Path::new("/work/app/build/dev");
+        let zip = |define: &str, built_from: &str| Unit {
+            out_dir: Some(dependency_out_dir(out_dir, "zip-1.0.0", &[built_from])),
+            exported: Lists { defines: vec![define.to_owned()], ..Lists::default() },
+            ..native("zip")
+        };
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            test_sources: vec!["tests/app_test.cpp".to_owned()],
+            dependencies: vec![1],
+            ..native("app")
+        };
+        let tested = Unit {
+            dependencies: vec![2],
+            dev_dependencies: vec![3],
+            out_dir: Some(out_dir.join(layout::TEST_VARIANT_DIR)),
+            ..app.clone()
+        };
+        let mock = Unit { dependencies: vec![2], ..native("mock") };
+        let units = [app, zip("ZIP", "plain"), zip("ZIP_FAST", "fast"), mock, tested];
+        let toolchain = toolchain();
+        let dev = profile(ProfileKind::Dev);
+        let input = |with_tests| PlanInput {
+            units: &units,
+            root: 0,
+            test_root: 4,
+            toolchain: &toolchain,
+            cxx_std: Some(CxxStd::Cxx17),
+            cmake: Path::new("/tc/cmake"),
+            profile: &dev,
+            out_dir,
+            with_tests,
+        };
+        let build = plan(&input(false));
+        let test = plan(&input(true));
+
+        let outputs = |plan: &BuildPlan| -> BTreeSet<PathBuf> {
+            plan.actions.iter().map(|action| action.output.clone()).collect()
+        };
+        assert!(outputs(&build).is_subset(&outputs(&test)), "the build's outputs stay as they are");
+        let compiled = |plan: &BuildPlan, source: &str| -> Vec<String> {
+            let compiles = plan.actions.iter().filter(|action| {
+                matches!(&action.step, Step::Compile { source: path } if path.ends_with(source))
+            });
+            compiles.map(joined).collect()
+        };
+        let app_cpp = compiled(&test, "src/app.cpp");
+        assert_eq!(app_cpp.len(), 2);
+        assert!(app_cpp[0].contains("-DZIP ") && app_cpp[0].contains("build/dev/obj/app"));
+        assert!(
+            app_cpp[1].contains("-DZIP_FAST ") && app_cpp[1].contains("build/dev/test/obj/app")
+        );
+        assert!(app_cpp.iter().all(|command| command.contains("-Wall")));
+        assert!(compiled(&test, "src/main.cpp")[0].contains("-DZIP "));
+        let test_cpp = compiled(&test, "tests/app_test.cpp");
+        assert!(test_cpp[0].contains("-DZIP_FAST ") && test_cpp[0].contains("build/dev/test/obj"));
+
+        let program = build.programs[0].path.clone();
+        assert_eq!(test.programs[0].path, program);
+        let link = |plan: &BuildPlan, output: &Path| -> String {
+            plan.actions.iter().find(|action| action.output == output).map(joined).unwrap()
+        };
+        assert!(link(&test, &program).contains("build/dev/lib/libapp.a"));
+        let tests_link = link(&test, &test.tests[0].path);
+        assert!(tests_link.contains("build/dev/test/lib/libapp.a"), "{tests_link}");
+        assert!(tests_link.contains("libmock.a") && !tests_link.contains("build/dev/lib/libapp.a"));
+
+        let database: serde_json::Value =
+            serde_json::from_str(&crate::compdb::compile_commands(&test)).unwrap();
+        let files: Vec<&str> = database
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["file"].as_str().unwrap())
+            .collect();
+        let unique: BTreeSet<&str> = files.iter().copied().collect();
+        assert_eq!(files.len(), unique.len(), "{files:?}");
+        let app_entry = database
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["file"] == "/work/app/src/app.cpp")
+            .unwrap();
+        assert!(app_entry["output"].as_str().unwrap().starts_with("/work/app/build/dev/obj/"));
     }
 
     #[test]
@@ -873,6 +975,7 @@ mod tests {
         let plan = plan(&PlanInput {
             units: &[app, c_unit("zlib", vec![])],
             root: 0,
+            test_root: 0,
             toolchain: &toolchain,
             cxx_std: Some(CxxStd::Cxx17),
             cmake: Path::new("/tc/cmake"),
@@ -1217,6 +1320,7 @@ mod tests {
         let plan = plan(&PlanInput {
             units: &units,
             root: 0,
+            test_root: 0,
             toolchain: &toolchain,
             cxx_std: Some(CxxStd::Cxx17),
             cmake: Path::new("/tc/cmake"),
@@ -1292,6 +1396,7 @@ mod tests {
         let plan = plan(&PlanInput {
             units: &[app],
             root: 0,
+            test_root: 0,
             toolchain: &toolchain,
             cxx_std: Some(CxxStd::Cxx17),
             cmake: Path::new("/tc/cmake"),
@@ -1367,7 +1472,8 @@ mod tests {
         let gtest = Unit { out_dir: Some(gtest_dir.clone()), ..native("googletest") };
         let plan = planned(&[app, gtest], true);
 
-        let (compile, archive) = (&plan.actions[0], &plan.actions[1]);
+        let mut own = plan.actions.iter().filter(|action| action.package == "googletest");
+        let (compile, archive) = (own.next().unwrap(), own.next().unwrap());
         assert_eq!(compile.title(), "Compiling googletest src/googletest.cpp");
         assert_eq!(compile.output, gtest_dir.join("obj/googletest/src/googletest.cpp.o"));
         assert_eq!(

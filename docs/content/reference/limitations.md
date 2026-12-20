@@ -17,7 +17,8 @@ This page lists what fracht does not do.
 
 ## Manifest
 
-- **No optional dependencies, and no choice of a dependency's features.** A package can declare [`[features]`]({{< relref "reference/manifest.md#features" >}}) and the command line chooses those of the package you build, but every dependency is built with its default features, and a dependency is always required.
+- **Features only add, one set per package per build.** [Features]({{< relref "reference/manifest.md#features" >}}) cannot exclude each other, and a package cannot be built with two sets of features in one program. There are no weak dependency features (`dep?/feature`), no implicit features named after optional dependencies, no `required-features` for programs, and `--features` names features of the package you build only, not `<dependency>/<feature>`.
+- **Optional `git` and `url` dependencies of path dependencies are fetched anyway.** fracht reads the manifests of path, `git` and `url` dependencies before it knows which features are on, so it clones or downloads such a dependency even where no feature switches it on. It does not build it. Registry dependencies are downloaded only when needed.
 - **Dependencies cannot be conditional.** `[target.'cfg(…)']` tables change `[build]` and `[exports]`, not `[dependencies]` or `[dev-dependencies]`. A dependency is resolved, locked and built on every system.
 - **No workspaces.** One `Fracht.toml` is one package.
 - **No examples, benchmarks or build scripts.** A package has programs (`src/main.cpp`, `src/bin/`, `[[bin]]`) and test programs (`tests/`, `[[test]]`), nothing else.

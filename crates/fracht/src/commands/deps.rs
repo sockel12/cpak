@@ -1,9 +1,11 @@
 use std::path::Path;
 
 use fracht_core::brand;
-use fracht_core::feature::{FeatureName, FeatureSet};
+use fracht_core::feature::{FeatureEntry, FeatureName, FeatureSet, Selection};
 use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
-use fracht_core::manifest_edit::{self, DEPENDENCIES, DEV_DEPENDENCIES, NewDependency};
+use fracht_core::manifest_edit::{
+    self, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
+};
 use fracht_core::name::{PackageName, package_id};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
@@ -68,6 +70,15 @@ pub struct AddArgs {
     /// SHA-256 of the archive, as 64 hexadecimal digits
     #[arg(long, value_name = "HEX", requires = "url")]
     sha256: Option<String>,
+    /// Features of the package to switch on, separated by commas or spaces
+    #[arg(long, value_name = "FEATURES")]
+    features: Vec<String>,
+    /// Leave the package's `default` feature off
+    #[arg(long)]
+    no_default_features: bool,
+    /// Switch the package on only through a feature, which is added with its name
+    #[arg(long, conflicts_with = "dev")]
+    optional: bool,
     #[command(flatten)]
     network: NetworkOptions,
 }
@@ -81,14 +92,14 @@ pub struct RemoveArgs {
 }
 
 pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
-    let (graph, _) = workspace::load_graph(context, &args.network, &Locking::Keep)?;
-    let features = graph.features(&args.features.selection())?;
-    let _ = shell::stdout(&render(&graph, &features));
+    let (graph, _) =
+        workspace::load_graph(context, &args.network, &Locking::Keep, Some(&args.features))?;
+    let _ = shell::stdout(&render(&graph));
     Ok(())
 }
 
 pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
-    let (graph, _) = workspace::load_graph(context, &args.network, &Locking::Keep)?;
+    let (graph, _) = workspace::load_graph(context, &args.network, &Locking::Keep, None)?;
     context.shell.status(
         "Fetched",
         format!("{}; the build now works with --offline", counted(graph.nodes.len() - 1)),
@@ -98,7 +109,7 @@ pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
 
 pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let (graph, _) =
-        workspace::load_graph_ignoring_vendor_state(context, &args.network, &Locking::Keep)?;
+        workspace::load_graph_ignoring_vendor_state(context, &args.network, &Locking::Keep, None)?;
     let vendor_dir = graph.root().root.join(VENDOR_DIR);
     let lock_file = graph.root().root.join(brand::LOCK_FILE);
     let locked = Lockfile::parse(&fsx::read_to_string(&lock_file)?)?;
@@ -141,10 +152,10 @@ pub fn update(context: &Context, args: &UpdateArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
     let before = match graph::read_lockfile(&root.root.join(brand::LOCK_FILE))? {
         Some(lockfile) => locked(&lockfile),
-        None => versions(&workspace::load_graph(context, &args.network, &Locking::Keep)?.0),
+        None => versions(&workspace::load_graph(context, &args.network, &Locking::Keep, None)?.0),
     };
     let locking = Locking::Update(args.packages.clone());
-    let (after, _) = workspace::load_graph(context, &args.network, &locking)?;
+    let (after, _) = workspace::load_graph(context, &args.network, &locking, None)?;
     if !report_changes(context, &before, &versions(&after)) {
         context
             .shell
@@ -160,8 +171,8 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         None => (args.package.as_str(), None),
     };
     let name: PackageName = name.parse()?;
-    let with_version = |mut pairs: Vec<(&'static str, String)>| {
-        pairs.extend(requirement.clone().map(|requirement| ("version", requirement)));
+    let with_version = |mut pairs: Vec<(&'static str, manifest_edit::Value)>| {
+        pairs.extend(requirement.clone().map(|requirement| ("version", requirement.into())));
         NewDependency::Table(pairs)
     };
     let reference = [("tag", &args.tag), ("rev", &args.rev), ("branch", &args.branch)]
@@ -169,14 +180,16 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         .find_map(|(key, value)| Some((key, value.clone()?)));
 
     let dependency = match (&args.path, &args.git, &args.url, &args.sha256) {
-        (Some(path), ..) => with_version(vec![("path", path.clone())]),
+        (Some(path), ..) => with_version(vec![("path", path.clone().into())]),
         (_, Some(git), ..) => {
-            let reference = reference.ok_or("a git dependency needs --tag, --rev or --branch")?;
-            with_version(vec![("git", git.clone()), reference])
+            let (key, reference) =
+                reference.ok_or("a git dependency needs --tag, --rev or --branch")?;
+            with_version(vec![("git", git.clone().into()), (key, reference.into())])
         }
-        (_, _, Some(url), Some(sha256)) => {
-            NewDependency::Table(vec![("url", url.clone()), ("sha256", sha256.clone())])
-        }
+        (_, _, Some(url), Some(sha256)) => NewDependency::Table(vec![
+            ("url", url.clone().into()),
+            ("sha256", sha256.clone().into()),
+        ]),
         _ => {
             let requirement = match requirement {
                 Some(requirement) => requirement,
@@ -201,20 +214,41 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
             };
             match &args.registry {
                 Some(registry) => NewDependency::Table(vec![
-                    ("version", requirement),
-                    ("registry", registry.clone()),
+                    ("version", requirement.into()),
+                    ("registry", registry.clone().into()),
                 ]),
                 None => NewDependency::Requirement(requirement),
             }
         }
     };
 
+    let choices = FeatureChoices {
+        features: Selection::new(args.features.iter().map(String::as_str), false, false).features,
+        no_default_features: args.no_default_features,
+        optional: args.optional,
+    };
+    let dependency = dependency.with(&choices);
     let table = if args.dev { DEV_DEPENDENCIES } else { DEPENDENCIES };
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
-    let edited = manifest_edit::add(&original, table, &name, &dependency)?;
+    let mut edited = manifest_edit::add(&original, table, &name, &dependency)?;
+    let switched_on = args.optional
+        && !root
+            .manifest
+            .features
+            .entries()
+            .any(|(_, entry)| *entry == FeatureEntry::Dependency(name.clone()));
+    if switched_on {
+        edited = manifest_edit::add_feature_entry(&edited, name.as_str(), &format!("dep:{name}"))?;
+    }
     rewrite_manifest(context, &args.network, &manifest_path, &original, &edited)?;
     context.shell.status("Added", format!("{name} to [{table}]"));
+    if switched_on {
+        context.shell.note(format!(
+            "the feature `{name}` under [features] switches it on: `{} build --features {name}`",
+            brand::TOOL_NAME
+        ));
+    }
     Ok(())
 }
 
@@ -260,9 +294,9 @@ fn rewrite_manifest(
     original: &str,
     edited: &str,
 ) -> crate::Result<()> {
-    let before = workspace::load_graph(context, network, &Locking::Keep).ok();
+    let before = workspace::load_graph(context, network, &Locking::Keep, None).ok();
     fsx::write(path, edited)?;
-    match workspace::load_graph(context, network, &Locking::Keep) {
+    match workspace::load_graph(context, network, &Locking::Keep, None) {
         Ok((after, _)) => {
             if let Some((before, _)) = before {
                 report_changes(context, &versions(&before), &versions(&after));
@@ -339,20 +373,17 @@ fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> boo
     changed
 }
 
-fn render(graph: &Graph, features: &[FeatureSet]) -> String {
-    struct Tree<'a> {
-        graph: &'a Graph,
-        features: &'a [FeatureSet],
+/// The packages that `fracht test` builds. A package's features are those
+/// of `fracht build`, followed by those of `fracht test` where they differ;
+/// a dependency that only the tests switch on is marked `[tests]`.
+fn render(graph: &Graph) -> String {
+    fn names(features: &FeatureSet) -> String {
+        if features.is_empty() {
+            return "none".to_owned();
+        }
+        features.iter().map(FeatureName::as_str).collect::<Vec<_>>().join(", ")
     }
-    fn line(
-        tree: &Tree<'_>,
-        index: usize,
-        note: &str,
-        prefix: &str,
-        branch: &str,
-        out: &mut String,
-    ) {
-        let graph = tree.graph;
+    fn line(graph: &Graph, index: usize, note: &str, prefix: &str, branch: &str, out: &mut String) {
         let node = &graph.nodes[index];
         let package = &node.package.manifest.package;
         let origin = match &node.origin {
@@ -366,10 +397,19 @@ fn render(graph: &Graph, features: &[FeatureSet]) -> String {
             }
             Origin::Vendored(_) => format!(" ({VENDOR_DIR})"),
         };
-        let on = tree.features.get(index).filter(|on| !on.is_empty()).map(|on| {
-            let names: Vec<&str> = on.iter().map(FeatureName::as_str).collect();
-            format!(" features: {}", names.join(", "))
-        });
+        let build = graph.build.members.get(index).and_then(Option::as_ref);
+        let test = graph.test.members.get(index).and_then(Option::as_ref);
+        let on = match (build, test) {
+            (Some(build), Some(test)) if build.features != test.features => Some(format!(
+                " features: {}; with tests: {}",
+                names(&build.features),
+                names(&test.features)
+            )),
+            (Some(member), _) | (None, Some(member)) => Some(member)
+                .filter(|member| !member.features.is_empty())
+                .map(|member| format!(" features: {}", names(&member.features))),
+            (None, None) => None,
+        };
         out.push_str(&format!(
             "{prefix}{branch}{} {}{origin}{note}{}\n",
             package.name,
@@ -377,7 +417,12 @@ fn render(graph: &Graph, features: &[FeatureSet]) -> String {
             on.unwrap_or_default()
         ));
 
-        let dependencies = node.dependencies.iter().map(|&dependency| (dependency, ""));
+        let in_build =
+            |dependency: &usize| build.is_none_or(|b| b.dependencies.contains(dependency));
+        let dependencies = node
+            .dependencies
+            .iter()
+            .map(|&dependency| (dependency, if in_build(&dependency) { "" } else { " [tests]" }));
         let dev = node.dev_dependencies.iter().map(|&dependency| (dependency, " [dev]"));
         let children: Vec<(usize, &str)> = dependencies.chain(dev).collect();
         let below = match branch {
@@ -387,11 +432,11 @@ fn render(graph: &Graph, features: &[FeatureSet]) -> String {
         };
         for (position, (child, note)) in children.iter().enumerate() {
             let branch = if position + 1 == children.len() { "└── " } else { "├── " };
-            line(tree, *child, note, &below, branch, out);
+            line(graph, *child, note, &below, branch, out);
         }
     }
     let mut out = String::new();
-    line(&Tree { graph, features }, 0, "", "", "", &mut out);
+    line(graph, 0, "", "", "", &mut out);
     out
 }
 

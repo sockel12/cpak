@@ -70,7 +70,7 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `package.manifest` | The path of `Fracht.toml`. |
 | `package.cxx-std` | `cxx-std` as the manifest spells it, such as `17` or `gnu17`. Left out if the manifest has none. |
 | `package.c-std` | `c-std` as the manifest spells it, such as `11` or `gnu11`. Left out if the manifest has none. |
-| `package.features` | The [`[features]`]({{< relref "reference/manifest.md#features" >}}) table as the manifest writes it: each feature with the features it lists. Left out if the package declares none. |
+| `package.features` | The [`[features]`]({{< relref "reference/manifest.md#features" >}}) table as the manifest writes it: each feature with the entries it lists, such as `"tls"`, `"dep:openssl"` or `"curl/ssl"`. Left out if the package declares none. |
 | `build.profile` | `dev`, or `release` with `--release`. |
 | `build.target` | The triple given with `--target`. Left out without `--target`: then the target is the compiler's, which this command does not ask. |
 | `build.directory` | The [output directory]({{< relref "reference/build-output.md" >}}) of that profile and target: `build/<profile>`, or `build/target/<triple>/<profile>`. |
