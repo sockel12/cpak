@@ -26,7 +26,10 @@ type Fact = External<PackageName, Versions, String>;
 type Terms = Map<PackageName, Term<Versions>>;
 type Mentions = RefCell<BTreeMap<PackageName, BTreeSet<Version>>>;
 
-pub(super) fn explain(tree: &Tree, catalog: &Catalog<'_>) -> String {
+pub(super) fn explain<E: std::error::Error + 'static>(
+    tree: &Tree,
+    catalog: &Catalog<'_, E>,
+) -> String {
     let wording =
         Wording { catalog, explained: Mentions::default(), passed_over: Mentions::default() };
     let mut text = match wording.spell_out(tree) {
@@ -55,8 +58,8 @@ pub(super) fn explain(tree: &Tree, catalog: &Catalog<'_>) -> String {
     text
 }
 
-struct Wording<'a> {
-    catalog: &'a Catalog<'a>,
+struct Wording<'a, E> {
+    catalog: &'a Catalog<'a, E>,
     /// Rejected versions whose rejection is a step of the proof.
     explained: Mentions,
     /// Rejected versions that a quoted requirement would otherwise have
@@ -95,7 +98,7 @@ impl Declaration {
     }
 }
 
-impl Wording<'_> {
+impl<E: std::error::Error + 'static> Wording<'_, E> {
     fn root(&self) -> &PackageName {
         self.catalog.request.root
     }
@@ -385,7 +388,9 @@ fn because(opening: &str, causes: &[String], consequence: &str) -> String {
     format!("{opening} {}, {consequence}.", causes.join(" and "))
 }
 
-impl ReportFormatter<PackageName, Versions, String> for Wording<'_> {
+impl<E: std::error::Error + 'static> ReportFormatter<PackageName, Versions, String>
+    for Wording<'_, E>
+{
     type Output = String;
 
     fn format_external(&self, external: &Fact) -> String {
