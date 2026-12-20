@@ -116,6 +116,21 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, IndexError> {
         .collect()
 }
 
+/// Whether two versions are one release. Build metadata does not tell
+/// releases apart (SemVer 2.0, section 10). Case is ignored because on a
+/// case-insensitive file system `1.0.0-RC1` and `1.0.0-rc1` would share one
+/// archive path.
+pub fn is_same_release(a: &Version, b: &Version) -> bool {
+    (a.major, a.minor, a.patch) == (b.major, b.minor, b.patch)
+        && a.pre.as_str().eq_ignore_ascii_case(b.pre.as_str())
+}
+
+/// Whether two names stand for one package: `-` and `_` count as the same,
+/// as crates.io treats them.
+pub fn is_same_name(a: &PackageName, b: &PackageName) -> bool {
+    a.as_str().replace('-', "_") == b.as_str().replace('-', "_")
+}
+
 /// One change that `fracht publish` or `fracht yank` makes to an index file
 /// on plain storage. Each is applied to the file as it is read just before
 /// writing, so that the lines of other writers stay, and checked again after
@@ -290,6 +305,22 @@ mod tests {
         assert_eq!(entries, [first.clone(), IndexEntry { yanked: true, ..second }]);
         assert_eq!(yank.check(&entries), ChangeState::Holds);
         assert_eq!(yank.check(&[first]), ChangeState::NoSuchVersion);
+    }
+
+    #[test]
+    fn build_metadata_and_case_do_not_make_another_release() {
+        let version = |text: &str| -> Version { text.parse().unwrap() };
+        assert!(is_same_release(&version("1.0.0"), &version("1.0.0+build.2")));
+        assert!(is_same_release(&version("1.0.0-rc1+a"), &version("1.0.0-RC1+b")));
+        assert!(!is_same_release(&version("1.0.0-rc1"), &version("1.0.0")));
+        assert!(!is_same_release(&version("1.0.0"), &version("1.0.1")));
+    }
+
+    #[test]
+    fn dash_and_underscore_make_no_other_name() {
+        assert!(is_same_name(&name("my-lib_x"), &name("my_lib-x")));
+        assert!(is_same_name(&name("ab"), &name("ab")));
+        assert!(!is_same_name(&name("ab-c"), &name("abc")));
     }
 
     #[test]

@@ -6,7 +6,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use fracht_core::index::{IndexEntry, IndexError, index_path, parse_index};
+use fracht_core::index::{
+    IndexEntry, IndexError, index_path, is_same_name, is_same_release, parse_index,
+};
 use fracht_core::name::PackageName;
 use fracht_core::version::Version;
 
@@ -149,11 +151,8 @@ impl Storage {
         Ok(Yanked::Updated)
     }
 
-    /// A package already here whose name differs from `name` only by `-`
-    /// and `_`, as crates.io treats them as the same.
+    /// A package already here whose name differs from `name` only by `-` and `_`.
     fn spelled_otherwise(&self, name: &PackageName) -> Result<Option<PackageName>, StorageError> {
-        let normalized = |text: &str| text.replace('-', "_");
-        let wanted = normalized(name.as_str());
         // Only the first four characters choose the index directory.
         let separators: Vec<usize> = name
             .as_str()
@@ -181,12 +180,11 @@ impl Storage {
             };
             for found in entries {
                 let found = found.map_err(io_error("list", dir))?.file_name();
-                let Some(found) = found.to_str() else { continue };
-                if found != name.as_str()
-                    && normalized(found) == wanted
-                    && let Ok(existing) = found.parse()
-                {
-                    return Ok(Some(existing));
+                let Some(Ok(found)) = found.to_str().map(str::parse::<PackageName>) else {
+                    continue;
+                };
+                if found != *name && is_same_name(&found, name) {
+                    return Ok(Some(found));
                 }
             }
         }
@@ -202,14 +200,6 @@ impl Storage {
         // leaves nothing in a state that the next writer could not handle.
         self.write_lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// Build metadata does not tell releases apart (SemVer 2.0, section 10). Case
-/// is ignored because on a case-insensitive file system `1.0.0-RC1` and
-/// `1.0.0-rc1` would share one archive path.
-fn is_same_release(a: &Version, b: &Version) -> bool {
-    (a.major, a.minor, a.patch) == (b.major, b.minor, b.patch)
-        && a.pre.as_str().eq_ignore_ascii_case(b.pre.as_str())
 }
 
 fn parse(index_file: &Path, index: &str) -> Result<Vec<IndexEntry>, StorageError> {
