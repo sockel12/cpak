@@ -176,6 +176,13 @@ impl Assert {
         &self.stdout
     }
 
+    /// Standard output as one JSON document.
+    #[track_caller]
+    pub fn stdout_json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.stdout)
+            .unwrap_or_else(|error| panic!("stdout is not JSON: {error}\n{}", self.report()))
+    }
+
     pub fn code(&self) -> Option<i32> {
         self.status.code()
     }
