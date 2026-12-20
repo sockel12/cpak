@@ -46,6 +46,8 @@ fn run_checks() -> io::Result<bool> {
             .env("HOME", "/root")
             .env("TMPDIR", "/tmp")
             .env("FRACHT_TEST_BIN_DIR", "/bin")
+            // Shows what the tests write, such as why one skipped.
+            .env("RUST_TEST_NOCAPTURE", "1")
             .status()
             .inspect_err(|error| println!("cannot start {label}: {error}"))
             .is_ok_and(|status| status.success());

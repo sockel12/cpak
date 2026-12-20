@@ -13,10 +13,11 @@ use crate::third_party;
 
 /// The oldest machines fracht supports run this target.
 pub const BASELINE: &str = "i686-unknown-linux-musl";
+pub const X86_64: &str = "x86_64-unknown-linux-musl";
 
 const TARGETS: &[(&str, Machine)] = &[
     (BASELINE, Machine::X86),
-    ("x86_64-unknown-linux-musl", Machine::X86_64),
+    (X86_64, Machine::X86_64),
     ("aarch64-unknown-linux-musl", Machine::Aarch64),
 ];
 /// fracht links the language server only into 64-bit builds (see its
@@ -38,11 +39,15 @@ pub fn dir(target: &str) -> PathBuf {
 }
 
 pub fn built_baseline() -> Result<PathBuf> {
-    let dir = dir(BASELINE);
+    built(BASELINE)
+}
+
+pub fn built(target: &str) -> Result<PathBuf> {
+    let dir = dir(target);
     if dir.join("fracht").is_file() {
         Ok(dir)
     } else {
-        Err(format!("no {BASELINE} binaries; run `cargo xtask dist` first").into())
+        Err(format!("no {target} binaries; run `cargo xtask dist` first").into())
     }
 }
 

@@ -38,6 +38,7 @@ jobs:
       - run: cargo xtask dist
       - run: cargo xtask centos6
       - run: cargo xtask kernel-smoke
+      - run: cargo xtask kernel-smoke 3.10
       - name: Pack
         env:
           VERSION: ${{ steps.version.outputs.version }}
