@@ -191,10 +191,10 @@ impl Code {
     fn find(dir: &Path) -> crate::Result<Self> {
         let code_below = |sub: &str| -> crate::Result<Vec<String>> {
             let files = fsx::files_below(&dir.join(sub))?;
-            Ok(files.into_iter().filter(|file| template::is_code(file)).collect())
+            Ok(files.into_iter().filter(|file| layout::is_code(file)).collect())
         };
         let src = code_below(layout::SOURCE_DIR)?;
-        let main = src.iter().find(|file| template::is_main(file)).cloned();
+        let main = src.iter().find(|file| layout::is_main_source(file)).cloned();
         let in_tests = !code_below(layout::TEST_DIR)?.is_empty();
         Ok(Self { in_src: !src.is_empty(), in_tests, main })
     }

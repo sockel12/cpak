@@ -591,6 +591,17 @@ mod tests {
         assert!(is_code("src/v1.2/a.hpp") && !is_code("src/v1.cpp/readme"));
     }
 
+    #[test]
+    fn main_source_is_main_with_a_source_extension_directly_in_src() {
+        for main in ["main.cpp", "main.cc", "main.cxx", "main.c++", "main.C", "main.CPP", "main.c"]
+        {
+            assert!(is_main_source(main), "{main}");
+        }
+        for other in ["bin/main.cpp", "main.hpp", "main.Cpp", "main.x.cpp", "domain.cpp"] {
+            assert!(!is_main_source(other), "{other}");
+        }
+    }
+
     fn files(paths: &[&str]) -> Vec<String> {
         paths.iter().map(|path| (*path).to_owned()).collect()
     }
