@@ -12,7 +12,7 @@ use super::{Lists, Manifest, Table};
 use crate::name::SystemLib;
 use crate::path::RelativePath;
 use crate::placeholder::Expandable;
-use crate::target::{Cfg, CompilerKind, Target};
+use crate::target::{Cfg, CfgFacts};
 
 /// The `[target.'cfg(…)']` tables, in the order in which their conditions
 /// first appear in the file.
@@ -69,7 +69,8 @@ struct TargetSettings {
 conditional_table!(
     TargetSettings, "",
     unconditional: [
-        "package", "dependencies", "dev-dependencies", "profile", "tools", "source", "target"
+        "package", "dependencies", "dev-dependencies", "profile", "tools", "source", "target",
+        "features"
     ],
     { "build" => build, "exports" => exports }
 );
@@ -153,14 +154,14 @@ impl Manifest {
         std::iter::once((Table::Build(None), &self.build.exclude[..])).chain(conditional).collect()
     }
 
-    /// The manifest as it reads on `target` with a compiler of the kind
-    /// `compiler`: the lists of the target tables that apply are appended to
-    /// the unconditional ones, in file order, and no target table is left.
-    pub fn for_target(&self, target: &Target, compiler: CompilerKind) -> Self {
+    /// The manifest as it reads where `facts` hold: the lists of the target
+    /// tables that apply are appended to the unconditional ones, in file
+    /// order, and no target table is left.
+    pub fn for_target(&self, facts: &CfgFacts<'_>) -> Self {
         let mut manifest = self.clone();
         manifest.target = Targets::default();
         let (build, exports) = (&mut manifest.build, &mut manifest.exports);
-        for table in self.target.iter().filter(|table| table.cfg.matches(target, compiler)) {
+        for table in self.target.iter().filter(|table| table.cfg.matches(facts)) {
             let (more, more_exports) = (&table.build, &table.exports);
             build.lists.extend(&more.lists);
             build.exclude.extend(more.exclude.iter().cloned());
@@ -180,14 +181,26 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feature::FeatureSet;
     use crate::manifest::testing::parse_with;
+    use crate::target::{CompilerKind, Target};
 
     const LINUX_GCC: (&str, CompilerKind) = ("x86_64-pc-linux-gnu", CompilerKind::Gcc);
     const MAC_CLANG: (&str, CompilerKind) = ("arm64-apple-darwin25.1.0", CompilerKind::Clang);
     const MINGW_GCC: (&str, CompilerKind) = ("x86_64-w64-mingw32", CompilerKind::Gcc);
 
     fn on(manifest: &Manifest, (triple, compiler): (&str, CompilerKind)) -> Manifest {
-        manifest.for_target(&Target::from_triple(triple), compiler)
+        with(manifest, (triple, compiler), &[])
+    }
+
+    fn with(
+        manifest: &Manifest,
+        (triple, compiler): (&str, CompilerKind),
+        on: &[&str],
+    ) -> Manifest {
+        let target = Target::from_triple(triple);
+        let features: FeatureSet = on.iter().map(|name| name.parse().unwrap()).collect();
+        manifest.for_target(&CfgFacts { target: &target, compiler, features: &features })
     }
 
     const PER_PLATFORM: &str = "\
@@ -434,6 +447,51 @@ defines = [\"WIN\"]
                 format!("[build.test] needs the fixed layout, but this package {reason}");
             assert!(error.starts_with(&expected), "{error}");
         }
+    }
+
+    #[test]
+    fn feature_tables_apply_where_the_feature_is_on() {
+        let manifest = parse_with(
+            "[features]\ndefault = [\"tls\"]\ntls = []\ncompress = []\n\
+             [build.cmake]\n\
+             [target.'cfg(feature = \"tls\")'.exports]\ndefines = [\"HTTP_TLS\"]\n\
+             [target.'cfg(not(feature = \"tls\"))'.build]\nexclude = [\"src/tls/**\"]\n\
+             [target.'cfg(all(unix, feature = \"compress\"))'.build]\ndefines = [\"ZIP\"]\n",
+        )
+        .unwrap();
+        let tls = with(&manifest, LINUX_GCC, &["default", "tls"]);
+        assert_eq!(tls.exports.lists.defines, ["HTTP_TLS"]);
+        assert!(tls.build.exclude.is_empty() && tls.build.lists.defines.is_empty());
+        let plain = with(&manifest, LINUX_GCC, &["compress"]);
+        assert!(plain.exports.lists.defines.is_empty());
+        assert_eq!(plain.build.exclude.len(), 1);
+        assert_eq!(plain.build.lists.defines, ["ZIP"]);
+        assert!(with(&manifest, MINGW_GCC, &["compress"]).build.lists.defines.is_empty());
+    }
+
+    #[test]
+    fn a_condition_on_an_undeclared_feature_lists_the_declared_ones() {
+        let error = parse_with(
+            "[features]\ntls = []\ncompress = []\n[target.'cfg(any(unix, feature = \"tsl\"))'.build]\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            "[target.'cfg(any(unix, feature = \"tsl\"))'] names the feature `tsl`, which this \
+             package does not declare, so the table would never apply\n  \
+             its features are `compress` and `tls`; correct the name or declare the feature \
+             under [features]"
+        );
+        let error = parse_with("[target.'cfg(feature = \"tls\")'.exports]\n").unwrap_err();
+        assert!(
+            error.to_string().ends_with(
+                "would never apply\n  it has no [features] table; declare the feature there"
+            ),
+            "{error}"
+        );
+        let error = parse_with("[target.'cfg(unix)'.features]\n").unwrap_err().to_string();
+        assert!(error.contains("`features` cannot be made conditional"), "{error}");
     }
 
     #[test]

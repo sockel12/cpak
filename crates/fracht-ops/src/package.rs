@@ -6,7 +6,7 @@ use fracht_core::layout::{self, AngleInclude, LayoutError, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError, Table};
 use fracht_core::placeholder::{Expandable, Facts};
 use fracht_core::plan::{CMakeBuild, Unit};
-use fracht_core::target::{CompilerKind, Target};
+use fracht_core::target::CfgFacts;
 use fracht_core::{brand, cmake};
 
 use crate::fsx::{self, IoError};
@@ -206,13 +206,13 @@ impl Package {
         Ok(self)
     }
 
-    /// The package as it is built for `target` by a compiler of the kind
-    /// `compiler`: with the settings and sources of the target tables that apply.
-    pub fn for_target(&self, target: &Target, compiler: CompilerKind) -> Self {
-        let manifest = self.manifest.for_target(target, compiler);
+    /// The package as it is built where `facts` hold: with the settings and
+    /// sources of the target tables that apply.
+    pub fn for_target(&self, facts: &CfgFacts<'_>) -> Self {
+        let manifest = self.manifest.for_target(facts);
         let mut sources = self.sources.clone();
         let tables = self.manifest.target.iter().zip(&self.conditional_sources);
-        for (_, files) in tables.filter(|(table, _)| table.cfg.matches(target, compiler)) {
+        for (_, files) in tables.filter(|(table, _)| table.cfg.matches(facts)) {
             sources.library.extend(files.iter().cloned());
         }
         if sources.library.len() > self.sources.library.len() {

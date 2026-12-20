@@ -9,6 +9,7 @@ pub mod cycle;
 pub mod depfile;
 pub mod diagnostic;
 pub mod doctor;
+pub mod feature;
 pub mod index;
 pub mod language;
 pub mod layout;

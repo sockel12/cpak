@@ -9,6 +9,7 @@ use std::time::Instant;
 use fracht_core::c_std::CStd;
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::diagnostic::Place;
+use fracht_core::feature::Selection;
 use fracht_core::manifest::{ManifestError, Profile, ProfileKind};
 use fracht_core::message;
 use fracht_core::name::package_id;
@@ -44,7 +45,29 @@ pub struct BuildOptions {
     #[arg(long, value_name = "TRIPLE")]
     target: Option<TargetName>,
     #[command(flatten)]
+    pub features: FeatureOptions,
+    #[command(flatten)]
     pub network: NetworkOptions,
+}
+
+#[derive(clap::Args)]
+pub struct FeatureOptions {
+    /// Features of the package to switch on, separated by commas or spaces
+    #[arg(long, value_name = "FEATURES")]
+    features: Vec<String>,
+    /// Switch on every feature of the package
+    #[arg(long)]
+    all_features: bool,
+    /// Leave the package's `default` feature off
+    #[arg(long)]
+    no_default_features: bool,
+}
+
+impl FeatureOptions {
+    pub fn selection(&self) -> Selection {
+        let values = self.features.iter().map(String::as_str);
+        Selection::new(values, self.all_features, self.no_default_features)
+    }
 }
 
 #[derive(clap::Args)]
@@ -201,7 +224,8 @@ impl Workspace {
         let target = toolchain.target.target();
         profile.check_target(&target, profile_kind)?;
         let compiler = CompilerKind::from(toolchain.id.vendor);
-        let units = graph.units(&target, compiler, |node, fixed_inputs| {
+        let features = graph.features(&options.features.selection())?;
+        let units = graph.units(&target, compiler, &features, |node, fixed_inputs| {
             let package = &node.package.manifest.package;
             let id = package_id(&package.name, &package.version);
             plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])

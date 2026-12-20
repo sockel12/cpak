@@ -2,6 +2,7 @@
 //! programs and test programs, and the dependencies `Fracht.lock` records,
 //! as JSON for editors and other tools.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -9,6 +10,7 @@ use serde::Serialize;
 use crate::brand;
 use crate::c_std::CStd;
 use crate::cxx_std::CxxStandard;
+use crate::feature::{FeatureName, FeatureSet};
 use crate::layout::{self, Linked, Sources};
 use crate::lockfile::Lockfile;
 use crate::manifest::{Dependency, Manifest, ProfileKind};
@@ -41,6 +43,9 @@ pub struct Package {
     pub cxx_std: Option<CxxStandard>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub c_std: Option<CStd>,
+    /// `[features]` as written, if the package has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub features: Option<BTreeMap<FeatureName, Vec<FeatureName>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -51,6 +56,9 @@ pub struct Build {
     pub target: Option<String>,
     pub directory: String,
     pub compile_commands: String,
+    /// The features that are on, if the package declares any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<FeatureName>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -95,11 +103,14 @@ pub struct Input<'a> {
     pub sources: &'a Sources,
     pub profile: ProfileKind,
     pub target: Option<&'a TargetName>,
+    /// The features the command line switches on.
+    pub features: &'a FeatureSet,
     pub lockfile: Option<&'a Lockfile>,
 }
 
 pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
-    let Input { root, manifest, sources, profile, target, lockfile } = *input;
+    let Input { root, manifest, sources, profile, target, features, lockfile } = *input;
+    let declared = (!manifest.features.is_empty()).then_some(&manifest.features);
     let name = manifest.package.name.as_str();
     let out_dir = layout::out_dir(root, target, profile);
     let path = |linked: &Linked<'_>| text(&layout::executable_path(&out_dir, &linked.file));
@@ -135,12 +146,17 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
             manifest: text(&root.join(brand::MANIFEST_FILE))?,
             cxx_std: manifest.package.cxx_std,
             c_std: manifest.package.c_std,
+            features: declared.map(|declared| {
+                let table = declared.iter().map(|(name, entries)| (name.clone(), entries.to_vec()));
+                table.collect()
+            }),
         },
         build: Build {
             profile: profile.dir_name(),
             target: target.map(ToString::to_string),
             directory: text(&out_dir)?,
             compile_commands: text(&layout::compile_commands_file(root))?,
+            features: declared.map(|_| features.iter().cloned().collect()),
         },
         programs,
         tests,
@@ -210,9 +226,12 @@ mod tests {
             sources,
             profile: ProfileKind::Dev,
             target: None,
+            features: &NO_FEATURES,
             lockfile: None,
         }
     }
+
+    static NO_FEATURES: FeatureSet = FeatureSet::new();
 
     #[test]
     fn small_package_renders_exactly_so() {
@@ -320,6 +339,23 @@ mod tests {
         assert_eq!(metadata.tests[0].path, format!("{out_dir}/bin/app-tests"));
         assert!(!metadata.tests[0].googletest);
         assert!(!metadata.render().contains("\"c-std\""));
+    }
+
+    #[test]
+    fn declared_features_and_those_on_are_reported_where_there_are_any() {
+        let manifest = manifest("[features]\ndefault = [\"tls\"]\ntls = []\nzip = []\n");
+        let sources = arranged(&manifest, &["src/main.cpp"]);
+        let on: FeatureSet = ["zip".parse().unwrap()].into();
+        let metadata = describe(&Input { features: &on, ..input(&manifest, &sources) }).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&metadata.render()).unwrap();
+        assert_eq!(
+            json["package"]["features"],
+            serde_json::json!({ "default": ["tls"], "tls": [], "zip": [] })
+        );
+        assert_eq!(json["build"]["features"], serde_json::json!(["zip"]));
+        let none: FeatureSet = FeatureSet::new();
+        let metadata = describe(&Input { features: &none, ..input(&manifest, &sources) }).unwrap();
+        assert!(metadata.render().contains("\"features\": []"));
     }
 
     #[test]

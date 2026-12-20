@@ -8,6 +8,7 @@ use serde::Deserialize;
 use crate::c_std::CStd;
 use crate::checksum::Sha256;
 use crate::cxx_std::CxxStandard;
+use crate::feature::Features;
 use crate::layout;
 use crate::name::PackageName;
 use crate::version::{Version, VersionReq};
@@ -56,6 +57,8 @@ pub struct Manifest {
     pub test_programs: Vec<ProgramTable>,
     #[serde(default)]
     pub target: Targets,
+    #[serde(default)]
+    pub features: Features,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -120,6 +123,11 @@ pub enum ManifestError {
          leave files out on some systems with `exclude` under [target.'cfg(…)'.build]"
     )]
     TargetSourcesWithoutSources { cfg: String },
+    #[error(
+        "[target.'{cfg}'] names the feature `{feature}`, which this package does not declare, \
+         so the table would never apply\n  {declared}"
+    )]
+    UnknownCfgFeature { cfg: String, feature: String, declared: String },
 }
 
 impl Manifest {
@@ -164,8 +172,32 @@ impl Manifest {
             }
         }
         manifest.check_targets()?;
+        manifest.check_cfg_features()?;
         manifest.check_empty_entries()?;
         Ok(manifest)
+    }
+
+    fn check_cfg_features(&self) -> Result<(), ManifestError> {
+        for table in self.target.iter() {
+            let unknown =
+                table.cfg.features().into_iter().find(|name| !self.features.contains(name));
+            if let Some(feature) = unknown {
+                let declared = if self.features.is_empty() {
+                    "it has no [features] table; declare the feature there".to_owned()
+                } else {
+                    format!(
+                        "its features are {}; correct the name or declare the feature under [features]",
+                        self.features.listed()
+                    )
+                };
+                return Err(ManifestError::UnknownCfgFeature {
+                    cfg: table.cfg.to_string(),
+                    feature: feature.to_owned(),
+                    declared,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// A native package follows the fixed `include/`, `src/`, `tests/` layout.

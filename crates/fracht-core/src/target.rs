@@ -4,6 +4,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::feature::FeatureSet;
 use crate::toolchain::Vendor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,6 +301,7 @@ enum Expression {
     Os(Os),
     Arch(Arch),
     Compiler(CompilerKind),
+    Feature(String),
     Unix,
     Windows,
     All(Vec<Expression>),
@@ -307,27 +309,54 @@ enum Expression {
     Not(Box<Expression>),
 }
 
+/// What a condition is evaluated against: the system and compiler of the
+/// build, and the features that are on for the package.
+#[derive(Clone, Copy, Debug)]
+pub struct CfgFacts<'a> {
+    pub target: &'a Target,
+    pub compiler: CompilerKind,
+    pub features: &'a FeatureSet,
+}
+
 impl Cfg {
-    pub fn matches(&self, target: &Target, compiler: CompilerKind) -> bool {
-        self.expression.matches(target, compiler)
+    pub fn matches(&self, facts: &CfgFacts<'_>) -> bool {
+        self.expression.matches(facts)
     }
 
     pub fn as_str(&self) -> &str {
         &self.text
     }
+
+    /// The features the condition names, each once, in the order they are written.
+    pub fn features(&self) -> Vec<&str> {
+        let mut found = Vec::new();
+        self.expression.features(&mut found);
+        found
+    }
 }
 
 impl Expression {
-    fn matches(&self, target: &Target, compiler: CompilerKind) -> bool {
+    fn matches(&self, facts: &CfgFacts<'_>) -> bool {
+        let CfgFacts { target, compiler, features } = facts;
         match self {
             Self::Os(os) => target.os == Some(*os),
             Self::Arch(arch) => target.arch == Some(*arch),
-            Self::Compiler(kind) => compiler == *kind,
+            Self::Compiler(kind) => compiler == kind,
+            Self::Feature(name) => features.contains(name.as_str()),
             Self::Unix => target.os.is_some_and(Os::is_unix),
             Self::Windows => target.os == Some(Os::Windows),
-            Self::All(all) => all.iter().all(|each| each.matches(target, compiler)),
-            Self::Any(any) => any.iter().any(|each| each.matches(target, compiler)),
-            Self::Not(inner) => !inner.matches(target, compiler),
+            Self::All(all) => all.iter().all(|each| each.matches(facts)),
+            Self::Any(any) => any.iter().any(|each| each.matches(facts)),
+            Self::Not(inner) => !inner.matches(facts),
+        }
+    }
+
+    fn features<'a>(&'a self, found: &mut Vec<&'a str>) {
+        match self {
+            Self::Feature(name) if !found.contains(&name.as_str()) => found.push(name),
+            Self::All(list) | Self::Any(list) => list.iter().for_each(|each| each.features(found)),
+            Self::Not(inner) => inner.features(found),
+            _ => {}
         }
     }
 }
@@ -338,7 +367,7 @@ impl fmt::Display for Cfg {
     }
 }
 
-const KEYS: &str = "`os`, `arch` and `compiler`";
+const KEYS: &str = "`os`, `arch`, `compiler` and `feature`";
 const WORDS: &str = "`unix` and `windows`";
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -368,6 +397,7 @@ fn example(key: &str) -> &'static str {
     match key {
         "arch" => "x86_64",
         "compiler" => "gcc",
+        "feature" => "tls",
         _ => "linux",
     }
 }
@@ -540,6 +570,7 @@ impl<'a> Parser<'_, 'a> {
                     "compiler" => {
                         value_of("compiler", &CompilerKind::ALL, value).map(Expression::Compiler)
                     }
+                    "feature" => Ok(Expression::Feature(value.to_owned())),
                     _ => Err(CfgError::UnknownKey(word.to_owned())),
                 }
             }
@@ -548,6 +579,7 @@ impl<'a> Parser<'_, 'a> {
             "os" => Err(CfgError::MissingValue("os")),
             "arch" => Err(CfgError::MissingValue("arch")),
             "compiler" => Err(CfgError::MissingValue("compiler")),
+            "feature" => Err(CfgError::MissingValue("feature")),
             _ => Err(CfgError::UnknownWord { word: word.to_owned() }),
         }
     }
@@ -730,7 +762,9 @@ mod tests {
     }
 
     fn holds(text: &str, triple: &str, compiler: CompilerKind) -> bool {
-        cfg(text).matches(&Target::from_triple(triple), compiler)
+        let target = Target::from_triple(triple);
+        let features = ["tls".parse().unwrap()].into();
+        cfg(text).matches(&CfgFacts { target: &target, compiler, features: &features })
     }
 
     #[test]
@@ -769,6 +803,9 @@ mod tests {
             ("cfg(any())", linux, Gcc, false),
             ("  cfg ( all ( unix ,windows, ) )\n", linux, Gcc, false),
             ("cfg(any(unix,))", linux, Gcc, true),
+            ("cfg(feature = \"tls\")", linux, Gcc, true),
+            ("cfg(feature = \"zlib\")", linux, Gcc, false),
+            ("cfg(all(unix, not(feature = \"zlib\")))", mac, Clang, true),
         ] {
             assert_eq!(holds(text, triple, compiler), expected, "{text} on {triple} {compiler}");
         }
@@ -782,6 +819,14 @@ mod tests {
             let negated = format!("cfg(not({}))", &text[4..text.len() - 1]);
             assert!(holds(&negated, unknown, CompilerKind::Gcc), "{negated}");
         }
+    }
+
+    #[test]
+    fn features_are_named_once_in_order() {
+        let condition =
+            cfg("cfg(any(feature = \"b\", not(feature = \"a\"), all(unix, feature = \"b\")))");
+        assert_eq!(condition.features(), ["b", "a"]);
+        assert!(cfg("cfg(unix)").features().is_empty());
     }
 
     #[test]
@@ -806,7 +851,10 @@ mod tests {
                 "unix",
                 "`unix` is not a condition; target tables are chosen by `cfg(…)`, such as [target.'cfg(os = \"linux\")'.build]",
             ),
-            ("cfg(oss = \"linux\")", "unknown key `oss`; the keys are `os`, `arch` and `compiler`"),
+            (
+                "cfg(oss = \"linux\")",
+                "unknown key `oss`; the keys are `os`, `arch`, `compiler` and `feature`",
+            ),
             (
                 "cfg(os = \"mac\")",
                 "unknown value \"mac\" for `os`; the values are \"linux\", \"macos\", \"windows\" and \"freebsd\"",
@@ -823,6 +871,7 @@ mod tests {
             ("cfg(os)", "`os` needs a value, such as os = \"linux\""),
             ("cfg(arch)", "`arch` needs a value, such as arch = \"x86_64\""),
             ("cfg(compiler)", "`compiler` needs a value, such as compiler = \"gcc\""),
+            ("cfg(feature)", "`feature` needs a value, such as feature = \"tls\""),
             (
                 "cfg(linux)",
                 "unknown word `linux`; the words that stand alone are `unix` and `windows`; \
