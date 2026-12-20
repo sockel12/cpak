@@ -272,16 +272,21 @@ fn changed_git_reference_takes_effect_and_locked_names_both() {
     p.fracht("tree").assert().success().stdout_has("── g 3.0.0 (");
     assert!(locked_source(&p).contains("?branch=dev#"));
 
-    // A lockfile of fracht 0.1 does not say which reference it followed.
+    // A git source without its reference does not lock the dependency.
     set("tag = \"v1.0.0\"");
-    let old = v1.replace("?tag=v1.0.0", "");
+    let unreferenced = v1.replace("?tag=v1.0.0", "");
     p.write(
         "Fracht.lock",
-        &format!("version = 1\n\n[[package]]\nname = \"g\"\nversion = \"1.0.0\"\n{old}\n"),
+        &format!("version = 1\n\n[[package]]\nname = \"g\"\nversion = \"1.0.0\"\n{unreferenced}\n"),
     );
-    p.fracht("build --locked --dry-run").toolchain(&gcc).assert().success();
-    set("tag = \"v2.0.0\"");
-    p.fracht("tree").assert().success().stdout_has("── g 2.0.0 (");
+    p.fracht("build --locked --dry-run")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("error: Fracht.lock is out of date and `--locked` forbids changing it")
+        .stderr_has("  run without `--locked` to update it");
+    p.fracht("tree").assert().success().stdout_has("── g 1.0.0 (");
+    assert_eq!(locked_source(&p), v1);
 }
 
 #[test]

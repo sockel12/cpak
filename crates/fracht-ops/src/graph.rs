@@ -73,7 +73,7 @@ impl Origin {
             Self::Git { url, reference, commit } => Some(
                 GitSource {
                     url: url.clone(),
-                    reference: Some(reference.clone()),
+                    reference: reference.clone(),
                     commit: commit.clone(),
                 }
                 .render(),
@@ -342,11 +342,10 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
 
     let lockfile = Lockfile::new(lock_entries);
     if recorded.as_ref() != Some(&lockfile) {
-        if *locking != Locking::Frozen {
-            fsx::write(&lock_path, lockfile.render())?;
-        } else if !recorded.as_ref().is_some_and(|recorded| lockfile.agrees_with(recorded)) {
+        if *locking == Locking::Frozen {
             return Err(GraphError::LockOutOfDate);
         }
+        fsx::write(&lock_path, lockfile.render())?;
     }
     Ok(Graph { nodes })
 }
@@ -613,9 +612,7 @@ impl<'a> Loader<'a> {
     }
 
     /// The commit that the lockfile records for a git dependency, as long as
-    /// it was recorded for the same repository and reference. A lockfile of
-    /// fracht 0.1 does not say which reference it followed, so its commit
-    /// is looked up again rather than kept on trust.
+    /// it was recorded for the same repository and reference.
     fn locked_commit(
         &self,
         name: &PackageName,
@@ -627,17 +624,18 @@ impl<'a> Loader<'a> {
         else {
             return Ok(None);
         };
-        match source.reference {
-            _ if source.url != url => Ok(None),
-            Some(recorded) if recorded == *reference => Ok(Some(source.commit)),
-            Some(recorded) if *self.locking == Locking::Frozen => {
-                Err(GraphError::GitReferenceChanged {
-                    name: name.clone(),
-                    wanted: lockfile::describe(reference),
-                    recorded: lockfile::describe(&recorded),
-                })
-            }
-            _ => Ok(None),
+        if source.url != url {
+            Ok(None)
+        } else if source.reference == *reference {
+            Ok(Some(source.commit))
+        } else if *self.locking == Locking::Frozen {
+            Err(GraphError::GitReferenceChanged {
+                name: name.clone(),
+                wanted: lockfile::describe(reference),
+                recorded: lockfile::describe(&source.reference),
+            })
+        } else {
+            Ok(None)
         }
     }
 
