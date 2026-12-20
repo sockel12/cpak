@@ -7,5 +7,6 @@
 {{ range .Sections.ByWeight }}<li><a href="{{ .RelPermalink }}">{{ .Title }}</a>{{ with .RawSummary }} &mdash; {{ . }}{{ end }}</li>
 {{ end }}
 </ul>
+<p>Every page is also available as Markdown, at its address with <code>.md</code> in place of <code>.html</code>. <a href="{{ "llms.txt" | relURL }}">llms.txt</a> lists them all; <a href="{{ "llms-full.txt" | relURL }}">llms-full.txt</a> holds them all in one file.</p>
 </article>
 {{ end }}
