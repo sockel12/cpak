@@ -78,27 +78,6 @@ impl Lockfile {
         )
     }
 
-    /// True if both lock the same packages, where `older` may be written by
-    /// fracht 0.1, which did not record the reference of a git source.
-    pub fn agrees_with(&self, older: &Lockfile) -> bool {
-        let same_source = |new: &Option<String>, old: &Option<String>| {
-            let git = |source: &Option<String>| source.as_deref().and_then(GitSource::parse);
-            match (git(new), git(old)) {
-                (Some(new), Some(old)) if old.reference.is_none() => {
-                    new.url == old.url && new.commit == old.commit
-                }
-                _ => new == old,
-            }
-        };
-        self.packages.len() == older.packages.len()
-            && self.packages.iter().zip(&older.packages).all(|(new, old)| {
-                new.name == old.name
-                    && new.version == old.version
-                    && new.checksum == old.checksum
-                    && same_source(&new.source, &old.source)
-            })
-    }
-
     pub fn versions(&self) -> BTreeMap<PackageName, Version> {
         self.packages
             .iter()
@@ -112,8 +91,7 @@ impl Lockfile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitSource {
     pub url: String,
-    /// Absent in lockfiles of fracht 0.1.
-    pub reference: Option<GitReference>,
+    pub reference: GitReference,
     pub commit: String,
 }
 
@@ -121,24 +99,21 @@ impl GitSource {
     pub fn parse(source: &str) -> Option<Self> {
         let (location, commit) = source.strip_prefix("git+")?.rsplit_once('#')?;
         // git refuses `?` in the names of tags and branches.
-        let (url, reference) = match location.rsplit_once('?') {
-            Some((url, query)) => match query.split_once('=')? {
-                ("tag", tag) => (url, Some(GitReference::Tag(tag.to_owned()))),
-                ("branch", branch) => (url, Some(GitReference::Branch(branch.to_owned()))),
-                ("rev", rev) => (url, Some(GitReference::Rev(rev.to_owned()))),
-                _ => (location, None),
-            },
-            None => (location, None),
+        let (url, query) = location.rsplit_once('?')?;
+        let reference = match query.split_once('=')? {
+            ("tag", tag) => GitReference::Tag(tag.to_owned()),
+            ("branch", branch) => GitReference::Branch(branch.to_owned()),
+            ("rev", rev) => GitReference::Rev(rev.to_owned()),
+            _ => return None,
         };
         Some(Self { url: url.to_owned(), reference, commit: commit.to_owned() })
     }
 
     pub fn render(&self) -> String {
         let query = match &self.reference {
-            Some(GitReference::Tag(tag)) => format!("?tag={tag}"),
-            Some(GitReference::Branch(branch)) => format!("?branch={branch}"),
-            Some(GitReference::Rev(rev)) => format!("?rev={rev}"),
-            None => String::new(),
+            GitReference::Tag(tag) => format!("?tag={tag}"),
+            GitReference::Branch(branch) => format!("?branch={branch}"),
+            GitReference::Rev(rev) => format!("?rev={rev}"),
         };
         format!("git+{}{query}#{}", self.url, self.commit)
     }
@@ -191,12 +166,12 @@ mod tests {
             GitReference::Rev("9f2c1ab".to_owned()),
         ] {
             let url = "https://example.com/g.git?x=1".to_owned();
-            let source = GitSource { url, reference: Some(reference), commit: commit.clone() };
+            let source = GitSource { url, reference, commit: commit.clone() };
             assert_eq!(GitSource::parse(&source.render()), Some(source));
         }
         let rendered = GitSource {
             url: "https://example.com/g.git".to_owned(),
-            reference: Some(GitReference::Tag("v1".to_owned())),
+            reference: GitReference::Tag("v1".to_owned()),
             commit: "abc".to_owned(),
         }
         .render();
@@ -204,23 +179,10 @@ mod tests {
     }
 
     #[test]
-    fn git_source_of_fracht_0_1_has_no_reference() {
-        let old = GitSource::parse("git+https://example.com/g.git#abc").unwrap();
-        assert_eq!(
-            (old.url.as_str(), old.reference, old.commit.as_str()),
-            ("https://example.com/g.git", None, "abc")
-        );
+    fn git_source_without_a_reference_is_none() {
+        assert_eq!(GitSource::parse("git+https://example.com/g.git#abc"), None);
+        assert_eq!(GitSource::parse("git+https://example.com/g.git?x=1#abc"), None);
         assert_eq!(GitSource::parse("default"), None);
-    }
-
-    #[test]
-    fn lockfile_without_git_references_agrees_with_one_that_has_them() {
-        let lock = |source: &str| Lockfile::new(vec![package("g", "1.0.0", Some(source))]);
-        let new = lock("git+https://example.com/g.git?tag=v1#abc");
-        assert!(new.agrees_with(&lock("git+https://example.com/g.git#abc")));
-        assert!(!new.agrees_with(&lock("git+https://example.com/g.git#def")));
-        assert!(!new.agrees_with(&lock("git+https://example.com/g.git?tag=v0#abc")));
-        assert!(!new.agrees_with(&Lockfile::new(Vec::new())));
     }
 
     #[test]

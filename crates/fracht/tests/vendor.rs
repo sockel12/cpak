@@ -117,18 +117,7 @@ fn vendored_git_copy_is_used_only_for_the_reference_it_was_vendored_for() {
         "  gitlib 1.0.0: vendor/gitlib-1.0.0 was copied from another archive or commit[..]",
     );
 
-    // A lockfile of fracht 0.1 names no reference: git is asked once, and
-    // the copy is used again once the lockfile names its reference.
     depend_on("v1");
-    p.fracht("tree").assert().success();
-    let lock = p.read("Fracht.lock");
-    assert!(lock.contains("?tag=v1#"), "{lock}");
-    p.write("Fracht.lock", &lock.replace("?tag=v1#", "#"));
-    p.fracht("tree")
-        .assert()
-        .success()
-        .stdout_has("gitlib 1.0.0 ([..]#[..])")
-        .stderr_lacks("warning");
-    assert!(p.read("Fracht.lock").contains("?tag=v1#"));
+    p.fracht("tree").assert().success().stdout_has("gitlib 1.0.0 ([..]#[..])");
     p.fracht("tree").assert().success().stdout_has("gitlib 1.0.0 (vendor)").stderr_lacks("warning");
 }

@@ -13,7 +13,6 @@ fn cache_clean_removes_what_can_be_fetched_again_and_nothing_else() {
     p.write_home("credentials.toml", "[registries.default]\ntoken = \"s3cret\"\n");
     p.write_home("templates/company/base/Fracht.toml", "# {{name}}\n");
     p.write_home("notes/unknown.txt", "not a file of fracht\n");
-    p.write_home("built/fmt-10.2.1-0123456789abcdef/lib/libfmt.a", "from an older fracht\n");
     let gcc = p.install(fakecc::gcc("13.2.0"));
     p.fracht("build").toolchain(&gcc).assert().success();
     let local = p.read("../home/.fracht/config.toml");
@@ -30,24 +29,24 @@ fn cache_clean_removes_what_can_be_fetched_again_and_nothing_else() {
     let users = ["config.toml", "credentials.toml", "notes", "templates"];
     assert_eq!(
         kinds(&filled),
-        ["built", "config.toml", "credentials.toml", "notes", "registry", "src", "templates"]
+        ["config.toml", "credentials.toml", "notes", "registry", "src", "templates"]
     );
 
     p.fracht("cache clean --dry-run")
         .assert()
         .success()
-        .stderr_has("Would remove [..] B from [..]/home/.fracht: registry, src, built");
+        .stderr_has("Would remove [..] B from [..]/home/.fracht: registry, src");
     assert_eq!(p.home_files(), filled, "a dry run removes nothing");
 
     p.fracht("cache clean")
         .dir(p.home())
         .assert()
         .success()
-        .stderr_has("     Removed [..] B from [..]/home/.fracht: registry, src, built");
+        .stderr_has("     Removed [..] B from [..]/home/.fracht: registry, src");
     let cleaned = p.home_files();
     assert_eq!(kinds(&cleaned), users);
     assert!(cleaned.iter().all(|(file, checksum)| filled.get(file) == Some(checksum)));
-    for cache in ["built", "registry", "src"] {
+    for cache in ["registry", "src"] {
         assert!(!p.home().join(".fracht").join(cache).exists(), "{cache} is still there");
     }
 
@@ -195,35 +194,4 @@ fn cache_clean_leaves_directories_alone_that_fracht_did_not_make() {
     }
     assert!(home.join("src/main.cpp").is_file());
     assert!(home.join("git/notes").is_dir());
-}
-
-#[test]
-fn home_of_fracht_0_1_is_recognized_marked_when_used_and_cleaned() {
-    let p = package("app").file("Fracht.toml", MANIFEST).build();
-    registry().package("fmt", "10.2.1").publish(&p);
-    let fmt = "[package]\nname = \"fmt\"\nversion = \"9.1.0\"\ncxx-std = \"11\"\n";
-    p.write_home("src/default/fmt-9.1.0/Fracht.toml", fmt);
-    p.write_home("src/default/fmt-9.1.0/src/fmt.cpp", "");
-    p.write_home("registry/default/archives/fmt-9.1.0.fracht", "");
-    p.write_home("git/0123456789abcdef/HEAD", "ref: refs/heads/main\n");
-    p.write_home("git/0123456789abcdef/objects/info/packs", "");
-
-    p.fracht("cache clean --dry-run")
-        .assert()
-        .success()
-        .stderr_has("Would remove [..] from [..]/home/.fracht: registry, src, git")
-        .stderr_lacks("warning");
-    assert!(!p.home().join(".fracht/src/.fracht-cache").exists(), "a dry run changes nothing");
-
-    p.fracht("fetch").assert().success();
-    for (cache, marked) in [("src", true), ("registry", true), ("git", false)] {
-        let marker = p.home().join(".fracht").join(cache).join(".fracht-cache");
-        assert_eq!(marker.is_file(), marked, "{cache}");
-    }
-
-    p.fracht("cache clean")
-        .assert()
-        .success()
-        .stderr_has("Removed [..] from [..]/home/.fracht: registry, src, git");
-    assert_eq!(p.home_files().keys().collect::<Vec<_>>(), ["config.toml"]);
 }
