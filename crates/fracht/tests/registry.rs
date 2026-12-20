@@ -385,6 +385,30 @@ fn package_and_publish_to_a_directory_registry() {
     );
 }
 
+/// A mirror stands in for its registry for writes as well as for reads, so
+/// that a publish checks the index file it wrote.
+#[test]
+fn publish_to_a_mirrored_directory_registry_writes_the_mirror() {
+    let lib = package("mylib").build();
+    let mirror = registry().package("zlib", "1.3.1").publish(&lib);
+    let original = lib.root().with_file_name("original");
+    lib.write_home(
+        "config.toml",
+        &format!(
+            "[registries.default]\nindex = \"{0}\"\n\n[mirrors]\n\"{0}\" = \"{1}\"\n",
+            original.display(),
+            mirror.dir().display()
+        ),
+    );
+    lib.fracht("publish")
+        .assert()
+        .success()
+        .stderr_has("Published mylib 0.1.0 to registry `default`");
+    assert!(mirror.archive_path("mylib", "0.1.0").is_file());
+    assert!(fs::read_to_string(mirror.dir().join("my/li/mylib")).unwrap().contains("0.1.0"));
+    assert!(!original.exists());
+}
+
 #[test]
 fn publish_and_consume_through_the_registry_server_with_a_token() {
     let lib = package("mylib").build();

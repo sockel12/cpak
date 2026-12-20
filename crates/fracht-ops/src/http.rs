@@ -142,7 +142,7 @@ impl Http {
 
     /// Whether [`Http::send`] writes a file for `url` rather than asking a server.
     pub fn writes_file(&self, url: &str) -> bool {
-        local_path(url).is_some()
+        local_path(&self.settings.mirrored(url)).is_some()
     }
 
     /// Sends a body, or writes it to the file that a path or `file://` URL names.
@@ -154,10 +154,10 @@ impl Http {
         body: &[u8],
         headers: &[(&str, &str)],
     ) -> Result<(), HttpError> {
-        if let Some(path) = local_path(url) {
+        let target = self.settings.mirrored(url);
+        if let Some(path) = local_path(&target) {
             return fsx::write(&path, body).map_err(HttpError::Write);
         }
-        let target = self.settings.mirrored(url);
         let response = self.request(method, url, &target, auth, Some(body), headers)?;
         if matches!(response.status, 200 | 201 | 204) {
             return Ok(());
