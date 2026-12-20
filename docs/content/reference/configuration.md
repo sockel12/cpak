@@ -13,7 +13,7 @@ This page covers `config.toml` and `credentials.toml`: registries, authenticatio
 | `.fracht/config.toml` in the package root, next to `Fracht.toml` | The package. Commit it so everyone shares it. |
 | `~/.fracht/credentials.toml` | Tokens and passwords of the user. Never in a package. |
 
-fracht reads both `config.toml` files. Entries of the package replace entries of the user one by one: a registry, a mirror prefix or an HTTP key. A missing file is fine. A file that does not parse or has an unknown key is an error that names the file. For `credentials.toml`, the error gives the line, column and reason but not the text of the line, so a token does not end up on the screen or in a CI log.
+fracht reads both `config.toml` files. Entries of the package replace entries of the user one by one: a registry, a mirror prefix or `timeout-seconds`. `proxy` and `ca-bundle` under `[http]` count only in your own `config.toml`; see [[http]](#http). A missing file is fine. A file that does not parse or has an unknown key is an error that names the file. For `credentials.toml`, the error gives the line, column and reason but not the text of the line, so a token does not end up on the screen or in a CI log.
 
 A package's `config.toml` can define a registry or point one elsewhere, but it cannot send your credentials anywhere: see [Where credentials go](#where-credentials-go).
 
@@ -114,8 +114,17 @@ Registry credentials are not sent to a mirror on another origin, just as they do
 | Key | Default | Meaning |
 |---|---|---|
 | `proxy` | none | Proxy URL for all requests. Without it, fracht reads `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from the environment, also in lower case. |
-| `ca-bundle` | none | PEM file with the certificate authorities to trust. It replaces the built-in root certificates, so public hosts are trusted only if the bundle holds their roots. |
+| `ca-bundle` | none | PEM file with the certificate authorities to trust. It replaces the built-in root certificates, so public hosts are trusted only if the bundle holds their roots. A relative path is relative to the directory that holds the `config.toml`. |
 | `timeout-seconds` | `300` | Time limit for one request. |
+
+`proxy` and `ca-bundle` are read only from your own `~/.fracht/config.toml` and the environment. Every request goes through the proxy and trusts the certificate authorities, also the requests that carry your credentials, so a package's `.fracht/config.toml` cannot choose them. If it sets one, fracht ignores it and warns:
+
+```text
+warning: /work/app/.fracht/config.toml: `proxy` under [http] is ignored; a package's settings cannot choose it, since requests that carry your credentials depend on it
+  set it under [http] in /home/user/.fracht/config.toml, or set HTTPS_PROXY or HTTP_PROXY
+```
+
+For `ca-bundle`, the warning names `SSL_CERT_FILE` instead. `timeout-seconds` may be set by a package.
 
 Without `ca-bundle`, `SSL_CERT_FILE` names the bundle, with the same effect. A bundle without a certificate is an error. fracht follows up to 10 redirects.
 

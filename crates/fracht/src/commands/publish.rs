@@ -91,7 +91,7 @@ pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
     let Packed { archive, entry, notes, .. } = publish::pack(&root)?;
     notes.iter().for_each(|note| context.shell.note(note));
     let entry = entry.published_to(&args.registry);
-    let session = workspace::open_session(Some(&root.root), &args.network)?;
+    let session = workspace::open_session(context, Some(&root.root), &args.network)?;
     let registry =
         session.registry(&args.registry).ok_or_else(|| RegistryError::NotConfigured {
             registry: args.registry.clone(),
@@ -153,7 +153,7 @@ pub fn yank(context: &Context, args: &YankArgs) -> crate::Result<()> {
     };
     // Naming the package makes the command usable outside of any package.
     let project = package::locate(&context.cwd).ok();
-    let session = workspace::open_session(project.as_deref(), &args.network)?;
+    let session = workspace::open_session(context, project.as_deref(), &args.network)?;
     let registry = session.registry(&args.registry).ok_or_else(|| {
         RegistryError::NotConfigured { registry: args.registry.clone(), package: name.clone() }
     })?;

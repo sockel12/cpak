@@ -7,7 +7,7 @@ use fracht_core::archive::Entry;
 use fracht_core::checksum::Sha256;
 use fracht_core::manifest::Source;
 use fracht_core::settings::{
-    self, AuthScheme, Binding, Credential, CredentialError, Credentials, Settings,
+    self, AuthScheme, Binding, Credential, CredentialError, Credentials, IgnoredSetting, Settings,
 };
 use fracht_core::{archive, brand};
 
@@ -29,6 +29,7 @@ pub struct Session {
     user_settings: Settings,
     /// The project's settings file and the registries it defines.
     project: Option<(PathBuf, Settings)>,
+    ignored: Vec<IgnoredSetting>,
     credentials: Credentials,
     pub http: Http,
     vendor_checks: vendor::Checks,
@@ -87,10 +88,20 @@ impl Session {
         let user_settings = read_settings(&home.settings_file())?;
         let mut settings = user_settings.clone();
         let mut project = None;
+        let mut ignored = Vec::new();
         if let Some(root) = project_root {
             let path = root.join(PROJECT_SETTINGS);
             let project_settings = read_settings(&path)?;
-            settings = settings.overridden_by(project_settings.clone());
+            let keys;
+            (settings, keys) = settings.overridden_by(project_settings.clone());
+            ignored = keys
+                .into_iter()
+                .map(|key| IgnoredSetting {
+                    key,
+                    project_file: path.display().to_string(),
+                    user_file: home.settings_file().display().to_string(),
+                })
+                .collect();
             project = Some((path, project_settings));
         }
         let credentials_file = home.credentials_file();
@@ -103,7 +114,21 @@ impl Session {
             offline || std::env::var_os(OFFLINE_ENV).is_some_and(|value| !value.is_empty());
         let http = Http::new(settings.clone(), offline)?;
         let vendor_checks = vendor::Checks::default();
-        Ok(Self { home, settings, user_settings, project, credentials, http, vendor_checks })
+        Ok(Self {
+            home,
+            settings,
+            user_settings,
+            project,
+            ignored,
+            credentials,
+            http,
+            vendor_checks,
+        })
+    }
+
+    /// Keys of the project's settings that only the user's settings may set.
+    pub fn ignored_settings(&self) -> &[IgnoredSetting] {
+        &self.ignored
     }
 
     /// The client for a configured registry, or `None` if no such registry is configured.
@@ -282,12 +307,15 @@ fn read_settings(path: &Path) -> Result<Settings, SessionError> {
     let Some(text) = read_optional(path)? else { return Ok(Settings::default()) };
     let mut settings = Settings::parse(&text)
         .map_err(|source| SessionError::Syntax { path: path.to_owned(), source })?;
-    // A directory registry given relative to the settings file stays valid from any working directory.
+    // Paths relative to the settings file stay valid from any working directory.
     let base = path.parent().unwrap_or(Path::new("."));
     for registry in settings.registries.values_mut() {
         if let Some(local) = http::local_path(&registry.index).filter(|local| local.is_relative()) {
             registry.index = base.join(local).to_string_lossy().into_owned();
         }
+    }
+    if let Some(bundle) = settings.http.ca_bundle.as_mut().filter(|bundle| !bundle.is_empty()) {
+        *bundle = base.join(&*bundle).to_string_lossy().into_owned();
     }
     Ok(settings)
 }
