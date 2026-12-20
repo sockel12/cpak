@@ -36,6 +36,9 @@ A change is done when its logic has unit tests, its behavior has one end-to-end 
 ```console
 $ hugo --source docs            # writes docs/public/
 $ hugo server --source docs     # live preview
+$ .github/scripts/check-docs-markdown.sh docs/public
 ```
 
 The site has no theme and needs no network. Internal links use `relref`, so a broken link fails the build.
+
+Next to every HTML page the build writes the page as Markdown, with the same name and `.md`, and in the root `llms.txt`, which lists them by section, and `llms-full.txt`, which holds them all. The templates are `layouts/partials/markdown/` and the files ending in `.md` and `.txt` in `layouts/`; links in them are absolute, from `publishedURL` in `hugo.toml`. The script checks that every page has its Markdown, that both files list every page, that no shortcode is left and that every link leads to a file of the site. CI runs it.
