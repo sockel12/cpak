@@ -24,7 +24,7 @@ Dependencies point inward: core uses neither ops nor the binary.
 - Logic that takes data and returns data goes into `fracht-core`, with a unit test. Domain values are newtypes built by parsing.
 - Comments only for what the code cannot say: a reason, a constraint, a workaround.
 - Sorted, deterministic output; no timestamps in generated files.
-- The binary is one static musl program for CentOS 6 and kernel 2.6.32, 32-bit included: synchronous code, no async runtime, no C code beyond `ring`, no OpenSSL, few new crates. See CONTRIBUTING.md before touching anything the operating system provides.
+- The binary is one static musl program for CentOS 6 and kernel 2.6.32, 32-bit included: synchronous code, no async runtime, no C code beyond `ring`, no OpenSSL, few new crates. The language server, `fracht lsp`, is in 64-bit builds only, for CentOS 7 and kernel 3.10; `cargo xtask kernel-smoke 3.10` tests that. See CONTRIBUTING.md before touching anything the operating system provides.
 - Below 1.0.0 nothing needs backward compatibility.
 - A user-visible change updates `docs/`, a Hugo site in the style of Cargo's reference.
 
