@@ -6,7 +6,7 @@ use std::io::{self, BufRead, Write};
 use serde_json::{Value, json};
 
 /// Larger messages are refused rather than read into memory.
-const MAX_LENGTH: usize = 64 << 20;
+const MAX_LENGTH: u64 = 64 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FramingError {
@@ -17,7 +17,7 @@ pub enum FramingError {
     #[error("the client sent a message without a valid `Content-Length` header")]
     NoLength,
     #[error("the client sent a message of {0} bytes; at most {MAX_LENGTH} are accepted")]
-    TooLong(usize),
+    TooLong(u64),
     #[error("the client closed the connection in the middle of a message")]
     Truncated,
 }
@@ -40,13 +40,14 @@ pub fn read(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, FramingError> {
         let (name, value) =
             line.split_once(':').ok_or_else(|| FramingError::Header(line.to_owned()))?;
         if name.trim().eq_ignore_ascii_case("content-length") {
-            length = Some(value.trim().parse::<usize>().map_err(|_| FramingError::NoLength)?);
+            length = Some(value.trim().parse::<u64>().map_err(|_| FramingError::NoLength)?);
         }
     }
     let length = length.ok_or(FramingError::NoLength)?;
     if length > MAX_LENGTH {
         return Err(FramingError::TooLong(length));
     }
+    let length = usize::try_from(length).map_err(|_| FramingError::TooLong(length))?;
     let mut body = vec![0; length];
     input.read_exact(&mut body).map_err(|error| match error.kind() {
         io::ErrorKind::UnexpectedEof => FramingError::Truncated,
