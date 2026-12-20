@@ -1,5 +1,5 @@
 use fracht_testkit::fakecc;
-use fracht_testkit::{package, project};
+use fracht_testkit::{machine, package, project};
 
 #[test]
 fn closed_output_neither_hangs_nor_fails_a_build_and_releases_the_build_directory() {
@@ -297,7 +297,10 @@ fn init_adds_no_code_next_to_existing_code() {
 #[test]
 fn init_takes_a_main_source_in_c_for_a_program() {
     let p = project().file("legacy/src/main.c", "int main(void) { return 0; }\n").build();
+    // `init` picks the C++ standard of the compiler it finds; GCC 13 has C++17.
+    let gcc = p.install(fakecc::gcc("13.2.0"));
     p.fracht("init --vcs none legacy")
+        .toolchain(&gcc)
         .assert()
         .success()
         .stderr_has("Created application `legacy`; added [..]")
@@ -306,10 +309,24 @@ fn init_takes_a_main_source_in_c_for_a_program() {
     let manifest = p.read("legacy/Fracht.toml");
     assert!(manifest.contains("\ncxx-std = \"17\"\nc-std = \"gnu11\"\n"), "{manifest}");
 
-    let gcc = p.install(fakecc::gcc("13.2.0"));
     p.fracht("build").dir(p.root().join("legacy")).toolchain(&gcc).assert().success();
     assert!(gcc.compilation_of("src/main.c").has("-std=gnu11"));
     assert_eq!(gcc.link_of("bin/legacy").program, "gcc");
+}
+
+#[test]
+fn init_lowers_the_c_standard_to_what_the_c_compiler_knows() {
+    let p = project().file("legacy/src/main.c", "int main(void) { return 0; }\n").build();
+    let gcc = p.install(fakecc::gcc("4.4.7"));
+    p.fracht("init --vcs none legacy").toolchain(&gcc).assert().success().stderr_has(&format!(
+        "note: the package has C sources, so Fracht.toml sets c-std = \"gnu99\", the GNU dialect \
+         of C99, the newest that {} supports",
+        gcc.cc().display()
+    ));
+    assert!(p.read("legacy/Fracht.toml").contains("\nc-std = \"gnu99\"\n"));
+
+    p.fracht("build").dir(p.root().join("legacy")).toolchain(&gcc).assert().success();
+    assert!(gcc.compilation_of("src/main.c").has("-std=gnu99"));
 }
 
 #[test]
@@ -354,7 +371,7 @@ fn cxx_may_hold_a_program_with_arguments() {
     assert!(!gcc.compilations().is_empty(), "other arguments are another compiler");
 
     // `env` stands in for a launcher such as ccache, which takes the compiler as its first argument.
-    if std::path::Path::new("/usr/bin/env").exists() {
+    if machine::env() {
         gcc.clear_invocations();
         let launched = format!("/usr/bin/env {}", gcc.cxx().display());
         p.fracht("build -v").env("CXX", &launched).assert().success().stderr_has(&format!(
@@ -362,8 +379,6 @@ fn cxx_may_hold_a_program_with_arguments() {
             gcc.cc().display()
         ));
         assert!(!gcc.compilations().is_empty());
-    } else {
-        eprintln!("skipped the launcher case: this system has no /usr/bin/env");
     }
 
     p.fracht("build")

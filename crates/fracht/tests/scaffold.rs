@@ -1,4 +1,4 @@
-use fracht_testkit::{fakecc, project};
+use fracht_testkit::{fakecc, machine, project};
 
 #[test]
 fn new_creates_an_application_that_builds_runs_and_tests() {
@@ -144,8 +144,7 @@ fn own_template_replaces_the_built_in_one() {
 
 #[test]
 fn new_and_init_create_a_git_repository_unless_the_package_lies_in_one() {
-    if !std::path::Path::new("/usr/bin/git").is_file() {
-        eprintln!("SKIPPED: no git in /usr/bin");
+    if machine::git().is_none() {
         return;
     }
     let p = project().file("existing/src/main.cpp", "// mine\n").build();

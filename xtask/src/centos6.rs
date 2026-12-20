@@ -15,10 +15,15 @@ cat /etc/redhat-release
 /fracht/fracht self-test
 for test in /fracht/tests/*; do "$test"; done"#;
 
-/// A new project has to build and pass its tests with the distribution's
-/// GCC 4.4.7, both as C++98 and in the compiler's draft of C++11.
+/// The tests run again with the distribution's GCC 4.4.7, which the tests of
+/// the real compiler must find. A new project has to build and pass its tests
+/// with it, both as C++98 and in the compiler's draft of C++11, and the
+/// warning of an unused variable is shown as JSON.
 const GCC_SCRIPT: &str = r#"set -e
 g++ --version | head -n 1
+failed=
+for test in /fracht/tests/*; do FRACHT_TEST_REQUIRE=cxx,env,sh "$test" || failed="$failed ${test##*/}"; done
+test -z "$failed" || { echo "failed with GCC 4.4.7:$failed"; exit 1; }
 export HOME=/tmp/home
 mkdir -p /tmp/work
 cd /tmp/work
@@ -26,6 +31,8 @@ cd /tmp/work
 cd first
 /fracht/fracht test
 /fracht/fracht run
+printf 'int main() {\n    int unused;\n    return 0;\n}\n' > src/main.cpp
+/fracht/fracht build --message-format json
 cd ..
 /fracht/fracht new draft --cxx-std 11
 cd draft

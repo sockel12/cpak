@@ -1,6 +1,6 @@
 use std::fs;
 
-use fracht_testkit::{Project, fakecc, package, registry};
+use fracht_testkit::{Project, fakecc, machine, package, registry};
 
 fn vendored_app() -> Project {
     let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
@@ -78,8 +78,7 @@ fn vendored_copy_is_checked_against_what_was_vendored() {
 
 #[test]
 fn vendored_git_copy_is_used_only_for_the_reference_it_was_vendored_for() {
-    if !std::path::Path::new("/usr/bin/git").is_file() {
-        eprintln!("SKIPPED: no git in /usr/bin");
+    if machine::git().is_none() {
         return;
     }
     let p = package("app").build();

@@ -1,9 +1,9 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use fracht_core::archive::{self, Entry};
 use fracht_core::checksum::Sha256;
-use fracht_testkit::{Project, fakecc, package, registry};
+use fracht_testkit::{Project, fakecc, machine, package, registry};
 
 const APP: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
                    [dependencies]\nnum = \"1\"\n";
@@ -90,10 +90,7 @@ fn failed_unpack_leaves_no_partial_directory_and_stale_ones_are_removed() {
 }
 
 fn git_repository(p: &Project) -> Option<PathBuf> {
-    if !Path::new("/usr/bin/git").is_file() {
-        eprintln!("SKIPPED: no git in /usr/bin");
-        return None;
-    }
+    machine::git()?;
     let git = |args: &str| {
         p.command("/usr/bin/git")
             .args("-c user.name=t -c user.email=t@example.invalid -C ../gitlib")

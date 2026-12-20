@@ -1,5 +1,5 @@
 use fracht_testkit::fakecc;
-use fracht_testkit::{package, project};
+use fracht_testkit::{machine, package, project};
 
 #[test]
 fn build_compiles_archives_and_links() {
@@ -613,14 +613,12 @@ fn llvm_ar_next_to_a_clang_is_its_archiver() {
 
     // `env` stands in for a launcher such as ccache: the archiver is that of the
     // compiler it launches, also when that is named without its directory.
-    if std::path::Path::new("/usr/bin/env").exists() {
+    if machine::env() {
         let shown = doctor(&format!("/usr/bin/env {cxx}"), path);
         assert!(shown.contains(&expected), "{shown}");
         let dir = clang.cxx().parent().unwrap().display().to_string();
         let shown = doctor("/usr/bin/env clang++", &format!("{dir}:/usr/bin:/bin"));
         assert!(shown.contains(&expected), "{shown}");
-    } else {
-        eprintln!("skipped the launcher cases: this system has no /usr/bin/env");
     }
 
     let gcc = p.install(fakecc::gcc("13.2.0"));
