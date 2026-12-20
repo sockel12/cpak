@@ -48,13 +48,13 @@ Put the directory behind any web server and it becomes an HTTP registry for read
 
 If `config.json` has no `api`, `fracht publish` writes the registry itself:
 
-1. It reads the package's index file and refuses if the version is already there.
+1. It reads the package's index file and refuses if the version is already there. Versions that differ only in build metadata, or in the case of the pre-release tag, count as the same version, as on `fracht-registry`.
 2. It claims the version: it `PUT`s the whole index file with a new line for the version that is marked as yanked, so that nobody resolves to it yet.
 3. It `PUT`s the archive to the URL that `dl` gives. If that fails, it takes the claim back.
 4. It `PUT`s the index file again with the line no longer yanked.
 5. It reads the archive back and uploads it again if it is not the one in the index.
 
-`fracht yank` reads the index file and `PUT`s it back with `yanked` changed. The host must accept `PUT` for both locations and allow replacing the index file. If it answers 405 to the `PUT` of the index file, fracht stops before it uploads anything, and the error says that the index must be changed by hand.
+`fracht yank` reads the index file and `PUT`s it back with `yanked` changed. Both leave the lines of other versions as they read them, keys they do not know included. The host must accept `PUT` for both locations and allow replacing the index file. If it answers 405 to the `PUT` of the index file, fracht stops before it uploads anything, and the error says that the index must be changed by hand.
 
 If a publish stops after its claim, the line stays yanked. Running the same publish again finishes it; a different archive for that version is refused.
 
