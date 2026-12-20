@@ -179,6 +179,8 @@ jobs:
             task: centos6
           - name: Kernel 2.6.32
             task: kernel-smoke
+          - name: Kernel 3.10 (CentOS 7)
+            task: kernel-smoke 3.10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -188,6 +190,15 @@ jobs:
         with:
           name: dist
       - run: mkdir -p target && tar --directory target --extract --file dist.tar
+      - name: Temporary, compare the CentOS 7 kernel on two hosts
+        if: matrix.task == 'kernel-smoke 3.10'
+        run: |
+          for url in \
+            https://vault.centos.org/7.9.2009/os/x86_64/images/pxeboot/vmlinuz \
+            https://vault.centos.org/7.9.2009/os/x86_64/isolinux/vmlinuz \
+            https://archive.kernel.org/centos-vault/7.9.2009/os/x86_64/images/pxeboot/vmlinuz; do
+            echo "$(curl --fail --silent --show-error --location "$url" | sha256sum) $url"
+          done
       - run: cargo xtask ${{ matrix.task }}
 
   arm64:
