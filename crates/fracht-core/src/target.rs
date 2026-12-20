@@ -143,6 +143,70 @@ impl fmt::Display for Triple {
     }
 }
 
+/// A target as `--target` names it. It is also the name of a directory
+/// below `build/target/`, so it is one plain path component.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetName(Triple);
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TargetNameError {
+    #[error("a target is a triple such as x86_64-linux-musl, not an empty word")]
+    Empty,
+    #[error(
+        "`{0}` is not a target triple: it may contain only letters, digits, `-`, `_` and `.`, \
+         and start with a letter or digit\n  name the target as its compiler is prefixed, \
+         such as x86_64-linux-musl for x86_64-linux-musl-g++"
+    )]
+    Invalid(String),
+}
+
+impl FromStr for TargetName {
+    type Err = TargetNameError;
+
+    fn from_str(text: &str) -> Result<Self, TargetNameError> {
+        let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        match text.chars().next() {
+            None => Err(TargetNameError::Empty),
+            Some(first) if first.is_ascii_alphanumeric() && text.chars().all(allowed) => {
+                Ok(Self(Triple::new(text.to_owned())))
+            }
+            Some(_) => Err(TargetNameError::Invalid(text.to_owned())),
+        }
+    }
+}
+
+impl TargetName {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Whether a compiler that reports `reported` for `-dumpmachine` builds
+    /// for this target: the processor and the operating system agree,
+    /// however the triples spell them. A part fracht does not recognize is
+    /// compared as written.
+    pub fn is_built_by(&self, reported: &Triple) -> bool {
+        let (wanted, found) = (self.0.target(), reported.target());
+        let first_part = |triple: &Triple| {
+            triple.as_str().trim().split('-').next().unwrap_or_default().to_ascii_lowercase()
+        };
+        let arch = match (wanted.arch, found.arch) {
+            (Some(wanted), Some(found)) => wanted == found,
+            _ => first_part(&self.0) == first_part(reported),
+        };
+        let os = match (wanted.os, found.os) {
+            (Some(wanted), Some(found)) => wanted == found,
+            (wanted, found) => wanted.is_none() && found.is_none(),
+        };
+        arch && os
+    }
+}
+
+impl fmt::Display for TargetName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 fn arch_of(part: &str) -> Option<Arch> {
     let is_x86 = |name: &str| match name.as_bytes() {
         [b'i', digit, b'8', b'6'] => (b'3'..=b'7').contains(digit),
@@ -515,6 +579,52 @@ mod tests {
         ] {
             assert_eq!(Target::from_triple(triple), expected, "{triple}");
             assert!(!expected.is_recognized());
+        }
+    }
+
+    #[test]
+    fn target_name_is_one_plain_path_component() {
+        for valid in
+            ["x86_64-linux-musl", "aarch64-unknown-linux-gnu", "arm-linux-gnueabihf", "i686"]
+        {
+            assert_eq!(valid.parse::<TargetName>().unwrap().as_str(), valid);
+        }
+        assert_eq!("".parse::<TargetName>(), Err(TargetNameError::Empty));
+        for invalid in ["..", ".hidden", "-x", "x86_64/linux", "a b", "x86_64-linux-musl\n"] {
+            assert_eq!(
+                invalid.parse::<TargetName>(),
+                Err(TargetNameError::Invalid(invalid.to_owned())),
+                "{invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_is_built_by_a_compiler_of_the_same_processor_and_system() {
+        let built_by = |wanted: &str, reported: &str| {
+            let wanted: TargetName = wanted.parse().unwrap();
+            wanted.is_built_by(&Triple::new(reported.to_owned()))
+        };
+        for (wanted, reported) in [
+            ("x86_64-linux-musl", "x86_64-unknown-linux-musl\n"),
+            ("x86_64-linux-musl", "x86_64-linux-musl"),
+            ("aarch64-linux-gnu", "aarch64-unknown-linux-gnu"),
+            ("i686-linux-musl", "i386-linux-gnu"),
+            ("riscv64-linux-gnu", "riscv64-unknown-linux-gnu"),
+            ("x86_64-w64-mingw32", "x86_64-pc-windows-gnu"),
+            ("arm64-apple-darwin", "aarch64-apple-darwin24.0.0"),
+        ] {
+            assert!(built_by(wanted, reported), "{wanted} by {reported}");
+        }
+        for (wanted, reported) in [
+            ("aarch64-linux-gnu", "x86_64-pc-linux-gnu"),
+            ("x86_64-linux-musl", "x86_64-apple-darwin"),
+            ("riscv64-linux-gnu", "powerpc64le-linux-gnu"),
+            ("riscv64-linux-gnu", "riscv64-unknown-netbsd"),
+            ("aarch64-linux-android", "aarch64-linux-gnu"),
+            ("musl", "x86_64-linux-musl"),
+        ] {
+            assert!(!built_by(wanted, reported), "{wanted} by {reported}");
         }
     }
 

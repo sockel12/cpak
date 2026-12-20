@@ -7,11 +7,14 @@ use std::process::{Command, Stdio};
 
 use fracht_core::c_std::{CStd, CYear};
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
-use fracht_core::target::Triple;
+use fracht_core::target::{TargetName, Triple};
 use fracht_core::toolchain::{self, CompilerId, Driver, StdFlag, Toolchain, Vendor};
 
 const CXX_NAMES: [&str; 3] = ["c++", "g++", "clang++"];
 const CC_NAMES: [&str; 3] = ["cc", "gcc", "clang"];
+/// Looked for as `<triple>-g++` and so on for `--target`.
+const CROSS_CXX_NAMES: [&str; 3] = ["g++", "c++", "clang++"];
+const CROSS_CC_NAMES: [&str; 3] = ["gcc", "cc", "clang"];
 /// Driver names in an order where no earlier one is part of a later one's match:
 /// `clang++` contains `g++`.
 const DRIVER_PAIRS: [(&str, &str); 3] = [("clang++", "clang"), ("g++", "gcc"), ("c++", "cc")];
@@ -23,12 +26,23 @@ pub struct Env {
     pub cc: Option<OsString>,
     pub ar: Option<OsString>,
     pub path: Option<OsString>,
+    /// The target of `--target`, whose cross compiler is looked for instead of the native one.
+    pub target: Option<TargetName>,
 }
 
 impl Env {
     pub fn from_process() -> Self {
         let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        Self { cxx: var("CXX"), cc: var("CC"), ar: var("AR"), path: var("PATH") }
+        Self { cxx: var("CXX"), cc: var("CC"), ar: var("AR"), path: var("PATH"), target: None }
+    }
+
+    pub fn with_target(self, target: Option<TargetName>) -> Self {
+        Self { target, ..self }
+    }
+
+    fn cross_names(&self, names: &[&str]) -> Option<Vec<String>> {
+        let target = self.target.as_ref()?;
+        Some(names.iter().map(|name| format!("{target}-{name}")).collect())
     }
 
     /// A name is searched for in PATH; anything with a directory is taken as it is.
@@ -83,6 +97,25 @@ pub enum DetectError {
         "no C++ compiler found\n  looked for c++, g++ and clang++ in PATH; set CXX to choose one"
     )]
     NoCompiler,
+    #[error(
+        "no C++ compiler for the target `{target}` found\n  \
+         looked for {target}-g++, {target}-c++ and {target}-clang++ in PATH; \
+         install a cross compiler for it, put its directory into PATH, \
+         or set CXX to name the compiler directly"
+    )]
+    NoCrossCompiler { target: TargetName },
+    #[error(
+        "{compiler} builds for `{reported}`, not for the target `{target}`\n  \
+         it reports `{reported}` for -dumpmachine, whose processor or operating system differs; \
+         {advice}",
+        reported = reported.as_str().trim(),
+        advice = if *chosen {
+            format!("set CXX to a compiler for `{target}`, or unset it to look for {target}-g++ in PATH")
+        } else {
+            "check that the compiler is installed under the right name".to_owned()
+        }
+    )]
+    WrongTarget { compiler: Driver, reported: Triple, target: TargetName, chosen: bool },
     #[error("{variable} is set to `{value}`, which does not exist")]
     ChosenToolMissing { variable: &'static str, value: String },
     #[error(
@@ -160,16 +193,33 @@ pub struct Support {
 }
 
 pub fn compiler(env: &Env) -> Result<Driver, DetectError> {
-    match env.chosen_driver("CXX", env.cxx.as_ref())? {
-        Some(cxx) => Ok(cxx),
-        None => env.find_first(&CXX_NAMES).map(Driver::new).ok_or(DetectError::NoCompiler),
+    if let Some(cxx) = env.chosen_driver("CXX", env.cxx.as_ref())? {
+        return Ok(cxx);
     }
+    let found = match (&env.target, env.cross_names(&CROSS_CXX_NAMES)) {
+        (Some(target), Some(names)) => {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            env.find_first(&names)
+                .ok_or_else(|| DetectError::NoCrossCompiler { target: target.clone() })?
+        }
+        _ => env.find_first(&CXX_NAMES).ok_or(DetectError::NoCompiler)?,
+    };
+    Ok(Driver::new(found))
 }
 
 /// `required` is the C++ standard of the graph, if it has one.
 pub fn detect(env: &Env, required: Option<CxxStd>) -> Result<Toolchain, DetectError> {
     let cxx = compiler(env)?;
     let id = identify(&cxx)?;
+    let target = Triple::new(run(&cxx, &["-dumpmachine"], "")?.stdout.trim().to_owned());
+    if let Some(wanted) = env.target.as_ref().filter(|wanted| !wanted.is_built_by(&target)) {
+        return Err(DetectError::WrongTarget {
+            compiler: cxx,
+            reported: target,
+            target: wanted.clone(),
+            chosen: env.cxx.is_some(),
+        });
+    }
     let cxx_std = match required {
         None => None,
         Some(required) => Some(cxx_flag(&cxx, &id, required.into())?),
@@ -191,11 +241,19 @@ pub fn detect(env: &Env, required: Option<CxxStd>) -> Result<Toolchain, DetectEr
             args[0] = driver.with_file_name(&cc_name).to_string_lossy().into_owned();
             Driver { program: cxx.program.clone(), args }
         }
-        None => Driver::new(
-            sibling_or_on_path(env, &cxx.program, &cc_name)
-                .or_else(|| env.find_first(&CC_NAMES))
-                .unwrap_or_else(|| PathBuf::from(cc_name)),
-        ),
+        None => {
+            // A cross compiler's C compiler is never the native one.
+            let others = env.cross_names(&CROSS_CC_NAMES);
+            let others = match &others {
+                Some(names) => names.iter().map(String::as_str).collect(),
+                None => CC_NAMES.to_vec(),
+            };
+            Driver::new(
+                sibling_or_on_path(env, &cxx.program, &cc_name)
+                    .or_else(|| env.find_first(&others))
+                    .unwrap_or_else(|| PathBuf::from(cc_name)),
+            )
+        }
     };
     // A launched driver may be named without its directory.
     let driver_path = match launched {
@@ -214,7 +272,6 @@ pub fn detect(env: &Env, required: Option<CxxStd>) -> Result<Toolchain, DetectEr
             .or_else(|| env.find(OsStr::new("ar")))
             .unwrap_or_else(|| PathBuf::from("ar")),
     };
-    let target = Triple::new(run(&cxx, &["-dumpmachine"], "")?.stdout.trim().to_owned());
     Ok(Toolchain {
         cxx,
         cc,

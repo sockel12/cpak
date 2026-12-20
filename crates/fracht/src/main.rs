@@ -72,7 +72,7 @@ enum Command {
     /// Check the package's sources with clang-tidy
     Tidy(tidy::TidyArgs),
     /// Show the compiler and tools found on this machine and what is wrong with them
-    Doctor,
+    Doctor(doctor::DoctorArgs),
     /// Manage the downloads kept in the home directory
     Cache(cache::CacheArgs),
     #[command(hide = true)]
@@ -123,7 +123,7 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
         Command::Update(args) => deps::update(&context, &args)?,
         Command::Fmt(args) => fmt::fmt(&context, &args)?,
         Command::Tidy(args) => tidy::tidy(&context, &args)?,
-        Command::Doctor => return Ok(doctor::doctor(&context)),
+        Command::Doctor(args) => return Ok(doctor::doctor(&context, &args)),
         Command::Cache(args) => cache::cache(&context, &args)?,
         Command::SelfTest(args) => return Ok(self_test::run(&args)),
     }

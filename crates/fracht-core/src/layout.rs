@@ -3,10 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::PathBuf;
 
 use crate::manifest::{ProfileKind, ProgramTable, Table};
 use crate::name::{InvalidName, PackageName};
 use crate::path::RelativePath;
+use crate::target::TargetName;
 
 pub const INCLUDE_DIR: &str = "include";
 pub const SOURCE_DIR: &str = "src";
@@ -17,16 +19,28 @@ pub const BIN_DIR: &str = "bin";
 pub const COMPILE_COMMANDS_FILE: &str = "compile_commands.json";
 pub const PACKAGE_OUTPUT_DIR: &str = "package";
 pub const BUILD_LOCK_FILE: &str = ".lock";
+/// Below `build/`: a directory per `--target`, each with its profiles.
+pub const TARGET_DIR: &str = "target";
 /// Everything fracht writes directly below `build/`. Anything else there
 /// belongs to the user, such as a CMake project, and is left alone.
-pub const BUILD_OUTPUTS: [&str; 5] = [
+pub const BUILD_OUTPUTS: [&str; 6] = [
     ProfileKind::Dev.dir_name(),
     ProfileKind::Release.dir_name(),
+    TARGET_DIR,
     PACKAGE_OUTPUT_DIR,
     COMPILE_COMMANDS_FILE,
     BUILD_LOCK_FILE,
 ];
 pub const REQUIRED_DIRS: [&str; 3] = [INCLUDE_DIR, SOURCE_DIR, TEST_DIR];
+
+/// The directory below `build/` that holds everything built for a profile,
+/// dependencies included: `dev`, or `target/<triple>/dev` for `--target`.
+pub fn profile_dir(target: Option<&TargetName>, profile: ProfileKind) -> PathBuf {
+    match target {
+        None => PathBuf::from(profile.dir_name()),
+        Some(target) => [TARGET_DIR, target.as_str(), profile.dir_name()].iter().collect(),
+    }
+}
 
 /// Compared exactly, as GCC does: `.C` is C++ and `.c` is C.
 const CXX_EXTENSIONS: [&str; 6] = ["cc", "cpp", "cxx", "c++", "C", "CPP"];
@@ -646,6 +660,17 @@ mod tests {
         let bin = "[[bin]]\nname = \"pack\"\nsources = [\"tools/*.cpp\"]\n";
         let error = error_of(&["src/app.cpp"], bin);
         assert!(error.contains("match .c, .cc, .cpp, .cxx, .c++, .C and .CPP files"), "{error}");
+    }
+
+    #[test]
+    fn each_target_has_its_own_profile_directories() {
+        let musl: TargetName = "x86_64-linux-musl".parse().unwrap();
+        assert_eq!(profile_dir(None, ProfileKind::Dev), PathBuf::from("dev"));
+        assert_eq!(
+            profile_dir(Some(&musl), ProfileKind::Release),
+            PathBuf::from("target/x86_64-linux-musl/release")
+        );
+        assert!(BUILD_OUTPUTS.contains(&TARGET_DIR));
     }
 
     #[test]

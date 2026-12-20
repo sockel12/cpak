@@ -9,6 +9,7 @@ use fracht_core::cxx_std::CxxStd;
 use fracht_core::doctor::{
     self, CStandard, Compiler, Facts, Lookup, Report, Requirement, Standard,
 };
+use fracht_core::target::TargetName;
 use fracht_core::tools::{self as tool, Tool};
 
 use crate::detect::{self, DetectError, Env, Support};
@@ -23,10 +24,12 @@ pub struct Inputs<'a> {
     pub platform: String,
     /// Where to look for a package: this directory or one above it.
     pub start: &'a Path,
+    /// The target of `--target`, whose cross compiler is examined.
+    pub target: Option<TargetName>,
 }
 
 pub fn examine(inputs: Inputs<'_>) -> Report {
-    let env = Env::from_process();
+    let env = Env::from_process().with_target(inputs.target);
     let compiler = compiler(&env).map_err(|error| error.to_string());
     let kernel_release = selftest::kernel_release();
     let hints = doctor::hints(&Facts {

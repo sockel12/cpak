@@ -10,7 +10,7 @@ use fracht_core::c_std::CStd;
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::manifest::{Profile, ProfileKind};
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
-use fracht_core::target::CompilerKind;
+use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, language, layout};
@@ -37,6 +37,9 @@ pub struct BuildOptions {
     /// Fail if Fracht.lock would have to change
     #[arg(long)]
     locked: bool,
+    /// Build for this target with its cross compiler <TRIPLE>-g++, into build/target/<TRIPLE>
+    #[arg(long, value_name = "TRIPLE")]
+    target: Option<TargetName>,
     #[command(flatten)]
     pub network: NetworkOptions,
 }
@@ -55,6 +58,8 @@ pub struct Workspace {
     cmake: PathBuf,
     profile_kind: ProfileKind,
     profile: Profile,
+    target: Option<TargetName>,
+    out_dir: PathBuf,
     jobs: usize,
 }
 
@@ -152,7 +157,7 @@ impl Workspace {
         let manifest = &graph.root().manifest;
 
         let level = manifest.package.cxx_std.map(|std| std.level);
-        let env = Env::from_process();
+        let env = Env::from_process().with_target(options.target.clone());
         let mut toolchain = detect::detect(&env, level)?;
 
         let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
@@ -160,7 +165,11 @@ impl Workspace {
         let identity = toolchain.identity();
         // Every setting of the profile, its defines and flags included.
         let configuration = format!("{profile:?}");
-        let out_dir = graph.root().root.join(layout::BUILD_DIR).join(profile_kind.dir_name());
+        let out_dir = graph
+            .root()
+            .root
+            .join(layout::BUILD_DIR)
+            .join(layout::profile_dir(options.target.as_ref(), profile_kind));
         // The identity names the target and the compiler, so a dependency's
         // directory also stands for the target tables that applied to it.
         let target = toolchain.target.target();
@@ -177,7 +186,8 @@ impl Workspace {
         let cmake = find_cmake(&graph, &env)?;
         let cpus = || std::thread::available_parallelism().ok().map(usize::from);
         let jobs = options.jobs.or_else(cpus).unwrap_or(1).max(1);
-        Ok(Self { graph, toolchain, units, cmake, profile_kind, profile, jobs })
+        let target = options.target.clone();
+        Ok(Self { graph, toolchain, units, cmake, profile_kind, profile, target, out_dir, jobs })
     }
 
     pub fn root(&self) -> &Package {
@@ -192,6 +202,11 @@ impl Workspace {
         self.root().root.join(layout::BUILD_DIR)
     }
 
+    /// The target of `--target`, if the command was given one.
+    pub fn target(&self) -> Option<&TargetName> {
+        self.target.as_ref()
+    }
+
     pub fn plan(&self, with_tests: bool) -> BuildPlan {
         plan::plan(&PlanInput {
             units: &self.units,
@@ -200,7 +215,7 @@ impl Workspace {
             cxx_std: self.root().manifest.package.cxx_std.map(|std| std.level),
             cmake: &self.cmake,
             profile: &self.profile,
-            out_dir: &self.build_dir().join(self.profile_kind.dir_name()),
+            out_dir: &self.out_dir,
             with_tests,
         })
     }
@@ -251,7 +266,9 @@ impl Workspace {
 
         let seconds = started.elapsed().as_secs_f64();
         let profile = self.profile_kind.dir_name();
-        shell.status("Finished", format!("{profile} profile in {seconds:.2}s"));
+        let target = self.target.as_ref().map(|target| format!(" for {target}"));
+        let target = target.unwrap_or_default();
+        shell.status("Finished", format!("{profile} profile{target} in {seconds:.2}s"));
         Ok(())
     }
 }
