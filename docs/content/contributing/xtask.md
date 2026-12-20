@@ -27,6 +27,7 @@ The workflows in `.github/workflows/` call the same commands.
 | `ci.yml` | Push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6` and `kernel-smoke`; the static arm64 binaries on an arm64 machine; the documentation build and the check of its Markdown; `gitea` and `artifactory`. |
 | `docs.yml` | Push to `main` that changes `docs/` | Publishes the documentation to GitHub Pages. |
 | `audit.yml` | Weekly | `cargo deny check advisories` |
+| `windows.yml` | Push to a branch `windows/**`, by hand | Builds on Windows and runs the `fracht-core` tests, which may fail, and a lab of experiments; nothing in it blocks a merge. |
 | `release.yml` | A tag `v<version>` | All checks, then archives for Linux (i686, x86_64, arm64) and macOS (Apple silicon, Intel) with checksums and a build attestation, as a draft release. |
 
 Dependabot proposes updates of crates and actions every week. After a crate update, run `cargo xtask third-party` on its branch.
