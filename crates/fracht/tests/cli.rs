@@ -129,6 +129,20 @@ fn usage_error_exits_with_2() {
     assert_eq!(usage.code(), Some(2));
 }
 
+/// Built only where the language server is left out; the tests of the server
+/// itself are built only where it is linked in.
+#[cfg(not(target_pointer_width = "64"))]
+#[test]
+fn lsp_in_a_32_bit_build_says_that_it_needs_a_64_bit_build() {
+    let p = project().build();
+    let refused = p.fracht("lsp").assert().failure().stderr_has(
+        "error: the language server is not part of 32-bit builds of fracht; \
+         run `fracht lsp` from a 64-bit build (x86_64 or arm64)",
+    );
+    assert_eq!(refused.code(), Some(1));
+    assert_eq!(refused.stdout(), "");
+}
+
 #[test]
 fn mistakes_with_files_and_directories_are_named_as_they_are() {
     let p = project().file("afile", "text\n").file("full/x", "x\n").build();
