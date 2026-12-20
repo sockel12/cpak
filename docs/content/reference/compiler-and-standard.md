@@ -10,15 +10,58 @@ This page covers how fracht finds the compiler, archiver and C compiler, how `cx
 fracht uses the first match:
 
 1. `CXX`, if set and not empty. A name is searched in `PATH`; a path is used as it is. A `CXX` that does not exist is an error.
-2. The first of `c++`, `g++` and `clang++` in `PATH`.
+2. The first of `c++`, `g++` and `clang++` in `PATH`; with [`--target`](#cross-compiling), the first of `<triple>-g++`, `<triple>-c++` and `<triple>-clang++`.
 
 As in make, `CXX` and `CC` may hold a command with arguments, such as `ccache g++` or `clang++ -stdlib=libc++`. If the whole value names a program, as a path with spaces in it may, it is that program. Otherwise the value is split at whitespace: the first word is the program, and the others are arguments that come before everything fracht adds. They are part of every compile and link command, of the commands that identify the compiler, of `compile_commands.json`, and of the compiler's identity, so changing them rebuilds everything; CMake receives them as part of `CMAKE_CXX_COMPILER` and `CMAKE_C_COMPILER`. Quoting is not understood: an argument cannot contain a space.
 
-The C compiler for `.c` files comes from `CC`. Otherwise it is the sibling of the C++ driver (`g++` gives `gcc`, `clang++-18` gives `clang-18`, and a cross prefix is kept), else `cc`, `gcc` or `clang` in `PATH`. With a launcher such as `CXX="ccache g++"`, the same launcher runs the sibling, `ccache gcc`; other arguments of `CXX` do not carry over to the C compiler. The archiver comes from `AR`. Otherwise it is the one that belongs to the compiler: for a Clang that is not Apple's, `llvm-ar` next to it (`clang++-18` gives `llvm-ar-18`, then `llvm-ar`); for a cross GCC such as `arm-linux-gnueabihf-g++`, `arm-linux-gnueabihf-ar` and then `arm-linux-gnueabihf-gcc-ar` next to it. With a launcher, the compiler is the program it launches, looked for in `PATH` if it has no directory. Then comes `ar` next to the compiler, then `<prefix>ar` and `ar` in `PATH`. Apple Clang and a GCC without a prefix, such as the system's, get `ar` next to them as before. `fracht doctor` shows the archiver it found.
+The C compiler for `.c` files comes from `CC`. Otherwise it is the sibling of the C++ driver (`g++` gives `gcc`, `clang++-18` gives `clang-18`, and a cross prefix is kept), else `cc`, `gcc` or `clang` in `PATH`; with `--target`, `<triple>-gcc`, `<triple>-cc` or `<triple>-clang` instead. With a launcher such as `CXX="ccache g++"`, the same launcher runs the sibling, `ccache gcc`; other arguments of `CXX` do not carry over to the C compiler. The archiver comes from `AR`. Otherwise it is the one that belongs to the compiler: for a Clang that is not Apple's, `llvm-ar` next to it (`clang++-18` gives `llvm-ar-18`, then `llvm-ar`); for a cross GCC such as `arm-linux-gnueabihf-g++`, `arm-linux-gnueabihf-ar` and then `arm-linux-gnueabihf-gcc-ar` next to it. With a launcher, the compiler is the program it launches, looked for in `PATH` if it has no directory. Then comes `ar` next to the compiler, then `<prefix>ar` and `ar` in `PATH`. Apple Clang and a GCC without a prefix, such as the system's, get `ar` next to them as before. `fracht doctor` shows the archiver it found.
 
 fracht recognizes GCC, Clang and Apple Clang. Any other program is rejected as not behaving like a C++ compiler. It finds the supported standards by asking the compiler which `-std=` flags it accepts: the C++ compiler for `cxx-std`, the C compiler for each `c-std` the build needs.
 
 fracht also asks the compiler for its target with `-dumpmachine`, such as `x86_64-pc-linux-gnu` or `arm64-apple-darwin25.1.0`. The operating system and processor in it, together with the kind of compiler (`gcc`, or `clang` for Clang and Apple Clang), decide which [`[target.'cfg(…)']` tables]({{< relref "reference/manifest.md#target" >}}) of the package and its dependencies apply. The target is that of the compiler, not of the machine fracht runs on.
+
+A build that compiles no C++, such as a program in C, needs no C++ compiler. If none is found, the C compiler, found by the same rules as `CC` above, stands in for it: its target decides the `[target]` tables, and its siblings the archiver. If anything of the build is compiled as C++ after all, including a package that CMake builds, the build stops with the error about the missing C++ compiler.
+
+## Cross compiling
+
+`--target <triple>` on `build`, `run`, `test`, `compdb`, `tidy` and `doctor` builds with the compiler for that target instead of the native one:
+
+```console
+$ fracht build --release --target aarch64-linux-gnu
+```
+
+The C++ compiler is the first of `aarch64-linux-gnu-g++`, `aarch64-linux-gnu-c++` and `aarch64-linux-gnu-clang++` in `PATH`. The C compiler and the archiver follow from it as above. `CXX`, `CC` and `AR` still take precedence, launchers included:
+
+```console
+$ CXX="ccache x86_64-linux-musl-g++" fracht build --target x86_64-linux-musl
+```
+
+Whichever compiler it is, its `-dumpmachine` must name the processor and operating system of the triple. Spellings differ: `x86_64-linux-musl` and `x86_64-unknown-linux-musl` are the same target, and so are `arm64` and `aarch64`. The C library in the triple is not compared. A compiler for another target is an error:
+
+```text
+error: /usr/bin/g++ builds for `x86_64-pc-linux-gnu`, not for the target `aarch64-linux-gnu`
+  it reports `x86_64-pc-linux-gnu` for -dumpmachine, whose processor or operating system differs; set CXX to a compiler for `aarch64-linux-gnu`, or unset it to look for aarch64-linux-gnu-g++ in PATH
+```
+
+Without a compiler:
+
+```text
+error: no C++ compiler for the target `aarch64-linux-gnu` found
+  looked for aarch64-linux-gnu-g++, aarch64-linux-gnu-c++ and aarch64-linux-gnu-clang++ in PATH; install a cross compiler for it, put its directory into PATH, or set CXX to name the compiler directly
+```
+
+The triple, as written, names the build directory: `build/target/<triple>/<profile>/`; see [Build output]({{< relref "reference/build-output.md" >}}). `[target.'cfg(…)']` tables follow the compiler's target as always. The triple may contain letters, digits, `-`, `_` and `.`, and starts with a letter or digit.
+
+`fracht run` and `fracht test` run what they built. If this machine cannot execute it, the error says so:
+
+```text
+error: cannot run /home/you/app/build/target/aarch64-linux-gnu/dev/bin/app: Exec format error (os error 8)
+  it was built for aarch64-linux-gnu and cannot run on this machine; copy it to a machine of that target and run it there
+```
+
+The same note follows a program that the system cannot load because it needs a dynamic loader that is not installed, such as musl's on a glibc system, and, where the system hands an unknown file to `/bin/sh` as macOS does, a program that ends with exit status 126. A machine with an emulator registered for the processor runs the program.
+
+To build programs that run on any Linux, see [Portable binaries]({{< relref "guide/portable-binaries.md" >}}).
 
 ## cxx-std
 
@@ -103,6 +146,8 @@ Only the standards that packages compiling C ask for are probed, each once per b
 `[profile.dev]` and `[profile.release]` have a `link` key: `dynamic` (default), `static-runtime` or `static`. See [the manifest]({{< relref "reference/manifest.md" >}}).
 
 ## doctor
+
+`fracht doctor --target <triple>` shows the cross compiler for that target instead of the native one.
 
 ```console
 $ fracht doctor

@@ -19,7 +19,7 @@ fracht build [OPTIONS]
 
 It checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `include/`, `src/` and the sources of `[[bin]]`; the tests are checked by `fracht test`. `build/compile_commands.json` describes the tests as well.
 
-The dev profile builds into `build/dev`. `--release` builds into `build/release`. `--dry-run` prints every command of a full build and runs none. With `--locked`, the command fails if `Fracht.lock` would change. With `--offline`, it uses only what is already on the machine.
+The dev profile builds into `build/dev`. `--release` builds into `build/release`. `--target <triple>` builds with the cross compiler `<triple>-g++` into `build/target/<triple>/dev` or `.../release`; see [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}). `--dry-run` prints every command of a full build and runs none. With `--locked`, the command fails if `Fracht.lock` would change. With `--offline`, it uses only what is already on the machine.
 
 ## Options
 
@@ -31,6 +31,7 @@ The dev profile builds into `build/dev`. `--release` builds into `build/release`
 | `-v, --verbose` | Show the commands that are run. |
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
 | `--locked` | Fail if Fracht.lock would have to change. |
+| `--target <TRIPLE>` | Build for this target with its cross compiler `<TRIPLE>-g++`, into `build/target/<TRIPLE>`. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-h, --help` | Print help. |
 
@@ -61,6 +62,12 @@ $ fracht build --dry-run
 ```
 
 Prints the compiler commands.
+
+```console
+$ fracht build --release --target x86_64-linux-musl
+```
+
+Builds with `x86_64-linux-musl-g++` into `build/target/x86_64-linux-musl/release`. See [Portable binaries]({{< relref "guide/portable-binaries.md" >}}).
 
 ## See also
 

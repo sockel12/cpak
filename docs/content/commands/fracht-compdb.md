@@ -13,7 +13,7 @@ fracht compdb [OPTIONS]
 
 ## Description
 
-`fracht compdb` writes `build/compile_commands.json` without compiling anything. The file lists every source of the package, its programs, its test programs and its dependencies, with the exact flags of the build. Files left out with `exclude` in `[build]` are not in it. `--release` selects the release flags.
+`fracht compdb` writes `build/compile_commands.json` without compiling anything. The file lists every source of the package, its programs, its test programs and its dependencies, with the exact flags of the build. Files left out with `exclude` in `[build]` are not in it. `--release` selects the release flags, `--target` the cross compiler and its target.
 
 `build`, `run`, `test` and `tidy` write the file too.
 
@@ -26,6 +26,7 @@ fracht compdb [OPTIONS]
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
 | `-v, --verbose` | Show the commands that are run. |
 | `--locked` | Fail if Fracht.lock would have to change. |
+| `--target <TRIPLE>` | Build for this target with its cross compiler `<TRIPLE>-g++`, into `build/target/<TRIPLE>`. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-h, --help` | Print help. |
 

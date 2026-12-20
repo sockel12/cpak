@@ -17,6 +17,8 @@ fracht doctor [OPTIONS]
 
 The compiler part names the compiler's target, such as `x86_64-pc-linux-gnu`, and in the line `cfg` the facts that the conditions of [`[target.'cfg(…)']` tables]({{< relref "reference/manifest.md#target" >}}) are evaluated against, such as `os = "linux", arch = "x86_64", compiler = "gcc", unix`. A target fracht does not recognize gets a hint. The line `standards` shows the C++ standards of the C++ compiler, and below them the C standards of the C compiler.
 
+With `--target <triple>`, the compiler part shows the cross compiler that `fracht build --target <triple>` would use, or why there is none.
+
 The command also works outside a package, where it skips the package part.
 
 ## Options
@@ -24,6 +26,7 @@ The command also works outside a package, where it skips the package part.
 | Option | Description |
 |---|---|
 | `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--target <TRIPLE>` | Show the cross compiler for this target, `<TRIPLE>-g++`, instead of the native one. |
 | `-v, --verbose` | Show the commands that are run. |
 | `-h, --help` | Print help. |
 
@@ -42,6 +45,12 @@ $ fracht -C ../app doctor
 ```
 
 Checks the package in `../app`.
+
+```console
+$ fracht doctor --target aarch64-linux-gnu
+```
+
+Shows the cross compiler for `aarch64-linux-gnu`.
 
 ## See also
 

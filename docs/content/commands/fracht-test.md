@@ -18,6 +18,8 @@ fracht test [OPTIONS] [--test <NAME>] [FILTER] [-- <ARGS>...]
 - The sources in `tests/` that no `[[test]]` claims make the default test program `build/<profile>/bin/<name>-tests`. Its name for `--test` is the package's name.
 - Each [`[[test]]`]({{< relref "reference/manifest.md#bin-and-test" >}}) makes `build/<profile>/bin/<name>-<test>-tests`.
 
+With `--target`, the test programs are below `build/target/<triple>/<profile>/bin/`, and one that this machine cannot execute gives the error of [cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}).
+
 The test programs run one after the other, the default one first, then the `[[test]]` tables in the order of the manifest. Each run starts with a `Running build/<profile>/bin/<file>` line, so the output that follows belongs to that program. `--test <name>` runs only one.
 
 The test programs start in the directory `fracht test` was started in, or in the one given with `-C`. A test that opens files by relative paths therefore depends on where `fracht test` is run; `fracht -C <package> test` runs it from the package's root wherever you are.
@@ -50,6 +52,7 @@ The filter and the arguments after `--` go to every test program that runs. A `F
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
 | `-v, --verbose` | Show the commands that are run. |
 | `--locked` | Fail if Fracht.lock would have to change. |
+| `--target <TRIPLE>` | Build for this target with its cross compiler `<TRIPLE>-g++`, into `build/target/<TRIPLE>`. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-h, --help` | Print help. |
 

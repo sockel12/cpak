@@ -9,7 +9,8 @@ This page lists what fracht does not do.
 
 - **No Windows.** fracht looks for `c++`, `g++` or `clang++` and recognizes only GCC, Clang and Apple Clang. A Visual C++ compiler is rejected.
 - **No shared libraries.** Everything is built as static libraries. You cannot produce or consume a `.so` or `.dylib` as a package.
-- **No cross compilation.** There is no `--target`. You can point `CXX`, `CC` and `AR` to a cross toolchain, but `fracht run` cannot run the result.
+- **Cross compilers are not provided.** [`--target`]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}) uses a cross compiler found in `PATH` or named by `CXX`; fracht does not download one. `fracht run` and `fracht test` cannot run a program for another processor, unless the system has an emulator registered for it.
+- **The target is given on the command line only.** There is no setting for it in a configuration file or the environment, and no `cfg(…)` condition on the C library, such as musl or glibc.
 - **macOS release binaries are not notarized.**
 
 ## Manifest
