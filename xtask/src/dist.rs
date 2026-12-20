@@ -19,6 +19,9 @@ const TARGETS: &[(&str, Machine)] = &[
     ("x86_64-unknown-linux-musl", Machine::X86_64),
     ("aarch64-unknown-linux-musl", Machine::Aarch64),
 ];
+/// fracht links the language server only into 64-bit builds (see its
+/// `Cargo.toml`), so the server's own tests are left out of the others.
+const ONLY_64_BIT: &[&str] = &["fracht-lsp"];
 const IN_CONTAINER: &str = "--in-container";
 /// Whoever gets the binaries has to get these with them.
 const LICENSE_FILES: [&str; 3] =
@@ -45,7 +48,7 @@ pub fn built_baseline() -> Result<PathBuf> {
 
 pub fn run(args: &[String]) -> Result<()> {
     if args.iter().any(|arg| arg == IN_CONTAINER) {
-        return TARGETS.iter().try_for_each(|(target, _)| build(target));
+        return TARGETS.iter().try_for_each(|(target, machine)| build(target, *machine));
     }
 
     third_party::run(&["--check".to_owned()])?;
@@ -93,10 +96,22 @@ fn git(args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then(|| text.to_owned())
 }
 
-fn build(target: &str) -> Result<()> {
-    let output = cargo()
-        .args(["zigbuild", "--release", "--target", target])
-        .args(["--workspace", "--exclude", "xtask", "--bins", "--examples", "--tests"])
+fn build(target: &str, machine: Machine) -> Result<()> {
+    let mut command = cargo();
+    command.args(["zigbuild", "--release", "--target", target]).args([
+        "--workspace",
+        "--exclude",
+        "xtask",
+        "--bins",
+        "--examples",
+        "--tests",
+    ]);
+    if machine == Machine::X86 {
+        ONLY_64_BIT.iter().for_each(|krate| {
+            command.args(["--exclude", krate]);
+        });
+    }
+    let output = command
         .arg("--message-format=json-render-diagnostics")
         .stderr(Stdio::inherit())
         .output()?;

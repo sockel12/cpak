@@ -9,7 +9,6 @@ publish.workspace = true
 [dependencies]
 clap.workspace = true
 fracht-core.workspace = true
-fracht-lsp.workspace = true
 fracht-ops.workspace = true
 include_dir.workspace = true
 
@@ -19,6 +18,17 @@ fracht-registry.workspace = true
 serde_json.workspace = true
 tar.workspace = true
 fracht-testkit.workspace = true
+
+# The language server and its tests: in 64-bit builds only.
+[target.'cfg(target_pointer_width = "64")'.dependencies]
+fracht-lsp.workspace = true
+
+[target.'cfg(target_pointer_width = "64")'.dev-dependencies]
+fracht-testkit = { workspace = true, features = ["lsp"] }
+
+[[test]]
+name = "lsp"
+required-features = ["fracht-testkit/lsp"]
 
 [lints]
 workspace = true
