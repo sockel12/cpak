@@ -158,6 +158,13 @@ impl Registry {
 
         Ok(match self.storage.publish(&entry, &archive)? {
             Published::Added => Response::text(201, format!("published {name} {version}")),
+            Published::NameTaken(existing) => Response::text(
+                409,
+                format!(
+                    "this registry already has the package `{existing}`, whose name differs only by `-` and `_`, \
+                     which it treats as the same; publish under `{existing}` or choose another name"
+                ),
+            ),
             Published::VersionExists => Response::text(
                 409,
                 format!(

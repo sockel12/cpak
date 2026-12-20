@@ -49,8 +49,9 @@ fn registry_dependency_is_resolved_fetched_built_and_locked() {
     let locked = "name = \"fmt\"\nversion = \"10.2.1\"\nsource = \"default\"\nchecksum = \"";
     assert!(lock.contains(locked), "{lock}");
     let compile = gcc.compilation_of("src/app.cpp");
-    let include = "src/default/fmt-10.2.1/include";
-    assert!(compile.args.iter().any(|arg| arg.ends_with(include)), "{:?}", compile.args);
+    let include =
+        |arg: &String| arg.contains("src/default/fmt-10.2.1-") && arg.ends_with("/include");
+    assert!(compile.args.iter().any(include), "{:?}", compile.args);
     let link = gcc.link_of("bin/app");
     let position = |name: &str| link.args.iter().position(|arg| arg.ends_with(name)).unwrap();
     assert!(position("libapp.a") < position("libfmt.a"));

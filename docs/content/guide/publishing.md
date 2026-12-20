@@ -28,10 +28,10 @@ The archive contains:
 - `Fracht.toml`;
 - top-level files whose names start with `LICENSE`, `COPYING`, `NOTICE` or `README`;
 - for a package with the fixed layout, everything below `include/`, `src/` and `tests/`;
-- for a package with its own `sources` and no `[source]`, all files except `Fracht.lock`, `build/`, `vendor/` and `upstream/`;
+- for a package that CMake builds or that names its own `sources`, and has no `[source]`, all files except `Fracht.lock`, `build/`, `vendor/` and `upstream/`;
 - for a recipe, nothing else; the code comes from `[source]`.
 
-Files and directories whose names start with a dot are left out. Packing the same package twice gives the same checksum.
+Files and directories whose names start with a dot are left out. Inside a git work tree, so is every file that git ignores. A symbolic link is packaged as what it points to, and one that leads out of the package is an error. Executable files stay executable. The details are under [`fracht package`]({{< relref "commands/fracht-package.md" >}}); check the result with `fracht package --list`. Packing the same package twice gives the same checksum.
 
 All `[dependencies]` of a published package must come from registries. `fracht package` refuses `path`, `git` and `url` dependencies. `[dev-dependencies]` are not listed and not checked.
 

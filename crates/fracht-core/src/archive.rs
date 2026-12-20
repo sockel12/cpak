@@ -2,6 +2,8 @@
 //! `Fracht.toml` at the top level. Archives are handled in memory; they hold
 //! one package's sources, not build output.
 
+use std::collections::hash_map::Entry as Entry_;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Read;
 use std::path::{Component, Path};
@@ -59,6 +61,13 @@ pub enum ArchiveError {
     UnsafePath(String),
     #[error("the archive contains `{0}`, which is neither a regular file nor a directory")]
     UnsupportedEntry(String),
+    #[error("the archive contains `{0}` twice")]
+    Duplicate(String),
+    #[error(
+        "the archive contains both `{0}` and `{1}`, which are one file where case does not count, as on macOS and Windows\n  \
+         rename one of them"
+    )]
+    CaseConflict(String, String),
     #[error("the archive unpacks to more than {0}")]
     TooLarge(Limit),
     #[error("the archive has no {} at its top level", brand::MANIFEST_FILE)]
@@ -69,6 +78,7 @@ pub enum ArchiveError {
 
 /// Packs entries in path order with fixed metadata, so equal input gives equal bytes.
 pub fn pack(entries: &[Entry]) -> Result<Vec<u8>, ArchiveError> {
+    check_names(entries)?;
     let mut sorted: Vec<&Entry> = entries.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -177,7 +187,40 @@ fn read_entries(tar: impl Read, links: Links, limit: Limit) -> Result<Vec<Entry>
             entries.push(Entry { path, ..original.clone() });
         }
     }
+    check_names(&entries)?;
     Ok(entries)
+}
+
+/// Refuses entries that would unpack to different files on different
+/// systems: the same path twice, of which the last would win, or paths that
+/// differ only by case, of which one would replace the other where case
+/// does not count. Unicode normalization, which macOS also ignores, is not
+/// compared.
+fn check_names(entries: &[Entry]) -> Result<(), ArchiveError> {
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    let mut files = HashSet::new();
+    for entry in entries {
+        if !files.insert(entry.path.as_str()) {
+            return Err(ArchiveError::Duplicate(entry.path.clone()));
+        }
+        let ends = entry.path.match_indices('/').map(|(at, _)| at).chain([entry.path.len()]);
+        for end in ends {
+            let path = &entry.path[..end];
+            match seen.entry(path.to_lowercase()) {
+                Entry_::Vacant(vacant) => {
+                    vacant.insert(path);
+                }
+                Entry_::Occupied(known) if *known.get() != path => {
+                    return Err(ArchiveError::CaseConflict(
+                        known.get().to_string(),
+                        path.to_owned(),
+                    ));
+                }
+                Entry_::Occupied(_) => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The path a link points to, if it stays inside the archive.
@@ -300,6 +343,40 @@ mod tests {
         let stripped = strip_prefix(entries.clone(), "pkg-1.0").unwrap();
         assert_eq!(stripped[0].path, "include/real.h");
         assert!(strip_prefix(entries, "pkg-1.0/include").is_none());
+    }
+
+    #[test]
+    fn names_that_differ_only_by_case_or_repeat_are_refused() {
+        let cases = [
+            (vec![entry("Fracht.toml", MANIFEST), entry("fracht.TOML", MANIFEST)], "fracht.TOML"),
+            (vec![entry("include/A.h", ""), entry("Include/b.h", "")], "Include"),
+            (vec![entry("src/Ä.cpp", ""), entry("src/ä.cpp", "")], "src/ä.cpp"),
+        ];
+        for (entries, second) in cases {
+            match pack(&entries) {
+                Err(ArchiveError::CaseConflict(_, found)) => assert_eq!(found, second),
+                other => panic!("{second}: {other:?}"),
+            }
+        }
+        let twice = [entry("Fracht.toml", MANIFEST), entry("Fracht.toml", "")];
+        assert!(matches!(pack(&twice), Err(ArchiveError::Duplicate(_))));
+        assert!(pack(&[entry("include/a.h", ""), entry("include/b.h", "")]).is_ok());
+
+        // Written by another tool, which does not check.
+        let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        for path in ["Fracht.toml", "fracht.TOML"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(MANIFEST.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, path, MANIFEST.as_bytes()).unwrap();
+        }
+        let archive = tar.into_inner().unwrap().finish().unwrap();
+        assert!(matches!(unpack(&archive), Err(ArchiveError::CaseConflict(_, _))));
+        assert!(matches!(unpack_upstream(&archive), Err(ArchiveError::CaseConflict(_, _))));
+        assert!(matches!(unpack_pinned(&archive), Err(ArchiveError::CaseConflict(_, _))));
+        let mut plain = Vec::new();
+        GzDecoder::new(archive.as_slice()).read_to_end(&mut plain).unwrap();
+        assert!(matches!(unpack_tar(&plain), Err(ArchiveError::CaseConflict(_, _))));
     }
 
     #[test]

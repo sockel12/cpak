@@ -1,6 +1,10 @@
+use std::io;
 use std::path::{Path, PathBuf};
 
 use fracht_core::brand;
+
+use crate::fsx::{self, IoError};
+use crate::legacy;
 
 const SOURCES_DIR: &str = "src";
 const REGISTRY_DIR: &str = "registry";
@@ -8,6 +12,12 @@ const GIT_DIR: &str = "git";
 /// Held the builds of dependencies until those moved into the projects. An
 /// older fracht may have left it behind.
 const FORMER_BUILDS_DIR: &str = "built";
+
+/// Written into every cache directory fracht creates. `fracht cache clean`
+/// removes only directories that have it, or that fracht can tell are its own.
+pub const CACHE_MARKER: &str = ".fracht-cache";
+pub(crate) const CACHE_MARKER_TEXT: &str = "This directory was created by fracht. It holds only what fracht can \
+     download or unpack again, and `fracht cache clean` removes it.\n";
 
 /// The per-user directory holding templates, settings and caches.
 #[derive(Clone, Debug)]
@@ -18,6 +28,29 @@ pub struct Home {
 #[derive(Debug, thiserror::Error)]
 #[error("cannot find a home directory: neither {} nor HOME is set", brand::HOME_ENV)]
 pub struct NoHome;
+
+/// One of the directories of the home directory that hold only what fracht
+/// can download or make again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cache {
+    Registry,
+    Sources,
+    Git,
+    FormerBuilds,
+}
+
+impl Cache {
+    pub const ALL: [Cache; 4] = [Cache::Registry, Cache::Sources, Cache::Git, Cache::FormerBuilds];
+
+    fn dir_name(self) -> &'static str {
+        match self {
+            Cache::Registry => REGISTRY_DIR,
+            Cache::Sources => SOURCES_DIR,
+            Cache::Git => GIT_DIR,
+            Cache::FormerBuilds => FORMER_BUILDS_DIR,
+        }
+    }
+}
 
 impl Home {
     /// A relative path is taken from the current directory, which `-C` has
@@ -48,21 +81,6 @@ impl Home {
         self.root.join("templates")
     }
 
-    /// Unpacked package sources.
-    pub fn sources(&self) -> PathBuf {
-        self.root.join(SOURCES_DIR)
-    }
-
-    /// Per registry: copies of index files and downloaded archives.
-    pub fn registry_cache(&self, registry: &str) -> PathBuf {
-        self.root.join(REGISTRY_DIR).join(registry)
-    }
-
-    /// Bare clones of git dependencies.
-    pub fn git(&self) -> PathBuf {
-        self.root.join(GIT_DIR)
-    }
-
     pub fn settings_file(&self) -> PathBuf {
         self.root.join("config.toml")
     }
@@ -71,11 +89,47 @@ impl Home {
         self.root.join("credentials.toml")
     }
 
-    /// The directories that hold nothing but what fracht can download or
-    /// make again. Whatever else is in the home directory is the user's.
-    pub fn caches(&self) -> Vec<PathBuf> {
-        [REGISTRY_DIR, SOURCES_DIR, GIT_DIR, FORMER_BUILDS_DIR]
-            .map(|dir| self.root.join(dir))
-            .to_vec()
+    pub fn cache_dir(&self, cache: Cache) -> PathBuf {
+        self.root.join(cache.dir_name())
+    }
+
+    /// The directory of a cache, created and marked as fracht's if it does
+    /// not exist. One that an older fracht created is marked once it is
+    /// recognized; one that is not recognized stays unmarked, and is used
+    /// all the same.
+    pub fn open_cache(&self, cache: Cache) -> Result<PathBuf, IoError> {
+        let dir = self.cache_dir(cache);
+        let marker = dir.join(CACHE_MARKER);
+        if marker.is_file() {
+            return Ok(dir);
+        }
+        match std::fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fsx::create_dir_all(&dir)?;
+                fsx::write(&marker, CACHE_MARKER_TEXT)?;
+            }
+            Err(error) => return Err(fsx::error("inspect", &dir)(error)),
+            Ok(_) => {
+                if legacy::recognizes(cache, &dir)? {
+                    fsx::write(&marker, CACHE_MARKER_TEXT)?;
+                }
+            }
+        }
+        Ok(dir)
+    }
+
+    /// Unpacked package sources.
+    pub fn sources(&self) -> Result<PathBuf, IoError> {
+        self.open_cache(Cache::Sources)
+    }
+
+    /// Per registry: copies of index files and downloaded archives.
+    pub fn registry_cache(&self, registry: &str) -> Result<PathBuf, IoError> {
+        Ok(self.open_cache(Cache::Registry)?.join(registry))
+    }
+
+    /// Bare clones of git dependencies.
+    pub fn git(&self) -> Result<PathBuf, IoError> {
+        self.open_cache(Cache::Git)
     }
 }

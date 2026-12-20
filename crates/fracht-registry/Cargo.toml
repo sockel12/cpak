@@ -13,6 +13,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+fracht-testkit.workspace = true
 # Declared here rather than through the workspace so that no TLS feature is switched on.
 ureq = { version = "3.6", default-features = false }
 

@@ -55,9 +55,9 @@ Clients ignore unknown keys. A dependency without `registry` is looked up in the
 
 ## Archives
 
-An archive is a gzip-compressed tar file, by convention named `{name}-{version}.fracht`. Paths are relative, and `Fracht.toml` is at the top level. The archive of a native package holds its sources. The archive of a recipe holds its `Fracht.toml` and top-level documents such as `LICENSE`.
+An archive is a gzip-compressed tar file, by convention named `{name}-{version}.fracht`. Paths are relative, and `Fracht.toml` is at the top level. No path appears twice, and no two paths differ only by case, such as `Fracht.toml` and `fracht.TOML` or `include/A.h` and `Include/b.h`: on a file system that ignores case, as on macOS and Windows, they would unpack to one file or directory. A file's mode only says whether it is executable: 0755 or 0644. The archive of a native package holds its sources. The archive of a recipe holds its `Fracht.toml` and top-level documents such as `LICENSE`.
 
-Clients verify the archive against `sha256` before unpacking. They reject entries with absolute paths or `..`, entries that are neither files nor directories (links included), and archives that unpack to more than 512 MiB. A checksum mismatch is an error, and so is a locked checksum that no longer agrees with the index.
+Clients verify the archive against `sha256` before unpacking. They reject entries with absolute paths or `..`, entries that are neither files nor directories (links included), paths that appear twice or differ only by case, and archives that unpack to more than 512 MiB. Unicode normalization, which macOS also ignores, is not compared. A file is made executable if any executable bit of its mode is set; nothing else of the mode is used. A checksum mismatch is an error, and so is a locked checksum that no longer agrees with the index.
 
 ## Publish API
 
@@ -73,7 +73,7 @@ Content-Length: <size>
 
 The server accepts only `Authorization: Bearer <token>`. Publishing to it does not work with `auth = "header:..."` or `basic`.
 
-The server checks that the archive is valid, that its `Fracht.toml` matches `{name}` and `{version}`, and that every dependency is a registry dependency. It stores the archive and appends a line to the package file.
+The server checks that the archive is valid, by the same rules as clients, that its `Fracht.toml` matches `{name}` and `{version}`, and that every dependency is a registry dependency. It stores the archive and appends a line to the package file.
 
 | Status | Meaning |
 |---|---|
@@ -81,7 +81,7 @@ The server checks that the archive is valid, that its `Fracht.toml` matches `{na
 | 400 | The archive or its manifest is invalid; the name or version in the URL is invalid or longer than 64 characters; the upload ended early. The body says why. |
 | 401 | Missing or wrong token, with `WWW-Authenticate: Bearer`. Also the answer to every API request if the server has no token. |
 | 405 | Wrong method. `Allow` names the right ones. |
-| 409 | The version exists. Versions are immutable. |
+| 409 | The version exists; versions are immutable. Or the package is new and its name differs from an existing package only by `-` and `_`. |
 | 411 | No `Content-Length`. Chunked uploads are not supported. |
 | 413 | The archive is larger than 64 MiB. |
 | 500 | The server failed. Its log has the reason. |

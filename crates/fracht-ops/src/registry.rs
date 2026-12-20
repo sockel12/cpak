@@ -20,6 +20,9 @@ use crate::session::Session;
 use crate::store;
 
 const CONFIG_FILE: &str = "config.json";
+/// Hexadecimal digits of an archive's checksum in the name of its unpacked
+/// directory: 128 bits, too many to find two archives that share them.
+const SOURCE_DIGEST_LENGTH: usize = 32;
 const INDEX_WRITES: u32 = 6;
 /// How long a written index file has to stay as written. Another writer
 /// replaces it only within the moment between its own read and write, which
@@ -143,7 +146,7 @@ impl<'a> RegistryClient<'a> {
         &self.name
     }
 
-    fn cache(&self) -> PathBuf {
+    fn cache(&self) -> Result<PathBuf, IoError> {
         self.session.home.registry_cache(&self.name)
     }
 
@@ -224,7 +227,7 @@ impl<'a> RegistryClient<'a> {
         cache_suffices: impl Fn(&[IndexEntry]) -> bool,
     ) -> Result<Vec<IndexEntry>, RegistryError> {
         let relative = index::index_path(package);
-        let cache_file = self.cache().join("index").join(&relative);
+        let cache_file = self.cache()?.join("index").join(&relative);
         let parse = |text: &str| {
             index::parse_index(text).map_err(|source| RegistryError::InvalidIndex {
                 registry: self.name.clone(),
@@ -257,7 +260,7 @@ impl<'a> RegistryClient<'a> {
         if let Some(config) = self.config.get() {
             return Ok(config);
         }
-        let cache_file = self.cache().join(CONFIG_FILE);
+        let cache_file = self.cache()?.join(CONFIG_FILE);
         let url = format!("{}{CONFIG_FILE}", self.index);
         let body = match self.session.http.get(&url, self.auth_for(&url)) {
             Ok(Some(body)) => {
@@ -310,7 +313,7 @@ impl<'a> RegistryClient<'a> {
     /// The archive of one version, from the cache or the registry, checked against the index.
     pub fn archive(&self, entry: &IndexEntry) -> Result<Vec<u8>, RegistryError> {
         let file_name = format!("{}-{}.{}", entry.name, entry.vers, brand::ARCHIVE_EXTENSION);
-        let cache_file = self.cache().join("archives").join(file_name);
+        let cache_file = self.cache()?.join("archives").join(file_name);
         if let Ok(cached) = fsx::read(&cache_file)
             && Sha256::of(&cached) == entry.sha256
         {
@@ -340,8 +343,11 @@ impl<'a> RegistryClient<'a> {
 
     /// Makes the source of one version available on disk and returns its directory.
     pub fn source(&self, entry: &IndexEntry) -> Result<PathBuf, RegistryError> {
-        let id = format!("{}-{}", entry.name, entry.vers);
-        let destination = self.session.home.sources().join(&self.name).join(id);
+        // Named after the archive too: a registry that serves another archive
+        // under the same version must not be answered with the old sources.
+        let digest = &entry.sha256.as_str()[..SOURCE_DIGEST_LENGTH];
+        let id = format!("{}-{}-{digest}", entry.name, entry.vers);
+        let destination = self.session.home.sources()?.join(&self.name).join(id);
         if !destination.is_dir() {
             let entries = archive::unpack(&self.archive(entry)?).map_err(|source| {
                 RegistryError::Archive {

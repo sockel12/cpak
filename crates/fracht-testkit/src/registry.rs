@@ -186,3 +186,20 @@ impl Registry {
         self.write(&index::index_path(&manifest.package.name), lines.as_bytes());
     }
 }
+
+/// A package archive as another tool could write it, without the checks
+/// that [`archive::pack`] makes: for archives that fracht has to refuse.
+pub fn unchecked_archive(files: &[(&str, &str)]) -> Vec<u8> {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    for (path, contents) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, path, contents.as_bytes()).expect("add file to archive");
+    }
+    let gzip = tar.into_inner().expect("finish tar");
+    gzip.finish().expect("finish gzip")
+}

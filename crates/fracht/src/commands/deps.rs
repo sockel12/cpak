@@ -9,6 +9,7 @@ use fracht_core::version::Version;
 use fracht_ops::builtin;
 use fracht_ops::fsx;
 use fracht_ops::graph::{self, Graph, Locking, Node, Origin, UPSTREAM_DIR, VENDOR_DIR};
+use fracht_ops::vendor;
 
 use crate::workspace::{self, NetworkOptions};
 use crate::{Context, shell};
@@ -86,8 +87,11 @@ pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
 }
 
 pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
-    let (graph, _) = workspace::load_graph(context, &args.network, &Locking::Keep)?;
+    let (graph, _) =
+        workspace::load_graph_ignoring_vendor_state(context, &args.network, &Locking::Keep)?;
     let vendor_dir = graph.root().root.join(VENDOR_DIR);
+    let lock_file = graph.root().root.join(brand::LOCK_FILE);
+    let locked = Lockfile::parse(&fsx::read_to_string(&lock_file)?)?;
     let mut copied = 0;
     for node in &graph.nodes {
         // Built-in packages travel with the executable.
@@ -96,11 +100,14 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
             continue;
         }
         let package = &node.package.manifest.package;
-        let target = vendor_dir.join(format!("{}-{}", package.name, package.version));
+        let target = vendor_dir.join(vendor::dir_name(&package.name, &package.version));
         fsx::remove_dir_all(&target)?;
         fsx::copy_dir(&node.package.root, &target)?;
         if node.package.source_root != node.package.root {
             fsx::copy_dir(&node.package.source_root, &target.join(UPSTREAM_DIR))?;
+        }
+        if let Some(entry) = locked.packages.iter().find(|entry| entry.name == package.name) {
+            vendor::record(&target, entry)?;
         }
         context.shell.status("Vendored", format!("{} {}", package.name, package.version));
         copied += 1;

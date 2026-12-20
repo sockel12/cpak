@@ -71,11 +71,17 @@ Path dependencies and vendored packages are built directly in `build/<profile>/`
 | `credentials.toml` | Tokens and passwords. |
 | `templates/` | User [templates]({{< relref "reference/templates.md" >}}). |
 | `registry/<name>/` | Per registry: `config.json`, `index/` (copies of index files) and `archives/` (downloaded archives). |
-| `src/<registry>/<name>-<version>/` | Unpacked packages of a registry. The built-in googletest is in `src/builtin/`. |
+| `src/<registry>/<name>-<version>-<checksum>/` | Unpacked packages of a registry, named with the first 32 hexadecimal digits of the archive's SHA-256. The built-in googletest is in `src/builtin/`. |
 | `src/url/<sha256>/` | Unpacked `url` dependencies. |
 | `src/upstream/` | Downloaded sources of recipes. |
 | `src/git/<key>-<commit>/` | Exported trees of git dependencies. |
 | `git/<key>/` | Bare clones of git repositories. |
+
+Each of `registry/`, `src/` and `git/` holds a file `.fracht-cache`, written when fracht created the directory. [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes only directories that have it or that it recognizes as made by fracht 0.1.
+
+An archive is unpacked into a directory `<name>.partial-<process id>` next to its place and then renamed, one process at a time; the file `<name>.lock` next to it is the lock. A failed unpack removes its partial directory, and one that a killed process left behind is removed the next time the same archive is unpacked. A git repository is cloned the same way into `git/<key>.partial-<process id>`, under the lock `git/<key>.lock`, which a fetch into the clone holds too. A clone that is not a usable repository, as an interrupted older fracht could leave it, is removed and cloned again. Several fracht processes can therefore share one home directory.
+
+Every unpacked directory is named after the archive, checksum or commit it came from, so a registry that serves a different archive under a version it served before gets unpacked anew, and the build uses what `Fracht.lock` records. Directories that fracht 0.1 unpacked from a registry, named without the checksum, are not used any more; `fracht cache clean` removes them.
 
 The home directory holds no build output. A build reads the unpacked sources and never changes them: objects, libraries and the build trees of CMake are written to the package's `build/`.
 

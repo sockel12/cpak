@@ -55,6 +55,7 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
     root.check_tests()?;
     let packed = publish::pack(&root)?;
+    packed.notes.iter().for_each(|note| context.shell.note(note));
     if args.list {
         for file in &packed.files {
             if !shell::stdout(&format!("{file}\n")) {
@@ -63,7 +64,7 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
         }
         return Ok(());
     }
-    let Packed { archive, entry, files } = &packed;
+    let Packed { archive, entry, files, .. } = &packed;
     let file_name = format!("{}-{}.{}", entry.name, entry.vers, brand::ARCHIVE_EXTENSION);
     let path = root.root.join(layout::BUILD_DIR).join(layout::PACKAGE_OUTPUT_DIR).join(file_name);
     fsx::write(&path, archive)?;
@@ -87,7 +88,8 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
 pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
     root.check_tests()?;
-    let Packed { archive, entry, .. } = publish::pack(&root)?;
+    let Packed { archive, entry, notes, .. } = publish::pack(&root)?;
+    notes.iter().for_each(|note| context.shell.note(note));
     let entry = entry.published_to(&args.registry);
     let session = workspace::open_session(Some(&root.root), &args.network)?;
     let registry =

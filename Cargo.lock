@@ -385,6 +385,7 @@ version = "0.1.1"
 dependencies = [
  "clap",
  "fracht-core",
+ "fracht-testkit",
  "serde_json",
  "thiserror",
  "ureq",
@@ -394,9 +395,11 @@ dependencies = [
 name = "fracht-testkit"
 version = "0.1.1"
 dependencies = [
+ "flate2",
  "fracht-core",
  "serde",
  "serde_json",
+ "tar",
 ]
 
 [[package]]
