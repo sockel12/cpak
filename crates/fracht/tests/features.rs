@@ -171,9 +171,222 @@ fn a_mistake_in_the_features_of_a_dependency_is_reported_too() {
 }
 
 #[test]
-fn features_of_dependencies_are_not_chosen_yet() {
-    let p = app_with("zip = { version = \"1\", features = [\"small\"] }");
-    p.fracht("tree").assert().failure().stderr_has("unknown field `features`");
+fn a_dependency_gets_the_features_its_user_asks_for() {
+    let p = app_with("zip = { version = \"1\", features = [\"small\"], default-features = false }");
+    registry().package("zip", "1.0.0").manifest_tables(FAST).publish(&p);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let compile = joined(&gcc.compilation_of("src/main.cpp"));
+    assert!(compile.contains("-DZIP_SMALL") && !compile.contains("ZIP_FAST"), "{compile}");
+    p.fracht("tree").assert().success().stdout_has("└── zip 1.0.0 (default) features: small");
+}
+
+/// `net` switches on its optional dependency `ssl` with its feature `tls`;
+/// the application asks for that with its own feature `secure`.
+fn app_with_optional_ssl() -> (Project, fracht_testkit::Registry) {
+    let p = package("app")
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+             [features]\nsecure = [\"net/tls\"]\n\n[dependencies]\nnet = \"1\"\n",
+        )
+        .build();
+    let reg = registry()
+        .package("net", "1.0.0")
+        .manifest_tables(
+            "ssl = { version = \"3\", optional = true }\n\n[features]\ntls = [\"dep:ssl\"]\n\n\
+             [target.'cfg(feature = \"tls\")'.exports]\ndefines = [\"NET_TLS\"]\n",
+        )
+        .package("ssl", "3.0.0")
+        .publish(&p);
+    (p, reg)
+}
+
+#[test]
+fn an_optional_dependency_is_locked_with_every_feature_but_built_only_where_switched_on() {
+    let (p, reg) = app_with_optional_ssl();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let ssl_archive = reg.archive_path("ssl", "3.0.0");
+    let archive = std::fs::read(&ssl_archive).unwrap();
+    std::fs::remove_file(&ssl_archive).unwrap();
+
+    p.fracht("build --offline --features secur")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("error: package `app` has no feature `secur`");
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_lacks("ssl");
+    assert_eq!(gcc.compiled_sources(), ["app.cpp", "main.cpp", "net.cpp"]);
+    let lock = p.read("Fracht.lock");
+    assert!(lock.contains("name = \"ssl\"\nversion = \"3.0.0\"\nsource = \"default\""), "{lock}");
+    p.fracht("tree").assert().success().stdout_lacks("ssl");
+
+    std::fs::write(&ssl_archive, archive).unwrap();
+    p.fracht("fetch").assert().success().stderr_has("Fetched 2 packages[..]");
+    std::fs::remove_file(&ssl_archive).unwrap();
+    gcc.clear_invocations();
+    p.fracht("build --offline --features secure")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("Compiling ssl src/ssl.cpp");
+    let compile = joined(&gcc.compilation_of("src/main.cpp"));
+    assert!(compile.contains("-DNET_TLS"), "{compile}");
+    p.fracht("tree --features secure")
+        .assert()
+        .success()
+        .stdout_has("└── net 1.0.0 (default) features: tls")
+        .stdout_has("    └── ssl 3.0.0 (default)");
+
+    for flags in ["--all-features", "--no-default-features", "--features secure", ""] {
+        p.fracht(&format!("build --offline {flags}")).toolchain(&gcc).assert().success();
+        assert_eq!(p.read("Fracht.lock"), lock, "{flags}");
+    }
+    p.fracht("build --locked --features secure").toolchain(&gcc).assert().success();
+    p.fracht("vendor").assert().success().stderr_has("Vendored ssl 3.0.0");
+}
+
+#[test]
+fn an_optional_dependency_of_a_dependency_that_nobody_asks_for_is_not_locked() {
+    let (p, _reg) = app_with_optional_ssl();
+    p.write("Fracht.toml", &p.read("Fracht.toml").replace("secure = [\"net/tls\"]", "secure = []"));
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build --all-features").toolchain(&gcc).assert().success();
+    assert!(!p.read("Fracht.lock").contains("ssl"));
+}
+
+#[test]
+fn mistakes_in_what_is_asked_of_dependencies_are_named() {
+    let (p, _reg) = app_with_optional_ssl();
+    let manifest = p.read("Fracht.toml");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let fails = |manifest: String| {
+        p.write("Fracht.toml", &manifest);
+        p.fracht("build").toolchain(&gcc).assert().failure()
+    };
+    fails(manifest.replace("net = \"1\"", "net = { version = \"1\", features = [\"tsl\"] }"))
+        .stderr_has(
+            "error: `app` asks for the feature `tsl` of `net`, which `net` does not declare",
+        )
+        .stderr_has("  its features are `tls`; correct the name");
+    fails(manifest.replace("net/tls", "net/tsl")).stderr_has(
+        "error: the feature `secure` of `app` asks for the feature `tsl` of `net`, which `net` \
+         does not declare",
+    );
+    fails(manifest.replace("net = \"1\"", "net = { version = \"1\", default-features = false }"))
+        .stderr_has("error: `app` switches off the default features of `net`, which has none")
+        .stderr_has("  `net` declares no feature `default`; remove `default-features = false` from the dependency");
+    fails(manifest.replace("net/tls", "dep:net")).stderr_has(
+        "the feature `secure` under [features] lists `dep:net`, but `net` is not optional",
+    );
+    fails(manifest.replace("net/tls", "dep:ssl"))
+        .stderr_has("the feature `secure` under [features] lists `dep:ssl`, but `ssl` is not under [dependencies]")
+        .stderr_has("  its dependencies are `net`; correct the name or add the dependency");
+    fails(
+        manifest
+            .replace("net = \"1\"", "net = { version = \"1\", optional = true }")
+            .replace("[\"net/tls\"]", "[]"),
+    )
+    .stderr_has("`net` under [dependencies] is optional, but no feature switches it on");
+    fails(format!(
+        "{manifest}\n[dev-dependencies]\nmock = {{ version = \"1\", optional = true }}\n"
+    ))
+    .stderr_has("`mock` under [dev-dependencies] is optional, but only [dependencies] can be");
+}
+
+/// The application depends on `zip` with its defaults; its dev-dependency
+/// `mock` asks for `small` as well.
+fn app_whose_tests_want_more_of_zip() -> Project {
+    let p = package("app")
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+             [dependencies]\nzip = \"1\"\n\n[dev-dependencies]\nmock = \"1\"\n",
+        )
+        .build();
+    registry()
+        .package("zip", "1.0.0")
+        .manifest_tables(FAST)
+        .package("mock", "1.0.0")
+        .manifest_tables("zip = { version = \"1\", features = [\"small\"] }\n")
+        .publish(&p);
+    p
+}
+
+#[test]
+fn the_tests_get_their_own_features_without_disturbing_the_build() {
+    let p = app_whose_tests_want_more_of_zip();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    p.fracht("test").toolchain(&gcc).assert().success();
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_lacks("Compiling");
+    p.fracht("test").toolchain(&gcc).assert().success().stderr_lacks("Compiling");
+
+    let program = joined(&gcc.compilation_of("src/main.cpp"));
+    assert!(program.contains("-DZIP_FAST") && !program.contains("ZIP_SMALL"), "{program}");
+    let tests = joined(&gcc.compilation_of("tests/app_test.cpp"));
+    assert!(tests.contains("-DZIP_FAST -DZIP_SMALL"), "{tests}");
+
+    let zips: Vec<String> = std::fs::read_dir(p.root().join("build/dev/deps"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("zip-1.0.0-"))
+        .collect();
+    assert_eq!(zips.len(), 2, "{zips:?}");
+    assert!(p.root().join("build/dev/lib/libapp.a").is_file());
+    assert!(p.root().join("build/dev/test/lib/libapp.a").is_file());
+
+    let database: serde_json::Value =
+        serde_json::from_str(&p.read("build/compile_commands.json")).unwrap();
+    let entries = database.as_array().unwrap();
+    let of = |file: &str| -> Vec<String> {
+        entries
+            .iter()
+            .filter(|entry| entry["file"].as_str().unwrap().ends_with(file))
+            .map(|entry| entry["arguments"].to_string())
+            .collect()
+    };
+    for file in ["src/app.cpp", "src/main.cpp", "tests/app_test.cpp", "src/zip.cpp"] {
+        assert_eq!(of(file).len(), 1, "{file} in {database}");
+    }
+    assert!(!of("src/app.cpp")[0].contains("ZIP_SMALL"));
+    assert!(of("tests/app_test.cpp")[0].contains("ZIP_SMALL"));
+
+    p.fracht("tree")
+        .assert()
+        .success()
+        .stdout_has(
+            "├── zip 1.0.0 (default) features: default, fast; with tests: default, fast, small",
+        )
+        .stdout_has("└── mock 1.0.0 (default) [dev]");
+}
+
+#[test]
+fn add_writes_features_and_makes_an_optional_dependency_switchable() {
+    let (p, _reg) = app_with_optional_ssl();
+    p.fracht("add ssl --optional --features x")
+        .assert()
+        .failure()
+        .stderr_has("error: `app` asks for the feature `x` of `ssl`, which `ssl` does not declare");
+    p.fracht("add ssl --optional --no-default-features")
+        .assert()
+        .failure()
+        .stderr_has("`app` switches off the default features of `ssl`, which has none");
+    p.fracht("add ssl@3 --optional")
+        .assert()
+        .success()
+        .stderr_has("Added ssl to [dependencies]")
+        .stderr_has("note: the feature `ssl` under [features] switches it on: `fracht build --features ssl`");
+    let manifest = p.read("Fracht.toml");
+    assert!(manifest.contains("ssl = { version = \"3\", optional = true }"), "{manifest}");
+    assert!(manifest.contains("ssl = [\"dep:ssl\"]"), "{manifest}");
+    p.fracht("add net --features tls,tls --no-default-features")
+        .assert()
+        .failure()
+        .stderr_has("`app` switches off the default features of `net`, which has none");
+    p.fracht("add net@1 --features tls").assert().success();
+    assert!(p.read("Fracht.toml").contains("net = { version = \"1\", features = [\"tls\"] }"));
+    p.fracht("add mock --dev --optional").assert().failure().stderr_has("cannot be used with");
 }
 
 #[test]
@@ -184,6 +397,10 @@ fn metadata_and_tree_show_the_features_that_are_on() {
     assert_eq!(json["build"]["features"], serde_json::json!(["compress", "default", "tls"]));
 
     p.fracht("tree").assert().success().stdout_has("http 1.0.0 features: default, tls");
+    p.fracht("tree --features compress")
+        .assert()
+        .success()
+        .stdout_has("http 1.0.0 features: compress, default, tls");
     p.fracht("tree --no-default-features").assert().success().stdout_lacks("features");
 
     package("app").build().fracht("metadata").assert().success().stdout_lacks("features");

@@ -170,6 +170,45 @@ fn cmake_package_finds_what_it_depends_on() {
 }
 
 #[test]
+fn a_cmake_package_is_offered_only_the_dependencies_that_are_switched_on() {
+    let p = app_using_greet();
+    add_dependencies(
+        &p,
+        "../greet/Fracht.toml",
+        "base = { path = \"../base\", optional = true }\n",
+    );
+    let manifest = p.read("../greet/Fracht.toml") + "\n[features]\nfancy = [\"dep:base\"]\n";
+    p.write("../greet/Fracht.toml", &manifest);
+    p.write(
+        "../base/Fracht.toml",
+        "[package]\nname = \"base\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n",
+    );
+    p.write("../base/include/base/base.hpp", "#pragma once\n");
+    p.write("../base/src/base.cpp", "#include \"base/base.hpp\"\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    let described = p.root().join(format!("{BASE}/deps/lib/cmake/base/base-config.cmake"));
+
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("base");
+    assert!(!described.exists());
+    p.write("../greet/CMakeLists.txt", &format!("{GREET_LISTS}# requires: base\n"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .failure()
+        .stderr_has("  Could not find a package configuration file provided by \"base\"");
+
+    let app = p.read("Fracht.toml").replace(
+        "greet = { path = \"../greet\" }",
+        "greet = { path = \"../greet\", features = [\"fancy\"] }",
+    );
+    p.write("Fracht.toml", &app);
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
+    assert!(described.is_file());
+}
+
+#[test]
 fn exports_of_a_cmake_package_reach_its_users_and_its_dependencies_reach_it() {
     let p = app_using_greet();
     add_dependencies(&p, "../greet/Fracht.toml", "base = { path = \"../base\" }\n");

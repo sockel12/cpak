@@ -512,6 +512,62 @@ fn publish_and_consume_through_the_registry_server_with_a_token() {
 
 const TOKEN_VARIABLE: &str = "FRACHT_REGISTRY_DEFAULT_TOKEN";
 
+#[test]
+fn features_and_optional_dependencies_go_through_the_registry_server() {
+    let ssl = package("ssl").build();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let data_dir = ssl.root().with_file_name("server-data");
+    let mut config = ServerConfig::new(data_dir.clone(), base_url.parse().unwrap());
+    config.tokens = vec!["s3cret".parse().unwrap()];
+    let _server = serve(listener, &config).unwrap();
+    let publish = |p: &Project| {
+        p.write_home("config.toml", &bearer_registry(&base_url));
+        p.fracht("publish").env(TOKEN_VARIABLE, "s3cret").assert().success();
+    };
+    publish(&ssl);
+    let net = package("net")
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"net\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+             [features]\ntls = [\"dep:ssl\"]\n\n\
+             [dependencies]\nssl = { version = \"0.1\", optional = true }\n\n\
+             [target.'cfg(feature = \"tls\")'.exports]\ndefines = [\"NET_TLS\"]\n",
+        )
+        .build();
+    publish(&net);
+    let line = fs::read_to_string(data_dir.join("index/3/n/net")).unwrap();
+    for expected in [
+        r#""deps":[{"name":"ssl","req":"^0.1","optional":true}]"#,
+        r#""features":{"tls":["dep:ssl"]}"#,
+        r#""v":2"#,
+    ] {
+        assert!(line.contains(expected), "{expected} in {line}");
+    }
+
+    let user = app("net = \"0.1\"\n").build();
+    user.write_home(
+        "config.toml",
+        &format!("[registries.default]\nindex = \"{base_url}/index/\"\n"),
+    );
+    let gcc = user.install(fakecc::gcc("13.2.0"));
+    user.fracht("build").toolchain(&gcc).assert().success().stderr_lacks("ssl");
+    assert!(!user.read("Fracht.lock").contains("ssl"));
+    assert!(!joined_compile(&gcc, "src/main.cpp").contains("NET_TLS"));
+
+    add_dependency(&user, "net = { version = \"0.1\", features = [\"tls\"] }");
+    let manifest = user.read("Fracht.toml").replacen("net = \"0.1\"\n", "", 1);
+    user.write("Fracht.toml", &manifest);
+    gcc.clear_invocations();
+    user.fracht("build").toolchain(&gcc).assert().success().stderr_has("Compiling ssl src/ssl.cpp");
+    assert!(user.read("Fracht.lock").contains("name = \"ssl\""));
+    assert!(joined_compile(&gcc, "src/main.cpp").contains("-DNET_TLS"));
+}
+
+fn joined_compile(gcc: &fakecc::Toolchain, source: &str) -> String {
+    gcc.compilation_of(source).args.join(" ")
+}
+
 fn bearer_registry(base_url: &str) -> String {
     format!("[registries.default]\nindex = \"{base_url}/index/\"\nauth = \"bearer\"\n")
 }
