@@ -10,7 +10,16 @@ use fracht_core::target::{CompilerKind, Target};
 use fracht_core::{brand, cmake};
 
 use crate::fsx::{self, IoError};
-use crate::graph::{UPSTREAM_DIR, VENDOR_DIR};
+
+/// Copies of dependency sources kept inside a project, relative to its root.
+pub const VENDOR_DIR: &str = "vendor";
+/// A directory with this name next to a recipe holds the code that the
+/// recipe's `[source]` would otherwise download.
+pub const UPSTREAM_DIR: &str = "upstream";
+/// The top-level directories of a package that fracht fills itself.
+pub const OWN_DIRS: [&str; 3] = [layout::BUILD_DIR, VENDOR_DIR, UPSTREAM_DIR];
+/// The top-level files of a package that fracht writes.
+pub const OWN_FILES: [&str; 1] = [brand::LOCK_FILE];
 
 #[derive(Clone, Debug)]
 pub struct Package {
@@ -114,8 +123,7 @@ impl Package {
                 files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
             }
             // Only where a `[[bin]]` pattern can match, and never into what fracht writes.
-            let skipped = [layout::BUILD_DIR, VENDOR_DIR, UPSTREAM_DIR];
-            let skipped: Vec<&str> = layout::REQUIRED_DIRS.into_iter().chain(skipped).collect();
+            let skipped: Vec<&str> = layout::REQUIRED_DIRS.into_iter().chain(OWN_DIRS).collect();
             for dir in layout::program_dirs(&manifest.programs) {
                 let top = dir.split('/').next().unwrap_or_default();
                 if dir.is_empty() {
@@ -237,16 +245,23 @@ impl Package {
         self.source_root.join(self.manifest.build.cmake.source_dir()).components().collect()
     }
 
+    /// The directory of a CMake project that lies below `build/`, as zstd's
+    /// does in `build/cmake`, relative to the source root. Only what fracht
+    /// writes into `build/` is then fracht's.
+    pub fn cmake_project_in_build_dir(&self) -> Option<PathBuf> {
+        let source_dir = self.cmake_source_dir();
+        let project = source_dir.strip_prefix(&self.source_root).ok()?;
+        let below_build = self.is_built_by_cmake() && project.starts_with(layout::BUILD_DIR);
+        below_build.then(|| project.to_owned())
+    }
+
     /// The files whose change calls for building again, for a package that
     /// another build system compiles. Relative to the source root.
     pub fn tracked_files(&self) -> Result<Vec<String>, IoError> {
         let mut files = fsx::files_below_except(&self.source_root, &[layout::BUILD_DIR])?;
-        // A CMake project may lie below `build/`, as zstd's does in `build/cmake`.
-        let source_dir = self.cmake_source_dir();
-        let project = source_dir.strip_prefix(&self.source_root).unwrap_or(&source_dir);
-        if project.starts_with(layout::BUILD_DIR) {
+        if let Some(project) = self.cmake_project_in_build_dir() {
+            let below = fsx::files_below(&self.source_root.join(&project))?;
             let project = project.to_string_lossy();
-            let below = fsx::files_below(&source_dir)?;
             files.extend(below.into_iter().map(|file| format!("{project}/{file}")));
             files.sort();
         }
@@ -353,5 +368,30 @@ impl Package {
             dependencies: Vec::new(),
             dev_dependencies: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn package(build: &str) -> Package {
+        let manifest = Manifest::parse(&format!(
+            "[package]\nname = \"z\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n{build}"
+        ))
+        .unwrap();
+        let root = PathBuf::from("/p");
+        let (source_root, sources) = (root.clone(), Sources::default());
+        Package { root, source_root, manifest, sources, conditional_sources: Vec::new() }
+    }
+
+    #[test]
+    fn only_a_cmake_project_below_build_keeps_build_dir() {
+        let below = "[build]\nsystem = \"cmake\"\n[build.cmake]\nsource-dir = \"build/cmake\"\n";
+        assert_eq!(package(below).cmake_project_in_build_dir(), Some("build/cmake".into()));
+        let elsewhere = "[build]\nsystem = \"cmake\"\n[build.cmake]\nsource-dir = \"cmake\"\n";
+        assert_eq!(package(elsewhere).cmake_project_in_build_dir(), None);
+        assert_eq!(package("[build]\nsystem = \"cmake\"\n").cmake_project_in_build_dir(), None);
+        assert_eq!(package("").cmake_project_in_build_dir(), None);
     }
 }

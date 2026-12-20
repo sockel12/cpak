@@ -24,16 +24,10 @@ use fracht_core::version::{Version, VersionReq};
 use crate::builtin::{self, Builtin, BuiltinError};
 use crate::fsx::{self, IoError};
 use crate::git::{self, GitError};
-use crate::package::{Package, PackageError};
+use crate::package::{Package, PackageError, UPSTREAM_DIR, VENDOR_DIR};
 use crate::registry::{RegistryClient, RegistryError};
 use crate::session::{Session, UrlSourceError};
 use crate::vendor::Status;
-
-/// Copies of dependency sources kept inside a project, relative to its root.
-pub const VENDOR_DIR: &str = "vendor";
-/// A directory with this name next to a recipe holds the code that the
-/// recipe's `[source]` would otherwise download.
-pub const UPSTREAM_DIR: &str = "upstream";
 
 /// The root package at index 0, followed by its dependencies by name.
 #[derive(Debug)]

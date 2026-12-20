@@ -7,7 +7,8 @@ use fracht_core::name::{PackageName, package_id};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
 use fracht_ops::fsx;
-use fracht_ops::graph::{self, Graph, Locking, Node, Origin, UPSTREAM_DIR, VENDOR_DIR};
+use fracht_ops::graph::{self, Graph, Locking, Node, Origin};
+use fracht_ops::package::{UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
 use crate::workspace::{self, NetworkOptions};

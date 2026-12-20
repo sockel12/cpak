@@ -20,7 +20,7 @@ use fracht_core::version::Version;
 use serde::{Deserialize, Serialize};
 
 use crate::fsx::{self, IoError};
-use crate::graph::VENDOR_DIR;
+use crate::package::VENDOR_DIR;
 
 /// Inside each copy. Hidden, so that no build and no package picks it up.
 pub const RECORD_FILE: &str = ".fracht-vendored";
