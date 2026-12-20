@@ -1,10 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 8 112 112" role="img" aria-label="fracht">
-  <rect x="38" y="30" width="52" height="32" rx="3" fill="#8cc4ff"/>
-  <rect x="10" y="66" width="52" height="32" rx="3" fill="#0b4a8f"/>
-  <rect x="66" y="66" width="52" height="32" rx="3" fill="#1f6fc5"/>
-  <g stroke-width="2.4" stroke-linecap="round">
-    <path d="M47 37v18M55.5 37v18M64 37v18M72.5 37v18M81 37v18" stroke="#1f6fc5"/>
-    <path d="M19 73v18M27.5 73v18M36 73v18M44.5 73v18M53 73v18" stroke="#1f6fc5"/>
-    <path d="M75 73v18M83.5 73v18M92 73v18M100.5 73v18M109 73v18" stroke="#8cc4ff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 20 1000 1000" role="img" aria-label="fracht">
+  <path fill="#2f5fdb" d="M500 55L612.6 120L215 349.6V465Q215 512 178 525Q215 538 215 585V715H290V670H265V585Q265 538 228 525Q265 512 265 465V372.7L500 237L608 299.5L365 440V500H500V565H365V907L97.3 752.5V287.5Z"/>
+  <path fill="#e2493a" d="M651.6 142.5L902.7 287.5V470H792.7V351L541.6 206Z"/>
+  <path fill="#e2493a" d="M902.7 535V752.5L500 985L420 938.8V811.8L500 858L792.7 689V598.5Z"/>
+  <g fill="none" stroke="#2f5fdb">
+    <path stroke-width="44" stroke-linejoin="round" d="M655 350Q700 350 700 395V478Q700 520 748 522Q700 524 700 566V650Q700 695 655 695"/>
+    <path stroke-width="32" d="M462 667v90M417 712h90M585 596v90M540 641h90"/>
   </g>
 </svg>
