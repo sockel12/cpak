@@ -43,6 +43,16 @@ Standard error is the log: the editor may show it. The server writes there only 
 
 `fracht lsp` runs no compiler or other program, does not use the network and writes no file. Nothing of the values in `credentials.toml` appears in its answers: errors there leave them out, as on the command line, and hovers describe keys only.
 
+### Where it is available
+
+The language server is part of the 64-bit builds: Linux on x86_64 and arm64, and macOS. The 32-bit build, `i686-unknown-linux-musl`, leaves it out; there `fracht lsp` ends with 1 and says:
+
+```text
+error: the language server is not part of 32-bit builds of fracht; run `fracht lsp` from a 64-bit build (x86_64 or arm64)
+```
+
+On Linux it is supported from CentOS 7 on, that is from kernel 3.10. The Linux binaries are static, so the distribution's C library plays no part, only the kernel. That floor comes from the range Rust supports, not from a test: the [platform support](https://doc.rust-lang.org/1.100.1/rustc/platform-support.html) of Rust 1.100.1, which fracht is built with, names kernel 3.2 or newer for 64-bit x86 Linux and 4.1 or newer for arm64 Linux. It states these for its glibc targets; for the musl targets fracht is built for it names no kernel, and the standard library's Linux code is the same. No test of fracht boots a CentOS 7 kernel. On older 64-bit systems, such as CentOS 6 on x86_64, the binary contains the server, but it is neither supported nor tested there. The rest of fracht keeps its floor of CentOS 6 and kernel 2.6.32, also in the 32-bit build; see [Old systems]({{< relref "reference/old-systems.md" >}}).
+
 ### Starting it from an editor
 
 An editor that takes a language server as a command runs `fracht lsp`, with no arguments, for TOML files, and talks to it over standard input and output. The server needs no settings and no workspace. It counts positions in UTF-16, or in UTF-8 if the editor offers that.
