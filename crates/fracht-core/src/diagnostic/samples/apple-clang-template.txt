@@ -1,0 +1,10 @@
+/work/src/template.cpp:2:57: error: invalid operands to binary expression ('std::string' and 'int')
+    2 | template <typename T> int twice(T value) { return value * 2; }
+      |                                                   ~~~~~ ^ ~
+/work/src/template.cpp:3:50: note: in instantiation of function template specialization 'twice<std::string>' requested here
+    3 | template <typename T> int call(T value) { return twice(value); }
+      |                                                  ^
+/work/src/template.cpp:6:12: note: in instantiation of function template specialization 'call<std::string>' requested here
+    6 |     return call(text);
+      |            ^
+1 error generated.

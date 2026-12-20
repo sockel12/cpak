@@ -1,5 +1,7 @@
 //! Everything fracht itself says goes to stderr; stdout belongs to the
-//! programs it runs and to output meant for other tools.
+//! programs it runs and to output meant for other tools. With
+//! `--message-format json`, the messages of fracht and of the tools it runs
+//! go to stdout as JSON lines instead, and only progress stays on stderr.
 //!
 //! A reader that has gone away, such as `head`, is no reason to fail: what
 //! fracht says is then lost, and the command goes on as if it had been read.
@@ -7,7 +9,10 @@
 use std::ffi::OsStr;
 use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 
+use fracht_core::diagnostic::{self, Item, Place, Severity};
+use fracht_core::message::{CompilerMessage, FrachtMessage, Message, ToolOutput};
 use fracht_core::plan::{Action, CommandSpec};
 use fracht_ops::execute::Progress;
 
@@ -17,19 +22,31 @@ const RED: &str = "\x1b[1;31m";
 const CYAN: &str = "\x1b[1;36m";
 const RESET: &str = "\x1b[0m";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum MessageFormat {
+    #[default]
+    Human,
+    Json,
+}
+
 pub struct Shell {
     verbose: bool,
     color: bool,
+    format: MessageFormat,
 }
 
 impl Shell {
-    pub fn new(verbose: bool) -> Self {
+    pub fn new(verbose: bool, format: MessageFormat) -> Self {
         let color = colored(
             io::stderr().is_terminal(),
             std::env::var_os("NO_COLOR").as_deref(),
             std::env::var_os("TERM").as_deref(),
         );
-        Self { verbose, color }
+        Self { verbose, color, format }
+    }
+
+    pub fn is_json(&self) -> bool {
+        self.format == MessageFormat::Json
     }
 
     /// A progress line: a right-aligned verb and what it applies to.
@@ -38,15 +55,64 @@ impl Shell {
     }
 
     pub fn note(&self, message: impl Display) {
-        stderr(&format!("{}: {message}\n", self.paint(CYAN, "note")));
+        self.message(Severity::Note, &message.to_string(), None);
     }
 
     pub fn warn(&self, message: impl Display) {
-        stderr(&format!("{}: {message}\n", self.paint(YELLOW, "warning")));
+        self.message(Severity::Warning, &message.to_string(), None);
     }
 
     pub fn error(&self, message: impl Display) {
-        stderr(&format!("{}: {message}\n", self.paint(RED, "error")));
+        self.message(Severity::Error, &message.to_string(), None);
+    }
+
+    /// An error, with the place in a file it is about if it has one.
+    pub fn error_at(&self, message: impl Display, place: Option<&Place>) {
+        self.message(Severity::Error, &message.to_string(), place);
+    }
+
+    fn message(&self, severity: Severity, message: &str, place: Option<&Place>) {
+        if self.is_json() {
+            let message = message.trim_end();
+            emit(&Message::FrachtMessage(FrachtMessage { severity, message, place }));
+            return;
+        }
+        let (color, word) = match severity {
+            Severity::Error => (RED, "error"),
+            Severity::Warning => (YELLOW, "warning"),
+            Severity::Note => (CYAN, "note"),
+        };
+        stderr(&format!("{}: {message}\n", self.paint(color, word)));
+    }
+
+    /// What a step printed, as it printed it or as JSON lines. Relative
+    /// paths in it are relative to `cwd`.
+    pub fn tool_output(&self, package: &str, step: &str, cwd: &Path, output: &str) {
+        if !self.is_json() {
+            stderr(output);
+            return;
+        }
+        for item in diagnostic::read(&diagnostic::without_escapes(output), cwd) {
+            match &item {
+                Item::Diagnostic(diagnostic) => {
+                    emit(&Message::CompilerMessage(CompilerMessage::of(package, diagnostic)));
+                }
+                Item::Text(text) => {
+                    emit(&Message::ToolOutput(ToolOutput { package, step, text }));
+                }
+            }
+        }
+    }
+
+    pub fn step_output(&self, action: &Action, output: &str) {
+        self.tool_output(&action.package, &action.title(), &action.command.cwd, output);
+    }
+
+    /// The last line of a command that takes `--message-format`.
+    pub fn finished(&self, success: bool) {
+        if self.is_json() {
+            emit(&Message::BuildFinished { success });
+        }
     }
 
     /// Shows a command in verbose mode.
@@ -61,6 +127,18 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// As Cargo does, warnings stay in sight until their cause is fixed,
+    /// not only in the build that compiled the file. Without this, text
+    /// output shows a step's output only when the step runs.
+    fn repeat_as_text(&self, action: &Action, output: &str) {
+        if self.verbose || !action.step.is_external() {
+            self.status("Fresh", &action.subject);
+            stderr(output);
+        }
+    }
+}
+
 /// <https://no-color.org>: an empty `NO_COLOR` counts as not set.
 fn colored(terminal: bool, no_color: Option<&OsStr>, term: Option<&OsStr>) -> bool {
     let no_color = no_color.is_some_and(|value| !value.is_empty());
@@ -72,6 +150,11 @@ fn colored(terminal: bool, no_color: Option<&OsStr>, term: Option<&OsStr>) -> bo
 pub fn stdout(text: &str) -> bool {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes()).and_then(|()| out.flush()).is_ok()
+}
+
+/// One line written at once, so that lines from parallel steps stay whole.
+fn emit(message: &Message<'_>) {
+    stdout(&message.line());
 }
 
 pub fn stderr(text: &str) {
@@ -102,7 +185,15 @@ impl Progress for Shell {
     fn diagnostics(&self, action: &Action, output: &str) {
         // Another build system reports every step it takes; that is only of interest when it fails.
         if self.verbose || !action.step.is_external() {
-            stderr(output);
+            self.step_output(action, output);
+        }
+    }
+
+    fn repeated(&self, action: &Action, output: &str) {
+        if self.is_json() {
+            self.diagnostics(action, output);
+        } else {
+            self.repeat_as_text(action, output);
         }
     }
 }

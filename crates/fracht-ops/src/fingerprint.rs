@@ -1,5 +1,6 @@
 //! Decides whether an action's output is still valid. A fingerprint records
-//! the command and the state of every input when the output was made.
+//! the command and the state of every input when the output was made, and
+//! what the command printed then, which is valid exactly as long.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ const TIMESTAMP_TRUST_AGE: Duration = Duration::from_secs(2);
 pub struct Fingerprint {
     command: String,
     inputs: Vec<Stamp>,
+    /// Without a default: a fingerprint written before it was kept is stale.
+    printed: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,10 +47,10 @@ pub fn command_hash(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String
 
 impl Fingerprint {
     /// None if an input cannot be read.
-    pub fn of(command: String, inputs: &[PathBuf]) -> Option<Self> {
+    pub fn of(command: String, inputs: &[PathBuf], printed: String) -> Option<Self> {
         let now = SystemTime::now();
         let inputs = inputs.iter().map(|path| Stamp::of(path, now)).collect::<Option<_>>()?;
-        Some(Self { command, inputs })
+        Some(Self { command, inputs, printed })
     }
 
     pub fn load(path: &Path) -> Option<Self> {
@@ -57,6 +60,11 @@ impl Fingerprint {
     pub fn to_json(&self) -> String {
         // Serializing strings, numbers and paths cannot fail.
         serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// What the command printed when it made the output.
+    pub fn printed(&self) -> &str {
+        &self.printed
     }
 
     pub fn inputs(&self) -> Vec<PathBuf> {
@@ -110,5 +118,20 @@ impl Stamp {
             return Some(hash.clone());
         }
         Some(Sha256::of(&fs::read(&self.path).ok()?).into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_command_printed_is_kept_and_an_older_fingerprint_without_it_is_stale() {
+        let fingerprint = Fingerprint::of("hash".to_owned(), &[], "a.cpp:1:2: warning: w\n".into());
+        let json = fingerprint.unwrap().to_json();
+        let kept: Fingerprint = serde_json::from_str(&json).unwrap();
+        assert_eq!(kept.printed(), "a.cpp:1:2: warning: w\n");
+        let older = r#"{"command":"hash","inputs":[]}"#;
+        assert!(serde_json::from_str::<Fingerprint>(older).is_err());
     }
 }

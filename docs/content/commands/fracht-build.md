@@ -21,12 +21,15 @@ It checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >
 
 The dev profile builds into `build/dev`. `--release` builds into `build/release`. `--target <triple>` builds with the cross compiler `<triple>-g++` into `build/target/<triple>/dev` or `.../release`; see [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}). `--dry-run` prints every command of a full build and runs none. With `--locked`, the command fails if `Fracht.lock` would change. With `--offline`, it uses only what is already on the machine.
 
+Warnings of a step are printed under it, and again under a `Fresh` line on every later build while the step is up to date. `--message-format json` prints them, and fracht's own messages, as JSON lines on standard output; see [JSON messages]({{< relref "reference/message-format.md" >}}).
+
 ## Options
 
 | Option | Description |
 |---|---|
 | `-C, --directory <DIR>` | Run as if started in this directory. |
 | `--dry-run` | Print the commands of a full build instead of running them. |
+| `--message-format <FORMAT>` | `human` (default) or `json`: print the messages of fracht and the compilers as JSON lines on stdout. See [JSON messages]({{< relref "reference/message-format.md" >}}). |
 | `--release` | Build with optimizations, into build/release. |
 | `-v, --verbose` | Show the commands that are run. |
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
@@ -64,6 +67,12 @@ $ fracht build --dry-run
 Prints the compiler commands.
 
 ```console
+$ fracht build --message-format json
+```
+
+Prints the errors and warnings of the build as JSON lines.
+
+```console
 $ fracht build --release --target x86_64-linux-musl
 ```
 
@@ -74,5 +83,6 @@ Builds with `x86_64-linux-musl-g++` into `build/target/x86_64-linux-musl/release
 - [`fracht run`]({{< relref "commands/fracht-run.md" >}})
 - [`fracht test`]({{< relref "commands/fracht-test.md" >}})
 - [`fracht compdb`]({{< relref "commands/fracht-compdb.md" >}})
+- [JSON messages]({{< relref "reference/message-format.md" >}})
 - [Building and running]({{< relref "guide/building.md" >}})
 - [Build output and caches]({{< relref "reference/build-output.md" >}})

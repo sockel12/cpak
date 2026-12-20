@@ -14,6 +14,7 @@ use fracht_core::{depfile, layout};
 
 use crate::fingerprint::{self, Fingerprint, Verdict};
 use crate::fsx::{self, FileLock, IoError};
+use crate::tools;
 
 pub struct Options<'a> {
     pub jobs: usize,
@@ -26,6 +27,9 @@ pub trait Progress: Sync {
     fn started(&self, action: &Action);
     /// What a successful action printed, typically warnings.
     fn diagnostics(&self, action: &Action, output: &str);
+    /// What an action that was up to date printed when it last ran. Called
+    /// after the build, from one thread, in the order of the plan.
+    fn repeated(&self, action: &Action, output: &str);
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -36,6 +40,8 @@ pub struct Summary {
 
 #[derive(Debug)]
 pub struct Failure {
+    /// The action's index in the plan.
+    pub action: usize,
     pub title: String,
     pub command: CommandSpec,
     pub output: String,
@@ -134,6 +140,8 @@ struct Queue {
     need_executed: Vec<bool>,
     unfinished: usize,
     summary: Summary,
+    /// What the up-to-date actions printed when they last ran, by index.
+    repeated: Vec<(usize, String)>,
     failures: Vec<Failure>,
     error: Option<IoError>,
 }
@@ -188,6 +196,7 @@ pub fn execute(
         need_executed: vec![false; actions.len()],
         unfinished: actions.len(),
         summary: Summary::default(),
+        repeated: Vec::new(),
         failures: Vec::new(),
         error: None,
     });
@@ -207,18 +216,23 @@ pub fn execute(
                     queue = wake.wait(queue).unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let outcome = perform_guarded(&actions[index], forced, options, progress);
+            let outcome = perform_guarded(index, &actions[index], forced, options, progress);
 
             let mut queue = lock(&queue);
             queue.unfinished -= 1;
             queue.running -= 1;
             queue.exclusive = false;
             match outcome {
-                Ok(executed) => {
-                    if executed {
-                        queue.summary.executed += 1;
-                    } else {
-                        queue.summary.fresh += 1;
+                Ok(performed) => {
+                    let executed = matches!(performed, Performed::Executed);
+                    match performed {
+                        Performed::Executed => queue.summary.executed += 1,
+                        Performed::Fresh(printed) => {
+                            queue.summary.fresh += 1;
+                            if !printed.is_empty() {
+                                queue.repeated.push((index, printed));
+                            }
+                        }
                     }
                     for &(dependent, forcing) in &dependents[index] {
                         queue.need_executed[dependent] |= executed && forcing;
@@ -240,7 +254,11 @@ pub fn execute(
         }
     });
 
-    let queue = queue.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let mut queue = queue.into_inner().unwrap_or_else(PoisonError::into_inner);
+    queue.repeated.sort_by_key(|(index, _)| *index);
+    for (index, printed) in &queue.repeated {
+        progress.repeated(&actions[*index], printed);
+    }
     if let Some(error) = queue.error {
         return Err(error.into());
     }
@@ -253,6 +271,12 @@ pub fn execute(
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A worker that panicked leaves the queue consistent: it is only changed under the lock.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+enum Performed {
+    Executed,
+    /// Up to date; with what the action printed when it last ran.
+    Fresh(String),
 }
 
 enum Stop {
@@ -269,12 +293,13 @@ impl From<IoError> for Stop {
 /// A panic is a failure of its action, like any other: the remaining
 /// workers must learn that it ended, or they would wait for it forever.
 fn perform_guarded(
+    index: usize,
     action: &Action,
     forced: bool,
     options: &Options<'_>,
     progress: &dyn Progress,
-) -> Result<bool, Stop> {
-    panic::catch_unwind(AssertUnwindSafe(|| perform(action, forced, options, progress)))
+) -> Result<Performed, Stop> {
+    panic::catch_unwind(AssertUnwindSafe(|| perform(index, action, forced, options, progress)))
         .unwrap_or_else(|payload| {
             let message = payload
                 .downcast_ref::<&str>()
@@ -282,6 +307,7 @@ fn perform_guarded(
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_default();
             Err(Stop::Failure(Box::new(Failure {
+                action: index,
                 title: action.title(),
                 command: action.command.clone(),
                 output: String::new(),
@@ -290,13 +316,13 @@ fn perform_guarded(
         })
 }
 
-/// Returns whether the action had to be executed.
 fn perform(
+    index: usize,
     action: &Action,
     forced: bool,
     options: &Options<'_>,
     progress: &dyn Progress,
-) -> Result<bool, Stop> {
+) -> Result<Performed, Stop> {
     let command = &action.command;
     let program = command.program.as_os_str().as_encoded_bytes();
     let parts = [options.salt.as_bytes(), program, command.cwd.as_os_str().as_encoded_bytes()];
@@ -324,12 +350,15 @@ fn perform(
     if let Some(recorded) = recorded {
         match recorded.verdict(&command_hash) {
             Verdict::Stale => {}
-            Verdict::Fresh => return Ok(false),
+            Verdict::Fresh => return Ok(Performed::Fresh(recorded.printed().to_owned())),
             Verdict::FreshAndSettled => {
-                if let Some(settled) = Fingerprint::of(command_hash, &recorded.inputs()) {
+                let printed = recorded.printed().to_owned();
+                if let Some(settled) =
+                    Fingerprint::of(command_hash, &recorded.inputs(), printed.clone())
+                {
                     fsx::write(fingerprint_path, settled.to_json())?;
                 }
-                return Ok(false);
+                return Ok(Performed::Fresh(printed));
             }
         }
     }
@@ -359,9 +388,10 @@ fn perform(
 
     let failure = |output: String, reason: String| {
         let title = action.title();
-        Stop::Failure(Box::new(Failure { title, command: command.clone(), output, reason }))
+        let command = command.clone();
+        Stop::Failure(Box::new(Failure { action: index, title, command, output, reason }))
     };
-    let output = Command::new(&command.program)
+    let output = tools::in_english(&mut Command::new(&command.program))
         .args(&command.args)
         .current_dir(&command.cwd)
         .env(CMAKE_JOBS_VARIABLE, options.jobs.to_string())
@@ -383,10 +413,10 @@ fn perform(
         progress.diagnostics(action, &text);
     }
 
-    if let Some(fingerprint) = Fingerprint::of(command_hash, &inputs_used(action)) {
+    if let Some(fingerprint) = Fingerprint::of(command_hash, &inputs_used(action), text) {
         fsx::write(fingerprint_path, fingerprint.to_json())?;
     }
-    Ok(true)
+    Ok(Performed::Executed)
 }
 
 /// The declared inputs plus the headers the compiler reports having read.
@@ -418,6 +448,8 @@ mod tests {
         }
 
         fn diagnostics(&self, _: &Action, _: &str) {}
+
+        fn repeated(&self, _: &Action, _: &str) {}
     }
 
     struct Quiet;
@@ -426,12 +458,15 @@ mod tests {
         fn started(&self, _: &Action) {}
 
         fn diagnostics(&self, _: &Action, _: &str) {}
+
+        fn repeated(&self, _: &Action, _: &str) {}
     }
 
     fn plan(actions: usize) -> BuildPlan {
         let dir = std::env::temp_dir().join("fracht-execute-test-that-does-not-exist");
         let action = |index: usize| Action {
             step: Step::Archive,
+            package: String::new(),
             subject: format!("action {index}"),
             command: CommandSpec { program: dir.join("tool"), args: Vec::new(), cwd: dir.clone() },
             inputs: Vec::new(),

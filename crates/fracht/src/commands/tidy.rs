@@ -7,6 +7,7 @@ use fracht_ops::detect::Env;
 use fracht_ops::package::Package;
 use fracht_ops::tools::{self, FixesDir, Outcome};
 
+use crate::shell::MessageFormat;
 use crate::workspace::{BuildOptions, Workspace};
 use crate::{Context, shell};
 
@@ -17,6 +18,9 @@ pub struct TidyArgs {
     /// Apply the fixes clang-tidy suggests
     #[arg(long)]
     fix: bool,
+    /// Print the messages of fracht and the clang-tidy as JSON lines on stdout
+    #[arg(long, value_enum, value_name = "FORMAT", default_value_t)]
+    pub message_format: MessageFormat,
     #[command(flatten)]
     options: BuildOptions,
 }
@@ -74,7 +78,7 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
             let source = &sources[index];
             let name = source.strip_prefix(&package.root).unwrap_or(source).display().to_string();
             context.shell.status("Checked", &name);
-            pass_on(&outcome);
+            pass_on(context, package, &format!("Checking {name}"), &outcome);
             if !outcome.success {
                 failed.push(name);
             }
@@ -94,7 +98,7 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
             context.shell.status("Applying", "the fixes clang-tidy suggested");
             context.shell.command(&command);
             let outcome = tools::run(&command)?;
-            pass_on(&outcome);
+            pass_on(context, package, "Applying the fixes clang-tidy suggested", &outcome);
             if !outcome.success {
                 let program = apply_replacements.display();
                 return Err(format!("{program} failed ({})", outcome.status).into());
@@ -149,9 +153,17 @@ fn selected(
     Ok(chosen)
 }
 
-/// clang-tidy writes its findings to stdout and its remarks to stderr; both
-/// go where they would have gone without fracht in between.
-fn pass_on(outcome: &Outcome) {
-    let _ = shell::stdout(&outcome.stdout);
-    shell::stderr(&outcome.stderr);
+/// clang-tidy writes its findings to stdout and its remarks to stderr; as
+/// text, both go where they would have gone without fracht in between.
+fn pass_on(context: &Context, package: &Package, step: &str, outcome: &Outcome) {
+    let shell = &context.shell;
+    if !shell.is_json() {
+        let _ = shell::stdout(&outcome.stdout);
+        shell::stderr(&outcome.stderr);
+        return;
+    }
+    let name = package.manifest.package.name.as_str();
+    for output in [&outcome.stdout, &outcome.stderr] {
+        shell.tool_output(name, step, &package.root, output);
+    }
 }

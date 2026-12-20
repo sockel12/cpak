@@ -1,0 +1,4 @@
+/work/co:lon/warn.cpp: In function 'int main()':
+/work/co:lon/warn.cpp:2:9: warning: unused variable 'x' [-Wunused-variable]
+    2 |     int x;
+      |         ^

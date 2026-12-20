@@ -169,7 +169,7 @@ pub(super) fn run(dir: &Path, program: &str, args: &[String]) -> Option<ExitCode
     let identity: CMakeIdentity = serde_json::from_str(&identity).expect("parse identity file");
     let reply = identity.reply(args);
     let cwd = std::env::current_dir().unwrap_or_default();
-    record(dir, &Invocation { program: program.to_owned(), args: args.to_vec(), cwd });
+    record(dir, &Invocation::new(program.to_owned(), args.to_vec(), cwd));
     print!("{}", reply.stdout);
     eprint!("{}", reply.stderr);
     Some(if reply.failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })

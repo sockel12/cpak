@@ -1,0 +1,10 @@
+/work/src/notes.cpp:3:14: error: no matching function for call to 'f'
+    3 | int main() { f("x"); }
+      |              ^
+/work/src/notes.cpp:1:6: note: candidate function not viable: no known conversion from 'const char[2]' to 'int' for 1st argument
+    1 | void f(int);
+      |      ^ ~~~
+/work/src/notes.cpp:2:6: note: candidate function not viable: requires 2 arguments, but 1 was provided
+    2 | void f(double, int);
+      |      ^ ~~~~~~~~~~~
+1 error generated.

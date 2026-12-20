@@ -20,7 +20,7 @@ Every command accepts these options. `-V` belongs to `fracht` itself.
 
 `-C <DIR>` changes to `DIR` before anything else, as `git -C` and `make -C` do: the package is looked for from there, relative paths on the command line are taken from there, and the programs and tests that `run` and `test` start run there. A `DIR` that does not exist is an error for every command.
 
-`fracht` without arguments prints the help. Errors are printed to standard error as `error: ...`, with hints on indented lines. Messages use color only on a terminal; `NO_COLOR` and `TERM=dumb` switch it off.
+`fracht` without arguments prints the help. Errors are printed to standard error as `error: ...`, with hints on indented lines; `build`, `test --no-run`, `tidy` and `compdb` print them as JSON lines on standard output with `--message-format json`, see [JSON messages]({{< relref "reference/message-format.md" >}}). Messages use color only on a terminal; `NO_COLOR` and `TERM=dumb` switch it off.
 
 ## Exit codes
 

@@ -22,6 +22,7 @@ fracht compdb [OPTIONS]
 | Option | Description |
 |---|---|
 | `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--message-format <FORMAT>` | `human` (default) or `json`: print fracht's messages, such as an error in `Fracht.toml`, as JSON lines on stdout. See [JSON messages]({{< relref "reference/message-format.md" >}}). |
 | `--release` | Build with optimizations, into build/release. |
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
 | `-v, --verbose` | Show the commands that are run. |

@@ -53,7 +53,8 @@ This page lists what fracht does not do.
 
 ## Commands
 
-- **JSON from one command only.** Messages are for people. [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) prints the package as JSON; `build/compile_commands.json` and `fracht package --index-line` are the other machine-readable outputs.
+- **JSON from few commands.** [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) prints the package as JSON, and `build`, `test --no-run`, `tidy` and `compdb` print their messages as JSON with `--message-format json`; see [JSON messages]({{< relref "reference/message-format.md" >}}). The messages of other commands are for people. `build/compile_commands.json` and `fracht package --index-line` are the other machine-readable outputs.
+- **Compiler messages are read from text.** fracht reads GCC's and Clang's `file:line:column: severity: message` form; it does not ask compilers for JSON or SARIF, which the old compilers fracht supports do not offer. There are no machine-applicable fixes.
 - **The cache is cleaned all at once.** `~/.fracht` holds downloaded archives, index copies, unpacked sources and git clones, and it grows. It holds no build output. [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes all of them; no command removes only what is old or unused.
 - **No `search`, `login` or `install`.** Edit `config.toml` and `credentials.toml`, or set an environment variable.
 - **`description`, `license` and `upstream-version`** in `[package]` are read, and no command uses them yet.
