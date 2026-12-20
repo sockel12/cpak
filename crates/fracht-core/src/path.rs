@@ -1,0 +1,64 @@
+//! Paths that a manifest names.
+
+use serde::Deserialize;
+
+/// A path or pattern inside the package, with `/` separators.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct RelativePath(String);
+
+impl RelativePath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for RelativePath {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for RelativePath {
+    type Error = String;
+
+    fn try_from(path: String) -> Result<Self, Self::Error> {
+        if path.is_empty() {
+            return Err("an empty path names nothing; write `.` for the package root".to_owned());
+        }
+        if path.starts_with('/') || path.contains('\\') {
+            return Err(format!(
+                "`{path}` is not a relative path with `/` separators; \
+                 write it relative to the package root, such as `build/cmake`"
+            ));
+        }
+        if path.split('/').any(|part| part == "..") {
+            return Err(format!("`{path}` leaves the package through `..`"));
+        }
+        Ok(Self(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::manifest::testing::parse_with;
+
+    #[test]
+    fn paths_outside_the_package_are_refused() {
+        for (path, reason) in [
+            ("", "an empty path names nothing"),
+            ("/opt/zstd", "`/opt/zstd` is not a relative path"),
+            ("build\\\\cmake", "is not a relative path with `/` separators"),
+            ("../zstd", "`../zstd` leaves the package through `..`"),
+            ("build/../../x", "leaves the package"),
+        ] {
+            let source_dir =
+                format!("[build]\nsystem = \"cmake\"\n[build.cmake]\nsource-dir = \"{path}\"\n");
+            let exclude = format!("[build]\nexclude = [\"{path}\"]\n");
+            for extra in [source_dir, exclude] {
+                let error = parse_with(&extra).unwrap_err().to_string();
+                assert!(error.contains(reason) && error.contains("line "), "{error}");
+            }
+        }
+    }
+}

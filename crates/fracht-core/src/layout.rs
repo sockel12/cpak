@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::manifest::{ProfileKind, ProgramTable, RelativePath, Table};
+use crate::manifest::{ProfileKind, ProgramTable, Table};
 use crate::name::{InvalidName, PackageName};
+use crate::path::RelativePath;
 
 pub const INCLUDE_DIR: &str = "include";
 pub const SOURCE_DIR: &str = "src";
