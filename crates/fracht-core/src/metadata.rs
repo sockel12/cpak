@@ -1,0 +1,369 @@
+//! What `fracht metadata` prints: the package, where a build puts its
+//! programs and test programs, and the dependencies `Fracht.lock` records,
+//! as JSON for editors and other tools.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::brand;
+use crate::c_std::CStd;
+use crate::cxx_std::CxxStandard;
+use crate::layout::{self, Linked, Sources};
+use crate::lockfile::Lockfile;
+use crate::manifest::{Dependency, Manifest, ProfileKind};
+use crate::target::TargetName;
+
+/// Raised when a key changes its meaning or disappears; new keys leave it alone.
+pub const FORMAT: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Metadata {
+    pub format: u32,
+    pub fracht: String,
+    pub package: Package,
+    pub build: Build,
+    pub programs: Vec<Program>,
+    pub tests: Vec<Test>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dependencies: Option<Vec<LockedDependency>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    pub directory: String,
+    pub manifest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cxx_std: Option<CxxStandard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub c_std: Option<CStd>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Build {
+    pub profile: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub directory: String,
+    pub compile_commands: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Program {
+    pub name: String,
+    pub path: String,
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Test {
+    pub name: String,
+    pub path: String,
+    pub sources: Vec<String>,
+    pub googletest: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct LockedDependency {
+    pub name: String,
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the path {} is not valid UTF-8, which JSON cannot hold\n  \
+     move the package to a directory whose path is valid UTF-8",
+    .0.display()
+)]
+pub struct NotUtf8(pub PathBuf);
+
+/// The package in `root`, in the fixed layout or not, as it was loaded.
+pub struct Input<'a> {
+    pub root: &'a Path,
+    pub manifest: &'a Manifest,
+    /// What is compiled on every system: the `exclude` of `[target]` tables is not applied.
+    pub sources: &'a Sources,
+    pub profile: ProfileKind,
+    pub target: Option<&'a TargetName>,
+    pub lockfile: Option<&'a Lockfile>,
+}
+
+pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
+    let Input { root, manifest, sources, profile, target, lockfile } = *input;
+    let name = manifest.package.name.as_str();
+    let out_dir = layout::out_dir(root, target, profile);
+    let path = |linked: &Linked<'_>| text(&layout::executable_path(&out_dir, &linked.file));
+    let programs = layout::programs(name, sources.main.as_ref(), &sources.programs)
+        .iter()
+        .map(|program| {
+            Ok(Program {
+                name: program.name.to_owned(),
+                path: path(program)?,
+                sources: program.sources.to_vec(),
+            })
+        })
+        .collect::<Result<_, NotUtf8>>()?;
+    let googletest = manifest.uses_googletest();
+    let tests = layout::test_programs(name, &sources.tests, &sources.test_programs)
+        .iter()
+        .map(|test| {
+            Ok(Test {
+                name: test.name.to_owned(),
+                path: path(test)?,
+                sources: test.sources.to_vec(),
+                googletest,
+            })
+        })
+        .collect::<Result<_, NotUtf8>>()?;
+    Ok(Metadata {
+        format: FORMAT,
+        fracht: brand::RELEASE.to_owned(),
+        package: Package {
+            name: name.to_owned(),
+            version: manifest.package.version.to_string(),
+            directory: text(root)?,
+            manifest: text(&root.join(brand::MANIFEST_FILE))?,
+            cxx_std: manifest.package.cxx_std,
+            c_std: manifest.package.c_std,
+        },
+        build: Build {
+            profile: profile.dir_name(),
+            target: target.map(ToString::to_string),
+            directory: text(&out_dir)?,
+            compile_commands: text(&layout::compile_commands_file(root))?,
+        },
+        programs,
+        tests,
+        dependencies: dependencies(manifest, lockfile),
+    })
+}
+
+/// What the lockfile records, if it is there and records every direct
+/// dependency in a version the manifest accepts. Nothing is resolved, so
+/// what it records for the dependencies of dependencies is taken as it is.
+fn dependencies(manifest: &Manifest, lockfile: Option<&Lockfile>) -> Option<Vec<LockedDependency>> {
+    let mut direct = manifest.dependencies.iter().chain(&manifest.dev_dependencies).peekable();
+    let Some(lockfile) = lockfile else {
+        return direct.peek().is_none().then(Vec::new);
+    };
+    let versions = lockfile.versions();
+    let recorded = |(name, dependency): (_, &Dependency)| {
+        let version = versions.get(name);
+        match dependency {
+            Dependency::Registry { req, .. } => version.is_some_and(|version| req.matches(version)),
+            _ => version.is_some(),
+        }
+    };
+    if !direct.all(recorded) {
+        return None;
+    }
+    let locked = lockfile.packages.iter().map(|package| LockedDependency {
+        name: package.name.to_string(),
+        version: package.version.to_string(),
+        source: package.source.as_ref().map(ToString::to_string),
+    });
+    Some(locked.collect())
+}
+
+fn text(path: &Path) -> Result<String, NotUtf8> {
+    path.to_str().map(str::to_owned).ok_or_else(|| NotUtf8(path.to_owned()))
+}
+
+impl Metadata {
+    /// The JSON document with a newline at its end.
+    pub fn render(&self) -> String {
+        // Every value is a string, a number, a boolean or a list of them, which cannot fail.
+        let json = serde_json::to_string_pretty(self).unwrap_or_default();
+        format!("{json}\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MANIFEST: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n";
+
+    fn manifest(extra: &str) -> Manifest {
+        Manifest::parse(&format!("{MANIFEST}{extra}")).unwrap()
+    }
+
+    fn arranged(manifest: &Manifest, files: &[&str]) -> Sources {
+        let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+        layout::arrange(&files, &manifest.layout_rules()).unwrap()
+    }
+
+    fn input<'a>(manifest: &'a Manifest, sources: &'a Sources) -> Input<'a> {
+        Input {
+            root: Path::new("/work/app"),
+            manifest,
+            sources,
+            profile: ProfileKind::Dev,
+            target: None,
+            lockfile: None,
+        }
+    }
+
+    #[test]
+    fn small_package_renders_exactly_so() {
+        let manifest = manifest(
+            "c-std = \"gnu11\"\n\n[dev-dependencies]\ngoogletest = \"1\"\n\n\
+             [[test]]\nname = \"long\"\nsources = [\"tests/long/**\"]\n",
+        );
+        let sources = arranged(
+            &manifest,
+            &[
+                "include/app/app.hpp",
+                "src/app.cpp",
+                "src/main.cpp",
+                "src/bin/zip.cpp",
+                "tests/app_test.cpp",
+                "tests/long/long_test.cpp",
+            ],
+        );
+        let lockfile = Lockfile::parse(
+            "version = 1\n\n[[package]]\nname = \"googletest\"\nversion = \"1.18.0\"\n\
+             source = \"builtin\"\n",
+        )
+        .unwrap();
+        let mut metadata =
+            describe(&Input { lockfile: Some(&lockfile), ..input(&manifest, &sources) }).unwrap();
+        metadata.fracht = "0.0.0".to_owned();
+        let expected = r#"{
+  "format": 1,
+  "fracht": "0.0.0",
+  "package": {
+    "name": "app",
+    "version": "0.1.0",
+    "directory": "/work/app",
+    "manifest": "/work/app/Fracht.toml",
+    "cxx-std": "17",
+    "c-std": "gnu11"
+  },
+  "build": {
+    "profile": "dev",
+    "directory": "/work/app/build/dev",
+    "compile-commands": "/work/app/build/compile_commands.json"
+  },
+  "programs": [
+    {
+      "name": "app",
+      "path": "/work/app/build/dev/bin/app",
+      "sources": [
+        "src/main.cpp"
+      ]
+    },
+    {
+      "name": "zip",
+      "path": "/work/app/build/dev/bin/zip",
+      "sources": [
+        "src/bin/zip.cpp"
+      ]
+    }
+  ],
+  "tests": [
+    {
+      "name": "app",
+      "path": "/work/app/build/dev/bin/app-tests",
+      "sources": [
+        "tests/app_test.cpp"
+      ],
+      "googletest": true
+    },
+    {
+      "name": "long",
+      "path": "/work/app/build/dev/bin/app-long-tests",
+      "sources": [
+        "tests/long/long_test.cpp"
+      ],
+      "googletest": true
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "googletest",
+      "version": "1.18.0",
+      "source": "builtin"
+    }
+  ]
+}
+"#;
+        assert_eq!(metadata.render(), expected);
+    }
+
+    #[test]
+    fn release_and_target_choose_the_directory_that_a_build_uses() {
+        let manifest = manifest("");
+        let sources = arranged(&manifest, &["src/main.cpp", "tests/a.cpp"]);
+        let target: TargetName = "aarch64-linux-gnu".parse().unwrap();
+        let metadata = describe(&Input {
+            profile: ProfileKind::Release,
+            target: Some(&target),
+            ..input(&manifest, &sources)
+        })
+        .unwrap();
+        assert_eq!(metadata.build.profile, "release");
+        assert_eq!(metadata.build.target.as_deref(), Some("aarch64-linux-gnu"));
+        let out_dir = "/work/app/build/target/aarch64-linux-gnu/release";
+        assert_eq!(metadata.build.directory, out_dir);
+        assert_eq!(metadata.programs[0].path, format!("{out_dir}/bin/app"));
+        assert_eq!(metadata.tests[0].path, format!("{out_dir}/bin/app-tests"));
+        assert!(!metadata.tests[0].googletest);
+        assert!(!metadata.render().contains("\"c-std\""));
+    }
+
+    #[test]
+    fn programs_follow_the_order_of_the_plan() {
+        let manifest = manifest("\n[[bin]]\nname = \"pe_pack\"\nsources = [\"tools/pack/**\"]\n");
+        let sources = arranged(
+            &manifest,
+            &["src/bin/zip.cpp", "src/bin/b/main.cpp", "src/main.cpp", "tools/pack/main.cpp"],
+        );
+        let metadata = describe(&input(&manifest, &sources)).unwrap();
+        let names: Vec<&str> = metadata.programs.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["app", "b", "zip", "pe_pack"]);
+        assert!(metadata.tests.is_empty());
+    }
+
+    #[test]
+    fn dependencies_are_known_only_from_a_lockfile_that_covers_the_manifest() {
+        let lockfile = |version: &str| {
+            Lockfile::parse(&format!(
+                "version = 1\n\n[[package]]\nname = \"fmt\"\nversion = \"{version}\"\n\
+                 source = \"default\"\n\n[[package]]\nname = \"local\"\nversion = \"0.1.0\"\n"
+            ))
+            .unwrap()
+        };
+        let with_deps = manifest("[dependencies]\nfmt = \"10\"\nlocal = { path = \"../local\" }\n");
+        let current = lockfile("10.2.1");
+        let listed = dependencies(&with_deps, Some(&current)).unwrap();
+        assert_eq!(listed[0].source.as_deref(), Some("default"));
+        assert_eq!(listed[1].source, None, "a path dependency has no source");
+        assert_eq!(dependencies(&with_deps, Some(&lockfile("9.1.0"))), None);
+        assert_eq!(dependencies(&with_deps, None), None);
+        let more = manifest("[dependencies]\nfmt = \"10\"\nzlib = \"1\"\n");
+        assert_eq!(dependencies(&more, Some(&current)), None);
+        assert_eq!(dependencies(&manifest(""), None), Some(Vec::new()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_that_is_not_utf8_is_an_error() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"/work/\xff"));
+        let manifest = manifest("");
+        let sources = Sources::default();
+        let error = describe(&Input { root, ..input(&manifest, &sources) }).unwrap_err();
+        assert!(error.to_string().starts_with("the path /work/"), "{error}");
+    }
+}
