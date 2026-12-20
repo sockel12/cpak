@@ -341,13 +341,13 @@ impl Planner<'_> {
         let toolchain_file = base.join("toolchain.cmake");
         let profile = input.profile;
         let mut flags = profile_flags(profile);
-        flags.extend(profile.defines.iter().map(|define| format!("-D{define}")));
-        flags.extend(profile.flags.iter().cloned());
+        flags.extend(profile.lists.defines.iter().map(|define| format!("-D{define}")));
+        flags.extend(profile.lists.flags.iter().cloned());
         let contents = ToolchainFile {
             toolchain: input.toolchain,
             cxx_std: input.cxx_std,
             flags: &flags,
-            link_flags: &profile.link_flags,
+            link_flags: &profile.lists.link_flags,
             exported_flags: &exported_flags(input.units, &closure),
             exported_link_flags: &exported_link_flags(input.units, &closure),
             prefix_path: &prefix_path,
@@ -487,14 +487,14 @@ impl Planner<'_> {
             if is_test { (&unit.test_defines[..], &unit.test_flags[..]) } else { (none, none) };
         // As flags: what the package inherits first, so that its own come last and win.
         let exported = closure.iter().rev().flat_map(|&unit| &input.units[unit].exported_defines);
-        let defines = profile.defines.iter().chain(exported).chain(&unit.defines);
+        let defines = profile.lists.defines.iter().chain(exported).chain(&unit.defines);
         for define in defines.chain(test_defines) {
             args.push(format!("-D{define}"));
         }
         if closure.iter().any(|&unit| uses_threads(&input.units[unit])) {
             args.push("-pthread".to_owned());
         }
-        args.extend(profile.flags.iter().cloned());
+        args.extend(profile.lists.flags.iter().cloned());
         args.extend(exported_flags(input.units, &closure));
         args.extend(unit.flags.iter().chain(test_flags).cloned());
         args.extend(["-MD".to_owned(), "-MF".to_owned(), path_arg(&depfile)]);
@@ -553,7 +553,7 @@ impl Planner<'_> {
 
         let mut args: Vec<String> = inputs.iter().map(|input| path_arg(input)).collect();
         args.extend(exported_link_flags(input.units, units));
-        args.extend(input.profile.link_flags.iter().cloned());
+        args.extend(input.profile.lists.link_flags.iter().cloned());
         args.extend(root.link_flags.iter().cloned());
         match input.profile.link {
             LinkMode::Dynamic => {}

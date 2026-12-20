@@ -157,42 +157,33 @@ impl Manifest {
     /// an empty `-D` would swallow the argument after it.
     fn check_empty_entries(&self) -> Result<(), ManifestError> {
         let (build, exports) = (&self.build, &self.exports);
-        let mut lists: Vec<(String, &'static str, &[Expandable])> = vec![
-            ("[build]".to_owned(), "defines", &build.defines),
-            ("[build]".to_owned(), "flags", &build.flags),
-            ("[build]".to_owned(), "link-flags", &build.link_flags),
-            ("[build.test]".to_owned(), "defines", &build.test.defines),
-            ("[build.test]".to_owned(), "flags", &build.test.flags),
-            ("[exports]".to_owned(), "defines", &exports.defines),
-            ("[exports]".to_owned(), "flags", &exports.flags),
-            ("[exports]".to_owned(), "link-flags", &exports.link_flags),
+        let mut tables: Vec<(String, &Lists<Expandable>)> = vec![
+            ("[build]".to_owned(), &build.lists),
+            ("[build.test]".to_owned(), &build.test.lists),
+            ("[exports]".to_owned(), &exports.lists),
         ];
         for table in self.target.iter() {
-            let (build, exports) = (&table.build, &table.exports);
             let name = |below: &str| format!("[target.'{}'.{below}]", table.cfg);
-            lists.extend([
-                (name("build"), "defines", &build.defines[..]),
-                (name("build"), "flags", &build.flags),
-                (name("build"), "link-flags", &build.link_flags),
-                (name("build.test"), "defines", &build.test.defines),
-                (name("build.test"), "flags", &build.test.flags),
-                (name("exports"), "defines", &exports.defines),
-                (name("exports"), "flags", &exports.flags),
-                (name("exports"), "link-flags", &exports.link_flags),
+            tables.extend([
+                (name("build"), &table.build.lists),
+                (name("build.test"), &table.build.test.lists),
+                (name("exports"), &table.exports.lists),
             ]);
         }
-        let empty = lists.into_iter().find_map(|(table, list, entries)| {
-            entries.iter().any(|entry| entry.as_str().is_empty()).then_some((table, list))
+        let empty = tables.into_iter().find_map(|(table, lists)| {
+            let (list, _) = lists
+                .named()
+                .into_iter()
+                .find(|(_, entries)| entries.iter().any(|entry| entry.as_str().is_empty()))?;
+            Some((table, list))
         });
         let profiles = [("dev", &self.profile.dev), ("release", &self.profile.release)];
         let empty_in_profile = profiles.into_iter().find_map(|(name, profile)| {
-            let lists = [
-                ("defines", &profile.defines),
-                ("flags", &profile.flags),
-                ("link-flags", &profile.link_flags),
-            ];
-            let (list, _) =
-                lists.into_iter().find(|(_, entries)| entries.iter().any(String::is_empty))?;
+            let (list, _) = profile
+                .lists
+                .named()
+                .into_iter()
+                .find(|(_, entries)| entries.iter().any(String::is_empty))?;
             Some((format!("[profile.{name}]"), list))
         });
         match empty.or(empty_in_profile) {
@@ -227,11 +218,9 @@ impl Manifest {
             "the directories its users get are `include-dirs` under [build]";
 
         /// What one table, unconditional or below `[target.'cfg(…)']`, sets.
-        struct Section {
+        struct Section<'a> {
             prefix: String,
-            defines: bool,
-            flags: bool,
-            link_flags: bool,
+            lists: &'a Lists<Expandable>,
             sources: bool,
             options: bool,
             libs: bool,
@@ -239,18 +228,14 @@ impl Manifest {
         let build = &self.build;
         let mut sections = vec![Section {
             prefix: String::new(),
-            defines: !build.defines.is_empty(),
-            flags: !build.flags.is_empty(),
-            link_flags: !build.link_flags.is_empty(),
+            lists: &build.lists,
             sources: build.sources.is_some(),
             options: !build.cmake.options.is_empty(),
             libs: !self.exports.libs.is_empty(),
         }];
         sections.extend(self.target.iter().map(|table| Section {
             prefix: format!("target.'{}'.", table.cfg),
-            defines: !table.build.defines.is_empty(),
-            flags: !table.build.flags.is_empty(),
-            link_flags: !table.build.link_flags.is_empty(),
+            lists: &table.build.lists,
             sources: !table.build.sources.is_empty(),
             options: !table.build.cmake.options.is_empty(),
             libs: !table.exports.libs.is_empty(),
@@ -271,10 +256,12 @@ impl Manifest {
         };
         for section in sections {
             let table = |name: &str| format!("[{}{name}]", section.prefix);
+            let set = |list: &[Expandable]| !list.is_empty();
+            let lists = section.lists;
             if cmake {
-                check(section.defines, "defines", table("build"), BY_CMAKE, TO_OPTIONS);
-                check(section.flags, "flags", table("build"), BY_CMAKE, TO_OPTIONS);
-                check(section.link_flags, "link-flags", table("build"), BY_CMAKE, TO_OPTIONS);
+                for (key, list) in lists.named() {
+                    check(set(list), key, table("build"), BY_CMAKE, TO_OPTIONS);
+                }
                 let advice = "its CMakeLists.txt chooses the sources; switch parts off through \
                               `options` under [build.cmake]";
                 check(section.sources, "sources", table("build"), BY_CMAKE, advice);
@@ -287,11 +274,12 @@ impl Manifest {
             if !fixed {
                 let advice =
                     "what the programs of its users need belongs in `link-flags` under [exports]";
-                check(section.link_flags, "link-flags", table("build"), &no_programs, advice);
+                check(set(&lists.link_flags), LINK_FLAGS, table("build"), &no_programs, advice);
             }
             if compiles_nothing {
-                check(section.defines, "defines", table("build"), nothing_compiled, TO_EXPORTS);
-                check(section.flags, "flags", table("build"), nothing_compiled, TO_EXPORTS);
+                for (key, list) in lists.for_compiling() {
+                    check(set(list), key, table("build"), nothing_compiled, TO_EXPORTS);
+                }
             }
         }
         let build_table = || "[build]".to_owned();
@@ -319,11 +307,8 @@ impl Manifest {
     }
 
     fn check_targets(&self) -> Result<(), ManifestError> {
-        let conditional_test = self.target.iter().any(|table| {
-            let test = &table.build.test;
-            !test.defines.is_empty() || !test.flags.is_empty()
-        });
-        if (!self.build.test.is_empty() || conditional_test) && !self.uses_fixed_layout() {
+        let conditional_test = self.target.iter().any(|table| !table.build.test.lists.is_empty());
+        if (!self.build.test.lists.is_empty() || conditional_test) && !self.uses_fixed_layout() {
             return Err(ManifestError::ProgramWithoutFixedLayout {
                 table: "[build.test]",
                 reason: self.layout_reason(),
@@ -381,9 +366,7 @@ impl Manifest {
             opt_level: overrides.opt_level.unwrap_or(defaults.opt_level),
             debug: overrides.debug.unwrap_or(defaults.debug),
             link: overrides.link.unwrap_or(defaults.link),
-            defines: overrides.defines.clone(),
-            flags: overrides.flags.clone(),
-            link_flags: overrides.link_flags.clone(),
+            lists: overrides.lists.clone(),
         }
     }
 
@@ -402,19 +385,14 @@ impl Manifest {
         let (build, exports) = (&mut manifest.build, &mut manifest.exports);
         for table in self.target.iter().filter(|table| table.cfg.matches(target, compiler)) {
             let (more, more_exports) = (&table.build, &table.exports);
-            build.defines.extend(more.defines.iter().cloned());
-            build.flags.extend(more.flags.iter().cloned());
-            build.link_flags.extend(more.link_flags.iter().cloned());
+            build.lists.extend(&more.lists);
             build.exclude.extend(more.exclude.iter().cloned());
             if let Some(sources) = &mut build.sources {
                 sources.extend(more.sources.iter().cloned());
             }
             build.cmake.options.extend(more.cmake.options.clone());
-            build.test.defines.extend(more.test.defines.iter().cloned());
-            build.test.flags.extend(more.test.flags.iter().cloned());
-            exports.defines.extend(more_exports.defines.iter().cloned());
-            exports.flags.extend(more_exports.flags.iter().cloned());
-            exports.link_flags.extend(more_exports.link_flags.iter().cloned());
+            build.test.lists.extend(&more.test.lists);
+            exports.lists.extend(&more_exports.lists);
             exports.system_libs.extend(more_exports.system_libs.iter().cloned());
             exports.libs.extend(more_exports.libs.iter().cloned());
         }
@@ -564,9 +542,57 @@ pub enum BuildSystem {
     Cmake,
 }
 
+/// Defines, flags and link flags: the lists that become command-line
+/// arguments, one per entry. `[build.test]` has no link flags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lists<T> {
+    pub defines: Vec<T>,
+    pub flags: Vec<T>,
+    pub link_flags: Vec<T>,
+}
+
+impl<T> Default for Lists<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const DEFINES: &str = "defines";
+const FLAGS: &str = "flags";
+const LINK_FLAGS: &str = "link-flags";
+
+impl<T> Lists<T> {
+    pub const fn new() -> Self {
+        Self { defines: Vec::new(), flags: Vec::new(), link_flags: Vec::new() }
+    }
+
+    /// Every list with its key.
+    pub fn named(&self) -> [(&'static str, &[T]); 3] {
+        let [defines, flags] = self.for_compiling();
+        [defines, flags, (LINK_FLAGS, &self.link_flags)]
+    }
+
+    /// The lists that go to the compiler, with their keys.
+    pub fn for_compiling(&self) -> [(&'static str, &[T]); 2] {
+        [(DEFINES, &self.defines), (FLAGS, &self.flags)]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.named().iter().all(|(_, list)| list.is_empty())
+    }
+}
+
+impl<T: Clone> Lists<T> {
+    /// Appends `more` list by list.
+    pub fn extend(&mut self, more: &Self) {
+        self.defines.extend_from_slice(&more.defines);
+        self.flags.extend_from_slice(&more.flags);
+        self.link_flags.extend_from_slice(&more.link_flags);
+    }
+}
+
 /// How the package itself is compiled.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Build {
     pub system: BuildSystem,
     /// Source files relative to the package root. Recipes only.
@@ -576,25 +602,15 @@ pub struct Build {
     /// Public include directories. Recipes only; native packages use `include`.
     pub include_dirs: Option<Vec<String>>,
     pub private_include_dirs: Vec<String>,
-    pub defines: Vec<Expandable>,
-    pub flags: Vec<Expandable>,
-    pub link_flags: Vec<Expandable>,
+    pub lists: Lists<Expandable>,
     pub cmake: CMake,
     pub test: BuildTest,
 }
 
 /// Settings for compiling the package's own test sources only.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BuildTest {
-    pub defines: Vec<Expandable>,
-    pub flags: Vec<Expandable>,
-}
-
-impl BuildTest {
-    fn is_empty(&self) -> bool {
-        self.defines.is_empty() && self.flags.is_empty()
-    }
+    pub lists: Lists<Expandable>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -659,13 +675,10 @@ impl TryFrom<String> for RelativePath {
 }
 
 /// What packages depending on this one get, beyond its headers and library.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Exports {
-    pub defines: Vec<Expandable>,
+    pub lists: Lists<Expandable>,
     pub system_libs: Vec<SystemLib>,
-    pub flags: Vec<Expandable>,
-    pub link_flags: Vec<Expandable>,
     /// Names of the libraries a CMake build installs, in link order.
     pub libs: Vec<String>,
     /// Include directories below a CMake build's install prefix.
@@ -732,9 +745,7 @@ pub struct TargetTable {
 /// The keys of `[build]` that can be conditional; all of them add to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetBuild {
-    pub defines: Vec<Expandable>,
-    pub flags: Vec<Expandable>,
-    pub link_flags: Vec<Expandable>,
+    pub lists: Lists<Expandable>,
     pub exclude: Vec<RelativePath>,
     pub sources: Vec<String>,
     pub cmake: TargetCMake,
@@ -743,8 +754,7 @@ pub struct TargetBuild {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetBuildTest {
-    pub defines: Vec<Expandable>,
-    pub flags: Vec<Expandable>,
+    pub lists: Lists<Expandable>,
 }
 
 /// Options here replace those of `[build.cmake]` with the same name.
@@ -755,9 +765,7 @@ pub struct TargetCMake {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetExports {
-    pub defines: Vec<Expandable>,
-    pub flags: Vec<Expandable>,
-    pub link_flags: Vec<Expandable>,
+    pub lists: Lists<Expandable>,
     pub system_libs: Vec<SystemLib>,
     pub libs: Vec<String>,
 }
@@ -768,17 +776,24 @@ struct TargetSettings {
     exports: TargetExports,
 }
 
-/// A key of a table below `[target.'cfg(…)']`. Anything not in `allowed`
-/// is refused with the reason, at the key's line.
+/// What a table says to a key it does not have.
 #[derive(Clone, Copy)]
-struct ConditionalKey {
-    table: &'static str,
-    allowed: &'static [&'static str],
-    /// Keys that the unconditional table has.
-    unconditional: &'static [&'static str],
+enum Unknown {
+    /// What serde says for a struct.
+    Field,
+    /// A table below `[target.'cfg(…)']`, named by what follows that,
+    /// and the keys its unconditional table has.
+    Conditional { table: &'static str, unconditional: &'static [&'static str] },
 }
 
-impl<'de> DeserializeSeed<'de> for ConditionalKey {
+/// A key of a table. Anything not in `allowed` is refused at the key's line.
+#[derive(Clone, Copy)]
+struct Key {
+    allowed: &'static [&'static str],
+    unknown: Unknown,
+}
+
+impl<'de> DeserializeSeed<'de> for Key {
     type Value = &'static str;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
@@ -786,13 +801,16 @@ impl<'de> DeserializeSeed<'de> for ConditionalKey {
         if let Some(allowed) = self.allowed.iter().find(|allowed| **allowed == key) {
             return Ok(allowed);
         }
-        let table = format!("[target.'cfg(…)'{}]", self.table);
+        let Unknown::Conditional { table, unconditional } = self.unknown else {
+            return Err(de::Error::unknown_field(&key, self.allowed));
+        };
+        let table = format!("[target.'cfg(…)'{table}]");
         let keys: Vec<String> = self.allowed.iter().map(|key| format!("`{key}`")).collect();
         let keys = match keys.split_last() {
             Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
             _ => keys.concat(),
         };
-        let mut message = if self.unconditional.contains(&key.as_str()) {
+        let mut message = if unconditional.contains(&key.as_str()) {
             format!("`{key}` cannot be made conditional; {table} takes {keys}")
         } else {
             format!("unknown key `{key}` under {table}; it takes {keys}")
@@ -806,37 +824,34 @@ impl<'de> DeserializeSeed<'de> for ConditionalKey {
     }
 }
 
-/// Deserializes a table below `[target.'cfg(…)']` key by key.
-macro_rules! conditional_table {
+/// Deserializes a table key by key, so that the lists of a [`Lists`] can be
+/// keys of the table itself: `#[serde(flatten)]` would lose the line of an
+/// error in them, and refuses no unknown key. Every key is optional.
+macro_rules! keyed_table {
     (
-        $type:ty, $table:literal,
-        unconditional: [$($unconditional:literal),*],
-        { $($key:literal => $field:ident),* $(,)? }
+        $type:ty, $expecting:expr, $unknown:expr,
+        { $($key:expr => $($field:ident).+),* $(,)? }
     ) => {
         impl<'de> Deserialize<'de> for $type {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                const KEYS: &[&str] = &[$($key),*];
                 struct Fields;
                 impl<'de> Visitor<'de> for Fields {
                     type Value = $type;
 
                     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                        f.write_str(concat!("the table [target.'cfg(…)'", $table, "]"))
+                        f.write_str($expecting)
                     }
 
                     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<$type, A::Error> {
                         let mut table = <$type>::default();
-                        let seed = ConditionalKey {
-                            table: $table,
-                            allowed: &[$($key),*],
-                            unconditional: &[$($unconditional),*],
-                        };
+                        let seed = Key { allowed: KEYS, unknown: $unknown };
                         while let Some(key) = map.next_key_seed(seed)? {
-                            match key {
-                                $($key => table.$field = map.next_value()?,)*
-                                _ => {
-                                    map.next_value::<IgnoredAny>()?;
-                                }
-                            }
+                            $(if key == $key {
+                                table.$($field).+ = map.next_value()?;
+                                continue;
+                            })*
+                            map.next_value::<IgnoredAny>()?;
                         }
                         Ok(table)
                     }
@@ -846,6 +861,64 @@ macro_rules! conditional_table {
         }
     };
 }
+
+/// Deserializes a table below `[target.'cfg(…)']`. `$table` is its name after that.
+macro_rules! conditional_table {
+    (
+        $type:ty, $table:literal,
+        unconditional: [$($unconditional:literal),*],
+        { $($key:expr => $($field:ident).+),* $(,)? }
+    ) => {
+        keyed_table!(
+            $type,
+            concat!("the table [target.'cfg(…)'", $table, "]"),
+            Unknown::Conditional { table: $table, unconditional: &[$($unconditional),*] },
+            { $($key => $($field).+),* }
+        );
+    };
+}
+
+keyed_table!(
+    Build, "struct Build", Unknown::Field,
+    {
+        "system" => system,
+        "sources" => sources,
+        "exclude" => exclude,
+        "include-dirs" => include_dirs,
+        "private-include-dirs" => private_include_dirs,
+        DEFINES => lists.defines,
+        FLAGS => lists.flags,
+        LINK_FLAGS => lists.link_flags,
+        "cmake" => cmake,
+        "test" => test,
+    }
+);
+keyed_table!(
+    BuildTest, "struct BuildTest", Unknown::Field,
+    { DEFINES => lists.defines, FLAGS => lists.flags }
+);
+keyed_table!(
+    Exports, "struct Exports", Unknown::Field,
+    {
+        DEFINES => lists.defines,
+        "system-libs" => system_libs,
+        FLAGS => lists.flags,
+        LINK_FLAGS => lists.link_flags,
+        "libs" => libs,
+        "include-dirs" => include_dirs,
+    }
+);
+keyed_table!(
+    ProfileOverrides, "struct ProfileOverrides", Unknown::Field,
+    {
+        "opt-level" => opt_level,
+        "debug" => debug,
+        "link" => link,
+        DEFINES => lists.defines,
+        FLAGS => lists.flags,
+        LINK_FLAGS => lists.link_flags,
+    }
+);
 
 conditional_table!(
     TargetSettings, "",
@@ -858,9 +931,9 @@ conditional_table!(
     TargetBuild, ".build",
     unconditional: ["system", "include-dirs", "private-include-dirs"],
     {
-        "defines" => defines,
-        "flags" => flags,
-        "link-flags" => link_flags,
+        DEFINES => lists.defines,
+        FLAGS => lists.flags,
+        LINK_FLAGS => lists.link_flags,
         "exclude" => exclude,
         "sources" => sources,
         "cmake" => cmake,
@@ -870,7 +943,7 @@ conditional_table!(
 conditional_table!(
     TargetBuildTest, ".build.test",
     unconditional: [],
-    { "defines" => defines, "flags" => flags }
+    { DEFINES => lists.defines, FLAGS => lists.flags }
 );
 conditional_table!(
     TargetCMake, ".build.cmake",
@@ -881,9 +954,9 @@ conditional_table!(
     TargetExports, ".exports",
     unconditional: ["include-dirs"],
     {
-        "defines" => defines,
-        "flags" => flags,
-        "link-flags" => link_flags,
+        DEFINES => lists.defines,
+        FLAGS => lists.flags,
+        LINK_FLAGS => lists.link_flags,
         "system-libs" => system_libs,
         "libs" => libs,
     }
@@ -957,27 +1030,17 @@ pub struct Profile {
     pub debug: bool,
     pub link: LinkMode,
     /// Taken as written: profiles have no placeholders.
-    pub defines: Vec<String>,
-    pub flags: Vec<String>,
-    pub link_flags: Vec<String>,
+    pub lists: Lists<String>,
 }
 
 impl Profile {
-    const DEV: Self = Self {
-        opt_level: OptLevel::O0,
-        debug: true,
-        link: LinkMode::Dynamic,
-        defines: Vec::new(),
-        flags: Vec::new(),
-        link_flags: Vec::new(),
-    };
+    const DEV: Self =
+        Self { opt_level: OptLevel::O0, debug: true, link: LinkMode::Dynamic, lists: Lists::new() };
     const RELEASE: Self = Self {
         opt_level: OptLevel::O2,
         debug: false,
         link: LinkMode::Dynamic,
-        defines: Vec::new(),
-        flags: Vec::new(),
-        link_flags: Vec::new(),
+        lists: Lists::new(),
     };
 }
 
@@ -988,15 +1051,12 @@ pub struct Profiles {
     release: ProfileOverrides,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ProfileOverrides {
     opt_level: Option<OptLevel>,
     debug: Option<bool>,
     link: Option<LinkMode>,
-    defines: Vec<String>,
-    flags: Vec<String>,
-    link_flags: Vec<String>,
+    lists: Lists<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -1209,6 +1269,22 @@ mod tests {
     }
 
     #[test]
+    fn lists_are_named_by_their_keys_and_extended_list_by_list() {
+        let mut lists = Lists { defines: vec!["A"], flags: vec![], link_flags: vec!["-s"] };
+        assert_eq!(
+            lists.named(),
+            [("defines", &["A"][..]), ("flags", &[]), ("link-flags", &["-s"])]
+        );
+        assert_eq!(lists.for_compiling().map(|(key, _)| key), ["defines", "flags"]);
+        lists.extend(&Lists { defines: vec!["B"], flags: vec!["-f"], link_flags: vec![] });
+        assert_eq!(
+            lists,
+            Lists { defines: vec!["A", "B"], flags: vec!["-f"], link_flags: vec!["-s"] }
+        );
+        assert!(!lists.is_empty() && Lists::<&str>::new().is_empty());
+    }
+
+    #[test]
     fn dependency_forms() {
         let registry = dependency("\"10.2\"").unwrap();
         assert!(matches!(registry, Dependency::Registry { registry: None, .. }));
@@ -1321,11 +1397,11 @@ mod tests {
         )
         .unwrap();
         let exports = manifest.exports;
-        assert_eq!(exports.flags, ["-ffp-contract=off", "-include", "cfg.h"]);
-        assert_eq!(exports.link_flags, ["-framework", "Cocoa", "-framework", "Cocoa"]);
+        assert_eq!(exports.lists.flags, ["-ffp-contract=off", "-include", "cfg.h"]);
+        assert_eq!(exports.lists.link_flags, ["-framework", "Cocoa", "-framework", "Cocoa"]);
         let libs: Vec<&str> = exports.system_libs.iter().map(SystemLib::as_str).collect();
         assert_eq!(libs, ["dl", "m", "stdc++fs", "pthread"]);
-        assert!(parse_with("").unwrap().exports.link_flags.is_empty());
+        assert!(parse_with("").unwrap().exports.lists.link_flags.is_empty());
     }
 
     #[test]
@@ -1484,30 +1560,30 @@ defines = [\"WIN\"]
 
         let linux = on(&manifest, LINUX_GCC);
         assert!(linux.target.iter().next().is_none());
-        assert_eq!(linux.build.defines, ["ALWAYS", "GCC_UNIX"]);
-        assert_eq!(linux.build.flags, ["-fall", "-funix", "-fgcc-unix"]);
-        assert_eq!(linux.build.link_flags, ["-rdynamic"]);
+        assert_eq!(linux.build.lists.defines, ["ALWAYS", "GCC_UNIX"]);
+        assert_eq!(linux.build.lists.flags, ["-fall", "-funix", "-fgcc-unix"]);
+        assert_eq!(linux.build.lists.link_flags, ["-rdynamic"]);
         let exclude: Vec<&str> = linux.build.exclude.iter().map(RelativePath::as_str).collect();
         assert_eq!(exclude, ["src/**/*_win32.cpp"]);
         let libs: Vec<&str> = linux.exports.system_libs.iter().map(SystemLib::as_str).collect();
         assert_eq!(libs, ["dl", "m"]);
-        assert!(linux.exports.link_flags.is_empty());
+        assert!(linux.exports.lists.link_flags.is_empty());
 
         let mac = on(&manifest, MAC_CLANG);
-        assert_eq!(mac.build.defines, ["ALWAYS"]);
-        assert_eq!(mac.build.flags, ["-fall", "-funix"]);
-        assert_eq!(mac.exports.link_flags, ["-framework", "Cocoa"]);
+        assert_eq!(mac.build.lists.defines, ["ALWAYS"]);
+        assert_eq!(mac.build.lists.flags, ["-fall", "-funix"]);
+        assert_eq!(mac.exports.lists.link_flags, ["-framework", "Cocoa"]);
         assert!(mac.exports.system_libs.is_empty());
 
         let windows = on(&manifest, MINGW_GCC);
-        assert_eq!(windows.build.defines, ["ALWAYS", "NOMINMAX"]);
-        assert_eq!(windows.build.flags, ["-fall"]);
-        assert!(windows.build.exclude.is_empty() && windows.build.link_flags.is_empty());
-        assert_eq!(windows.exports.defines, ["WIN"]);
+        assert_eq!(windows.build.lists.defines, ["ALWAYS", "NOMINMAX"]);
+        assert_eq!(windows.build.lists.flags, ["-fall"]);
+        assert!(windows.build.exclude.is_empty() && windows.build.lists.link_flags.is_empty());
+        assert_eq!(windows.exports.lists.defines, ["WIN"]);
         assert_eq!(windows.exports.system_libs[0].as_str(), "ws2_32");
 
         let unknown = on(&manifest, ("riscv64-unknown-elf", CompilerKind::Gcc));
-        assert_eq!(unknown.build.flags, ["-fall"]);
+        assert_eq!(unknown.build.lists.flags, ["-fall"]);
         assert_eq!(unknown.build.exclude.len(), 1, "only `not(…)` holds on an unknown target");
     }
 
@@ -1643,12 +1719,15 @@ defines = [\"WIN\"]
              [target.'cfg(windows)'.build.test]\nflags = [\"-fwin\"]\n",
         )
         .unwrap();
-        assert_eq!(manifest.build.test.defines, ["DATA=\"${package-dir}/tests/data\""]);
+        assert_eq!(manifest.build.test.lists.defines, ["DATA=\"${package-dir}/tests/data\""]);
         let linux = on(&manifest, LINUX_GCC);
-        assert_eq!(linux.build.test.defines, ["DATA=\"${package-dir}/tests/data\"", "UNIX_TEST"]);
-        assert_eq!(linux.build.test.flags, ["-Wno-unused"]);
-        assert_eq!(linux.build.defines, ["A"]);
-        assert_eq!(on(&manifest, MINGW_GCC).build.test.flags, ["-Wno-unused", "-fwin"]);
+        assert_eq!(
+            linux.build.test.lists.defines,
+            ["DATA=\"${package-dir}/tests/data\"", "UNIX_TEST"]
+        );
+        assert_eq!(linux.build.test.lists.flags, ["-Wno-unused"]);
+        assert_eq!(linux.build.lists.defines, ["A"]);
+        assert_eq!(on(&manifest, MINGW_GCC).build.test.lists.flags, ["-Wno-unused", "-fwin"]);
 
         for (toml, message) in [
             ("[build.test]\nlink-flags = [\"-x\"]\n", "unknown field `link-flags`"),
@@ -1684,7 +1763,7 @@ defines = [\"WIN\"]
              [exports]\nflags = [\"-include\", \"${package-dir}/cfg.h\"]\n",
         )
         .unwrap();
-        assert_eq!(manifest.build.defines, ["V=\"${version}\""]);
+        assert_eq!(manifest.build.lists.defines, ["V=\"${version}\""]);
         for (table, key) in [
             ("[build]", "defines"),
             ("[build]", "flags"),
@@ -1724,13 +1803,17 @@ defines = [\"WIN\"]
         )
         .unwrap();
         let dev = manifest.profile(ProfileKind::Dev);
-        assert_eq!(dev.defines, ["_GLIBCXX_ASSERTIONS"]);
-        assert_eq!(dev.flags, ["-fsanitize=address", "${name}"], "no placeholders in profiles");
-        assert_eq!(dev.link_flags, ["-fsanitize=address"]);
+        assert_eq!(dev.lists.defines, ["_GLIBCXX_ASSERTIONS"]);
+        assert_eq!(
+            dev.lists.flags,
+            ["-fsanitize=address", "${name}"],
+            "no placeholders in profiles"
+        );
+        assert_eq!(dev.lists.link_flags, ["-fsanitize=address"]);
         assert_eq!((dev.opt_level, dev.debug), (OptLevel::O0, true));
         let release = manifest.profile(ProfileKind::Release);
-        assert!(release.defines.is_empty() && release.flags.is_empty());
-        assert!(release.link_flags.is_empty());
+        assert!(release.lists.defines.is_empty() && release.lists.flags.is_empty());
+        assert!(release.lists.link_flags.is_empty());
     }
 
     #[test]

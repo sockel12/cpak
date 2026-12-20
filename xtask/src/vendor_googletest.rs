@@ -237,7 +237,7 @@ mod tests {
             let system_libs: Vec<&str> =
                 manifest.exports.system_libs.iter().map(|lib| lib.as_str()).collect();
             assert_eq!(system_libs, ["pthread"]);
-            assert_eq!(manifest.exports.defines, release.defines);
+            assert_eq!(manifest.exports.lists.defines, release.defines);
         }
     }
 
