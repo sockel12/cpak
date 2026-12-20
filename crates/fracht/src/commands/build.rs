@@ -45,6 +45,9 @@ pub struct TestArgs {
     /// Run only this test program; the default one has the package's name
     #[arg(long, value_name = "NAME")]
     test: Option<String>,
+    /// Build the test programs without running them
+    #[arg(long, conflicts_with_all = ["filter", "args"])]
+    no_run: bool,
     #[command(flatten)]
     options: BuildOptions,
     /// Arguments for every test program that runs, such as --gtest_repeat=10
@@ -108,6 +111,12 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         None => &plan.tests[..],
     };
     workspace.build(context, &plan)?;
+    if args.no_run {
+        for test in selected {
+            context.shell.status("Built", shown(context, &test.path).display());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
 
     let mut test_args = Vec::new();
     if let Some(filter) = &args.filter {
