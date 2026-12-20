@@ -73,6 +73,12 @@ pub enum UrlSourceError {
         tool = brand::TOOL_NAME
     )]
     NoManifest { url: String },
+    #[error(
+        "`{url}` is not an http or https URL; a package from registry `{registry}`, which is on the \
+         network, may not take its code from a file on this machine\n  \
+         ask the package's publisher to name an http or https URL in `[source] url`"
+    )]
+    Local { url: String, registry: String },
     #[error("{url} holds files outside `{prefix}`, which `strip-prefix` names")]
     Prefix { url: String, prefix: String },
     #[error(transparent)]
@@ -216,8 +222,17 @@ impl Session {
     }
 
     /// Makes the code that a recipe's `[source]` names available on disk.
-    pub fn upstream_source(&self, source: &Source) -> Result<PathBuf, UrlSourceError> {
+    /// `remote` is the registry on the network that the recipe came from, if any.
+    pub fn upstream_source(
+        &self,
+        source: &Source,
+        remote: Option<&str>,
+    ) -> Result<PathBuf, UrlSourceError> {
         let Source { url, sha256, strip_prefix } = source;
+        if let Some(registry) = remote.filter(|_| http::local_path(url).is_some()) {
+            let (url, registry) = (url.clone(), registry.to_owned());
+            return Err(UrlSourceError::Local { url, registry });
+        }
         let variant = strip_prefix.as_deref().map(|prefix| format!("-{}", store::key(prefix)));
         let name = format!("{sha256}{}", variant.unwrap_or_default());
         let destination = self.home.sources()?.join("upstream").join(name);

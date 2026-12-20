@@ -23,7 +23,14 @@ The index root is the `index` URL or directory of the registry. fracht adds a tr
 | `dl` | Required. Download URL template. fracht replaces `{name}`, `{version}` and `{sha256}`, the last with the 64 hexadecimal digits from the index. It may point to another origin; requests there carry no credentials. |
 | `api` | Base URL of the publish API, without a trailing slash. Leave it out for a static registry. |
 
-A `dl` without `://` that does not start with `/` is relative and joined to the index root; for an HTTP registry, fracht resolves `.` and `..` in the result itself, since not every server does. Any other `dl` is used as it is: a full URL or an absolute file path. fracht keeps a copy of `config.json` and of every package file it read for offline use, including the answer that a package does not exist. Unknown keys are ignored.
+A `dl` or `api` without `://` that does not start with `/` is relative and joined to the index root; for an HTTP registry, fracht resolves `.` and `..` in the result itself, since not every server does. Any other value is used as it is. For an index reached over HTTP(S), that must be an `http://` or `https://` URL: a registry on the network may not name files on the machine that reads it. An absolute path or a `file://` URL there stops every command that needs it:
+
+```text
+error: registry `default`: `dl` in its config.json is `file:///home/user/.bashrc`, which is neither an http or https URL nor relative to the index; a registry on the network may not name files on this machine
+  ask the registry's operators to correct config.json, or check `index` under [registries.default] in config.toml
+```
+
+A registry that is a directory or a `file://` URL may name absolute paths and `file://` URLs. fracht keeps a copy of `config.json` and of every package file it read for offline use, including the answer that a package does not exist. Unknown keys are ignored.
 
 ### Package files
 

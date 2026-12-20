@@ -22,7 +22,7 @@ strip-prefix = "tiny-1.0"
 - `strip-prefix` names the leading directory to remove. Without it, a single wrapping directory is removed. With it, every file must lie below that directory.
 - Links to files inside the archive become copies. Other links and special files are left out.
 - The code is unpacked once into `~/.fracht/src/upstream/` and never changed.
-- A [mirror]({{< relref "reference/configuration.md" >}}) may rewrite the URL. `file://` URLs work.
+- A [mirror]({{< relref "reference/configuration.md" >}}) may rewrite the URL. `file://` URLs and paths work, but not in a recipe that comes from a registry on the network: its code comes from the network too. Such a recipe stops with an error that names the URL and the registry.
 - If a directory `upstream/` sits next to the recipe's `Fracht.toml`, fracht uses it instead of downloading. Keep the `[source]` table. Use this while writing a recipe. `upstream/` is never part of a published archive.
 
 The published archive of a recipe holds only its `Fracht.toml` and the top-level `LICENSE*`, `COPYING*`, `NOTICE*` and `README*` files. Recipes cannot patch the upstream code.
