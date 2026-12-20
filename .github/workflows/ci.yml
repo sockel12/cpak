@@ -190,15 +190,19 @@ jobs:
         with:
           name: dist
       - run: mkdir -p target && tar --directory target --extract --file dist.tar
-      - name: Temporary, compare the CentOS 7 kernel on two hosts
+      - name: Temporary, compare the CentOS 7 kernel with the one in the signed kernel package
         if: matrix.task == 'kernel-smoke 3.10'
+        continue-on-error: true
         run: |
-          for url in \
-            https://vault.centos.org/7.9.2009/os/x86_64/images/pxeboot/vmlinuz \
-            https://vault.centos.org/7.9.2009/os/x86_64/isolinux/vmlinuz \
-            https://archive.kernel.org/centos-vault/7.9.2009/os/x86_64/images/pxeboot/vmlinuz; do
-            echo "$(curl --fail --silent --show-error --location "$url" | sha256sum) $url"
-          done
+          docker run --rm centos:7 sh -c '
+            set -e
+            cd /tmp
+            curl --fail --silent --show-error --location --remote-name \
+              https://vault.centos.org/7.9.2009/os/x86_64/Packages/kernel-3.10.0-1160.el7.x86_64.rpm
+            rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
+            rpm --checksig -v kernel-3.10.0-1160.el7.x86_64.rpm
+            rpm2cpio kernel-3.10.0-1160.el7.x86_64.rpm \
+              | cpio --extract --to-stdout ./boot/vmlinuz-3.10.0-1160.el7.x86_64 | sha256sum'
       - run: cargo xtask ${{ matrix.task }}
 
   arm64:

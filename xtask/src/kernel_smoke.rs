@@ -35,7 +35,7 @@ const CENTOS_6: Guest = Guest {
 const CENTOS_7: Guest = Guest {
     kernel: "3.10",
     kernel_url: "https://vault.centos.org/7.9.2009/os/x86_64/images/pxeboot/vmlinuz",
-    kernel_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    kernel_sha256: "ab8ea479170dc4b74d20074e399701ca87e3a8057224f5ab30794de23ee72e90",
     qemu: "qemu-system-x86_64",
     target: dist::X86_64,
 };
