@@ -157,6 +157,7 @@ const MANIFEST_TOP: &[KeyDoc] = &[
     key("bin", "A program besides `src/main.cpp` and `src/bin/`, as `[[bin]]`."),
     key("test", "A test program besides the default one, as `[[test]]`."),
     key("target", "Settings for some systems only, as `[target.'cfg(…)'.build]`."),
+    key("features", "Named options of the package that `cfg(feature = \"…\")` tables act on."),
 ];
 const PACKAGE: &[KeyDoc] = &[
     NAME,
@@ -452,6 +453,12 @@ static TABLES: &[TableDoc] = &[
         Keys::Fixed(DEPENDENCY),
     ),
     manifest(
+        &["features"],
+        "features",
+        "Each feature with the features it switches on as well; `default` is on unless switched off.",
+        Keys::Free("a feature name"),
+    ),
+    manifest(
         &["profile"],
         "profiledev-and-profilerelease",
         "The build profiles.",
@@ -708,6 +715,7 @@ mod tests {
                 ["registries"] if table.kind == FileKind::Settings => "{ index = \"i\" }",
                 ["registries"] => "{ token = \"t\" }",
                 ["target"] => "{}",
+                ["features"] => "[]",
                 _ => "\"v\"",
             };
             let key = if table.path == ["target"] { "'cfg(unix)'" } else { "any-key" };
