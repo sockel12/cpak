@@ -488,7 +488,7 @@ impl<'a> RegistryClient<'a> {
     fn archive_url(&self, entry: &IndexEntry) -> Result<String, RegistryError> {
         let template = self.config()?.download_url(entry);
         // A registry that is a plain directory can name its archives relative to the index.
-        let relative = !template.contains("://") && !template.starts_with('/');
+        let relative = !http::has_scheme(&template) && !template.starts_with('/');
         Ok(if relative { http::join(&self.index, &template) } else { template })
     }
 
