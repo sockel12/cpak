@@ -119,26 +119,12 @@ fn size(dir: &Path) -> Result<u64, IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn scratch(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("fracht-cache-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        root
-    }
-
-    fn names(root: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(root)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
+    use crate::testdir::{TestDir, names};
 
     #[test]
     fn only_the_caches_are_measured_and_removed() {
-        let root = scratch("only");
-        let home = Home::at(root.clone());
+        let root = TestDir::new("cache-only");
+        let home = Home::at(root.to_path_buf());
         let sources = home.sources().unwrap();
         fsx::write(&sources.join("default/fmt-1.0.0/fmt.cpp"), "12345").unwrap();
         let registry = home.registry_cache("default").unwrap();
@@ -166,13 +152,12 @@ mod tests {
         assert_eq!(found(false), (expected, 0));
         assert!(found(false).0.is_empty());
         assert_eq!(names(&root), ["config.toml", "git", "unknown"]);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn unmarked_directories_are_removed_only_if_empty() {
-        let root = scratch("unmarked");
-        let home = Home::at(root.clone());
+        let root = TestDir::new("cache-unmarked");
+        let home = Home::at(root.to_path_buf());
         let manifest = "[package]\nname = \"fmt\"\nversion = \"1.0.0\"\n";
         fsx::write(&root.join("src/default/fmt-1.0.0/Fracht.toml"), manifest).unwrap();
         fsx::create_dir_all(&root.join("registry")).unwrap();
@@ -182,13 +167,12 @@ mod tests {
         assert_eq!(removed, [root.join("registry")]);
         assert_eq!(cleaned.kept, [root.join("src")]);
         assert_eq!(names(&root), ["src"]);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn a_cache_is_marked_when_it_is_used_if_it_is_missing_or_empty() {
-        let root = scratch("marked");
-        let home = Home::at(root.clone());
+        let root = TestDir::new("cache-marked");
+        let home = Home::at(root.to_path_buf());
         fsx::create_dir_all(&root.join("src")).unwrap();
         fsx::write(&root.join("git/notes.txt"), "mine").unwrap();
         home.sources().unwrap();
@@ -197,7 +181,6 @@ mod tests {
         assert!(!root.join("git").join(CACHE_MARKER).exists());
         home.registry_cache("default").unwrap();
         assert!(root.join("registry").join(CACHE_MARKER).is_file());
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -217,7 +200,7 @@ mod tests {
         assert_eq!(what(&user_home.join(".fracht"), Some(user_home)), None);
         assert_eq!(what(user_home, None), None);
 
-        let project = scratch("project");
+        let project = TestDir::new("cache-project");
         fsx::write(&project.join("Fracht.toml"), "").unwrap();
         fsx::write(&project.join("tools/.git/HEAD"), "").unwrap();
         assert_eq!(what(&project, None).as_deref(), Some("it holds Fracht.toml"));
@@ -225,6 +208,5 @@ mod tests {
         assert!(inside.starts_with("it lies inside the package /"), "{inside}");
         fs::remove_file(project.join("Fracht.toml")).unwrap();
         assert_eq!(what(&project.join("tools"), None).as_deref(), Some("it holds .git"));
-        fs::remove_dir_all(&project).unwrap();
     }
 }

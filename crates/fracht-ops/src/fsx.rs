@@ -193,11 +193,11 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+    use crate::testdir::TestDir;
 
     #[test]
     fn walk_skips_links_to_nothing_and_does_not_go_round_in_circles() {
-        let root = std::env::temp_dir().join(format!("fracht-fsx-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TestDir::new("fsx");
         write(&root.join("src/a.cpp"), "").unwrap();
         write(&root.join("build/dev/obj.o"), "").unwrap();
         symlink("build/compile_commands.json", root.join("compile_commands.json")).unwrap();
@@ -208,13 +208,11 @@ mod tests {
         assert_eq!(files_below(&root).unwrap(), ["build/dev/obj.o", "src/a.cpp", "src/b.cpp"]);
         assert_eq!(files_below_except(&root, &["build"]).unwrap(), ["src/a.cpp", "src/b.cpp"]);
         assert_eq!(files_below_except(&root.join("src"), &["build"]).unwrap(), ["a.cpp", "b.cpp"]);
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn a_held_lock_makes_the_next_taker_wait_and_say_so() {
-        let root = std::env::temp_dir().join(format!("fracht-fsx-lock-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TestDir::new("fsx-lock");
         let path = root.join("below/the.lock");
         let held = lock(&path, || panic!("nobody holds the lock yet")).unwrap();
         let (waiting, waited) = std::sync::mpsc::channel();
@@ -225,6 +223,5 @@ mod tests {
         waited.recv().unwrap();
         drop(held);
         taker.join().unwrap().unwrap();
-        fs::remove_dir_all(&root).unwrap();
     }
 }

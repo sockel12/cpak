@@ -408,6 +408,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::testdir::TestDir;
 
     struct Panicking;
 
@@ -462,8 +463,7 @@ mod tests {
 
     #[test]
     fn a_fingerprint_that_cannot_be_removed_stops_the_build() {
-        let dir = std::env::temp_dir().join(format!("fracht-execute-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TestDir::new("execute");
         let mut plan = plan(1);
         let fingerprint = dir.join("0.fingerprint");
         fsx::write(&fingerprint.join("in-the-way"), "").unwrap();
@@ -473,6 +473,5 @@ mod tests {
 
         let Err(ExecuteError::Io(error)) = result else { panic!("{result:?}") };
         assert!(error.to_string().starts_with("cannot remove "), "{error}");
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
