@@ -174,8 +174,17 @@ pub struct Executable {
     pub path: PathBuf,
 }
 
+/// Below the plan's output directory, or a unit's own.
 const FINGERPRINT_DIR: &str = "fingerprint";
 const DEPENDENCIES_DIR: &str = "deps";
+const LIB_DIR: &str = "lib";
+const OBJ_DIR: &str = "obj";
+const CMAKE_DIR: &str = "cmake";
+/// Below the CMake directory of a unit.
+const CMAKE_BUILD_DIR: &str = "build";
+const CMAKE_PREFIX_DIR: &str = "prefix";
+/// Holds the descriptions of the dependencies that CMake did not build.
+const CMAKE_DESCRIBED_DIR: &str = "deps";
 
 /// The output directory, below the plan's, of a dependency whose source
 /// cannot change. `built_from` is everything that makes two builds of that
@@ -226,10 +235,10 @@ pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
     }
     if with_dev {
         let default = (!root.test_sources.is_empty())
-            .then(|| (package, format!("{package}-tests"), &root.test_sources[..]));
+            .then(|| (package, layout::test_program_file(package, None), &root.test_sources[..]));
         let others = root.test_programs.iter().map(|program| {
             let name = program.name.as_str();
-            (name, format!("{package}-{name}-tests"), &program.sources[..])
+            (name, layout::test_program_file(package, Some(name)), &program.sources[..])
         });
         for (name, file_name, sources) in default.into_iter().chain(others) {
             let executable = planner.executable(name, &file_name, sources, Role::Test, &order);
@@ -285,8 +294,8 @@ impl Planner<'_> {
             .iter()
             .map(|source| self.compile(index, source, Role::Library))
             .collect();
-        let file_name = format!("lib{}.a", unit.label());
-        let output = self.out_dir(index).join("lib").join(&file_name);
+        let file_name = layout::static_library(unit.label());
+        let output = self.out_dir(index).join(LIB_DIR).join(&file_name);
         let inputs: Vec<PathBuf> =
             objects.iter().map(|&object| self.plan.actions[object].output.clone()).collect();
 
@@ -303,7 +312,7 @@ impl Planner<'_> {
             inputs,
             output: output.clone(),
             depfile: None,
-            fingerprint: self.fingerprint(index, &format!("lib/{file_name}")),
+            fingerprint: self.fingerprint(index, &format!("{LIB_DIR}/{file_name}")),
             needs: objects,
             after: Vec::new(),
         });
@@ -315,9 +324,8 @@ impl Planner<'_> {
         let unit = &input.units[index];
         let Some(build) = &unit.cmake else { return };
         let base = self.cmake_dir(index);
-        let (build_dir, prefix) = (base.join("build"), base.join("prefix"));
-        // Holds the descriptions of the dependencies that CMake did not build.
-        let described = base.join("deps");
+        let (build_dir, prefix) = (base.join(CMAKE_BUILD_DIR), base.join(CMAKE_PREFIX_DIR));
+        let described = base.join(CMAKE_DESCRIBED_DIR);
 
         let mut needs = Vec::new();
         let mut prefix_path = vec![described.clone()];
@@ -326,7 +334,7 @@ impl Planner<'_> {
         for &dependency in &closure[1..] {
             needs.extend(self.built[dependency].as_ref().map(|built| built.action));
             if input.units[dependency].cmake.is_some() {
-                prefix_path.push(self.cmake_dir(dependency).join("prefix"));
+                prefix_path.push(self.cmake_dir(dependency).join(CMAKE_PREFIX_DIR));
             } else {
                 let name = input.units[dependency].label();
                 let path = ImportedPackage::path_below(&described, name);
@@ -365,13 +373,15 @@ impl Planner<'_> {
             inputs: vec![build.source_dir.join(cmake::LISTS_FILE)],
             output: build_dir.join(cmake::CACHE_FILE),
             depfile: None,
-            fingerprint: self.fingerprint(index, &format!("cmake/{}/configure", unit.label())),
+            fingerprint: self
+                .fingerprint(index, &format!("{CMAKE_DIR}/{}/configure", unit.label())),
             needs,
             after: Vec::new(),
         });
 
+        let installed_libs = prefix.join(cmake::INSTALL_LIB_DIR);
         let libraries: Vec<PathBuf> =
-            build.libs.iter().map(|lib| prefix.join(format!("lib/lib{lib}.a"))).collect();
+            build.libs.iter().map(|lib| installed_libs.join(layout::static_library(lib))).collect();
         let installed = libraries.first().cloned();
         let args = ["--build", &path_arg(&build_dir), "--target", "install"].map(str::to_owned);
         let action = self.push(Action {
@@ -381,7 +391,7 @@ impl Planner<'_> {
             inputs: build.inputs.iter().map(|file| unit.root.join(file)).collect(),
             output: installed.unwrap_or_else(|| build_dir.join(cmake::INSTALL_MANIFEST)),
             depfile: None,
-            fingerprint: self.fingerprint(index, &format!("cmake/{}/build", unit.label())),
+            fingerprint: self.fingerprint(index, &format!("{CMAKE_DIR}/{}/build", unit.label())),
             needs: vec![configure],
             after: Vec::new(),
         });
@@ -412,7 +422,7 @@ impl Planner<'_> {
     }
 
     fn cmake_dir(&self, unit: usize) -> PathBuf {
-        self.out_dir(unit).join("cmake").join(self.input.units[unit].label())
+        self.out_dir(unit).join(CMAKE_DIR).join(self.input.units[unit].label())
     }
 
     /// Where the units that depend on this one find its headers.
@@ -420,7 +430,7 @@ impl Planner<'_> {
         let unit = &self.input.units[index];
         match &unit.cmake {
             Some(build) => {
-                let prefix = self.cmake_dir(index).join("prefix");
+                let prefix = self.cmake_dir(index).join(CMAKE_PREFIX_DIR);
                 build.include_dirs.iter().map(|dir| prefix.join(dir)).collect()
             }
             None => unit.include_dirs.clone(),
@@ -436,7 +446,7 @@ impl Planner<'_> {
         let is_test = role == Role::Test;
         let is_c = layout::is_c_source(source);
         let source_path = unit.root.join(source);
-        let relative = format!("obj/{}/{source}.o", unit.label());
+        let relative = format!("{OBJ_DIR}/{}/{source}.o", unit.label());
         let object = self.out_dir(index).join(&relative);
         let depfile = object.with_extension("d");
 
@@ -512,7 +522,7 @@ impl Planner<'_> {
         let root = self.input.root;
         let objects: Vec<usize> =
             sources.iter().map(|source| self.compile(root, source, role)).collect();
-        let path = self.input.out_dir.join("bin").join(file_name);
+        let path = self.input.out_dir.join(layout::BIN_DIR).join(file_name);
         let c_only = sources.iter().all(|source| layout::is_c_source(source))
             && units.iter().all(|&unit| is_c_only(&self.input.units[unit]));
         self.link(&objects, units, &path, c_only);
@@ -565,7 +575,11 @@ impl Planner<'_> {
             inputs,
             output: output.to_owned(),
             depfile: None,
-            fingerprint: input.out_dir.join(FINGERPRINT_DIR).join(format!("bin/{file_name}")),
+            fingerprint: input
+                .out_dir
+                .join(FINGERPRINT_DIR)
+                .join(layout::BIN_DIR)
+                .join(file_name.as_ref()),
             needs,
             after: Vec::new(),
         });

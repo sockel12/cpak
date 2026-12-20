@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::cxx_std::CxxStd;
+use crate::layout;
 use crate::toolchain::Toolchain;
 
 pub const PROGRAM: &str = "cmake";
@@ -13,6 +14,8 @@ pub const LISTS_FILE: &str = "CMakeLists.txt";
 pub const CACHE_FILE: &str = "CMakeCache.txt";
 /// Written by CMake into its build directory when it has installed a project.
 pub const INSTALL_MANIFEST: &str = "install_manifest.txt";
+/// Below the install prefix: the libraries.
+pub const INSTALL_LIB_DIR: &str = "lib";
 
 const HEADER: &str = "# Written by fracht. Changes are overwritten.\n";
 
@@ -21,8 +24,8 @@ const HEADER: &str = "# Written by fracht. Changes are overwritten.\n";
 pub fn unnamed_libraries(files: &[String], libs: &[String]) -> Vec<String> {
     let mut unnamed: Vec<String> = files
         .iter()
-        .filter_map(|file| file.strip_prefix("lib")?.strip_suffix(".a"))
-        .filter(|name| !name.is_empty() && !name.contains('/') && !libs.iter().any(|l| l == name))
+        .filter_map(|file| layout::static_library_name(file))
+        .filter(|name| !name.contains('/') && !libs.iter().any(|l| l == name))
         .map(str::to_owned)
         .collect();
     unnamed.sort();
@@ -94,7 +97,7 @@ impl ToolchainFile<'_> {
                 set(&format!("CMAKE_{kind}_LINKER_FLAGS_RELEASE"), &link_flags, "STRING");
             }
         }
-        set("CMAKE_INSTALL_LIBDIR", "lib", "STRING");
+        set("CMAKE_INSTALL_LIBDIR", INSTALL_LIB_DIR, "STRING");
         set("BUILD_SHARED_LIBS", "OFF", "BOOL");
         set("BUILD_TESTING", "OFF", "BOOL");
         set("FETCHCONTENT_FULLY_DISCONNECTED", "ON", "BOOL");

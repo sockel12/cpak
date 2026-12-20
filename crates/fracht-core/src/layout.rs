@@ -13,6 +13,8 @@ pub const INCLUDE_DIR: &str = "include";
 pub const SOURCE_DIR: &str = "src";
 pub const TEST_DIR: &str = "tests";
 pub const BUILD_DIR: &str = "build";
+/// Below the directory of a profile: the programs and test programs.
+pub const BIN_DIR: &str = "bin";
 pub const COMPILE_COMMANDS_FILE: &str = "compile_commands.json";
 pub const PACKAGE_OUTPUT_DIR: &str = "package";
 pub const BUILD_LOCK_FILE: &str = ".lock";
@@ -135,7 +137,7 @@ pub enum LayoutError {
     #[error("two programs are named `{name}`: {first} and {second}\n  rename one of them")]
     SameName { name: String, first: Origin, second: Origin },
     #[error(
-        "{first} and {second} both have the output file build/<profile>/bin/{name}\n  \
+        "{first} and {second} both have the output file {BUILD_DIR}/<profile>/{BIN_DIR}/{name}\n  \
          rename the program"
     )]
     SameOutput { name: String, first: Origin, second: Origin },
@@ -292,9 +294,10 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
     sources.tests.retain(|file| !owners.contains_key(file));
 
     let default_tests =
-        (format!("{package}-tests"), Origin::DefaultTests { name: package.clone() });
+        (test_program_file(&package, None), Origin::DefaultTests { name: package.clone() });
     let test_outputs = std::iter::once(default_tests).chain(rules.test_programs.iter().map(|t| {
-        (format!("{package}-{}-tests", t.name), Origin::Test { name: t.name.to_string() })
+        let file = test_program_file(&package, Some(t.name.as_str()));
+        (file, Origin::Test { name: t.name.to_string() })
     }));
     for (output, test) in test_outputs {
         if let Some((name, program)) = names.iter().find(|(name, _)| name.as_str() == output) {
@@ -306,6 +309,25 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
         }
     }
     Ok(sources)
+}
+
+/// The file name of a test program of `package`: of the default one, or of
+/// the `[[test]]` named `test`.
+pub fn test_program_file(package: &str, test: Option<&str>) -> String {
+    match test {
+        Some(test) => format!("{package}-{test}-tests"),
+        None => format!("{package}-tests"),
+    }
+}
+
+/// The file name of the static library `name`.
+pub fn static_library(name: &str) -> String {
+    format!("lib{name}.a")
+}
+
+/// The name of the static library in the file `file`, if it is one.
+pub fn static_library_name(file: &str) -> Option<&str> {
+    file.strip_prefix("lib")?.strip_suffix(".a").filter(|name| !name.is_empty())
 }
 
 /// The program a file below `src/bin/` belongs to, and what to rename to fix its name.
@@ -615,6 +637,17 @@ mod tests {
         let bin = "[[bin]]\nname = \"pack\"\nsources = [\"tools/*.cpp\"]\n";
         let error = error_of(&["src/app.cpp"], bin);
         assert!(error.contains("match .c, .cc, .cpp, .cxx, .c++, .C and .CPP files"), "{error}");
+    }
+
+    #[test]
+    fn output_files_are_named_after_their_package_or_library() {
+        assert_eq!(test_program_file("app", None), "app-tests");
+        assert_eq!(test_program_file("app", Some("long")), "app-long-tests");
+        assert_eq!(static_library("z"), "libz.a");
+        assert_eq!(static_library_name("libz.a"), Some("z"));
+        for other in ["lib.a", "libz.so", "z.a", "cmake"] {
+            assert_eq!(static_library_name(other), None, "{other}");
+        }
     }
 
     #[test]
