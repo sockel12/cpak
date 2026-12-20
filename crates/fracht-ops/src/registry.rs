@@ -91,9 +91,9 @@ pub enum RegistryError {
     #[error("registry `{registry}`: {source}")]
     Http { registry: String, source: HttpError },
     #[error("registry `{registry}`: {source}\n  {reason}")]
-    Denied { registry: String, source: HttpError, reason: String },
+    Denied { registry: String, source: HttpError, reason: Denial },
     #[error("registry `{registry}` has no {CONFIG_FILE} at {index}\n  {hint}")]
-    NoConfig { registry: String, index: String, hint: String },
+    NoConfig { registry: String, index: String, hint: NoConfigHint },
     #[error("registry `{registry}`: {CONFIG_FILE} is invalid: {message}")]
     InvalidConfig { registry: String, message: String },
     #[error("registry `{registry}`: the index of `{package}` is invalid: {source}")]
@@ -119,13 +119,18 @@ pub enum RegistryError {
     },
     #[error("registry `{registry}` does not accept uploads: its {CONFIG_FILE} names no `api`")]
     NoApi { registry: String },
-    #[error("registry `{registry}` refused {package} {version} ({status}): {detail}")]
+    /// What the registry's host answered to a request that changes the registry.
+    #[error(
+        "registry `{registry}` refused {package} {version} ({status}): {detail}{}",
+        denial.as_ref().map(|denial| format!("\n  {denial}")).unwrap_or_default()
+    )]
     Refused {
         registry: String,
         package: PackageName,
         version: Version,
         status: u16,
         detail: String,
+        denial: Option<Denial>,
     },
     #[error(
         "registry `{registry}` refused {package} {version} (409): someone else published this version at the same moment, with the archive {sha256}"
@@ -163,6 +168,67 @@ pub enum RegistryError {
     Io(#[from] IoError),
 }
 
+/// What went with a request that was answered with 401 or 403.
+#[derive(Debug, thiserror::Error)]
+pub enum Denial {
+    #[error(transparent)]
+    Credential(CredentialError),
+    #[error("no credentials were sent: registry `{registry}` has no `auth` in config.toml")]
+    NoAuth { registry: String },
+    #[error(
+        "the credentials of registry `{registry}` are sent only to {index_origin}, where its index is, \
+         and not to mirrors on other hosts\n  \
+         to use a mirror of a private registry, configure the mirror as the registry's `index`"
+    )]
+    NotSentToMirror { registry: String, index_origin: String },
+    #[error(
+        "the credentials of registry `{registry}` are sent only to {index_origin}, where its index is{}",
+        if *https_move { "\n  if the registry moved to https, use https in its `index`" } else { "" }
+    )]
+    NotSentToOtherOrigin { registry: String, index_origin: String, https_move: bool },
+    #[error(
+        "the credentials of registry `{registry}` were sent but not accepted; \
+         check that they are valid and allowed to do this"
+    )]
+    NotAccepted { registry: String },
+}
+
+/// What to check when a registry has no `config.json` where its index should be.
+#[derive(Debug, thiserror::Error)]
+pub enum NoConfigHint {
+    #[error(
+        "write it once by hand, as described under \"Registry hosting\" in the documentation, \
+         or check `index` under [registries.{registry}] in config.toml"
+    )]
+    LocalDirectory { registry: String },
+    #[error(
+        "check `index` under [registries.{registry}] in config.toml; a private registry can also \
+         look empty to requests without credentials, and none were sent:\n  {missing}"
+    )]
+    NoCredentials { registry: String, missing: CredentialError },
+    #[error(
+        "check `index` under [registries.{registry}] in config.toml; if the registry is private, \
+         also set `auth` there and give it a token"
+    )]
+    NoAuth { registry: String },
+    #[error(
+        "check `index` under [registries.{registry}] in config.toml; [mirrors] sends it to another host, \
+         and credentials are not sent to mirrors on other hosts\n  \
+         to use a mirror of a private registry, configure the mirror as the registry's `index`"
+    )]
+    Mirrored { registry: String },
+    #[error(
+        "check `index` under [registries.{registry}] in config.toml, and that its token may read the index"
+    )]
+    TokenMayNotRead { registry: String },
+}
+
+/// A request that changes the registry and did not go through.
+enum SendError {
+    Credential(CredentialError),
+    Http { method: &'static str, source: HttpError },
+}
+
 impl<'a> RegistryClient<'a> {
     pub(crate) fn new(
         name: &str,
@@ -198,56 +264,86 @@ impl<'a> RegistryClient<'a> {
     }
 
     /// What went with a request answered with 401 or 403 from `url`.
-    fn denied_reason(&self, authenticated: bool, mirrored: bool, url: &str) -> String {
+    fn denial(&self, authenticated: bool, mirrored: bool, url: &str) -> Denial {
+        let registry = self.name.clone();
+        let index_origin = http::origin(&self.index).to_owned();
         match &self.auth {
-            Err(missing) => missing.to_string(),
-            Ok(None) => format!(
-                "no credentials were sent: registry `{}` has no `auth` in config.toml",
-                self.name
-            ),
-            Ok(Some(_)) if !authenticated && mirrored => format!(
-                "the credentials of registry `{}` are sent only to {}, where its index is, \
-                 and not to mirrors on other hosts\n  \
-                 to use a mirror of a private registry, configure the mirror as the registry's `index`",
-                self.name,
-                http::origin(&self.index)
-            ),
-            Ok(Some(_)) if !authenticated => {
-                let index = http::origin(&self.index);
-                let mut reason = format!(
-                    "the credentials of registry `{}` are sent only to {index}, where its index is",
-                    self.name
-                );
-                if moved_to_https(index, http::origin(url)) {
-                    reason.push_str("\n  if the registry moved to https, use https in its `index`");
-                }
-                reason
+            Err(missing) => Denial::Credential(missing.clone()),
+            Ok(None) => Denial::NoAuth { registry },
+            Ok(Some(_)) if !authenticated && mirrored => {
+                Denial::NotSentToMirror { registry, index_origin }
             }
-            Ok(Some(_)) => format!(
-                "the credentials of registry `{}` were sent but not accepted; \
-                 check that they are valid and allowed to do this",
-                self.name
-            ),
+            Ok(Some(_)) if !authenticated => {
+                let https_move = moved_to_https(&index_origin, http::origin(url));
+                Denial::NotSentToOtherOrigin { registry, index_origin, https_move }
+            }
+            Ok(Some(_)) => Denial::NotAccepted { registry },
         }
     }
 
-    fn http_error(&self) -> impl Fn(HttpError) -> RegistryError + '_ {
-        move |source| {
-            let registry = self.name.clone();
-            match source {
-                HttpError::Status {
-                    ref url, status: 401 | 403, authenticated, mirrored, ..
-                } => {
-                    let reason = self.denied_reason(authenticated, mirrored, url);
-                    RegistryError::Denied { registry, source, reason }
-                }
-                source => RegistryError::Http { registry, source },
+    /// The one place where a failed request becomes an error. `write` is
+    /// the method, package and version of a request that changes the registry.
+    fn failed(
+        &self,
+        error: HttpError,
+        write: Option<(&str, &PackageName, &Version)>,
+    ) -> RegistryError {
+        let registry = self.name.clone();
+        let (url, status, detail, denial) = match &error {
+            HttpError::Status { url, status, detail, authenticated, mirrored } => {
+                let denied = matches!(status, 401 | 403);
+                let denial = denied.then(|| self.denial(*authenticated, *mirrored, url));
+                (url.clone(), *status, detail.clone(), denial)
+            }
+            _ => {
+                return match error {
+                    HttpError::Write(source) => RegistryError::Io(source),
+                    source => RegistryError::Http { registry, source },
+                };
+            }
+        };
+        let Some((method, package, version)) = write else {
+            return match denial {
+                Some(reason) => RegistryError::Denied { registry, source: error, reason },
+                None => RegistryError::Http { registry, source: error },
+            };
+        };
+        let detail = if status == 405 {
+            format!(
+                "{url} does not accept {method}, so fracht cannot write this registry itself\n  \
+                 change the index by hand, as described under \"Registry hosting\" in the documentation"
+            )
+        } else if detail.is_empty() {
+            format!("{method} {url} was refused without a reason")
+        } else {
+            detail
+        };
+        RegistryError::Refused {
+            registry,
+            package: package.clone(),
+            version: version.clone(),
+            status,
+            detail,
+            denial,
+        }
+    }
+
+    fn write_failed(
+        &self,
+        error: SendError,
+        package: &PackageName,
+        version: &Version,
+    ) -> RegistryError {
+        match error {
+            SendError::Credential(missing) => missing.into(),
+            SendError::Http { method, source } => {
+                self.failed(source, Some((method, package, version)))
             }
         }
     }
 
     fn get(&self, url: &str) -> Result<Option<Vec<u8>>, RegistryError> {
-        self.session.http.get(url, self.auth_for(url)).map_err(self.http_error())
+        self.session.http.get(url, self.auth_for(url)).map_err(|error| self.failed(error, None))
     }
 
     /// Every published version of a package; empty if the registry does not
@@ -307,7 +403,7 @@ impl<'a> RegistryClient<'a> {
                 });
             }
             Err(HttpError::Offline { .. }) if cache_file.is_file() => fsx::read(&cache_file)?,
-            Err(error) => return Err(self.http_error()(error)),
+            Err(error) => return Err(self.failed(error, None)),
         };
         let config: RegistryConfig = serde_json::from_slice(&body).map_err(|error| {
             RegistryError::InvalidConfig { registry: self.name.clone(), message: error.to_string() }
@@ -315,30 +411,23 @@ impl<'a> RegistryClient<'a> {
         Ok(self.config.get_or_init(|| config))
     }
 
-    fn no_config_hint(&self) -> String {
-        let check = format!("check `index` under [registries.{}] in config.toml", self.name);
+    fn no_config_hint(&self) -> NoConfigHint {
+        let registry = self.name.clone();
         match &self.auth {
-            _ if http::local_path(&self.index).is_some() => format!(
-                "write it once by hand, as described under \"Registry hosting\" in the documentation, or {check}"
-            ),
-            Err(missing) => format!(
-                "{check}; a private registry can also look empty to requests without credentials, and none were sent:\n  {missing}"
-            ),
-            Ok(None) => format!(
-                "{check}; if the registry is private, also set `auth` there and give it a token"
-            ),
+            _ if http::local_path(&self.index).is_some() => {
+                NoConfigHint::LocalDirectory { registry }
+            }
+            Err(missing) => NoConfigHint::NoCredentials { registry, missing: missing.clone() },
+            Ok(None) => NoConfigHint::NoAuth { registry },
             Ok(Some(_))
                 if !http::same_origin(
                     &self.session.settings.mirrored(&self.index),
                     &self.index,
                 ) =>
             {
-                format!(
-                    "{check}; [mirrors] sends it to another host, and credentials are not sent to mirrors on other hosts\n  \
-                     to use a mirror of a private registry, configure the mirror as the registry's `index`"
-                )
+                NoConfigHint::Mirrored { registry }
             }
-            Ok(Some(_)) => format!("{check}, and that its token may read the index"),
+            Ok(Some(_)) => NoConfigHint::TokenMayNotRead { registry },
         }
     }
 
@@ -412,7 +501,8 @@ impl<'a> RegistryClient<'a> {
         let mut written = Written::default();
         if let Some(api) = self.api()? {
             let url = format!("{api}/api/v1/packages/{name}/{version}");
-            self.send("PUT", &url, archive, name, version, &[])?;
+            self.send("PUT", &url, archive, &[])
+                .map_err(|error| self.write_failed(error, name, version))?;
             return Ok(written);
         }
         let archive_url = self.archive_url(entry)?;
@@ -432,20 +522,21 @@ impl<'a> RegistryClient<'a> {
         } else {
             self.update_index(&IndexChange::Claim(entry), name, version, &mut written)?;
         }
-        if let Err(error) = self.send("PUT", &archive_url, archive, name, version, &[]) {
+        if let Err(error) = self.send("PUT", &archive_url, archive, &[]) {
             if !written.resumed {
                 // Best effort: if the claim stays, the next publish of the same archive finishes it.
                 let _ =
                     self.update_index(&IndexChange::Withdraw(entry), name, version, &mut written);
             }
-            return Err(error);
+            return Err(self.write_failed(error, name, version));
         }
         self.update_index(&IndexChange::Complete(entry), name, version, &mut written)
             .map_err(|error| self.after_upload(error, &archive_url, entry))?;
         // Only somebody racing for the same version can have replaced the archive since.
         if !self.archive_is(&archive_url, &entry.sha256)? {
             written.rewrites += 1;
-            self.send("PUT", &archive_url, archive, name, version, &[])?;
+            self.send("PUT", &archive_url, archive, &[])
+                .map_err(|error| self.write_failed(error, name, version))?;
         }
         Ok(written)
     }
@@ -484,7 +575,8 @@ impl<'a> RegistryClient<'a> {
         if let Some(api) = self.api()? {
             let method = if yanked { "PUT" } else { "DELETE" };
             let url = format!("{api}/api/v1/packages/{name}/{version}/yank");
-            self.send(method, &url, &[], name, version, &[])?;
+            self.send(method, &url, &[], &[])
+                .map_err(|error| self.write_failed(error, name, version))?;
             return Ok(written);
         }
         let change = IndexChange::Yank { version, yanked };
@@ -523,9 +615,11 @@ impl<'a> RegistryClient<'a> {
                 (true, None) => None,
             };
             let conditions: Vec<(&str, &str)> = condition.into_iter().collect();
-            match self.send("PUT", &url, lines.as_bytes(), name, version, &conditions) {
-                Err(RegistryError::Refused { status: 412, .. }) => continue,
-                result => result?,
+            match self.send("PUT", &url, lines.as_bytes(), &conditions) {
+                Err(SendError::Http { source: HttpError::Status { status: 412, .. }, .. }) => {
+                    continue;
+                }
+                result => result.map_err(|error| self.write_failed(error, name, version))?,
             }
             if !self.index_shows(change, &url, name, version)? {
                 continue;
@@ -577,8 +671,11 @@ impl<'a> RegistryClient<'a> {
 
     /// The index file as it is now, past any cache.
     fn read_index(&self, url: &str, name: &PackageName) -> Result<IndexFile, RegistryError> {
-        let fetched =
-            self.session.http.fetch(url, self.auth_for(url)).map_err(self.http_error())?;
+        let fetched = self
+            .session
+            .http
+            .fetch(url, self.auth_for(url))
+            .map_err(|error| self.failed(error, None))?;
         let Some(fetched) = fetched else {
             return Ok(IndexFile { entries: Vec::new(), etag: None, exists: false });
         };
@@ -595,69 +692,57 @@ impl<'a> RegistryClient<'a> {
 
     fn send(
         &self,
-        method: &str,
+        method: &'static str,
         url: &str,
         body: &[u8],
-        name: &PackageName,
-        version: &Version,
         headers: &[(&str, &str)],
-    ) -> Result<(), RegistryError> {
-        if let Some(path) = http::local_path(url) {
-            return Ok(fsx::write(&path, body)?);
+    ) -> Result<(), SendError> {
+        if let Err(missing) = &self.auth
+            && !self.session.http.writes_file(url)
+        {
+            return Err(SendError::Credential(missing.clone()));
         }
-        if let Err(missing) = &self.auth {
-            return Err(missing.clone().into());
-        }
-        let auth = self.auth_for(url);
-        let response =
-            self.session.http.send(method, url, auth, body, headers).map_err(self.http_error())?;
-        match response.status {
-            200 | 201 | 204 => Ok(()),
-            status => {
-                let mut detail = http::server_message(&response.body)
-                    .unwrap_or_else(|| String::from_utf8_lossy(&response.body).trim().to_owned());
-                if status == 405 {
-                    detail = format!(
-                        "{} does not accept {method}, so fracht cannot write this registry itself\n  \
-                         change the index by hand, as described under \"Registry hosting\" in the documentation",
-                        response.url
-                    );
-                } else if detail.is_empty() {
-                    detail = format!("{method} {} was refused without a reason", response.url);
-                }
-                if matches!(status, 401 | 403) {
-                    let reason = self.denied_reason(
-                        response.authenticated,
-                        response.mirrored,
-                        &response.url,
-                    );
-                    detail = format!("{detail}\n  {reason}");
-                }
-                Err(self.refused(name, version, status, detail))
-            }
-        }
-    }
-
-    fn refused(
-        &self,
-        name: &PackageName,
-        version: &Version,
-        status: u16,
-        detail: String,
-    ) -> RegistryError {
-        RegistryError::Refused {
-            registry: self.name.clone(),
-            package: name.clone(),
-            version: version.clone(),
-            status,
-            detail,
-        }
+        self.session
+            .http
+            .send(method, url, self.auth_for(url), body, headers)
+            .map_err(|source| SendError::Http { method, source })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::moved_to_https;
+    use super::*;
+
+    #[test]
+    fn reasons_and_hints_name_the_registry_and_what_to_change() {
+        let registry = || "corp".to_owned();
+        let index_origin = || "http://r.example".to_owned();
+        let moved = Denial::NotSentToOtherOrigin {
+            registry: registry(),
+            index_origin: index_origin(),
+            https_move: true,
+        };
+        assert_eq!(
+            moved.to_string(),
+            "the credentials of registry `corp` are sent only to http://r.example, where its index is\n  \
+             if the registry moved to https, use https in its `index`"
+        );
+        let elsewhere = Denial::NotSentToOtherOrigin {
+            registry: registry(),
+            index_origin: index_origin(),
+            https_move: false,
+        };
+        assert!(!elsewhere.to_string().contains('\n'));
+        assert_eq!(
+            NoConfigHint::LocalDirectory { registry: registry() }.to_string(),
+            "write it once by hand, as described under \"Registry hosting\" in the documentation, \
+             or check `index` under [registries.corp] in config.toml"
+        );
+        assert_eq!(
+            NoConfigHint::TokenMayNotRead { registry: registry() }.to_string(),
+            "check `index` under [registries.corp] in config.toml, and that its token may read the index"
+        );
+    }
 
     #[test]
     fn an_https_answer_from_the_host_of_an_http_index_is_a_move() {
