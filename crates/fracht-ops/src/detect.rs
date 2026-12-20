@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use fracht_core::c_std::{CStd, CYear};
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
-use fracht_core::target::{TargetName, Triple};
+use fracht_core::target::{Mismatch, TargetName, Triple};
 use fracht_core::toolchain::{self, CompilerId, Driver, StdFlag, Toolchain, Vendor};
 
 const CXX_NAMES: [&str; 3] = ["c++", "g++", "clang++"];
@@ -106,9 +106,17 @@ pub enum DetectError {
     NoCrossCompiler { target: TargetName },
     #[error(
         "{compiler} builds for `{reported}`, not for the target `{target}`\n  \
-         it reports `{reported}` for -dumpmachine, whose processor or operating system differs; \
-         {advice}",
+         it reports `{reported}` for -dumpmachine, {reason}; {advice}",
         reported = reported.as_str().trim(),
+        reason = match mismatch {
+            Mismatch::System => "whose processor or operating system differs".to_owned(),
+            Mismatch::CLibrary { wanted, found: Some(found) } => {
+                format!("which builds for {found}, while `{target}` names {wanted}")
+            }
+            Mismatch::CLibrary { wanted, found: None } => {
+                format!("which names no C library, while `{target}` names {wanted}")
+            }
+        },
         advice = match chosen_by {
             Some(variable) => format!(
                 "set {variable} to a compiler for `{target}`, or unset it to look for {target}-{} in PATH",
@@ -121,6 +129,7 @@ pub enum DetectError {
         compiler: Driver,
         reported: Triple,
         target: TargetName,
+        mismatch: Mismatch,
         /// The variable that named the compiler, if one did.
         chosen_by: Option<&'static str>,
     },
@@ -291,11 +300,13 @@ fn target_of(
     chosen_by: Option<&'static str>,
 ) -> Result<Triple, DetectError> {
     let target = Triple::new(run(driver, &["-dumpmachine"], "")?.stdout.trim().to_owned());
-    match env.target.as_ref().filter(|wanted| !wanted.is_built_by(&target)) {
-        Some(wanted) => Err(DetectError::WrongTarget {
+    let Some(wanted) = env.target.as_ref() else { return Ok(target) };
+    match wanted.mismatch(&target) {
+        Some(mismatch) => Err(DetectError::WrongTarget {
             compiler: driver.clone(),
             reported: target,
             target: wanted.clone(),
+            mismatch,
             chosen_by,
         }),
         None => Ok(target),

@@ -11,6 +11,7 @@ This page lists what fracht does not do.
 - **No shared libraries.** Everything is built as static libraries. You cannot produce or consume a `.so` or `.dylib` as a package.
 - **Cross compilers are not provided.** [`--target`]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}) uses a cross compiler found in `PATH` or named by `CXX`; fracht does not download one. `fracht run` and `fracht test` cannot run a program for another processor, unless the system has an emulator registered for it.
 - **The target is given on the command line only.** There is no setting for it in a configuration file or the environment, and no `cfg(…)` condition on the C library, such as musl or glibc.
+- **A target is compared by processor, operating system and C library.** The C library is compared only when the triple names one (`musl…` or `gnu…`), and only these two are known. A compiler whose triple claims another C library than it uses, such as the `musl-gcc` wrapper, which reports the GNU triple, is refused for a musl target; name it with `CC` and build without `--target`.
 - **macOS release binaries are not notarized.**
 
 ## Manifest

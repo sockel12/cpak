@@ -238,3 +238,52 @@ fn target_must_be_a_plain_triple() {
         .failure()
         .stderr_has("[..]`../x` is not a target triple: it may contain only letters, digits, [..]");
 }
+
+#[test]
+fn compiler_must_build_for_the_c_library_the_target_names() {
+    let p = app();
+    let glibc = p.install(fakecc::gcc("13.2.0"));
+    let alpine = p.install(fakecc::gcc("13.2.0").target("x86_64-alpine-linux-musl"));
+    let musl_target = "x86_64-linux-musl";
+    p.fracht(&format!("build --target {musl_target}"))
+        .toolchain(&glibc)
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: [..]/g++ builds for `x86_64-pc-linux-gnu`, not for the target `{musl_target}`"
+        ))
+        .stderr_has(&format!(
+            "  it reports `x86_64-pc-linux-gnu` for -dumpmachine, which builds for glibc, while \
+             `{musl_target}` names musl; set CXX to a compiler for `{musl_target}`, [..]"
+        ));
+    assert!(glibc.compilations().is_empty());
+
+    p.fracht(&format!("build --target {musl_target}")).toolchain(&alpine).assert().success();
+    assert!(p.root().join(format!("build/target/{musl_target}/dev/bin/app")).is_file());
+    p.fracht("build --target x86_64-linux-gnu").toolchain(&glibc).assert().success();
+}
+
+#[test]
+fn c_compiler_standing_in_must_build_for_the_c_library_of_the_target() {
+    let p = fracht_testkit::project()
+        .file("Fracht.toml", "[package]\nname = \"cj\"\nversion = \"0.1.0\"\nc-std = \"11\"\n")
+        .file("src/main.c", "int main(void) { return 0; }\n")
+        .file("include/.keep", "")
+        .file("tests/.keep", "")
+        .build();
+    let glibc = p.install(fakecc::gcc("13.2.0"));
+    std::fs::remove_file(glibc.cxx()).unwrap();
+    p.fracht(&format!("build --target {MUSL}"))
+        .on_path_only(&[&glibc])
+        .env("CC", glibc.cc())
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: [..]/gcc builds for `x86_64-pc-linux-gnu`, not for the target `{MUSL}`"
+        ))
+        .stderr_has(&format!(
+            "  it reports `x86_64-pc-linux-gnu` for -dumpmachine, which builds for glibc, while \
+             `{MUSL}` names musl; set CC to a compiler for `{MUSL}`, or unset it to look for \
+             {MUSL}-gcc in PATH"
+        ));
+}

@@ -180,11 +180,23 @@ impl TargetName {
         self.0.as_str()
     }
 
-    /// Whether a compiler that reports `reported` for `-dumpmachine` builds
-    /// for this target: the processor and the operating system agree,
-    /// however the triples spell them. A part fracht does not recognize is
-    /// compared as written.
-    pub fn is_built_by(&self, reported: &Triple) -> bool {
+    /// Why a compiler that reports `reported` for `-dumpmachine` does not
+    /// build for this target, or `None` if it does. The processor and the
+    /// operating system must agree, however the triples spell them; a part
+    /// fracht does not recognize is compared as written. If this triple
+    /// names a C library, the compiler's must be the same.
+    pub fn mismatch(&self, reported: &Triple) -> Option<Mismatch> {
+        if !self.same_system(reported) {
+            return Some(Mismatch::System);
+        }
+        let wanted = CLibrary::named_by(&self.0)?;
+        // Every musl toolchain names musl in its triple; GNU ones may name no C library.
+        let found = CLibrary::named_by(reported)
+            .or_else(|| (reported.target().os == Some(Os::Linux)).then_some(CLibrary::Gnu));
+        (found != Some(wanted)).then_some(Mismatch::CLibrary { wanted, found })
+    }
+
+    fn same_system(&self, reported: &Triple) -> bool {
         let (wanted, found) = (self.0.target(), reported.target());
         let first_part = |triple: &Triple| {
             triple.as_str().trim().split('-').next().unwrap_or_default().to_ascii_lowercase()
@@ -198,6 +210,46 @@ impl TargetName {
             (wanted, found) => wanted.is_none() && found.is_none(),
         };
         arch && os
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mismatch {
+    /// The processor or the operating system differs.
+    System,
+    /// The C library differs; `found` is `None` if the compiler's triple names
+    /// none and is not for Linux.
+    CLibrary { wanted: CLibrary, found: Option<CLibrary> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CLibrary {
+    Gnu,
+    Musl,
+}
+
+impl CLibrary {
+    /// The C library the environment part of a triple names, as in
+    /// `x86_64-linux-musl` or `arm-linux-gnueabihf`.
+    fn named_by(triple: &Triple) -> Option<Self> {
+        let parts: Vec<&str> = triple.as_str().trim().split('-').collect();
+        let environment = parts.last().filter(|_| parts.len() >= 3)?.to_ascii_lowercase();
+        if environment.starts_with("musl") {
+            Some(Self::Musl)
+        } else if environment.starts_with("gnu") {
+            Some(Self::Gnu)
+        } else {
+            None
+        }
+    }
+}
+
+impl fmt::Display for CLibrary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Gnu => "glibc",
+            Self::Musl => "musl",
+        })
     }
 }
 
@@ -599,22 +651,24 @@ mod tests {
         }
     }
 
+    fn mismatch(wanted: &str, reported: &str) -> Option<Mismatch> {
+        let wanted: TargetName = wanted.parse().unwrap();
+        wanted.mismatch(&Triple::new(reported.to_owned()))
+    }
+
     #[test]
     fn target_is_built_by_a_compiler_of_the_same_processor_and_system() {
-        let built_by = |wanted: &str, reported: &str| {
-            let wanted: TargetName = wanted.parse().unwrap();
-            wanted.is_built_by(&Triple::new(reported.to_owned()))
-        };
         for (wanted, reported) in [
             ("x86_64-linux-musl", "x86_64-unknown-linux-musl\n"),
             ("x86_64-linux-musl", "x86_64-linux-musl"),
+            ("x86_64-linux-musl", "x86_64-alpine-linux-musl"),
+            ("x86_64-unknown-linux-musl", "x86_64-alpine-linux-musl"),
             ("aarch64-linux-gnu", "aarch64-unknown-linux-gnu"),
-            ("i686-linux-musl", "i386-linux-gnu"),
             ("riscv64-linux-gnu", "riscv64-unknown-linux-gnu"),
             ("x86_64-w64-mingw32", "x86_64-pc-windows-gnu"),
             ("arm64-apple-darwin", "aarch64-apple-darwin24.0.0"),
         ] {
-            assert!(built_by(wanted, reported), "{wanted} by {reported}");
+            assert_eq!(mismatch(wanted, reported), None, "{wanted} by {reported}");
         }
         for (wanted, reported) in [
             ("aarch64-linux-gnu", "x86_64-pc-linux-gnu"),
@@ -624,7 +678,43 @@ mod tests {
             ("aarch64-linux-android", "aarch64-linux-gnu"),
             ("musl", "x86_64-linux-musl"),
         ] {
-            assert!(!built_by(wanted, reported), "{wanted} by {reported}");
+            assert_eq!(
+                mismatch(wanted, reported),
+                Some(Mismatch::System),
+                "{wanted} by {reported}"
+            );
+        }
+    }
+
+    #[test]
+    fn c_library_named_by_the_target_must_be_the_compilers() {
+        use CLibrary::*;
+        for (wanted, reported) in [
+            ("x86_64-linux-gnu", "x86_64-redhat-linux"),
+            ("x86_64-linux-gnu", "x86_64-pc-linux-gnu"),
+            ("arm-linux-gnueabihf", "armv7l-unknown-linux-gnueabihf"),
+            ("arm-linux-musleabihf", "arm-linux-musleabihf"),
+            ("x86_64-linux", "x86_64-alpine-linux-musl"),
+            ("x86_64-unknown-linux", "x86_64-pc-linux-gnu"),
+        ] {
+            assert_eq!(mismatch(wanted, reported), None, "{wanted} by {reported}");
+        }
+        for (wanted, reported, expected) in [
+            ("x86_64-linux-musl", "x86_64-pc-linux-gnu", Some(Gnu)),
+            ("x86_64-linux-musl", "x86_64-redhat-linux", Some(Gnu)),
+            ("aarch64-linux-musl", "aarch64-linux-gnu", Some(Gnu)),
+            ("aarch64-linux-gnu", "aarch64-alpine-linux-musl", Some(Musl)),
+            ("arm-linux-musleabihf", "arm-linux-gnueabihf", Some(Gnu)),
+            ("arm-linux-gnueabihf", "arm-linux-musleabihf", Some(Musl)),
+            ("i686-linux-musl", "i386-linux-gnu", Some(Gnu)),
+            ("x86_64-pc-windows-gnu", "x86_64-w64-mingw32", None),
+        ] {
+            let wanted_library = if wanted.contains("musl") { Musl } else { Gnu };
+            assert_eq!(
+                mismatch(wanted, reported),
+                Some(Mismatch::CLibrary { wanted: wanted_library, found: expected }),
+                "{wanted} by {reported}"
+            );
         }
     }
 

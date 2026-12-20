@@ -36,11 +36,18 @@ The C++ compiler is the first of `aarch64-linux-gnu-g++`, `aarch64-linux-gnu-c++
 $ CXX="ccache x86_64-linux-musl-g++" fracht build --target x86_64-linux-musl
 ```
 
-Whichever compiler it is, its `-dumpmachine` must name the processor and operating system of the triple. Spellings differ: `x86_64-linux-musl` and `x86_64-unknown-linux-musl` are the same target, and so are `arm64` and `aarch64`. The C library in the triple is not compared. A compiler for another target is an error:
+Whichever compiler it is, its `-dumpmachine` must name the processor and operating system of the triple. Spellings differ: `x86_64-linux-musl`, `x86_64-unknown-linux-musl` and `x86_64-alpine-linux-musl` are the same target, and so are `arm64` and `aarch64`. If the triple names a C library, with a last part that starts with `musl` or `gnu` as in `x86_64-linux-musl` or `arm-linux-gnueabihf`, the compiler's triple must name the same one; a Linux compiler whose triple names none, such as `x86_64-redhat-linux`, counts as glibc. A triple without that part, such as `x86_64-linux`, accepts either. The same holds for the C compiler where it stands in for a missing C++ compiler. A compiler for another target is an error:
 
 ```text
 error: /usr/bin/g++ builds for `x86_64-pc-linux-gnu`, not for the target `aarch64-linux-gnu`
   it reports `x86_64-pc-linux-gnu` for -dumpmachine, whose processor or operating system differs; set CXX to a compiler for `aarch64-linux-gnu`, or unset it to look for aarch64-linux-gnu-g++ in PATH
+```
+
+For a compiler of another C library:
+
+```text
+error: /usr/bin/g++ builds for `x86_64-pc-linux-gnu`, not for the target `x86_64-linux-musl`
+  it reports `x86_64-pc-linux-gnu` for -dumpmachine, which builds for glibc, while `x86_64-linux-musl` names musl; set CXX to a compiler for `x86_64-linux-musl`, or unset it to look for x86_64-linux-musl-g++ in PATH
 ```
 
 Without a compiler:

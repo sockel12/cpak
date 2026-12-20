@@ -22,7 +22,7 @@ A program linked statically with musl needs nothing from the system but the kern
 - **Alpine Linux.** Alpine's system compiler builds for musl (`x86_64-alpine-linux-musl`). In an Alpine container, `apk add g++` gives everything; build there without `--target`, as on any system.
 - **musl-cross-make.** [musl-cross-make](https://github.com/richfelker/musl-cross-make) builds a GCC cross compiler for a musl target from source: set `TARGET`, for example to `x86_64-linux-musl`, in `config.mak`, then run `make` and `make install`. A GCC cross compiler is [installed with the target as prefix](https://gcc.gnu.org/install/configure.html), as `x86_64-linux-musl-g++`. Building GCC takes a while.
 - **Prebuilt toolchains.** Third parties publish compilers built with musl-cross-make or similar. A compiler builds every program you ship, so before using one, know who built it and check the download against a checksum that its builder publishes.
-- **musl-tools.** Debian and Ubuntu's `musl-tools` provides `musl-gcc` (and on Ubuntu 24.04 `<arch>-linux-musl-gcc`), a wrapper that compiles C against musl. It has no C++ library and cannot compile C++. For a package that compiles only C, it is enough; see below.
+- **musl-tools.** Debian and Ubuntu's `musl-tools` provides `musl-gcc` (and on Ubuntu 24.04 `<arch>-linux-musl-gcc`), a wrapper around the system's GCC that compiles C against musl. It has no C++ library and cannot compile C++. For a package that compiles only C, it is enough; see below.
 
 ## Building
 
@@ -55,7 +55,7 @@ A compiler that makes position-independent programs by default, as Alpine's GCC 
 
 In Alpine, leave out `--target`: the system compiler is the musl compiler, and the program is `build/release/bin/hello`.
 
-A package that compiles no C++ needs no C++ compiler. With `musl-tools` installed, `fracht build --release --target x86_64-linux-musl` builds a static C program with `x86_64-linux-musl-gcc`.
+A package that compiles no C++ needs no C++ compiler. With `musl-tools` installed and no C++ compiler, `CC=musl-gcc fracht build --release` builds a static C program into `build/release/`. `--target x86_64-linux-musl` refuses the wrapper, because it reports the system's GNU triple for `-dumpmachine`.
 
 ## What a static musl program gives up
 
