@@ -54,7 +54,7 @@ One error or warning of a compiler or of clang-tidy, with its notes. `fracht tid
 | `file` | The file. A relative path is taken from the directory the step ran in. |
 | `line` | The line, from 1. |
 | `column` | The column, from 1, as the compiler counts it. Left out if the compiler gives none, as GCC before 4.5 does. |
-| `notes` | The notes that belong to it, possibly `[]`: the `note:` lines after it, and GCC's `required from` lines before it. Each has `message`, and `file`, `line` and `column` as above if the note names a place. |
+| `notes` | The notes that belong to it, possibly `[]`: the `note:` lines after it, GCC's `required from` lines before it, and the nested notes of GCC 16 and newer (`• candidate 1: …`, with their place on the line below). Each has `message`, and `file`, `line` and `column` as above if the note names a place. |
 | `rendered` | Everything the compiler printed for it, as it printed it, ending with a newline: the context before it (`In file included from …`, `In function …`), the source line and caret, and the notes. Without color. |
 
 ### tool-output

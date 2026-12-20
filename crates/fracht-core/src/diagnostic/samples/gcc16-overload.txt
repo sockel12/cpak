@@ -1,0 +1,20 @@
+/work/src/overload.cpp:1:37: note: '#pragma message: remember the units'
+    1 | #pragma message("remember the units")
+      |                                     ^
+/work/src/overload.cpp: In function 'int pick(double)':
+/work/src/overload.cpp:4:17: warning: unused parameter 'value' [-Wunused-parameter]
+    4 | int pick(double value) { return 0; }
+      |          ~~~~~~~^~~~~
+/work/src/overload.cpp: In function 'int main()':
+/work/src/overload.cpp:7:16: error: call of overloaded 'pick(long int)' is ambiguous
+    7 |     return pick(1L);
+      |            ~~~~^~~~
+  • there are 2 candidates
+    • candidate 1: 'int pick(int)'
+      /work/src/overload.cpp:3:5:
+          3 | int pick(int value) { return value; }
+            |     ^~~~
+    • candidate 2: 'int pick(double)'
+      /work/src/overload.cpp:4:5:
+          4 | int pick(double value) { return 0; }
+            |     ^~~~
