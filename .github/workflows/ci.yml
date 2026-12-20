@@ -49,11 +49,19 @@ jobs:
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-llvm-cov
+      # Plain `cargo test` under the coverage environment, because `cargo llvm-cov` alone
+      # passes `--tests`, which does not build the fake compiler example the tests run.
       - name: Run the tests
-        run: cargo llvm-cov --no-report --workspace --exclude xtask --exclude guest-init --locked
+        run: |
+          environment=$(cargo llvm-cov show-env --sh)
+          eval "$environment"
+          cargo llvm-cov clean --workspace
+          cargo test --workspace --exclude xtask --exclude guest-init --locked
       - name: Report
         id: report
         run: |
+          environment=$(cargo llvm-cov show-env --sh)
+          eval "$environment"
           cargo llvm-cov report --ignore-filename-regex "$IGNORE"
           cargo llvm-cov report --ignore-filename-regex "$IGNORE" \
             --json --summary-only --output-path target/llvm-cov.json

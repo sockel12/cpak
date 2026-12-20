@@ -49,7 +49,7 @@ Helpers in a test file must not panic, because the lints allow that only inside 
 
 The `coverage` job of the CI workflow runs the tests of the workspace, without `xtask`, under `cargo llvm-cov`. The percentage is line coverage of `fracht-core`, `fracht-ops`, `fracht` and `fracht-registry`, rounded down. Test support does not count: `crates/fracht-testkit`, `tests/` and `examples/` directories. The job writes a table per crate into its summary and fails below 40%, which would mean that the coverage of the `fracht` processes the tests start got lost. The test kit passes `LLVM_PROFILE_FILE` through its scrubbed environment for that reason. On a push to `main`, the workflow commits the badge data, `coverage.json`, to the `badges` branch, which the badge in the README reads.
 
-To measure locally, install `cargo-llvm-cov` and the `llvm-tools-preview` component, then run `cargo llvm-cov --workspace --exclude xtask --exclude guest-init --ignore-filename-regex fracht-testkit/ --open`.
+To measure locally, install `cargo-llvm-cov` and the `llvm-tools-preview` component and run the commands of the `coverage` job in `.github/workflows/ci.yml`. A plain `cargo llvm-cov` does not build the fake compiler, so the end-to-end tests fail under it.
 
 ## Test files
 
