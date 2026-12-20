@@ -1,5 +1,8 @@
+use std::path::Path;
+use std::process::Command;
+
 use fracht_testkit::fakecc::{self, clang_tools};
-use fracht_testkit::{Assert, package};
+use fracht_testkit::{Assert, package, project};
 use serde_json::{Value, json};
 
 fn with_reason<'a>(lines: &'a [Value], reason: &str) -> Vec<&'a Value> {
@@ -271,4 +274,69 @@ fn compilers_are_asked_for_english_without_changing_the_other_categories() {
     assert_eq!(compile.locale.get("LC_MESSAGES").map(String::as_str), Some("C"));
     assert_eq!(compile.locale.get("LC_CTYPE").map(String::as_str), Some("de_DE.UTF-8"));
     assert_eq!(compile.locale.get("LC_COLLATE").map(String::as_str), Some("de_DE.UTF-8"));
+}
+
+/// As in `real_compiler.rs`: the compiler of this machine, or a visible skip.
+fn compiler_present() -> bool {
+    let works = |program: &str| {
+        let path = Path::new("/usr/bin").join(program);
+        path.is_file()
+            && Command::new(path)
+                .arg("--version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+    };
+    // `ar` has no option that every implementation answers, so its presence has to do.
+    let present =
+        ["c++", "g++", "clang++"].into_iter().any(works) && Path::new("/usr/bin/ar").is_file();
+    if !present {
+        eprintln!("SKIPPED: no C++ compiler in /usr/bin");
+    }
+    present
+}
+
+#[test]
+fn a_real_compilers_warning_is_read_and_repeated() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project().build();
+    p.fracht("new app").assert().success();
+    p.write("app/src/main.cpp", "int main() {\n    int unused;\n    return 0;\n}\n");
+    let main = p.root().join("app/src/main.cpp");
+
+    let first = p.fracht("-C app build --message-format json").assert().success();
+    let lines = first.json_lines(true);
+    let warnings = with_reason(&lines, "compiler-message");
+    assert_eq!(warnings.len(), 1, "{lines:?}");
+    let warning = warnings[0];
+    assert_eq!(warning["severity"], "warning", "{warning}");
+    assert_eq!(warning["file"], json!(main), "{warning}");
+    assert_eq!(warning["line"], 2, "{warning}");
+    assert!(warning.get("column").is_none_or(|column| *column == 9), "{warning}");
+    let rendered = warning["rendered"].as_str().unwrap_or_default();
+    assert!(rendered.contains(&*main.to_string_lossy()), "{warning}");
+
+    let second = p.fracht("-C app build --message-format json").assert().success();
+    let again = second.json_lines(true);
+    assert_eq!(with_reason(&again, "compiler-message"), warnings);
+}
+
+#[test]
+fn a_real_compilers_error_is_read() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project().build();
+    p.fracht("new app").assert().success();
+    p.write("app/src/main.cpp", "int main() {\n    return undeclared;\n}\n");
+    let main = p.root().join("app/src/main.cpp");
+
+    let run = p.fracht("-C app build --message-format json").assert().failure();
+    let lines = run.json_lines(false);
+    let errors = with_reason(&lines, "compiler-message");
+    let at_the_place = |message: &&Value| {
+        message["severity"] == "error" && message["file"] == json!(main) && message["line"] == 2
+    };
+    assert!(errors.iter().any(at_the_place), "{lines:?}");
 }
