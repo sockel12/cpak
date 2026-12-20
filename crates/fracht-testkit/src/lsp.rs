@@ -48,7 +48,7 @@ pub fn initialized() -> Value {
 }
 
 pub fn open(uri: &str, text: &str) -> Value {
-    let document = json!({ "uri": uri, "languageId": "toml", "version": 1, "text": text });
+    let document = json!({ "uri": uri, "languageId": "fracht-toml", "version": 1, "text": text });
     notification("textDocument/didOpen", json!({ "textDocument": document }))
 }
 

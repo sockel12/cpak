@@ -7,8 +7,11 @@ use fracht_core::brand;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
     Manifest,
-    /// `config.toml` of a package, a directory above it, or the home.
+    /// `config.toml` in a `.fracht` directory or the home.
     Settings,
+    /// `credentials.toml` in a `.fracht` directory or the home; fracht reads
+    /// only the home's, but `~/.fracht` is the home when the editor's
+    /// environment lacks the `FRACHT_HOME` of the shell.
     Credentials,
 }
 
@@ -22,7 +25,7 @@ pub fn kind_of(path: &Path, home: Option<&Path>) -> Option<FileKind> {
     match name {
         brand::MANIFEST_FILE => Some(FileKind::Manifest),
         "config.toml" if in_home || in_project_dir => Some(FileKind::Settings),
-        "credentials.toml" if in_home => Some(FileKind::Credentials),
+        "credentials.toml" if in_home || in_project_dir => Some(FileKind::Credentials),
         _ => None,
     }
 }
@@ -39,10 +42,15 @@ mod tests {
         assert_eq!(kind("/w/app/.fracht/config.toml"), Some(FileKind::Settings));
         assert_eq!(kind("/h/fh/config.toml"), Some(FileKind::Settings));
         assert_eq!(kind("/h/fh/credentials.toml"), Some(FileKind::Credentials));
-        assert_eq!(kind("/w/app/.fracht/credentials.toml"), None);
+        assert_eq!(kind("/w/app/.fracht/credentials.toml"), Some(FileKind::Credentials));
+        assert_eq!(kind("/w/app/credentials.toml"), None);
         assert_eq!(kind("/w/app/config.toml"), None);
         assert_eq!(kind("/w/app/Cargo.toml"), None);
         assert_eq!(kind("/w/app/fracht.toml"), None);
         assert_eq!(kind_of(Path::new("/h/fh/credentials.toml"), None), None);
+        assert_eq!(
+            kind_of(Path::new("/h/.fracht/credentials.toml"), None),
+            Some(FileKind::Credentials)
+        );
     }
 }

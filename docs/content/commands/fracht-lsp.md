@@ -21,7 +21,7 @@ fracht lsp
 |---|---|
 | `Fracht.toml` | Anywhere. |
 | `config.toml` | In a directory named `.fracht`, such as a package's `.fracht/config.toml`, and in the [home directory]({{< relref "reference/build-output.md#the-home-directory" >}}) (`FRACHT_HOME`, or `~/.fracht`). |
-| `credentials.toml` | In the home directory. |
+| `credentials.toml` | In a directory named `.fracht` and in the home directory. fracht itself reads only the home's. |
 
 Files are recognized by their path; the language the editor gives them does not matter. Any other file gets no diagnostics and empty answers. Answers come from the text in the editor, saved or not, and each file stands for itself: workspace folders play no part.
 
@@ -38,6 +38,8 @@ Files are recognized by their path; the language the editor gives them does not 
 | Links | The `path` of a dependency, and `git`, `url` and `index` values that start with `https://` or `http://`. |
 
 For a syntax error, the command line also prints the line with a marker under the mistake; the editor marks it in the file instead. The include rule of the [package layout]({{< relref "guide/package-layout.md#include-rule" >}}) is not checked, nor anything that needs the dependencies.
+
+Standard error is the log: the editor may show it. The server writes there only why it stopped, such as a broken message, and never anything of a file's contents.
 
 `fracht lsp` runs no compiler or other program, does not use the network and writes no file. Nothing of the values in `credentials.toml` appears in its answers: errors there leave them out, as on the command line, and hovers describe keys only.
 
