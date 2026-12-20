@@ -14,7 +14,7 @@ thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-fracht-testkit.workspace = true
+fracht-testkit = { workspace = true, features = ["lsp"] }
 
 [lints]
 workspace = true
