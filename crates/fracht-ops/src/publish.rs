@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use fracht_core::archive::{self, ArchiveError, Entry};
 use fracht_core::brand;
@@ -13,6 +12,7 @@ use fracht_core::index::{IndexEntry, IndexError};
 use fracht_core::layout;
 
 use crate::fsx::{self, BadLink, BadLinks, Hidden, IoError, Kind, Links, Vanished, Walk};
+use crate::git::{Git, RunError};
 use crate::graph::{UPSTREAM_DIR, VENDOR_DIR};
 use crate::package::Package;
 
@@ -95,29 +95,21 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
 type GitFiles = Option<BTreeSet<String>>;
 
 fn git_files(root: &Path) -> Result<(GitFiles, Vec<String>), PackError> {
-    let git = |args: &[&str]| Command::new("git").args(args).current_dir(root).output();
     let failed = |message: String| PackError::Git { dir: root.to_owned(), message };
     // git ends every fatal error with the same status, so only its message
     // tells "not a repository" apart, and only untranslated.
-    let probe = Command::new("git")
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(root)
-        .env("LC_ALL", "C")
-        .env_remove("LANGUAGE")
-        .output();
+    let probe =
+        Git::new().current_dir(root).untranslated().run(&["rev-parse", "--is-inside-work-tree"]);
     let inside = match probe {
-        Ok(output) if output.status.success() => {
-            String::from_utf8_lossy(&output.stdout).trim() == "true"
-        }
-        Ok(output) => {
-            let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Ok(stdout) => String::from_utf8_lossy(&stdout).trim() == "true",
+        Err(RunError::Failed { stderr, .. }) => {
             // Git before 1.8 wrote "Not a git repository".
-            if !message.to_lowercase().contains("not a git repository") {
-                return Err(failed(message));
+            if !stderr.to_lowercase().contains("not a git repository") {
+                return Err(failed(stderr));
             }
             false
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {
+        Err(RunError::Start(error)) if error.kind() == ErrorKind::NotFound => {
             let note = format!(
                 "git could not be run, so files that .gitignore names are packaged too; \
                  check the list with `{} package --list`",
@@ -125,18 +117,17 @@ fn git_files(root: &Path) -> Result<(GitFiles, Vec<String>), PackError> {
             );
             return Ok((None, vec![note]));
         }
-        Err(error) => return Err(failed(error.to_string())),
+        Err(RunError::Start(error)) => return Err(failed(error.to_string())),
     };
     if !inside {
         return Ok((None, Vec::new()));
     }
-    let output = git(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-        .map_err(|error| failed(error.to_string()))?;
-    if !output.status.success() {
-        return Err(failed(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
-    }
-    let files: BTreeSet<String> = output
-        .stdout
+    let listing = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+    let stdout = Git::new().current_dir(root).run(&listing).map_err(|error| match error {
+        RunError::Start(error) => failed(error.to_string()),
+        RunError::Failed { stderr, .. } => failed(stderr),
+    })?;
+    let files: BTreeSet<String> = stdout
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
         .map(|path| String::from_utf8_lossy(path).into_owned())
