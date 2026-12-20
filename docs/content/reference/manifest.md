@@ -476,7 +476,7 @@ The key of a target table is `cfg(` followed by one condition and `)`, in quotes
 | `any(<condition>, …)` | at least one condition in the list holds; `any()` never holds |
 | `not(<condition>)` | the one condition does not hold |
 
-Conditions nest, the items of a list are separated by commas, and a comma after the last item is allowed.
+Conditions nest up to 64 levels of `all`, `any` and `not`, the items of a list are separated by commas, and a comma after the last item is allowed.
 
 | Key | Values |
 |---|---|

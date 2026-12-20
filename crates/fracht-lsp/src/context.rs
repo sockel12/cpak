@@ -134,7 +134,12 @@ fn scan(text: &str) -> Scan {
     let mut result = Scan::default();
     let mut quote = None;
     let mut escaped = false;
+    let mut comment = false;
     for (at, c) in text.char_indices() {
+        if comment {
+            comment = c != '\n';
+            continue;
+        }
         match (quote, c) {
             (Some('"'), '\\') if !escaped => {
                 escaped = true;
@@ -143,11 +148,7 @@ fn scan(text: &str) -> Scan {
             (Some(open), c) if c == open && !escaped => quote = None,
             (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
-            (None, '#') => {
-                let rest = &text[at..];
-                let skip = rest.find('\n').unwrap_or(rest.len());
-                return scan_after(result, &text[at + skip..], at + skip);
-            }
+            (None, '#') => comment = true,
             (None, '[' | '{') => result.depth += 1,
             (None, ']' | '}') => {
                 if c == ']' && result.first_bracket_close.is_none() && result.depth == 0 {
@@ -160,16 +161,6 @@ fn scan(text: &str) -> Scan {
         escaped = false;
     }
     result
-}
-
-fn scan_after(before: Scan, rest: &str, offset: usize) -> Scan {
-    let after = scan(rest);
-    Scan {
-        depth: before.depth + after.depth,
-        first_bracket_close: before
-            .first_bracket_close
-            .or(after.first_bracket_close.map(|at| at + offset)),
-    }
 }
 
 /// One level of brackets on the cursor's line: the line itself, an inline
@@ -701,5 +692,11 @@ mod tests {
         assert!(
             matches!(context("name = \"a\" # [x]\nver|").0, Context::Key { table, .. } if table.is_empty())
         );
+    }
+
+    #[test]
+    fn many_comments_do_not_overflow_the_stack() {
+        let text = format!("[build]\n{}fla|", "# a comment\n".repeat(200_000));
+        assert!(matches!(context(&text).0, Context::Key { .. }));
     }
 }

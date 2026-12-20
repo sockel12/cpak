@@ -32,6 +32,28 @@ fn the_editor_and_the_command_line_report_a_mistake_in_the_same_words() {
 }
 
 #[test]
+fn a_hostile_manifest_gets_answers_not_a_crash() {
+    let nested = format!("cfg({}unix{})", "not(".repeat(20_000), ")".repeat(20_000));
+    let comments = "# a comment\n".repeat(200_000);
+    let text = format!("{MANIFEST}[target.'{nested}'.build]\n{comments}defines = [\"X\"]\n");
+    let p = project().file("Fracht.toml", MANIFEST).build();
+    let uri = file_uri(&p.root().join("Fracht.toml"));
+    let session = input(&[
+        initialize(1),
+        open(&uri, &text),
+        at(2, "textDocument/completion", &uri, 200_005, 3),
+        shutdown(3),
+        exit(),
+    ]);
+    let lsp = p.fracht("lsp").assert_with_input(&session).success();
+    let messages = messages(lsp.stdout().as_bytes());
+    let message = diagnostics(&messages, &uri)[0]["message"].as_str().unwrap();
+    assert!(message.contains("conditions are nested more than 64 deep"), "{message}");
+    let items = answer(&messages, 2)["result"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["label"] == "defines"), "{items:?}");
+}
+
+#[test]
 fn a_session_over_pipes_writes_only_messages_and_ends_with_exit() {
     let p = project()
         .file("Fracht.toml", MANIFEST)
