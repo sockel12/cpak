@@ -5,13 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ if .IsHome }}{{ .Site.Title }}{{ else }}{{ .Title }} - {{ .Site.Title }}{{ end }}</title>
 {{ with .RawSummary }}<meta name="description" content="{{ . }}">{{ end }}
+<link rel="icon" type="image/svg+xml" href="{{ "logo.svg" | relURL }}">
 <link rel="stylesheet" href="{{ "css/style.css" | relURL }}">
 {{ with .OutputFormats.Get "markdown" }}<link rel="alternate" type="text/markdown" href="{{ .RelPermalink }}">{{ end }}
 <link rel="describedby" href="{{ "llms.txt" | relURL }}">
 </head>
 <body>
 <input type="checkbox" id="navtoggle" class="navtoggle" aria-label="Show the menu">
-<header class="top"><a class="brand" href="{{ .Site.Home.RelPermalink }}">{{ .Site.Title }}</a><span class="tagline">Package manager and build tool for C++</span>
+<header class="top"><a class="brand" href="{{ .Site.Home.RelPermalink }}"><img src="{{ "logo.svg" | relURL }}" alt="" width="24" height="24">{{ .Site.Title }}</a><span class="tagline">Package manager and build tool for C++</span>
 <label for="navtoggle" class="navbutton">Menu</label></header>
 {{ partial "nav.html" . }}
 <main>

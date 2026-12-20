@@ -5,7 +5,7 @@ html{scroll-padding-top:4rem}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;display:grid;grid-template-columns:17rem minmax(0,1fr);grid-template-areas:"top top" "side main"}
 a{color:var(--accent);text-underline-offset:.15em}
 .top{grid-area:top;display:flex;align-items:center;gap:1rem;padding:.55rem 1.25rem;border-bottom:1px solid var(--border);position:sticky;top:0;z-index:2;background:var(--bg)}
-.brand{font-weight:700;font-size:1.15rem;text-decoration:none;color:var(--fg);letter-spacing:.01em}
+.brand{display:flex;align-items:center;gap:.45rem;font-weight:700;font-size:1.15rem;text-decoration:none;color:var(--fg);letter-spacing:.01em}
 .tagline{color:var(--muted);font-size:.9rem}
 .navtoggle{position:absolute;opacity:0;pointer-events:none}
 .navbutton{display:none;margin-left:auto;border:1px solid var(--border);padding:.2rem .75rem;border-radius:4px;cursor:pointer;font-size:.9rem}

@@ -1,5 +1,7 @@
 # fracht
 
+<img src="docs/static/logo.svg" alt="" width="96" align="right">
+
 [![CI](https://github.com/sockel12/fracht/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sockel12/fracht/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/sockel12/fracht/badges/coverage.json)](https://github.com/sockel12/fracht/actions/workflows/ci.yml)
 
@@ -21,6 +23,9 @@ fracht is licensed under either of
 - the MIT license ([LICENSE_MIT.txt](LICENSE_MIT.txt))
 
 at your option.
+
+The logo, [docs/static/logo.svg](docs/static/logo.svg), was drawn for fracht
+and is under the same license.
 
 The programs contain software of others.
 [LICENSE_THIRD_PARTY.txt](LICENSE_THIRD_PARTY.txt) lists it with its licenses.
