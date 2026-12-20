@@ -93,6 +93,12 @@ DELETE {api}/api/v1/packages/{name}/{version}/yank
 
 `PUT` sets `yanked`; `DELETE` clears it. Both need the token and answer 200 (`yanked <name> <version>` or `unyanked ...`), 401, or 404 if the package or version is not in the registry. The client treats 200, 201 and 204 as success and shows any other status with the server's text. Error bodies are plain text.
 
+## Writing without the API
+
+Without `api`, clients write the files themselves; see [direct-storage publishing]({{< relref "reference/registry-hosting.md#direct-storage-publishing" >}}). A line with `"yanked":true` may then be a claim of a publish that is still running or that stopped before its archive was uploaded. Clients treat it like any yanked version.
+
+The host decides what is guaranteed. If it honors `If-Match` and `If-None-Match: *` on `PUT`, no write of the index file is lost. If it ignores them, as Artifactory does, a write can still be lost when two clients change the same index file within a fraction of a second. The publish API has neither problem: the server serializes writes.
+
 ## Server URLs
 
 `fracht-registry` serves its data directory like this. `{index path}` is the package file path from the table above.

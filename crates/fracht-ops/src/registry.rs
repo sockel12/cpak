@@ -2,10 +2,13 @@
 //! the documentation): index lookups, archive downloads, publishing.
 
 use std::cell::OnceCell;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use fracht_core::checksum::Sha256;
-use fracht_core::index::{self, IndexEntry, IndexError, RegistryConfig};
+use fracht_core::index::{self, ChangeState, IndexChange, IndexEntry, IndexError, RegistryConfig};
 use fracht_core::name::PackageName;
 use fracht_core::settings::CredentialError;
 use fracht_core::version::Version;
@@ -17,6 +20,52 @@ use crate::session::Session;
 use crate::store;
 
 const CONFIG_FILE: &str = "config.json";
+const INDEX_WRITES: u32 = 6;
+/// How long a written index file has to stay as written. Another writer
+/// replaces it only within the moment between its own read and write, which
+/// is one round trip; this is many of them.
+const SETTLE: Duration = Duration::from_millis(250);
+
+/// What writing the index took beyond the plan.
+#[derive(Debug, Default)]
+pub struct Written {
+    /// Times the index file or the archive had to be written again because
+    /// another writer changed it at the same moment.
+    pub rewrites: u32,
+    /// An earlier publish of the same archive had stopped after its claim.
+    pub resumed: bool,
+}
+
+struct IndexFile {
+    entries: Vec<IndexEntry>,
+    etag: Option<String>,
+    exists: bool,
+}
+
+/// Up to a tenth of a second of randomness, so that writers that collided do not collide again.
+fn jitter() -> Duration {
+    let random = RandomState::new().build_hasher().finish();
+    Duration::from_millis(random % 100)
+}
+
+fn pause(attempt: u32) -> Duration {
+    Duration::from_millis(50 * u64::from(attempt)) + jitter()
+}
+
+fn settle() -> Duration {
+    SETTLE + jitter()
+}
+
+/// Whether `answered` is `index` with https instead of http, on any port.
+fn moved_to_https(index: &str, answered: &str) -> bool {
+    let host = |origin: &str| {
+        let authority = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+        authority.rsplit_once(':').map_or(authority, |(host, _)| host).to_ascii_lowercase()
+    };
+    index.starts_with("http://")
+        && answered.starts_with("https://")
+        && host(index) == host(answered)
+}
 
 pub struct RegistryClient<'a> {
     name: String,
@@ -113,8 +162,8 @@ impl<'a> RegistryClient<'a> {
         }
     }
 
-    /// What went with a request that was answered with 401 or 403.
-    fn denied_reason(&self, authenticated: bool, mirrored: bool) -> String {
+    /// What went with a request answered with 401 or 403 from `url`.
+    fn denied_reason(&self, authenticated: bool, mirrored: bool, url: &str) -> String {
         match &self.auth {
             Err(missing) => missing.to_string(),
             Ok(None) => format!(
@@ -128,11 +177,17 @@ impl<'a> RegistryClient<'a> {
                 self.name,
                 http::origin(&self.index)
             ),
-            Ok(Some(_)) if !authenticated => format!(
-                "the credentials of registry `{}` are sent only to {}, where its index is",
-                self.name,
-                http::origin(&self.index)
-            ),
+            Ok(Some(_)) if !authenticated => {
+                let index = http::origin(&self.index);
+                let mut reason = format!(
+                    "the credentials of registry `{}` are sent only to {index}, where its index is",
+                    self.name
+                );
+                if moved_to_https(index, http::origin(url)) {
+                    reason.push_str("\n  if the registry moved to https, use https in its `index`");
+                }
+                reason
+            }
             Ok(Some(_)) => format!(
                 "the credentials of registry `{}` were sent but not accepted; \
                  check that they are valid and allowed to do this",
@@ -145,8 +200,10 @@ impl<'a> RegistryClient<'a> {
         move |source| {
             let registry = self.name.clone();
             match source {
-                HttpError::Status { status: 401 | 403, authenticated, mirrored, .. } => {
-                    let reason = self.denied_reason(authenticated, mirrored);
+                HttpError::Status {
+                    ref url, status: 401 | 403, authenticated, mirrored, ..
+                } => {
+                    let reason = self.denied_reason(authenticated, mirrored, url);
                     RegistryError::Denied { registry, source, reason }
                 }
                 source => RegistryError::Http { registry, source },
@@ -307,38 +364,80 @@ impl<'a> RegistryClient<'a> {
     }
 
     /// Publishes through the registry's API if it has one. Otherwise the
-    /// registry is plain storage, and the archive and the index file are
-    /// written to it directly.
-    pub fn publish(&self, entry: &IndexEntry, archive: &[u8]) -> Result<(), RegistryError> {
+    /// registry is plain storage, and fracht writes it itself: it reserves
+    /// the version with a yanked line in the index file, uploads the archive,
+    /// and then completes the line. A loser of a race for the same version
+    /// thus uploads nothing, and nobody resolves to a version whose archive is
+    /// not there yet.
+    pub fn publish(&self, entry: &IndexEntry, archive: &[u8]) -> Result<Written, RegistryError> {
         let (name, version) = (&entry.name, &entry.vers);
+        let mut written = Written::default();
         if let Some(api) = self.api()? {
             let url = format!("{api}/api/v1/packages/{name}/{version}");
-            return self.send("PUT", &url, archive, name, version);
-        }
-        let published = self.entries(name, |_| false)?;
-        if published.iter().any(|known| known.vers == *version) {
-            let detail = "this version is already published and versions are immutable";
-            return Err(self.refused(name, version, 409, detail.to_owned()));
+            self.send("PUT", &url, archive, name, version, &[])?;
+            return Ok(written);
         }
         let archive_url = self.archive_url(entry)?;
-        self.send("PUT", &archive_url, archive, name, version)?;
-        self.write_index(published.into_iter().chain([entry.clone()]), name, version).map_err(
-            |error| match error {
-                RegistryError::Refused { registry, package, version, status, detail } => {
-                    RegistryError::Refused {
-                        detail: format!(
-                            "{detail}\n  the archive is uploaded to {archive_url}, but no index line points to it yet\n  \
-                             to finish, add the line that `fracht package --index-line` prints to the package's index file"
-                        ),
-                        registry,
-                        package,
-                        version,
-                        status,
-                    }
-                }
-                other => other,
-            },
-        )
+        let published = self.entries(name, |_| false)?;
+        if let Some(known) = published.iter().find(|known| known.vers == *version) {
+            let mine = known.sha256 == entry.sha256;
+            if !mine || self.archive_is(&archive_url, &entry.sha256)? {
+                let detail = if mine && known.yanked {
+                    "this version is published and yanked; `fracht yank --undo` puts it back"
+                } else {
+                    "this version is already published and versions are immutable"
+                };
+                return Err(self.refused(name, version, 409, detail.to_owned()));
+            }
+            written.resumed = true;
+        } else {
+            self.update_index(&IndexChange::Claim(entry), name, version, &mut written)?;
+        }
+        if let Err(error) = self.send("PUT", &archive_url, archive, name, version, &[]) {
+            if !written.resumed {
+                // Best effort: if the claim stays, the next publish of the same archive finishes it.
+                let _ =
+                    self.update_index(&IndexChange::Withdraw(entry), name, version, &mut written);
+            }
+            return Err(error);
+        }
+        self.update_index(&IndexChange::Complete(entry), name, version, &mut written)
+            .map_err(|error| self.after_upload(error, &archive_url, entry))?;
+        // Only somebody racing for the same version can have replaced the archive since.
+        if !self.archive_is(&archive_url, &entry.sha256)? {
+            written.rewrites += 1;
+            self.send("PUT", &archive_url, archive, name, version, &[])?;
+        }
+        Ok(written)
+    }
+
+    /// An error after the own archive was uploaded: if the index names
+    /// another archive for the version, the upload may have replaced it.
+    fn after_upload(
+        &self,
+        error: RegistryError,
+        archive_url: &str,
+        entry: &IndexEntry,
+    ) -> RegistryError {
+        match error {
+            RegistryError::Refused { registry, package, version, status: 409, detail } => {
+                let replaced = self.archive_is(archive_url, &entry.sha256).unwrap_or(true);
+                let detail = if replaced {
+                    format!(
+                        "{detail}\n  the archive at {archive_url} is now this one, which does not match the index; \
+                         whoever published the other one must upload it again, or yank the version"
+                    )
+                } else {
+                    detail
+                };
+                RegistryError::Refused { registry, package, version, status: 409, detail }
+            }
+            other => other,
+        }
+    }
+
+    fn archive_is(&self, url: &str, sha256: &Sha256) -> Result<bool, RegistryError> {
+        Ok(self.get(url)?.is_some_and(|bytes| Sha256::of(&bytes) == *sha256))
     }
 
     /// Marks a version as one that new resolutions pass over, or takes the mark back.
@@ -347,34 +446,115 @@ impl<'a> RegistryClient<'a> {
         name: &PackageName,
         version: &Version,
         yanked: bool,
-    ) -> Result<(), RegistryError> {
+    ) -> Result<Written, RegistryError> {
+        let mut written = Written::default();
         if let Some(api) = self.api()? {
             let method = if yanked { "PUT" } else { "DELETE" };
             let url = format!("{api}/api/v1/packages/{name}/{version}/yank");
-            return self.send(method, &url, &[], name, version);
+            self.send(method, &url, &[], name, version, &[])?;
+            return Ok(written);
         }
-        let mut published = self.entries(name, |_| false)?;
-        let Some(entry) = published.iter_mut().find(|known| known.vers == *version) else {
-            let detail = "this version is not in the registry";
-            return Err(self.refused(name, version, 404, detail.to_owned()));
-        };
-        entry.yanked = yanked;
-        self.write_index(published.into_iter(), name, version)
+        let change = IndexChange::Yank { version, yanked };
+        self.update_index(&change, name, version, &mut written)?;
+        Ok(written)
     }
 
     fn api(&self) -> Result<Option<String>, RegistryError> {
         Ok(self.config()?.api.as_ref().map(|api| api.trim_end_matches('/').to_owned()))
     }
 
-    fn write_index(
+    /// Reads the index file, applies `change`, writes it back with the
+    /// condition that it has not changed since if the host supports that, and
+    /// reads it again, twice, to see that no other writer replaced it with a
+    /// copy that lacks the change. If one did, it starts over.
+    fn update_index(
         &self,
-        entries: impl Iterator<Item = IndexEntry>,
+        change: &IndexChange<'_>,
+        name: &PackageName,
+        version: &Version,
+        written: &mut Written,
+    ) -> Result<(), RegistryError> {
+        let url = format!("{}{}", self.index, index::index_path(name));
+        for attempt in 0..INDEX_WRITES {
+            if attempt > 0 {
+                written.rewrites += 1;
+                std::thread::sleep(pause(attempt));
+            }
+            let current = self.read_index(&url, name)?;
+            let mut entries = current.entries;
+            self.expect_holds(change.apply(&mut entries), name, version)?;
+            let lines: String = entries.iter().map(|entry| entry.to_line() + "\n").collect();
+            let condition = match (current.exists, current.etag.as_deref()) {
+                (false, _) => Some(("If-None-Match", "*")),
+                (true, Some(tag)) => Some(("If-Match", tag)),
+                (true, None) => None,
+            };
+            let conditions: Vec<(&str, &str)> = condition.into_iter().collect();
+            match self.send("PUT", &url, lines.as_bytes(), name, version, &conditions) {
+                Err(RegistryError::Refused { status: 412, .. }) => continue,
+                result => result?,
+            }
+            if !self.index_shows(change, &url, name, version)? {
+                continue;
+            }
+            std::thread::sleep(settle());
+            if self.index_shows(change, &url, name, version)? {
+                return Ok(());
+            }
+        }
+        let detail = format!(
+            "{url} changed under every one of {INDEX_WRITES} attempts to write it; \
+             other publishes or yanks of {name} are running, try again once they are done"
+        );
+        Err(self.refused(name, version, 409, detail))
+    }
+
+    fn index_shows(
+        &self,
+        change: &IndexChange<'_>,
+        url: &str,
+        name: &PackageName,
+        version: &Version,
+    ) -> Result<bool, RegistryError> {
+        match change.check(&self.read_index(url, name)?.entries) {
+            ChangeState::Missing => Ok(false),
+            state => self.expect_holds(state, name, version).map(|()| true),
+        }
+    }
+
+    fn expect_holds(
+        &self,
+        state: ChangeState,
         name: &PackageName,
         version: &Version,
     ) -> Result<(), RegistryError> {
-        let lines: String = entries.map(|entry| entry.to_line() + "\n").collect();
-        let index_file = format!("{}{}", self.index, index::index_path(name));
-        self.send("PUT", &index_file, lines.as_bytes(), name, version)
+        let detail = match state {
+            ChangeState::Holds | ChangeState::Missing => return Ok(()),
+            ChangeState::NoSuchVersion => "this version is not in the registry".to_owned(),
+            ChangeState::Taken { sha256 } => format!(
+                "someone else published this version at the same moment, with the archive {sha256}"
+            ),
+        };
+        let status = if detail.starts_with("this version") { 404 } else { 409 };
+        Err(self.refused(name, version, status, detail))
+    }
+
+    /// The index file as it is now, past any cache.
+    fn read_index(&self, url: &str, name: &PackageName) -> Result<IndexFile, RegistryError> {
+        let fetched =
+            self.session.http.fetch(url, self.auth_for(url)).map_err(self.http_error())?;
+        let Some(fetched) = fetched else {
+            return Ok(IndexFile { entries: Vec::new(), etag: None, exists: false });
+        };
+        let entries =
+            index::parse_index(&String::from_utf8_lossy(&fetched.body)).map_err(|source| {
+                RegistryError::InvalidIndex {
+                    registry: self.name.clone(),
+                    package: name.clone(),
+                    source,
+                }
+            })?;
+        Ok(IndexFile { entries, etag: fetched.etag, exists: true })
     }
 
     fn send(
@@ -384,6 +564,7 @@ impl<'a> RegistryClient<'a> {
         body: &[u8],
         name: &PackageName,
         version: &Version,
+        headers: &[(&str, &str)],
     ) -> Result<(), RegistryError> {
         if let Some(path) = http::local_path(url) {
             return Ok(fsx::write(&path, body)?);
@@ -393,7 +574,7 @@ impl<'a> RegistryClient<'a> {
         }
         let auth = self.auth_for(url);
         let response =
-            self.session.http.send(method, url, auth, body).map_err(self.http_error())?;
+            self.session.http.send(method, url, auth, body, headers).map_err(self.http_error())?;
         match response.status {
             200 | 201 | 204 => Ok(()),
             status => {
@@ -409,7 +590,11 @@ impl<'a> RegistryClient<'a> {
                     detail = format!("{method} {} was refused without a reason", response.url);
                 }
                 if matches!(status, 401 | 403) {
-                    let reason = self.denied_reason(response.authenticated, response.mirrored);
+                    let reason = self.denied_reason(
+                        response.authenticated,
+                        response.mirrored,
+                        &response.url,
+                    );
                     detail = format!("{detail}\n  {reason}");
                 }
                 Err(self.refused(name, version, status, detail))
@@ -431,5 +616,19 @@ impl<'a> RegistryClient<'a> {
             status,
             detail,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_to_https;
+
+    #[test]
+    fn an_https_answer_from_the_host_of_an_http_index_is_a_move() {
+        assert!(moved_to_https("http://registry.example", "https://registry.example"));
+        assert!(moved_to_https("http://127.0.0.1:8080", "https://127.0.0.1:8443"));
+        assert!(!moved_to_https("http://registry.example", "https://cdn.example"));
+        assert!(!moved_to_https("https://registry.example", "https://registry.example"));
+        assert!(!moved_to_https("http://registry.example", "http://registry.example:81"));
     }
 }

@@ -116,6 +116,97 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, IndexError> {
         .collect()
 }
 
+/// One change that `fracht publish` or `fracht yank` makes to an index file
+/// on plain storage. Each is applied to the file as it is read just before
+/// writing, so that the lines of other writers stay, and checked again after
+/// writing, since such storage may let a slower writer replace the file.
+#[derive(Clone, Copy, Debug)]
+pub enum IndexChange<'a> {
+    /// The line of a version whose archive is not uploaded yet, yanked so that
+    /// nobody resolves to it; it reserves the version.
+    Claim(&'a IndexEntry),
+    /// The line in its final form, once the archive is uploaded.
+    Complete(&'a IndexEntry),
+    /// Takes back a claim whose archive could not be uploaded.
+    Withdraw(&'a IndexEntry),
+    Yank {
+        version: &'a Version,
+        yanked: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeState {
+    /// The file is as the change wants it.
+    Holds,
+    /// The change is not or no longer in the file.
+    Missing,
+    /// The version is in the file with the archive of somebody else.
+    Taken {
+        sha256: Sha256,
+    },
+    NoSuchVersion,
+}
+
+impl IndexChange<'_> {
+    /// Changes `entries`; anything but [`ChangeState::Holds`] leaves them as they were.
+    pub fn apply(&self, entries: &mut Vec<IndexEntry>) -> ChangeState {
+        let version = self.version();
+        let position = entries.iter().position(|known| known.vers == *version);
+        match (self, position) {
+            (Self::Yank { .. }, None) => ChangeState::NoSuchVersion,
+            (Self::Yank { yanked, .. }, Some(at)) => {
+                entries[at].yanked = *yanked;
+                ChangeState::Holds
+            }
+            (Self::Withdraw(_), None) => ChangeState::Holds,
+            (Self::Claim(mine) | Self::Complete(mine) | Self::Withdraw(mine), Some(at))
+                if entries[at].sha256 != mine.sha256 =>
+            {
+                if matches!(self, Self::Withdraw(_)) {
+                    ChangeState::Holds
+                } else {
+                    ChangeState::Taken { sha256: entries[at].sha256.clone() }
+                }
+            }
+            (Self::Withdraw(_), Some(at)) => {
+                entries.remove(at);
+                ChangeState::Holds
+            }
+            (Self::Claim(_), Some(_)) => ChangeState::Holds,
+            (Self::Claim(mine), None) => {
+                entries.push(IndexEntry { yanked: true, ..(*mine).clone() });
+                ChangeState::Holds
+            }
+            (Self::Complete(mine), Some(at)) => {
+                entries[at].yanked = mine.yanked;
+                ChangeState::Holds
+            }
+            (Self::Complete(mine), None) => {
+                entries.push((*mine).clone());
+                ChangeState::Holds
+            }
+        }
+    }
+
+    /// Whether `entries`, read back after writing, still show the change.
+    pub fn check(&self, entries: &[IndexEntry]) -> ChangeState {
+        let mut after = entries.to_vec();
+        match self.apply(&mut after) {
+            ChangeState::Holds if after == entries => ChangeState::Holds,
+            ChangeState::Holds => ChangeState::Missing,
+            other => other,
+        }
+    }
+
+    fn version(&self) -> &Version {
+        match self {
+            Self::Claim(entry) | Self::Complete(entry) | Self::Withdraw(entry) => &entry.vers,
+            Self::Yank { version, .. } => version,
+        }
+    }
+}
+
 /// Where a package's index file sits below the index root. Short names get
 /// their own directories so that no directory grows without bound.
 pub fn index_path(name: &PackageName) -> String {
@@ -134,6 +225,71 @@ mod tests {
 
     fn name(text: &str) -> PackageName {
         text.parse().unwrap()
+    }
+
+    fn line(version: &str, digit: char) -> IndexEntry {
+        let text = format!(
+            r#"{{"name":"demo","vers":"{version}","cxx-std":"17","deps":[],"sha256":"{}","yanked":false}}"#,
+            digit.to_string().repeat(64)
+        );
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn a_claim_reserves_the_version_yanked_and_completing_it_releases_it() {
+        let (other, mine) = (line("0.1.0", 'a'), line("0.2.0", 'b'));
+        let mut entries = vec![other.clone()];
+        assert_eq!(IndexChange::Claim(&mine).apply(&mut entries), ChangeState::Holds);
+        assert_eq!(entries, [other.clone(), IndexEntry { yanked: true, ..mine.clone() }]);
+        assert_eq!(IndexChange::Claim(&mine).check(&entries), ChangeState::Holds);
+        assert_eq!(IndexChange::Complete(&mine).check(&entries), ChangeState::Missing);
+        assert_eq!(IndexChange::Complete(&mine).apply(&mut entries), ChangeState::Holds);
+        assert_eq!(entries, [other.clone(), mine.clone()]);
+        assert_eq!(IndexChange::Complete(&mine).check(&entries), ChangeState::Holds);
+    }
+
+    #[test]
+    fn a_line_that_another_writer_dropped_is_missing_and_put_back() {
+        let (other, mine) = (line("0.1.0", 'a'), line("0.2.0", 'b'));
+        let dropped = vec![other.clone()];
+        assert_eq!(IndexChange::Complete(&mine).check(&dropped), ChangeState::Missing);
+        let mut entries = dropped;
+        assert_eq!(IndexChange::Complete(&mine).apply(&mut entries), ChangeState::Holds);
+        assert_eq!(entries, [other, mine]);
+    }
+
+    #[test]
+    fn the_same_version_with_another_archive_is_taken_and_left_alone() {
+        let (theirs, mine) = (line("0.2.0", 'a'), line("0.2.0", 'b'));
+        let mut entries = vec![theirs.clone()];
+        let taken = ChangeState::Taken { sha256: theirs.sha256.clone() };
+        assert_eq!(IndexChange::Claim(&mine).apply(&mut entries), taken);
+        assert_eq!(IndexChange::Complete(&mine).check(&entries), taken);
+        assert_eq!(IndexChange::Withdraw(&mine).apply(&mut entries), ChangeState::Holds);
+        assert_eq!(entries, [theirs]);
+    }
+
+    #[test]
+    fn withdrawing_removes_only_the_own_claim() {
+        let mine = line("0.2.0", 'b');
+        let mut entries = Vec::new();
+        IndexChange::Claim(&mine).apply(&mut entries);
+        assert_eq!(IndexChange::Withdraw(&mine).check(&entries), ChangeState::Missing);
+        assert_eq!(IndexChange::Withdraw(&mine).apply(&mut entries), ChangeState::Holds);
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn a_yank_changes_one_flag_and_needs_the_version() {
+        let (first, second) = (line("0.1.0", 'a'), line("0.2.0", 'b'));
+        let mut entries = vec![first.clone(), second.clone()];
+        let version = second.vers.clone();
+        let yank = IndexChange::Yank { version: &version, yanked: true };
+        assert_eq!(yank.check(&entries), ChangeState::Missing);
+        assert_eq!(yank.apply(&mut entries), ChangeState::Holds);
+        assert_eq!(entries, [first.clone(), IndexEntry { yanked: true, ..second }]);
+        assert_eq!(yank.check(&entries), ChangeState::Holds);
+        assert_eq!(yank.check(&[first]), ChangeState::NoSuchVersion);
     }
 
     #[test]

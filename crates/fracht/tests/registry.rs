@@ -532,12 +532,14 @@ fn registry_whose_index_takes_no_uploads_is_published_by_hand() {
         .stderr_has(&format!(
             "error: registry `default` refused mylib 0.1.0 (405): {url}/index/my/li/mylib does not accept PUT[..]"
         ))
-        .stderr_has(&format!(
-            "the archive is uploaded to {url}/packages/mylib/0.1.0/mylib-0.1.0.fracht, but no index line points to it yet"
-        ))
-        .stderr_has("to finish, add the line that `fracht package --index-line` prints[..]");
+        .stderr_has("  change the index by hand, as described under \"Registry hosting\"[..]");
+    assert!(!lib.root().with_file_name("host").join("packages").exists());
     let line = lib.fracht("package --index-line").assert().success().stdout().to_owned();
     host.write("index/my/li/mylib", &line);
+    let uploaded =
+        lib.root().with_file_name("host").join("packages/mylib/0.1.0/mylib-0.1.0.fracht");
+    fs::create_dir_all(uploaded.parent().unwrap()).unwrap();
+    fs::copy(lib.root().join("build/package/mylib-0.1.0.fracht"), uploaded).unwrap();
     lib.fracht("yank 0.1.0")
         .env(TOKEN_VARIABLE, "s3cret")
         .assert()
