@@ -1,12 +1,15 @@
 //! The tables of `[dependencies]` and `[dev-dependencies]`.
 
+use std::fmt;
+
 use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{self, Deserializer, MapAccess, Visitor};
 
 use crate::checksum::Sha256;
 use crate::version::VersionReq;
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawDependency")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dependency {
     Registry { req: VersionReq, registry: Option<String> },
     Path { path: String, req: Option<VersionReq> },
@@ -36,13 +39,6 @@ pub enum GitReference {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum RawDependency {
-    Requirement(VersionReq),
-    Table(DependencyTable),
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DependencyTable {
     version: Option<VersionReq>,
@@ -56,16 +52,37 @@ struct DependencyTable {
     sha256: Option<Sha256>,
 }
 
-impl TryFrom<RawDependency> for Dependency {
+/// A string is a requirement on the default registry; a table is read
+/// directly rather than as one of several forms, so that a mistake in it is
+/// reported as itself and at its key.
+impl<'de> Deserialize<'de> for Dependency {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Forms;
+        impl<'de> Visitor<'de> for Forms {
+            type Value = Dependency;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a version requirement such as \"1.2\", or a table such as { path = \"../dep\" }")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Dependency, E> {
+                let req = text.parse().map_err(E::custom)?;
+                Ok(Dependency::Registry { req, registry: None })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Dependency, A::Error> {
+                let table = DependencyTable::deserialize(MapAccessDeserializer::new(map))?;
+                Dependency::try_from(table).map_err(de::Error::custom)
+            }
+        }
+        deserializer.deserialize_any(Forms)
+    }
+}
+
+impl TryFrom<DependencyTable> for Dependency {
     type Error = String;
 
-    fn try_from(raw: RawDependency) -> Result<Self, Self::Error> {
-        let table = match raw {
-            RawDependency::Requirement(req) => {
-                return Ok(Self::Registry { req, registry: None });
-            }
-            RawDependency::Table(table) => table,
-        };
+    fn try_from(table: DependencyTable) -> Result<Self, Self::Error> {
         let DependencyTable { version, registry, path, git, tag, rev, branch, url, sha256 } = table;
         let has_reference = tag.is_some() || rev.is_some() || branch.is_some();
 
@@ -152,5 +169,18 @@ mod tests {
         assert!(error.contains("exactly one of `tag`, `rev` or `branch`"), "{error}");
         let error = dependency("{ path = \"x\", url = \"y\" }").unwrap_err().to_string();
         assert!(error.contains("exclude each other"), "{error}");
+    }
+
+    #[test]
+    fn mistakes_in_a_dependency_are_named_as_themselves() {
+        for (spec, expected) in [
+            ("{ pth = \"../x\" }", "unknown field `pth`, expected one of `version`, `registry`"),
+            ("\"^^1\"", "unexpected character '^'"),
+            ("10", "invalid type: integer `10`, expected a version requirement such as \"1.2\""),
+            ("{ version = \"1.2.3.4\" }", "expected comma after patch version number, found '.'"),
+        ] {
+            let error = dependency(spec).unwrap_err().to_string();
+            assert!(error.contains(expected) && error.contains("line 6"), "{spec}: {error}");
+        }
     }
 }
