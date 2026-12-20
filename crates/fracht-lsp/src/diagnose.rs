@@ -178,6 +178,11 @@ mod tests {
             "'cfg(feature = \"tsl\")'",
         ),
         ("[features]\nTLS = []\n", "TLS"),
+        ("[dev-dependencies]\nmock = { version = \"1\", optional = true }\n", "optional"),
+        ("[dependencies]\nssl = { version = \"3\", optional = true }\n", "optional"),
+        ("[dependencies.ssl]\nversion = \"3\"\noptional = true\n", "optional"),
+        ("[features]\ntls = [\"dep:ssl\"]\n[dependencies]\nssl = \"3\"\n", "\"dep:ssl\""),
+        ("[features]\ntls = [\"zip/x\"]\n", "\"zip/x\""),
     ];
 
     #[test]
@@ -420,6 +425,6 @@ mod tests {
         ] {
             count(&check(kind, text).unwrap());
         }
-        assert_eq!((placed, kinds), (56, 59), "{placed} of {kinds} kinds of error are placed");
+        assert_eq!((placed, kinds), (61, 64), "{placed} of {kinds} kinds of error are placed");
     }
 }

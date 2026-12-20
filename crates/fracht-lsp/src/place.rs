@@ -8,6 +8,7 @@ use std::ops::Range;
 use fracht_core::language::StandardError;
 use fracht_core::layout::{LayoutError, Origin};
 use fracht_core::manifest::{ManifestError, Table};
+use fracht_core::name::PackageName;
 use fracht_core::target::Cfg;
 use fracht_ops::package::PackageError;
 use toml::Spanned;
@@ -142,7 +143,20 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
         ManifestError::UnknownCfgFeature { cfg, .. } => {
             vec![Place::new(keys(&["target", cfg]), Spot::Key)]
         }
+        ManifestError::OptionalDevDependency { name } => optional_key("dev-dependencies", name),
+        ManifestError::UnreachableOptional { name } => optional_key("dependencies", name),
+        ManifestError::RequiredDependencyEntry { feature, name } => {
+            vec![Place::new(keys(&["features", feature]), Spot::Entry(format!("dep:{name}")))]
+        }
+        ManifestError::UnknownDependencyEntry { feature, entry, .. } => {
+            vec![Place::new(keys(&["features", feature]), Spot::Entry(entry.clone()))]
+        }
     }
+}
+
+fn optional_key(section: &str, name: &PackageName) -> Vec<Place> {
+    let dependency = keys(&[section, name.as_str()]);
+    vec![Place::below(dependency.clone(), "optional", Spot::Key), Place::new(dependency, Spot::Key)]
 }
 
 /// What loading a package from its directory reports, except the errors of

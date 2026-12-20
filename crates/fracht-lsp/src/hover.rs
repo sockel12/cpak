@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use fracht_core::manifest::{Dependency, GitReference};
+use fracht_core::manifest::{Dependency, DependencySource, GitReference};
 use fracht_core::settings::DEFAULT_REGISTRY;
 
 use crate::context::{self, Context};
@@ -72,19 +72,19 @@ fn about_dependency(
     let versions = |req: &Option<fracht_core::version::VersionReq>| {
         req.as_ref().map_or(String::new(), |req| format!(", versions `{req}`"))
     };
-    let what = match &dependency {
-        Dependency::Registry { req, registry } => format!(
+    let what = match &dependency.source {
+        DependencySource::Registry { req, registry } => format!(
             "From the registry `{}`, versions `{req}`.",
             registry.as_deref().unwrap_or(DEFAULT_REGISTRY)
         ),
-        Dependency::Path { path, req } => {
+        DependencySource::Path { path, req } => {
             let found = match read(path) {
                 Some((name, version)) => format!("\n\nThere: `{name}` {version}."),
                 None => "\n\nNo package there can be read.".to_owned(),
             };
             format!("The package in the directory `{path}`{}.{found}", versions(req))
         }
-        Dependency::Git { url, reference, req } => {
+        DependencySource::Git { url, reference, req } => {
             let reference = match reference {
                 GitReference::Tag(tag) => format!("tag `{tag}`"),
                 GitReference::Rev(rev) => format!("commit `{rev}`"),
@@ -92,7 +92,9 @@ fn about_dependency(
             };
             format!("From the git repository `{url}`, {reference}{}.", versions(req))
         }
-        Dependency::Url { url, .. } => format!("From the archive `{url}`, checked by its SHA-256."),
+        DependencySource::Url { url, .. } => {
+            format!("From the archive `{url}`, checked by its SHA-256.")
+        }
     };
     let doc = schema::table(FileKind::Manifest, &[section.to_owned()])?;
     Some(format!("`{name}` in `[{section}]`\n\n{what}\n\n[Reference]({})", doc.url()))

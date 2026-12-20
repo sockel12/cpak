@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use fracht_core::language;
-use fracht_core::manifest::{Dependency, Manifest};
+use fracht_core::manifest::{DependencySource, Manifest};
 use fracht_ops::graph;
 use fracht_ops::package::{Package, PackageError};
 
@@ -41,7 +41,7 @@ pub fn check_path_dependencies(manifest: &Path) -> Vec<Located> {
     let mut found = Vec::new();
     for (section, dependencies) in sections {
         for (name, dependency) in dependencies {
-            let Dependency::Path { path, .. } = dependency else { continue };
+            let DependencySource::Path { path, .. } = &dependency.source else { continue };
             let dir = graph::path_dependency_dir(root, path);
             if let Err(error) = graph::package_in(&parsed.package.name, name, dir) {
                 let places = place::of_path_dependency(section, name.as_str());
