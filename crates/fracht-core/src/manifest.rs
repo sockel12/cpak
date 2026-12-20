@@ -370,15 +370,15 @@ impl Manifest {
         }
     }
 
-    /// The manifest as it reads on `target` with a compiler of the kind
-    /// `compiler`: the lists of the target tables that apply are appended to
-    /// the unconditional ones, in file order, and no target table is left.
     /// The `exclude` lists of the target tables, each with the name of its table.
     pub fn conditional_excludes(&self) -> Vec<(String, &[RelativePath])> {
         let named = |table: &'_ TargetTable| format!("[target.'{}'.build]", table.cfg);
         self.target.iter().map(|table| (named(table), &table.build.exclude[..])).collect()
     }
 
+    /// The manifest as it reads on `target` with a compiler of the kind
+    /// `compiler`: the lists of the target tables that apply are appended to
+    /// the unconditional ones, in file order, and no target table is left.
     pub fn for_target(&self, target: &Target, compiler: CompilerKind) -> Self {
         let mut manifest = self.clone();
         manifest.target = Targets::default();
