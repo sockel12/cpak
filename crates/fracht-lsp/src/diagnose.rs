@@ -82,8 +82,27 @@ fn refine_unknown_key(text: &str, message: &str, span: Range<usize>) -> Range<us
 fn finish(text: &str, message: String, span: Option<Range<usize>>) -> Problem {
     let span = span.filter(|span| span.end <= text.len());
     match span {
-        Some(span) => Problem { message, span, placed: true },
+        Some(span) => Problem { message, span: visible(text, span), placed: true },
         None => Problem { message, span: text::first_line(text), placed: false },
+    }
+}
+
+/// An empty span, as toml gives for a string left open at the end of a
+/// line, widened to the character after it, or before it at the end of the
+/// line, so that an editor marks something.
+fn visible(text: &str, span: Range<usize>) -> Range<usize> {
+    let on_line = |c: &char| !matches!(c, '\n' | '\r');
+    if !span.is_empty() {
+        return span;
+    }
+    let next = text.get(span.end..).and_then(|rest| rest.chars().next()).filter(on_line);
+    if let Some(next) = next {
+        return span.start..span.end + next.len_utf8();
+    }
+    let previous = text.get(..span.start).and_then(|before| before.chars().next_back());
+    match previous.filter(on_line) {
+        Some(previous) => span.start - previous.len_utf8()..span.end,
+        None => span,
     }
 }
 
@@ -215,6 +234,41 @@ mod tests {
         let problem = check(FileKind::Credentials, typo).unwrap();
         assert!(problem.message.starts_with("unknown field `tokn`"), "{}", problem.message);
         assert_eq!(&typo[problem.span], "tokn");
+    }
+
+    /// Syntax errors, some of which toml places between two characters.
+    const SYNTAX_ERRORS: &[(FileKind, &str)] = &[
+        (FileKind::Manifest, "[package]\nname = \"a\nversion = \"1.0.0\"\n"),
+        (FileKind::Manifest, "[package]\nname = \"a"),
+        (FileKind::Manifest, "[package]\nname = 'ä\n"),
+        (FileKind::Manifest, "x = = 1\n"),
+        (FileKind::Manifest, "[package\n"),
+        (FileKind::Manifest, "[package]\nname =\n"),
+        (FileKind::Manifest, "[package]\nname = \"a\" b\n"),
+        (FileKind::Manifest, "[a]]\n"),
+        (FileKind::Manifest, "= 1\n"),
+        (FileKind::Manifest, "a = 1\na = 2\n"),
+        (FileKind::Manifest, "a = [1,\n"),
+        (FileKind::Manifest, "a = { b = 1\n"),
+        (FileKind::Settings, "[registries.a\n"),
+        (FileKind::Settings, "[http]\nproxy = \"p\n"),
+        (FileKind::Credentials, "[registries.a]\ntoken = \"SECRET\n"),
+    ];
+
+    #[test]
+    fn a_syntax_error_covers_a_character_where_its_line_has_one() {
+        for (kind, text) in SYNTAX_ERRORS {
+            let problem = check(*kind, text).unwrap();
+            let line_start = text[..problem.span.start].rfind('\n').map_or(0, |at| at + 1);
+            let line = text[line_start..].lines().next().unwrap_or("");
+            assert!(
+                !problem.span.is_empty() || line.is_empty(),
+                "{text:?}: {problem:?} on {line:?}"
+            );
+            assert!(text.get(problem.span.clone()).is_some(), "{text:?}: {problem:?}");
+        }
+        let open = "[package]\nname = \"a\nversion = \"1.0.0\"\n";
+        assert_eq!(&open[check(FileKind::Manifest, open).unwrap().span], "a");
     }
 
     fn located(text: &str, message: &str, places: &[Place]) -> Problem {

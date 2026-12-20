@@ -1,7 +1,12 @@
 //! What a key or table means, in a sentence or two, with a link to the
-//! reference. Values are never repeated, as `credentials.toml` holds secrets.
+//! reference. Values of the settings files are never repeated, as
+//! `credentials.toml` holds secrets; a dependency of a manifest is described
+//! by what it names.
 
 use std::ops::Range;
+
+use fracht_core::manifest::{Dependency, GitReference};
+use fracht_core::settings::DEFAULT_REGISTRY;
 
 use crate::context::{self, Context};
 use crate::kind::FileKind;
@@ -13,26 +18,84 @@ pub struct Hover {
     pub span: Range<usize>,
 }
 
-pub fn hover(kind: FileKind, text: &str, offset: usize) -> Option<Hover> {
+/// The name and version of the package in a `path` dependency's directory, if its manifest reads.
+pub type ReadPackage<'a> = &'a dyn Fn(&str) -> Option<(String, String)>;
+
+pub fn hover(kind: FileKind, text: &str, offset: usize, read: ReadPackage<'_>) -> Option<Hover> {
     let line_start = text[..offset.min(text.len())].rfind('\n').map_or(0, |at| at + 1);
     let line_end = text[line_start..].find('\n').map_or(text.len(), |at| line_start + at);
     let line = &text[line_start..line_end];
     if let Some(header) = context::header(line) {
         let at = offset - line_start;
         let index = header.spans.iter().position(|span| span.start <= at && at <= span.end)?;
-        let doc = schema::table(kind, &header.path[..=index])?;
         let span = header.spans[index].start + line_start..header.spans[index].end + line_start;
+        if let (FileKind::Manifest, [section, name]) = (kind, &header.path[..=index])
+            && let Some(markdown) = about_dependency(text, section, name, read)
+        {
+            return Some(Hover { markdown, span });
+        }
+        let doc = schema::table(kind, &header.path[..=index])?;
         return Some(Hover { markdown: about_table(doc), span });
     }
     let word = word_at(text, offset)?;
     let (table, key) = match context::at(text, word.end) {
-        Context::Key { table, .. } => (table, text[word.clone()].to_owned()),
+        Context::Key { table, .. } => {
+            let name = text[word.clone()].to_owned();
+            if let (FileKind::Manifest, [section]) = (kind, &table[..])
+                && let Some(markdown) = about_dependency(text, section, &name, read)
+            {
+                return Some(Hover { markdown, span: word });
+            }
+            (table, name)
+        }
         Context::Value { table, key, .. } => (table, key),
-        Context::Header { .. } | Context::Nothing => return None,
+        Context::Header { .. } | Context::Condition { .. } | Context::Nothing => return None,
     };
     let doc = schema::table(kind, &table)?;
     let key = doc.key(&key)?;
     Some(Hover { markdown: about_key(doc, key), span: word })
+}
+
+/// What a dependency is, if `section` holds dependencies and the file parses.
+fn about_dependency(
+    text: &str,
+    section: &str,
+    name: &str,
+    read: ReadPackage<'_>,
+) -> Option<String> {
+    if section != "dependencies" && section != "dev-dependencies" {
+        return None;
+    }
+    let root = text.parse::<toml::Table>().ok()?;
+    let value = root.get(section)?.as_table()?.get(name)?.clone();
+    let dependency: Dependency = value.try_into().ok()?;
+    let versions = |req: &Option<fracht_core::version::VersionReq>| {
+        req.as_ref().map_or(String::new(), |req| format!(", versions `{req}`"))
+    };
+    let what = match &dependency {
+        Dependency::Registry { req, registry } => format!(
+            "From the registry `{}`, versions `{req}`.",
+            registry.as_deref().unwrap_or(DEFAULT_REGISTRY)
+        ),
+        Dependency::Path { path, req } => {
+            let found = match read(path) {
+                Some((name, version)) => format!("\n\nThere: `{name}` {version}."),
+                None => "\n\nNo package there can be read.".to_owned(),
+            };
+            format!("The package in the directory `{path}`{}.{found}", versions(req))
+        }
+        Dependency::Git { url, reference, req } => {
+            let reference = match reference {
+                GitReference::Tag(tag) => format!("tag `{tag}`"),
+                GitReference::Rev(rev) => format!("commit `{rev}`"),
+                GitReference::Branch(branch) => format!("branch `{branch}`"),
+            };
+            format!("From the git repository `{url}`, {reference}{}.", versions(req))
+        }
+        Dependency::Url { url, .. } => format!("From the archive `{url}`, checked by its SHA-256."),
+    };
+    let doc = schema::table(FileKind::Manifest, &[section.to_owned()])?;
+    Some(format!("`{name}` in `[{section}]`\n\n{what}\n\n[Reference]({})", doc.url()))
 }
 
 fn word_at(text: &str, offset: usize) -> Option<Range<usize>> {
@@ -71,7 +134,8 @@ mod tests {
     fn hover_at(kind: FileKind, text_with_cursor: &str) -> Option<(String, String)> {
         let offset = text_with_cursor.find('|').unwrap_or(text_with_cursor.len());
         let text = text_with_cursor.replacen('|', "", 1);
-        hover(kind, &text, offset).map(|found| (found.markdown, text[found.span].to_owned()))
+        let read = |path: &str| (path == "../zip").then(|| ("zip".to_owned(), "0.1.0".to_owned()));
+        hover(kind, &text, offset, &read).map(|found| (found.markdown, text[found.span].to_owned()))
     }
 
     #[test]
@@ -103,7 +167,30 @@ mod tests {
         let (markdown, _) =
             hover_at(FileKind::Manifest, "[dependencies]\nfmt = { pa|th = \"../fmt\" }\n").unwrap();
         assert!(markdown.contains("specifying-dependencies.html#forms"), "{markdown}");
-        assert_eq!(hover_at(FileKind::Manifest, "[dependencies]\nf|mt = \"1\"\n"), None);
+        assert_eq!(hover_at(FileKind::Manifest, "[dependencies]\nf|mt = \"1\n"), None);
+    }
+
+    #[test]
+    fn a_dependency_is_described_by_what_it_names() {
+        let manifest = "[package]\nname = \"a\"\nversion = \"1.0.0\"\n[dependencies]\n\
+                        zip = { path = \"../zip\" }\nfmt = \"10\"\nlz = { path = \"../lz\", version = \"1\" }\n\
+                        [dev-dependencies.gt]\ngit = \"https://e.example/gt\"\ntag = \"v1\"\n";
+        for (at, word, expected) in [
+            ("z|ip", "zip", "The package in the directory `../zip`.\n\nThere: `zip` 0.1.0."),
+            ("f|mt", "fmt", "From the registry `default`, versions `^10`."),
+            ("l|z", "lz", "`../lz`, versions `^1`.\n\nNo package there can be read."),
+            (
+                "[dev-dependencies.g|t]",
+                "gt",
+                "From the git repository `https://e.example/gt`, tag `v1`.",
+            ),
+        ] {
+            let marked = manifest.replacen(&at.replace('|', ""), at, 1);
+            let (markdown, span) = hover_at(FileKind::Manifest, &marked).unwrap();
+            assert_eq!(span, word);
+            assert!(markdown.contains(expected), "{at}: {markdown}");
+            assert!(markdown.ends_with("#dependencies-and-dev-dependencies)"), "{markdown}");
+        }
     }
 
     #[test]

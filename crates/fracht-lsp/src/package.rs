@@ -5,6 +5,8 @@
 use std::path::Path;
 
 use fracht_core::language;
+use fracht_core::manifest::{Dependency, Manifest};
+use fracht_ops::graph;
 use fracht_ops::package::{Package, PackageError};
 
 use crate::diagnose::Located;
@@ -24,6 +26,30 @@ pub fn check(manifest: &Path) -> Option<Located> {
     }
     let error = language::check(&[package.unit()], 0).err()?;
     Some(Located { message: error.to_string(), places: place::of_standard_error(&error) })
+}
+
+/// Each `path` dependency whose directory holds no package that reads, or
+/// another package than the one named, in the words of the build. Other
+/// dependencies would need the network.
+pub fn check_path_dependencies(manifest: &Path) -> Vec<Located> {
+    let (Some(root), Ok(text)) = (manifest.parent(), std::fs::read_to_string(manifest)) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = Manifest::parse(&text) else { return Vec::new() };
+    let sections =
+        [("dependencies", &parsed.dependencies), ("dev-dependencies", &parsed.dev_dependencies)];
+    let mut found = Vec::new();
+    for (section, dependencies) in sections {
+        for (name, dependency) in dependencies {
+            let Dependency::Path { path, .. } = dependency else { continue };
+            let dir = graph::path_dependency_dir(root, path);
+            if let Err(error) = graph::package_in(&parsed.package.name, name, dir) {
+                let places = place::of_path_dependency(section, name.as_str());
+                found.push(Located { message: error.to_string(), places });
+            }
+        }
+    }
+    found
 }
 
 /// The manifest's own errors are reported from the editor's text, and

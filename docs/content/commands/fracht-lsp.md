@@ -8,7 +8,7 @@ Run a language server for Fracht.toml and the settings files on stdin and stdout
 ## Synopsis
 
 ```text
-fracht lsp
+fracht lsp [--stdio]
 ```
 
 ## Description
@@ -30,12 +30,23 @@ Files are recognized by their path; the language the editor gives them does not 
 | Feature | What it does |
 |---|---|
 | Diagnostics | The mistake `fracht build` reports for the file, in its words, at the key, value or table header it concerns. A mistake that concerns no part of the file, such as a missing `[package]`, is shown on the first line. Like fracht, it reports the first mistake of a file. |
-| Package checks | When a `Fracht.toml` without mistakes is opened or saved, what fracht checks in the package's directory before it looks for a compiler: the directories of the fixed layout, that every pattern of `exclude`, `[[bin]]`, `[[test]]` and conditional `sources` matches a file, programs that clash, and a missing `cxx-std` or `c-std` for the package's sources. |
+| Package checks | When a `Fracht.toml` without mistakes is opened or saved, what fracht checks in the package's directory before it looks for a compiler: the directories of the fixed layout, that every pattern of `exclude`, `[[bin]]`, `[[test]]` and conditional `sources` matches a file, programs that clash, and a missing `cxx-std` or `c-std` for the package's sources. Also each `path` dependency: that its directory holds a `Fracht.toml` that reads, of the package the dependency names, in the words of `fracht build`, at the `path` value. Git, URL and registry dependencies are not checked, as that needs the network. |
 | Completion | Table names, the keys of a table, and values from a fixed set: `cxx-std`, `c-std`, `system`, `opt-level`, `debug`, `link`, `auth`, and the conditions of `[target.'cfg(…)']`. No package names or versions. |
-| Hover | What a key or table means, its values, and a link to the reference. |
-| Outline | Tables and keys; `[[bin]]` and `[[test]]` by their `name`. |
+| Hover | What a key or table means, its values, and a link to the reference. On the name of a dependency: where it comes from, and for a `path` dependency the name and version of the package there. |
+| Outline | Tables and keys, as described below. |
 | Go to definition | On the `path` of a dependency: that package's `Fracht.toml`. |
 | Links | The `path` of a dependency, and `git`, `url` and `index` values that start with `https://` or `http://`. |
+
+Completion replaces the whole word at the cursor, also the part after it, and offers nothing where accepting an item would break the line. Inside the quotes of `[target.'cfg(…)']` it offers the conditions.
+
+The outline, the protocol's document symbols, has this shape, which editors and extensions may rely on:
+
+- Each table is a symbol of the kind *Namespace*, with the keys set in it as its children, each of the kind *Property*. A table below another, such as `[build.cmake]`, is a child of that table, whether it has a header of its own or is written as a dotted key.
+- A key whose value is an inline table, such as a dependency `zip = { path = "../zip" }`, is a *Namespace* with that table's keys as its children.
+- An array of tables, `[[bin]]` or `[[test]]`, is an *Array* with one child of the kind *Object* per element, named by its `name`, or `#1`, `#2` and so on without one; the element's keys are its children.
+- Values are not shown. A symbol's range covers its key and value, or a table's header and keys; its selection range is the key.
+
+A diagnostic covers at least one character of its line, also for a string left open at the end of a line.
 
 For a syntax error, the command line also prints the line with a marker under the mistake; the editor marks it in the file instead. The include rule of the [package layout]({{< relref "guide/package-layout.md#include-rule" >}}) is not checked, nor anything that needs the dependencies.
 
@@ -55,7 +66,7 @@ On Linux it is supported from CentOS 7 on, that is from kernel 3.10. The Linux b
 
 ### Starting it from an editor
 
-An editor that takes a language server as a command runs `fracht lsp`, with no arguments, for TOML files, and talks to it over standard input and output. The server needs no settings and no workspace. It counts positions in UTF-16, or in UTF-8 if the editor offers that.
+An editor that takes a language server as a command runs `fracht lsp`, for TOML files, and talks to it over standard input and output. The server needs no settings and no workspace. It counts positions in UTF-16, or in UTF-8 if the editor offers that.
 
 The command ends with 0 after the protocol's `shutdown` and `exit`, and with 1 when the editor sends `exit` without `shutdown` or closes standard input without `exit`. A message that is not framed as the protocol requires ends it with 1 and an error on standard error; a message that is framed but not JSON gets an error answer and the session goes on.
 
@@ -63,6 +74,7 @@ The command ends with 0 after the protocol's `shutdown` and `exit`, and with 1 w
 
 | Option | Description |
 |---|---|
+| `--stdio` | Accepted and changes nothing: the server always uses standard input and output. Language clients built on Microsoft's library for Node pass it. |
 | `-h, --help` | Print help. |
 
 `-C` and `-v` have no effect on `fracht lsp`.

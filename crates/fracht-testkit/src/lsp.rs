@@ -110,3 +110,25 @@ pub fn diagnostics<'a>(messages: &'a [Value], uri: &str) -> &'a Vec<Value> {
 pub fn file_uri(path: &std::path::Path) -> String {
     format!("file://{}", path.display())
 }
+
+/// `text` after an editor applied the `textEdit` of a completion item,
+/// with positions counted in UTF-16 as the protocol does by default.
+pub fn accept(text: &str, item: &Value) -> String {
+    let edit = &item["textEdit"];
+    let offset = |position: &Value| {
+        let line = position["line"].as_u64().expect("a line") as usize;
+        let character = position["character"].as_u64().expect("a character") as usize;
+        let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
+        let mut units = 0;
+        let rest = &text[start..];
+        let within = rest.char_indices().find(|(_, c)| {
+            let reached = units >= character || *c == '\n';
+            units += c.len_utf16();
+            reached
+        });
+        start + within.map_or(rest.len(), |(at, _)| at)
+    };
+    let (start, end) = (offset(&edit["range"]["start"]), offset(&edit["range"]["end"]));
+    let new_text = edit["newText"].as_str().expect("the new text");
+    format!("{}{new_text}{}", &text[..start], &text[end..])
+}
