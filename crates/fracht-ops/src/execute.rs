@@ -336,7 +336,7 @@ fn perform(
 
     progress.started(action);
     // Without its fingerprint, the output of an interrupted run is never taken for valid.
-    let _ = fs::remove_file(fingerprint_path);
+    fsx::remove_file(fingerprint_path)?;
     for path in [Some(&action.output), action.depfile.as_ref()].into_iter().flatten() {
         if let Some(parent) = path.parent() {
             fsx::create_dir_all(parent)?;
@@ -419,6 +419,14 @@ mod tests {
         fn diagnostics(&self, _: &Action, _: &str) {}
     }
 
+    struct Quiet;
+
+    impl Progress for Quiet {
+        fn started(&self, _: &Action) {}
+
+        fn diagnostics(&self, _: &Action, _: &str) {}
+    }
+
     fn plan(actions: usize) -> BuildPlan {
         let dir = std::env::temp_dir().join("fracht-execute-test-that-does-not-exist");
         let action = |index: usize| Action {
@@ -450,5 +458,21 @@ mod tests {
             assert!(!failures.is_empty());
             assert!(failures[0].reason.contains("injected into action"), "{}", failures[0].reason);
         }
+    }
+
+    #[test]
+    fn a_fingerprint_that_cannot_be_removed_stops_the_build() {
+        let dir = std::env::temp_dir().join(format!("fracht-execute-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut plan = plan(1);
+        let fingerprint = dir.join("0.fingerprint");
+        fsx::write(&fingerprint.join("in-the-way"), "").unwrap();
+        plan.actions[0].fingerprint = fingerprint;
+
+        let result = execute(&plan, &Options { jobs: 1, salt: "" }, &Quiet);
+
+        let Err(ExecuteError::Io(error)) = result else { panic!("{result:?}") };
+        assert!(error.to_string().starts_with("cannot remove "), "{error}");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
