@@ -26,12 +26,24 @@ Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[
 |---|---|---|---|
 | `name` | string | required | Lowercase ASCII letters, digits, `-` and `_`. Starts with a letter. At most 64 characters. |
 | `version` | string | required | A SemVer 2.0 version, such as `"1.4.2"` or `"2.0.0-rc.1"`. |
-| `cxx-std` | string | required | The oldest C++ standard the package compiles with: `"98"`, `"11"`, `"14"`, `"17"`, `"20"`, `"23"` or `"26"`. `"03"` means `"98"`. |
+| `cxx-std` | string | required for C++ sources | The oldest C++ standard the package compiles with: `"98"`, `"11"`, `"14"`, `"17"`, `"20"`, `"23"` or `"26"`. `"03"` means `"98"`. |
+| `c-std` | string | required for C sources | The standard of the package's C sources: `"90"`, `"99"`, `"11"`, `"17"`, `"23"`, or `"gnu90"`, `"gnu99"`, `"gnu11"`, `"gnu17"`, `"gnu23"` for the GNU dialect. |
 | `description` | string | none | Free text. No command uses it yet. |
 | `license` | string | none | Free text, by convention an SPDX expression such as `MIT`. `fracht new` and `fracht init` write it. No other command uses it. |
 | `upstream-version` | string | none | The upstream version of a recipe when it is not valid SemVer, such as `1.1.1w`. No command uses it yet. |
 
-`cxx-std` is a string. fracht compiles the package and all its dependencies with this standard. Packages that depend on it need at least this standard. See [Compiler and standard]({{< relref "reference/compiler-and-standard.md" >}}).
+`cxx-std` is a string. A package that compiles a C++ file needs it: the sources of its library and programs and, for the package you build, its tests. fracht compiles the package and all its dependencies with the `cxx-std` of the package you build. Packages that depend on it need at least this standard.
+
+`c-std` is a string. A package that compiles a `.c` file needs it. fracht compiles each package's C files with that package's own `c-std`, as `-std=c99` or `-std=gnu99`; it plays no part in choosing versions. Other spellings, such as `"c99"`, `"89"` or `"18"`, are errors that name the right one.
+
+A package of headers only, and one that CMake builds, needs neither. See [Compiler and standard]({{< relref "reference/compiler-and-standard.md" >}}).
+
+```toml
+[package]
+name = "cjson"
+version = "1.7.18"
+c-std = "99"
+```
 
 ## [dependencies] and [dev-dependencies]
 
