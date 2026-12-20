@@ -19,7 +19,8 @@ build/
 │   ├── obj/         # <package>/<path>.o and .d files
 │   ├── cmake/       # <package>/: build tree and install prefix of a CMake package
 │   ├── fingerprint/
-│   └── deps/        # <name>-<version>-<hash>/, one per dependency
+│   ├── deps/        # <name>-<version>-<hash>/, one per dependency and set of features
+│   └── test/        # lib/, obj/, cmake/, fingerprint/ of what the tests need in another form
 ├── target/
 │   └── <triple>/    # one per --target, as written
 │       └── dev/     # or release/, laid out as build/dev/
@@ -31,6 +32,7 @@ build/
 | `bin/` | The programs: `<name>` of `src/main.cpp`, and one named after each program of `src/bin/` and each `[[bin]]`. The test programs: `<name>-tests` of the tests that no `[[test]]` claims, and `<name>-<test>-tests` for each `[[test]]`. |
 | `lib/`, `obj/`, `cmake/`, `fingerprint/` | The output of the package itself, of path dependencies and of vendored packages. An object file is named after its source, `obj/<package>/<path>.o`, so two programs with a `util.cpp` each in their own directory get two objects. |
 | `deps/<name>-<version>-<hash>/` | The output of one dependency whose source cannot change, with its own `lib/`, `obj/`, `cmake/` and `fingerprint/`. |
+| `test/` | The package itself and path dependencies as the tests need them where that differs from the build; see [Features](#features). Laid out like `lib/`, `obj/`, `cmake/` and `fingerprint/` above. |
 
 With `--target <triple>`, everything the compiler makes goes to `build/target/<triple>/<profile>/` instead of `build/<profile>/`, dependencies included, so builds for different targets share nothing and do not invalidate each other. `compile_commands.json` stays in `build/` and describes the most recent build, with or without `--target`. One `.lock` serves all of them.
 
@@ -76,9 +78,22 @@ Two fracht processes never build in the same `build/` at once. The second prints
 
 Every package compiles its dependencies itself, once per profile. Nothing that is compiled is shared between packages, so the built-in googletest is compiled in every package that has tests. Only the downloads and the unpacked sources are shared, in [the home directory](#the-home-directory).
 
-A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings, including the profile's `defines`, `flags` and `link-flags`, and the exact dependencies with the place each comes from. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
+A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings, including the profile's `defines`, `flags` and `link-flags`, and the exact dependencies with the place each comes from and the features that are on for each. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
 
 Path dependencies and vendored packages are built directly in `build/<profile>/`, because their source can change. No two packages of a build have the same name, so `obj/<package>/` and `cmake/<package>/` are unambiguous.
+
+## Features
+
+Every package is built with one set of [features]({{< relref "reference/manifest.md#features" >}}) per build. `fracht build` and `fracht run` use the set that the package's `[dependencies]` reach; `fracht test` uses the set that its `[dependencies]` and `[dev-dependencies]` reach, with the same features of the package itself. The two differ where a dev-dependency asks for more features of a package that the program uses too.
+
+A package that gets the same features in both sets, and whose dependencies are the same in both, is built once and serves both. Every other package that both sets reach is built twice:
+
+- A dependency whose source cannot change gets a second `deps/<name>-<version>-<hash>/`, because the hash covers the features.
+- The package itself and path dependencies get their second form in `build/<profile>/test/`. A package that the build needs in another form because one of its dependencies differs counts too: the package itself, whenever any of its dependencies differs.
+
+The programs link the first form, the test programs the second. Neither overwrites the other, so `fracht build` after `fracht test` compiles nothing that `fracht build` compiled before, and the other way round. A package that only the tests reach is built in its usual place.
+
+`build/compile_commands.json` lists each source once: the sources of the library and the programs as `fracht build` compiles them, the test sources as `fracht test` does.
 
 ## The home directory
 

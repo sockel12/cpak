@@ -13,14 +13,17 @@ fracht tree [OPTIONS]
 
 ## Description
 
-`fracht tree` prints the resolved dependencies of the package as a tree. The text in parentheses is the source of each package: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies. `features:` lists the [features]({{< relref "reference/manifest.md#features" >}}) that are on for a package, if any are.
+`fracht tree` prints the dependencies that `fracht test` builds as a tree. The text in parentheses is the source of each package: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies, `[tests]` a dependency that only the tests switch on. `features:` lists the [features]({{< relref "reference/manifest.md#features" >}}) that are on for a package in `fracht build`, if any are; `with tests:` follows where `fracht test` builds it with others.
 
 ```text
 http 1.0.0 features: default, tls
-└── zip 1.3.1 (default) features: default, fast
+├── zip 1.3.1 (default) features: default, fast; with tests: default, fast, small
+├── openssl 3.0.0 (default)
+└── mock 1.0.0 (default) [dev]
+    └── zip 1.3.1 (default) features: default, fast; with tests: default, fast, small
 ```
 
-`--features`, `--all-features` and `--no-default-features` choose the features of the package as for `fracht build`. A dependency is shown with its default features.
+`--features`, `--all-features` and `--no-default-features` choose the features of the package as for `fracht build`. An optional dependency that no feature switches on is not shown.
 
 The command may write `Fracht.lock`.
 

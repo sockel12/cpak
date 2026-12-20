@@ -47,9 +47,15 @@ The file holds one JSON object per line, one line per version, in any order. Bla
 | `name` | Package name: lowercase letters, digits, `-` and `_`; starts with a letter; at most 64 characters. |
 | `vers` | SemVer 2.0 version. |
 | `cxx-std` | Optional. The oldest C++ standard the version needs of the packages that use it: `98`, `11`, `14`, `17`, `20`, `23` or `26`, or `gnu98` … `gnu26` as the package names it. Only the number counts when versions are chosen. Absent for a package without `cxx-std`, and for a library in C whose only C++ is its tests. A version without it fits any standard. |
-| `deps` | Optional. Dependencies, each with `name`, `req` (a version requirement) and optionally `registry`, the configured name of another registry. Development dependencies are not listed. |
+| `deps` | Optional. Dependencies, each with `name`, `req` (a version requirement) and optionally `registry`, the configured name of another registry, `optional` (`true` if it is [optional]({{< relref "reference/manifest.md#optional-dependencies" >}})), `features` (the features asked of it) and `default-features` (`false` if its `default` is left off). Each of the last three is written only where it differs from its default: `false`, empty and `true`. Development dependencies are not listed. |
+| `features` | Optional. The package's [`[features]`]({{< relref "reference/manifest.md#features" >}}) table as written, such as `{"default":["tls"],"tls":["dep:openssl","curl/ssl"]}`. |
 | `sha256` | SHA-256 of the archive, 64 lowercase hexadecimal digits. |
 | `yanked` | Optional, default `false`. `true` hides the version from new resolutions. Lockfiles that name it keep working. |
+| `v` | Optional, default `1`. The format of the line. A line that uses `features`, `optional`, `features` of a dependency or `default-features` says `2`. A client passes over lines of a format newer than it knows, as if the version were not published, rather than read them wrong. |
+
+```json
+{"name":"http","vers":"1.0.0","cxx-std":"17","deps":[{"name":"openssl","req":"^3","optional":true}],"features":{"tls":["dep:openssl"]},"sha256":"…","yanked":false,"v":2}
+```
 
 Clients ignore unknown keys. A dependency without `registry` is looked up in the registry where the entry was found. A `registry` is a name, not an address: a client looks it up in its own `config.toml`, so publisher and users must use the same name for the same registry. A client that does not know the name stops and says which index line asks for it. `fracht publish` writes `registry` for every dependency that does not come from the registry it publishes to.
 

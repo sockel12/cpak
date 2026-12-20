@@ -13,7 +13,7 @@ fracht fetch [OPTIONS]
 
 ## Description
 
-`fracht fetch` resolves the dependencies and downloads all of them into `~/.fracht`, so that later builds can run with `--offline`.
+`fracht fetch` resolves the dependencies and downloads all of them into `~/.fracht`, so that later builds can run with `--offline`. It takes everything in `Fracht.lock`, also the [optional dependencies]({{< relref "reference/manifest.md#optional-dependencies" >}}) that only some features switch on, so that a build with any `--features` works offline.
 
 ## Options
 

@@ -13,7 +13,7 @@ fracht vendor [OPTIONS]
 
 ## Description
 
-`fracht vendor` copies the sources of every dependency that comes from a registry, a URL or git into `vendor/<name>-<version>/`. Path dependencies and the built-in googletest are not copied.
+`fracht vendor` copies the sources of every dependency that comes from a registry, a URL or git into `vendor/<name>-<version>/`. Path dependencies and the built-in googletest are not copied. It takes everything in `Fracht.lock`, also the [optional dependencies]({{< relref "reference/manifest.md#optional-dependencies" >}}) that only some features switch on.
 
 Builds use `vendor/` for a package when `Fracht.lock` records its version. Commit `vendor/` together with `Fracht.lock`.
 
