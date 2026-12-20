@@ -1,8 +1,10 @@
 //! What fracht knows about the compiler it drives.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::c_std::CStd;
 use crate::target::Triple;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +96,16 @@ impl fmt::Display for Driver {
     }
 }
 
+/// How a compiler is asked for a standard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StdFlag {
+    /// The complete flag, e.g. `-std=c++17`.
+    pub flag: String,
+    /// False if the compiler only knows the standard under its draft name,
+    /// which means its support is partial.
+    pub complete: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolchain {
     pub cxx: Driver,
@@ -101,11 +113,10 @@ pub struct Toolchain {
     pub ar: PathBuf,
     pub id: CompilerId,
     pub target: Triple,
-    /// The complete flag for the project's standard, e.g. `-std=c++17`.
-    pub std_flag: String,
-    /// False if the compiler only knows the standard under its draft name,
-    /// which means its support is partial.
-    pub std_complete: bool,
+    /// The C++ standard of the whole graph; `None` if the root package sets none.
+    pub cxx_std: Option<StdFlag>,
+    /// The C standards the packages ask for, each package its own.
+    pub c_stds: BTreeMap<CStd, StdFlag>,
 }
 
 impl Toolchain {
@@ -117,7 +128,8 @@ impl Toolchain {
     /// Changes whenever objects built earlier may no longer be compatible.
     pub fn identity(&self) -> String {
         let cxx = self.cxx.program.display();
-        let mut identity = format!("{} {} {cxx} {}", self.id, self.target, self.std_flag);
+        let std_flag = self.cxx_std.as_ref().map_or("", |std| std.flag.as_str());
+        let mut identity = format!("{} {} {cxx} {std_flag}", self.id, self.target);
         for arg in self.cxx.args.iter().chain(&self.cc.args) {
             identity.push(' ');
             identity.push_str(arg);
@@ -153,8 +165,8 @@ mod tests {
             ar: "/bin/ar".into(),
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
             target: Triple::new(" x86_64-pc-linux-gnu".to_owned()),
-            std_flag: "-std=c++17".to_owned(),
-            std_complete: true,
+            cxx_std: Some(StdFlag { flag: "-std=c++17".to_owned(), complete: true }),
+            c_stds: BTreeMap::new(),
         };
         assert_eq!(toolchain.driver(true).to_string(), "/bin/ccache gcc");
         assert_eq!(toolchain.driver(false).to_string(), "/bin/g++");

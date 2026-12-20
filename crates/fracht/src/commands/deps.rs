@@ -1,14 +1,14 @@
 use std::path::Path;
 
 use fracht_core::brand;
-use fracht_core::lockfile::{GitSource, LockedPackage, Lockfile};
+use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{self, DEPENDENCIES, DEV_DEPENDENCIES, NewDependency};
-use fracht_core::name::PackageName;
+use fracht_core::name::{PackageName, package_id};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
-use fracht_ops::builtin;
 use fracht_ops::fsx;
-use fracht_ops::graph::{self, Graph, Locking, Node, Origin, UPSTREAM_DIR, VENDOR_DIR};
+use fracht_ops::graph::{self, Graph, Locking, Node, Origin};
+use fracht_ops::package::{UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
 use crate::workspace::{self, NetworkOptions};
@@ -95,12 +95,12 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let mut copied = 0;
     for node in &graph.nodes {
         // Built-in packages travel with the executable.
-        let embedded = node.origin == Origin::Registry(builtin::REGISTRY.to_owned());
+        let embedded = node.origin == Origin::Builtin;
         if !node.origin.is_immutable() || embedded {
             continue;
         }
         let package = &node.package.manifest.package;
-        let target = vendor_dir.join(vendor::dir_name(&package.name, &package.version));
+        let target = vendor_dir.join(package_id(&package.name, &package.version));
         fsx::remove_dir_all(&target)?;
         fsx::copy_dir(&node.package.root, &target)?;
         if node.package.source_root != node.package.root {
@@ -177,7 +177,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
                     let offered = graph::offered(&session, &name, args.registry.as_deref())?;
                     let usable = offered.iter().filter(|candidate| {
                         !candidate.yanked
-                            && candidate.cxx_std <= standard
+                            && fracht_core::resolve::fits(candidate.cxx_std, standard)
                             && candidate.version.pre.is_empty()
                     });
                     let newest: Option<&Version> = usable.map(|candidate| &candidate.version).max();
@@ -212,7 +212,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
 fn no_version(
     name: &PackageName,
     offered: usize,
-    standard: fracht_core::cxx_std::CxxStd,
+    standard: Option<fracht_core::cxx_std::CxxStd>,
     unconfigured: Option<&Path>,
 ) -> String {
     if offered == 0 {
@@ -224,8 +224,9 @@ fn no_version(
         });
         format!("`{name}` was not found in any source{}", hint.unwrap_or_default())
     } else {
+        let with = standard.map(|standard| format!(" with {standard}")).unwrap_or_default();
         format!(
-            "none of the {offered} versions of `{name}` can be used with {standard}; name a requirement with `{name}@<req>` to see why"
+            "none of the {offered} versions of `{name}` can be used{with}; name a requirement with `{name}@<req>` to see why"
         )
     }
 }
@@ -274,10 +275,10 @@ struct Locked {
 }
 
 impl Locked {
-    fn new(name: &PackageName, version: &Version, source: Option<&str>) -> Self {
-        let source = match source.map(|source| (source, GitSource::parse(source))) {
-            Some((_, Some(git))) => git.commit.chars().take(7).collect(),
-            Some((source, None)) => source.to_owned(),
+    fn new(name: &PackageName, version: &Version, source: Option<&LockedSource>) -> Self {
+        let source = match source {
+            Some(LockedSource::Git(git)) => git.commit.chars().take(7).collect(),
+            Some(source) => source.to_string(),
             None => "path".to_owned(),
         };
         Self { name: name.to_string(), version: version.to_string(), source }
@@ -287,14 +288,14 @@ impl Locked {
 fn versions(graph: &Graph) -> Vec<Locked> {
     let package = |node: &Node| {
         let package = &node.package.manifest.package;
-        Locked::new(&package.name, &package.version, node.origin.source().as_deref())
+        Locked::new(&package.name, &package.version, node.origin.source().as_ref())
     };
     graph.nodes.iter().skip(1).map(package).collect()
 }
 
 fn locked(lockfile: &Lockfile) -> Vec<Locked> {
     let package = |package: &LockedPackage| {
-        Locked::new(&package.name, &package.version, package.source.as_deref())
+        Locked::new(&package.name, &package.version, package.source.as_ref())
     };
     lockfile.packages.iter().map(package).collect()
 }
@@ -335,9 +336,10 @@ fn render(graph: &Graph) -> String {
         let origin = match &node.origin {
             Origin::Root => String::new(),
             Origin::Path => format!(" ({})", node.package.root.display()),
+            Origin::Builtin => format!(" ({})", LockedSource::Builtin),
             Origin::Registry(registry) => format!(" ({registry})"),
             Origin::Url(url) => format!(" ({url})"),
-            Origin::Git { url, commit, .. } => {
+            Origin::Git(GitSource { url, commit, .. }) => {
                 format!(" ({url}#{})", &commit[..commit.len().min(10)])
             }
             Origin::Vendored(_) => format!(" ({VENDOR_DIR})"),

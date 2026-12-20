@@ -2,6 +2,7 @@
 //! build, on any machine, uses the same ones.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -26,9 +27,8 @@ pub struct Lockfile {
 pub struct LockedPackage {
     pub name: PackageName,
     pub version: Version,
-    /// The registry the package came from, `url+<url>`, or a [`GitSource`].
     /// Absent for path dependencies.
-    pub source: Option<String>,
+    pub source: Option<LockedSource>,
     pub checksum: Option<Sha256>,
 }
 
@@ -86,6 +86,59 @@ impl Lockfile {
     }
 }
 
+/// Where a locked package came from, as `source` in the lockfile spells it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum LockedSource {
+    /// Shipped inside the executable: `builtin`.
+    Builtin,
+    /// The name of the registry.
+    Registry(String),
+    /// `url+<url>`.
+    Url(String),
+    Git(GitSource),
+    /// A `git+` source this version cannot read, such as one without a
+    /// reference. The package counts as not locked; the text is kept so that
+    /// it can be shown and compared.
+    Unreadable(String),
+}
+
+const BUILTIN: &str = "builtin";
+const URL_PREFIX: &str = "url+";
+const GIT_PREFIX: &str = "git+";
+
+impl From<String> for LockedSource {
+    fn from(source: String) -> Self {
+        if source == BUILTIN {
+            Self::Builtin
+        } else if let Some(url) = source.strip_prefix(URL_PREFIX) {
+            Self::Url(url.to_owned())
+        } else if source.starts_with(GIT_PREFIX) {
+            GitSource::parse(&source).map_or(Self::Unreadable(source), Self::Git)
+        } else {
+            Self::Registry(source)
+        }
+    }
+}
+
+impl From<LockedSource> for String {
+    fn from(source: LockedSource) -> Self {
+        source.to_string()
+    }
+}
+
+impl fmt::Display for LockedSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Builtin => f.write_str(BUILTIN),
+            Self::Registry(registry) => f.write_str(registry),
+            Self::Url(url) => write!(f, "{URL_PREFIX}{url}"),
+            Self::Git(git) => f.write_str(&git.render()),
+            Self::Unreadable(source) => f.write_str(source),
+        }
+    }
+}
+
 /// Where a package from git came from: `git+<url>?tag=<tag>#<commit>`, with
 /// `branch` or `rev` in place of `tag` as the manifest says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,8 +149,8 @@ pub struct GitSource {
 }
 
 impl GitSource {
-    pub fn parse(source: &str) -> Option<Self> {
-        let (location, commit) = source.strip_prefix("git+")?.rsplit_once('#')?;
+    fn parse(source: &str) -> Option<Self> {
+        let (location, commit) = source.strip_prefix(GIT_PREFIX)?.rsplit_once('#')?;
         // git refuses `?` in the names of tags and branches.
         let (url, query) = location.rsplit_once('?')?;
         let reference = match query.split_once('=')? {
@@ -109,13 +162,13 @@ impl GitSource {
         Some(Self { url: url.to_owned(), reference, commit: commit.to_owned() })
     }
 
-    pub fn render(&self) -> String {
+    fn render(&self) -> String {
         let query = match &self.reference {
             GitReference::Tag(tag) => format!("?tag={tag}"),
             GitReference::Branch(branch) => format!("?branch={branch}"),
             GitReference::Rev(rev) => format!("?rev={rev}"),
         };
-        format!("git+{}{query}#{}", self.url, self.commit)
+        format!("{GIT_PREFIX}{}{query}#{}", self.url, self.commit)
     }
 }
 
@@ -136,7 +189,7 @@ mod tests {
         LockedPackage {
             name: name.parse().unwrap(),
             version: version.parse().unwrap(),
-            source: source.map(str::to_owned),
+            source: source.map(|source| LockedSource::from(source.to_owned())),
             checksum: None,
         }
     }
@@ -183,6 +236,31 @@ mod tests {
         assert_eq!(GitSource::parse("git+https://example.com/g.git#abc"), None);
         assert_eq!(GitSource::parse("git+https://example.com/g.git?x=1#abc"), None);
         assert_eq!(GitSource::parse("default"), None);
+    }
+
+    #[test]
+    fn every_source_reads_as_its_kind_and_renders_back_unchanged() {
+        let git = GitSource {
+            url: "https://example.com/g.git".to_owned(),
+            reference: GitReference::Branch("main".to_owned()),
+            commit: "abc".to_owned(),
+        };
+        for (text, source) in [
+            ("builtin", LockedSource::Builtin),
+            ("default", LockedSource::Registry("default".to_owned())),
+            (
+                "url+https://example.com/a.tar.gz",
+                LockedSource::Url("https://example.com/a.tar.gz".to_owned()),
+            ),
+            ("git+https://example.com/g.git?branch=main#abc", LockedSource::Git(git)),
+            (
+                "git+https://example.com/g.git#abc",
+                LockedSource::Unreadable("git+https://example.com/g.git#abc".to_owned()),
+            ),
+        ] {
+            assert_eq!(LockedSource::from(text.to_owned()), source, "{text}");
+            assert_eq!(source.to_string(), text);
+        }
     }
 
     #[test]

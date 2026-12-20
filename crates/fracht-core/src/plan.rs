@@ -5,13 +5,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::c_std::CStd;
 use crate::checksum::Sha256;
 use crate::cmake::{self, ImportedPackage, ToolchainFile};
 use crate::cxx_std::CxxStd;
 use crate::layout::{self, Program};
 use crate::manifest::{LinkMode, Lists, OptLevel, Profile};
 use crate::name::PackageName;
-use crate::toolchain::Toolchain;
+use crate::toolchain::{StdFlag, Toolchain};
 
 /// One package as the planner sees it. All directories are absolute.
 #[derive(Clone, Debug, Default)]
@@ -47,6 +48,10 @@ pub struct Unit {
     /// Indices into the unit list.
     pub dependencies: Vec<usize>,
     pub dev_dependencies: Vec<usize>,
+    /// The standard of its C sources.
+    pub c_std: Option<CStd>,
+    /// The standard it names for C++. What it is compiled with is the root's.
+    pub cxx_std: Option<CxxStd>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -73,7 +78,8 @@ pub struct PlanInput<'a> {
     pub units: &'a [Unit],
     pub root: usize,
     pub toolchain: &'a Toolchain,
-    pub cxx_std: CxxStd,
+    /// The C++ standard of the whole graph, the root's.
+    pub cxx_std: Option<CxxStd>,
     pub cmake: &'a Path,
     pub profile: &'a Profile,
     pub out_dir: &'a Path,
@@ -349,6 +355,7 @@ impl Planner<'_> {
         let contents = ToolchainFile {
             toolchain: input.toolchain,
             cxx_std: input.cxx_std,
+            c_std_flag: self.c_std_flag(index),
             flags: &flags,
             link_flags: &profile.lists.link_flags,
             exported_flags: &self.inherited(List::Flags, &closure),
@@ -451,9 +458,8 @@ impl Planner<'_> {
         let depfile = object.with_extension("d");
 
         let mut args = Vec::new();
-        if !is_c {
-            args.push(toolchain.std_flag.clone());
-        }
+        let std_flag = if is_c { self.c_std_flag(index) } else { toolchain.cxx_std.as_ref() };
+        args.extend(std_flag.map(|std| std.flag.clone()));
         args.extend(profile_flags(profile));
         // Warnings in someone else's code are not the user's to fix.
         args.extend(if is_root && !unit.is_recipe {
@@ -605,6 +611,13 @@ impl Planner<'_> {
         self.entries(&layers, list).cloned().collect()
     }
 
+    /// Each unit's C sources are compiled with its own standard; the
+    /// toolchain has the flag of every standard the units name.
+    fn c_std_flag(&self, unit: usize) -> Option<&StdFlag> {
+        let toolchain = self.input.toolchain;
+        self.input.units[unit].c_std.and_then(|std| toolchain.c_stds.get(&std))
+    }
+
     fn out_dir(&self, unit: usize) -> &Path {
         self.input.units[unit].out_dir.as_deref().unwrap_or(self.input.out_dir)
     }
@@ -727,6 +740,7 @@ fn path_arg(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::c_std::CYear;
     use crate::manifest::{Manifest, ProfileKind};
     use crate::target::Triple;
     use crate::toolchain::{CompilerId, Driver, Vendor};
@@ -738,8 +752,12 @@ mod tests {
             ar: "/tc/ar".into(),
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
             target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
-            std_flag: "-std=c++17".to_owned(),
-            std_complete: true,
+            cxx_std: Some(StdFlag { flag: "-std=c++17".to_owned(), complete: true }),
+            c_stds: [(
+                CStd::gnu(CYear::C99),
+                StdFlag { flag: "-std=gnu99".to_owned(), complete: true },
+            )]
+            .into(),
         }
     }
 
@@ -767,7 +785,7 @@ mod tests {
             units,
             root: 0,
             toolchain: &toolchain,
-            cxx_std: CxxStd::Cxx17,
+            cxx_std: Some(CxxStd::Cxx17),
             cmake: Path::new("/tc/cmake"),
             profile: &profile(ProfileKind::Dev),
             out_dir: Path::new("/work/app/build/dev"),
@@ -856,7 +874,7 @@ mod tests {
             units: &[app, c_unit("zlib", vec![])],
             root: 0,
             toolchain: &toolchain,
-            cxx_std: CxxStd::Cxx17,
+            cxx_std: Some(CxxStd::Cxx17),
             cmake: Path::new("/tc/cmake"),
             profile: &profile(ProfileKind::Dev),
             out_dir: Path::new("/work/app/build/dev"),
@@ -1200,7 +1218,7 @@ mod tests {
             units: &units,
             root: 0,
             toolchain: &toolchain,
-            cxx_std: CxxStd::Cxx17,
+            cxx_std: Some(CxxStd::Cxx17),
             cmake: Path::new("/tc/cmake"),
             profile: &profile,
             out_dir: Path::new("/work/app/build/dev"),
@@ -1275,7 +1293,7 @@ mod tests {
             units: &[app],
             root: 0,
             toolchain: &toolchain,
-            cxx_std: CxxStd::Cxx17,
+            cxx_std: Some(CxxStd::Cxx17),
             cmake: Path::new("/tc/cmake"),
             profile: &Manifest::parse(manifest).unwrap().profile(ProfileKind::Release),
             out_dir: Path::new("/out"),
@@ -1289,6 +1307,31 @@ mod tests {
             joined(compile_c)
         );
         assert!(joined(plan.actions.last().unwrap()).contains(" -static "));
+    }
+
+    #[test]
+    fn c_sources_get_their_packages_standard_and_cxx_sources_the_graphs() {
+        let gnu99 = Some(CStd::gnu(CYear::C99));
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            library_sources: vec!["src/legacy.c".to_owned()],
+            dependencies: vec![1],
+            c_std: gnu99,
+            ..native("app")
+        };
+        let zlib = Unit { library_sources: vec!["src/zlib.c".to_owned()], ..native("zlib") };
+        let plan = planned(&[app, zlib], false);
+        let args = |subject: &str| {
+            let action = plan.actions.iter().find(|a| a.subject == subject).unwrap();
+            joined(action)
+        };
+        assert!(
+            args("app src/legacy.c").starts_with("-std=gnu99 -O0"),
+            "{}",
+            args("app src/legacy.c")
+        );
+        assert!(args("app src/main.cpp").starts_with("-std=c++17 -O0"));
+        assert!(args("zlib src/zlib.c").starts_with("-O0"), "a unit without c-std gets no flag");
     }
 
     #[test]

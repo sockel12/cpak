@@ -13,13 +13,10 @@ use fracht_core::layout;
 
 use crate::fsx::{self, BadLink, BadLinks, Hidden, IoError, Kind, Links, Vanished, Walk};
 use crate::git::{Git, RunError};
-use crate::graph::{UPSTREAM_DIR, VENDOR_DIR};
-use crate::package::Package;
+use crate::package::{OWN_DIRS, OWN_FILES, Package};
 
 /// Top-level files that travel with the sources if present.
 const DOCUMENT_PREFIXES: [&str; 4] = ["LICENSE", "COPYING", "NOTICE", "README"];
-/// Top-level directories that fracht fills itself, besides `build/`.
-const OWN_DIRS: [&str; 2] = [VENDOR_DIR, UPSTREAM_DIR];
 
 pub struct Packed {
     pub archive: Vec<u8>,
@@ -50,14 +47,8 @@ pub enum PackError {
 
 pub fn pack(package: &Package) -> Result<Packed, PackError> {
     let (ignored_by_git, notes) = git_files(&package.root)?;
-    // A CMake project may lie below `build/`, as zstd's does in `build/cmake`;
-    // then only what fracht itself writes there stays out.
-    let cmake_dir = package.cmake_source_dir();
-    let keeps_build = package.manifest.source.is_none()
-        && package.is_built_by_cmake()
-        && cmake_dir
-            .strip_prefix(&package.root)
-            .is_ok_and(|dir| dir.starts_with(layout::BUILD_DIR));
+    let keeps_build =
+        package.manifest.source.is_none() && package.cmake_project_in_build_dir().is_some();
     let all = collect(&package.root, ignored_by_git.as_ref(), keeps_build)?;
     let is_document = |name: &str| DOCUMENT_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
     let in_dir = |file: &str, dirs: &[&str]| {
@@ -85,8 +76,8 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
         })
         .collect::<Result<Vec<_>, IoError>>()?;
     let archive = archive::pack(&entries)?;
-    let entry = IndexEntry::from_manifest(&package.manifest, Sha256::of(&archive))?;
-    let files = found.into_iter().map(|found| found.path).collect();
+    let files: Vec<String> = found.into_iter().map(|found| found.path).collect();
+    let entry = IndexEntry::from_manifest(&package.manifest, &files, Sha256::of(&archive))?;
     Ok(Packed { archive, entry, files, notes })
 }
 
@@ -172,9 +163,8 @@ fn collect(
         let build_output = parent == layout::BUILD_DIR && layout::BUILD_OUTPUTS.contains(&name);
         let own = build_output
             || parent.is_empty()
-                && (OWN_DIRS.contains(&name)
-                    || name == brand::LOCK_FILE
-                    || (name == layout::BUILD_DIR && !keeps_build));
+                && (OWN_FILES.contains(&name)
+                    || OWN_DIRS.contains(&name) && (name != layout::BUILD_DIR || !keeps_build));
         if own {
             return Ok(false);
         }

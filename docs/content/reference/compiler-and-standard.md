@@ -1,9 +1,9 @@
 ---
 title: Compiler and standard
 weight: 30
-summary: How fracht finds the compiler and applies cxx-std.
+summary: How fracht finds the compiler and applies cxx-std and c-std.
 ---
-This page covers how fracht finds the compiler, archiver and C compiler, how `cxx-std` is applied, and what `fracht doctor` reports.
+This page covers how fracht finds the compiler, archiver and C compiler, how `cxx-std` and `c-std` are applied, and what `fracht doctor` reports.
 
 ## Finding the compiler
 
@@ -16,13 +16,27 @@ As in make, `CXX` and `CC` may hold a command with arguments, such as `ccache g+
 
 The C compiler for `.c` files comes from `CC`. Otherwise it is the sibling of the C++ driver (`g++` gives `gcc`, `clang++-18` gives `clang-18`, and a cross prefix is kept), else `cc`, `gcc` or `clang` in `PATH`. With a launcher such as `CXX="ccache g++"`, the same launcher runs the sibling, `ccache gcc`; other arguments of `CXX` do not carry over to the C compiler. The archiver comes from `AR`. Otherwise it is the one that belongs to the compiler: for a Clang that is not Apple's, `llvm-ar` next to it (`clang++-18` gives `llvm-ar-18`, then `llvm-ar`); for a cross GCC such as `arm-linux-gnueabihf-g++`, `arm-linux-gnueabihf-ar` and then `arm-linux-gnueabihf-gcc-ar` next to it. With a launcher, the compiler is the program it launches, looked for in `PATH` if it has no directory. Then comes `ar` next to the compiler, then `<prefix>ar` and `ar` in `PATH`. Apple Clang and a GCC without a prefix, such as the system's, get `ar` next to them as before. `fracht doctor` shows the archiver it found.
 
-fracht recognizes GCC, Clang and Apple Clang. Any other program is rejected as not behaving like a C++ compiler. It finds the supported standards by asking the compiler which `-std=` flags it accepts.
+fracht recognizes GCC, Clang and Apple Clang. Any other program is rejected as not behaving like a C++ compiler. It finds the supported standards by asking the compiler which `-std=` flags it accepts: the C++ compiler for `cxx-std`, the C compiler for each `c-std` the build needs.
 
 fracht also asks the compiler for its target with `-dumpmachine`, such as `x86_64-pc-linux-gnu` or `arm64-apple-darwin25.1.0`. The operating system and processor in it, together with the kind of compiler (`gcc`, or `clang` for Clang and Apple Clang), decide which [`[target.'cfg(…)']` tables]({{< relref "reference/manifest.md#target" >}}) of the package and its dependencies apply. The target is that of the compiler, not of the machine fracht runs on.
 
 ## cxx-std
 
-`cxx-std` in `[package]` is the oldest C++ standard the package compiles with. Valid values are `"98"`, `"11"`, `"14"`, `"17"`, `"20"`, `"23"` and `"26"`. fracht compiles the package and every dependency with `-std=c++<N>`.
+`cxx-std` in `[package]` is the oldest C++ standard the package compiles with. Valid values are `"98"`, `"11"`, `"14"`, `"17"`, `"20"`, `"23"` and `"26"`. fracht compiles the package and every dependency with `-std=c++<N>`, the standard of the package you build.
+
+A package that compiles a C++ file needs `cxx-std`: a file of its library or programs, or of its tests when it is the package you build. Otherwise it is an error that names the file:
+
+```text
+error: package `cjson` has the C++ source tests/cjson_test.cpp, but no C++ standard
+  add cxx-std = "17" to [package] in its Fracht.toml, or the oldest standard the code compiles with
+```
+
+A package without C++ sources, such as a program in C, needs no `cxx-std`. If it has none and a dependency is compiled as C++, there is no standard for the build, and fracht stops. The built-in googletest is C++, so a package whose tests use it has C++ test sources and a `cxx-std`.
+
+```text
+error: package `googletest` is compiled as C++ and needs C++17, but package `cjson` names no C++ standard, and the whole build uses the C++ standard of `cjson`
+  add cxx-std = "17" to [package] in the Fracht.toml of `cjson`
+```
 
 If the compiler does not accept the standard, fracht stops:
 
@@ -45,6 +59,41 @@ warning: GCC 4.4.7 knows C++11 only as a draft (-std=c++0x); parts of the standa
 
 Each version of a dependency has its own `cxx-std`. When your package is set to C++14, versions that need C++17 are passed over, and an older version is used if the requirement allows it. If none is left, the error names the version and the standard it needs. The built-in googletest follows the same rule; see [Testing]({{< relref "guide/testing.md" >}}).
 
+A dependency counts as needing its `cxx-std` if its library or programs have C++ sources, or if it compiles no library, as a package of headers may be C++. A library in C whose only C++ is its tests needs no C++ standard of the packages that use it, and fits any. A package without `cxx-std` takes versions that need any standard; whether they build is decided when they are compiled.
+
+## c-std
+
+`c-std` in `[package]` is the standard of the package's C sources. Valid values are `"90"`, `"99"`, `"11"`, `"17"` and `"23"` for strict ISO C, and `"gnu90"`, `"gnu99"`, `"gnu11"`, `"gnu17"` and `"gnu23"` for the GNU dialect. A package that compiles a `.c` file needs it; otherwise the error names the file:
+
+```text
+error: package `cjson` has the C source src/cjson.c, but no C standard
+  add c-std = "11" to [package] in its Fracht.toml, or the standard the code is written for: 90, 99, 11, 17, 23, or gnu90, gnu99, gnu11, gnu17, gnu23 for the GNU dialect
+```
+
+Unlike `cxx-std`, `c-std` applies to the package alone: each package's C files are compiled with its own `-std=`, a dependency's with the dependency's. It does not affect which versions are chosen. Strict ISO C hides functions that the C standard does not define, such as POSIX `strdup`, unless the code defines a feature macro such as `_POSIX_C_SOURCE`; code written for the compiler's default needs the GNU dialect.
+
+The flag fracht passes is the final name if the C compiler accepts it, else the draft name: `c9x`, `c1x` and `c2x` (`gnu9x`, `gnu1x`, `gnu2x`). C90 is passed as `-std=c89` (`gnu89`), which GCC before 4.5 knows and every other compiler accepts as well. A draft name gives the same kind of warning as for C++:
+
+```text
+warning: GCC 4.6.4 knows C11 only as a draft (-std=c1x); parts of the standard may be missing
+  package `cjson` asks for it with `c-std`; an older standard avoids the draft
+```
+
+If the C compiler accepts neither, fracht stops:
+
+```text
+error: GCC 4.4.7 (/usr/bin/gcc) does not support C11, which package `cjson` requires
+  the newest C standard it accepts is C99
+  set CC to a newer compiler or lower `c-std` in the manifest of `cjson`
+```
+
+| Compiler | C99 | C11 | C17 | C23 |
+|---|---|---|---|---|
+| GCC | every version | 4.7 (draft from 4.6) | 8 | 14 (draft from 9) |
+| Clang | every version | 3.1 (draft 3.0) | 6 | 18 (draft from 9) |
+
+Only the standards that packages compiling C ask for are probed, each once per build.
+
 ## Linking
 
 `[profile.dev]` and `[profile.release]` have a `link` key: `dynamic` (default), `static-runtime` or `static`. See [the manifest]({{< relref "reference/manifest.md" >}}).
@@ -63,6 +112,7 @@ Compiler
   target     arm64-apple-darwin27.2.0
   cfg        os = "macos", arch = "aarch64", compiler = "clang", unix
   standards  C++98, C++11, C++14, C++17, C++20, C++23, C++26
+             C90, C99, C11, C17, C23
   cc         /usr/bin/cc
   ar         /usr/bin/ar
 
@@ -79,7 +129,9 @@ Package
   cxx-std  C++17, supported by Apple Clang 21.0.0
 ```
 
-Inside a package, `fracht doctor` also reports the package, whether the compiler supports its `cxx-std`, and whether the tools meet the `[tools]` requirements. It exits with 1 if there is a problem: no compiler, an unsupported standard, an unreadable manifest, or a tool that does not satisfy a `[tools]` requirement. A tool that is merely missing is not a problem.
+The second line of `standards` lists the C standards of the C compiler, with its name in front if it is another compiler than the C++ one.
+
+Inside a package, `fracht doctor` also reports the package, whether the compiler supports its `cxx-std` and the C compiler its `c-std`, and whether the tools meet the `[tools]` requirements. It exits with 1 if there is a problem: no compiler, an unsupported `cxx-std` or `c-std`, an unreadable manifest, or a tool that does not satisfy a `[tools]` requirement. A tool that is merely missing is not a problem.
 
 The `cfg` line shows what the conditions of `[target.'cfg(…)']` tables are evaluated against: `os`, `arch` and `compiler`, and `unix` or `windows` where one of them holds. A part of the target that fracht does not know is shown as `os unknown` or `arch unknown`.
 

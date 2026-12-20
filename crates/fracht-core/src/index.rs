@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::checksum::Sha256;
 use crate::cxx_std::CxxStd;
+use crate::language;
+use crate::layout::{self, Sources};
 use crate::manifest::{Dependency, Manifest};
 use crate::name::PackageName;
 use crate::settings::DEFAULT_REGISTRY;
@@ -34,8 +36,10 @@ impl RegistryConfig {
 pub struct IndexEntry {
     pub name: PackageName,
     pub vers: Version,
-    #[serde(rename = "cxx-std")]
-    pub cxx_std: CxxStd,
+    /// The C++ standard the package asks of its dependents; see
+    /// [`language::offered_cxx_std`]. None for a library of C.
+    #[serde(rename = "cxx-std", default, skip_serializing_if = "Option::is_none")]
+    pub cxx_std: Option<CxxStd>,
     #[serde(default)]
     pub deps: Vec<IndexDependency>,
     /// Digest of the package archive.
@@ -64,7 +68,12 @@ pub enum IndexError {
 }
 
 impl IndexEntry {
-    pub fn from_manifest(manifest: &Manifest, archive: Sha256) -> Result<Self, IndexError> {
+    /// `files` are the paths in the package archive.
+    pub fn from_manifest(
+        manifest: &Manifest,
+        files: &[String],
+        archive: Sha256,
+    ) -> Result<Self, IndexError> {
         let deps = manifest
             .dependencies
             .iter()
@@ -80,7 +89,7 @@ impl IndexEntry {
         Ok(Self {
             name: manifest.package.name.clone(),
             vers: manifest.package.version.clone(),
-            cxx_std: manifest.package.cxx_std,
+            cxx_std: offered_cxx_std(manifest, files),
             deps,
             sha256: archive,
             yanked: false,
@@ -103,6 +112,20 @@ impl IndexEntry {
         // Serializing these plain types cannot fail.
         serde_json::to_string(self).unwrap_or_default()
     }
+}
+
+/// A package that was arranged before it was packed arranges the same way
+/// again; should that fail, it asks for the standard it names.
+fn offered_cxx_std(manifest: &Manifest, files: &[String]) -> Option<CxxStd> {
+    let sources = if manifest.uses_fixed_layout() {
+        match layout::arrange(files, &manifest.layout_rules()) {
+            Ok(sources) => sources,
+            Err(_) => return manifest.package.cxx_std,
+        }
+    } else {
+        Sources::default()
+    };
+    language::offered_cxx_std(manifest, &sources)
 }
 
 pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, IndexError> {
@@ -426,7 +449,7 @@ mod tests {
             "[package]\nname = \"app\"\nversion = \"1.2.3\"\ncxx-std = \"14\"\n[dependencies]\nfmt = \"10\"\n",
         )
         .unwrap();
-        let entry = IndexEntry::from_manifest(&manifest, Sha256::of(b"archive")).unwrap();
+        let entry = IndexEntry::from_manifest(&manifest, &[], Sha256::of(b"archive")).unwrap();
         let parsed = parse_index(&format!(
             "{}
 
@@ -452,7 +475,7 @@ mod tests {
              other = { version = \"2\", registry = \"vendor\" }\n",
         )
         .unwrap();
-        let entry = IndexEntry::from_manifest(&manifest, Sha256::of(b"x")).unwrap();
+        let entry = IndexEntry::from_manifest(&manifest, &[], Sha256::of(b"x")).unwrap();
         let registries = |entry: &IndexEntry| -> Vec<Option<String>> {
             entry.deps.iter().map(|dependency| dependency.registry.clone()).collect()
         };
@@ -470,12 +493,31 @@ mod tests {
     }
 
     #[test]
+    fn c_library_whose_only_cxx_is_its_tests_asks_for_no_cxx_standard() {
+        let manifest = Manifest::parse(
+            "[package]\nname = \"z\"\nversion = \"1.0.0\"\ncxx-std = \"17\"\nc-std = \"99\"\n",
+        )
+        .unwrap();
+        let entry = |files: &[&str]| {
+            let files: Vec<String> = files.iter().map(|&file| file.to_owned()).collect();
+            IndexEntry::from_manifest(&manifest, &files, Sha256::of(b"x")).unwrap()
+        };
+        let c = entry(&["Fracht.toml", "include/z.h", "src/z.c", "tests/z_test.cpp"]);
+        assert_eq!(c.cxx_std, None);
+        assert!(!c.to_line().contains("cxx-std"), "{}", c.to_line());
+        assert_eq!(parse_index(&c.to_line()).unwrap(), [c]);
+        let cxx = entry(&["Fracht.toml", "include/z.h", "src/z.c", "src/z.cpp"]);
+        assert_eq!(cxx.cxx_std, Some(CxxStd::Cxx17));
+        assert_eq!(entry(&["Fracht.toml", "include/z.h"]).cxx_std, Some(CxxStd::Cxx17));
+    }
+
+    #[test]
     fn path_dependency_cannot_be_published() {
         let manifest = Manifest::parse(
             "[package]\nname = \"app\"\nversion = \"1.0.0\"\ncxx-std = \"14\"\n[dependencies]\nlocal = { path = \"../l\" }\n",
         )
         .unwrap();
-        assert!(IndexEntry::from_manifest(&manifest, Sha256::of(b"x")).is_err());
+        assert!(IndexEntry::from_manifest(&manifest, &[], Sha256::of(b"x")).is_err());
     }
 
     #[test]

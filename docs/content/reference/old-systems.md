@@ -30,6 +30,8 @@ googletest = "~1.8"
 
 The tilde matters: `"1.8"` means `^1.8` and still selects 1.12.1. With `cxx-std = "98"`, fracht picks googletest 1.8.1 and no pin is needed. A test program that uses C++11 features needs `cxx-std = "11"` and the pin.
 
+For C, GCC 4.4.7 knows C90 and C99 in both dialects, and not C11: `c-std = "11"` fails, and `"99"` or `"gnu99"` work.
+
 Dependencies that need a newer standard than your package are passed over, so an old package gets the old versions of libraries that support it.
 
 ## HTTPS and entropy

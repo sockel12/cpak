@@ -10,9 +10,12 @@ use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::cycle;
 use fracht_core::index::IndexEntry;
-use fracht_core::lockfile::{self, GitSource, LockedPackage, Lockfile, LockfileError};
-use fracht_core::manifest::{Dependency, GitReference, Manifest};
-use fracht_core::name::PackageName;
+use fracht_core::language;
+use fracht_core::lockfile::{
+    self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
+};
+use fracht_core::manifest::{Dependency, GitReference};
+use fracht_core::name::{PackageName, package_id};
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError};
 use fracht_core::settings::DEFAULT_REGISTRY;
@@ -22,16 +25,10 @@ use fracht_core::version::{Version, VersionReq};
 use crate::builtin::{self, Builtin, BuiltinError};
 use crate::fsx::{self, IoError};
 use crate::git::{self, GitError};
-use crate::package::{Package, PackageError};
+use crate::package::{Package, PackageError, UPSTREAM_DIR, VENDOR_DIR};
 use crate::registry::{RegistryClient, RegistryError};
 use crate::session::{Session, UrlSourceError};
-use crate::vendor::{self, Status};
-
-/// Copies of dependency sources kept inside a project, relative to its root.
-pub const VENDOR_DIR: &str = "vendor";
-/// A directory with this name next to a recipe holds the code that the
-/// recipe's `[source]` would otherwise download.
-pub const UPSTREAM_DIR: &str = "upstream";
+use crate::vendor::Status;
 
 /// The root package at index 0, followed by its dependencies by name.
 #[derive(Debug)]
@@ -52,39 +49,31 @@ pub struct Node {
 pub enum Origin {
     Root,
     Path,
+    /// Shipped inside the executable.
+    Builtin,
     Registry(String),
     Url(String),
-    Git {
-        url: String,
-        reference: GitReference,
-        commit: String,
-    },
+    Git(GitSource),
     /// Taken from the project's vendor directory; holds what the lockfile says it came from.
-    Vendored(Option<String>),
+    Vendored(Option<LockedSource>),
 }
 
 impl Origin {
     /// As recorded in the lockfile.
-    pub fn source(&self) -> Option<String> {
+    pub fn source(&self) -> Option<LockedSource> {
         match self {
             Self::Root | Self::Path => None,
-            Self::Registry(registry) => Some(registry.clone()),
-            Self::Url(url) => Some(format!("url+{url}")),
-            Self::Git { url, reference, commit } => Some(
-                GitSource {
-                    url: url.clone(),
-                    reference: reference.clone(),
-                    commit: commit.clone(),
-                }
-                .render(),
-            ),
+            Self::Builtin => Some(LockedSource::Builtin),
+            Self::Registry(registry) => Some(LockedSource::Registry(registry.clone())),
+            Self::Url(url) => Some(LockedSource::Url(url.clone())),
+            Self::Git(git) => Some(LockedSource::Git(git.clone())),
             Self::Vendored(source) => source.clone(),
         }
     }
 
     /// True if the source can never change.
     pub fn is_immutable(&self) -> bool {
-        matches!(self, Self::Registry(_) | Self::Url(_) | Self::Git { .. })
+        matches!(self, Self::Builtin | Self::Registry(_) | Self::Url(_) | Self::Git(_))
     }
 }
 
@@ -398,8 +387,8 @@ impl Graph {
         Ok(units)
     }
 
-    /// Names the package and everything it depends on, or is `None` if any
-    /// of them has a source that can change.
+    /// Names the package and everything it depends on, a [`fixed_input`]
+    /// line each, or is `None` if any of them has a source that can change.
     fn fixed_inputs(&self, index: usize) -> Option<String> {
         let mut closure = BTreeSet::new();
         let mut pending = vec![index];
@@ -410,14 +399,18 @@ impl Graph {
         }
         let mut inputs = String::new();
         for node in closure.into_iter().map(|member| &self.nodes[member]) {
-            if !node.origin.is_immutable() {
-                return None;
-            }
             let package = &node.package.manifest.package;
-            inputs.push_str(&format!("{} {} {:?}\n", package.name, package.version, node.origin));
+            inputs.push_str(&fixed_input(&package.name, &package.version, &node.origin)?);
         }
         Some(inputs)
     }
+}
+
+/// `<name> <version> <source>`, with the source as the lockfile records it;
+/// `None` for a package whose source can change.
+fn fixed_input(name: &PackageName, version: &Version, origin: &Origin) -> Option<String> {
+    let source = origin.source().filter(|_| origin.is_immutable())?;
+    Some(format!("{name} {version} {source}\n"))
 }
 
 /// Every version the sources offer for a package that no manifest mentions
@@ -470,10 +463,11 @@ fn requirements<'a>(
     dependencies.map(|(name, dependency)| (name.clone(), dependency.requirement())).collect()
 }
 
-fn candidate_of(manifest: &Manifest) -> Candidate {
+fn candidate_of(package: &Package) -> Candidate {
+    let manifest = &package.manifest;
     Candidate {
         version: manifest.package.version.clone(),
-        cxx_std: manifest.package.cxx_std,
+        cxx_std: language::offered_cxx_std(manifest, &package.sources),
         dependencies: requirements(manifest.dependencies.iter()),
         yanked: false,
     }
@@ -535,7 +529,7 @@ impl<'a> Loader<'a> {
     /// one and it is what `fracht vendor` copied there.
     fn vendored(&self, name: &PackageName) -> Option<(PathBuf, &LockedPackage)> {
         let locked = self.recorded.get(name).filter(|_| !self.locking.refreshes(name))?;
-        let dir = self.vendor_dir.join(vendor::dir_name(name, &locked.version));
+        let dir = self.vendor_dir.join(package_id(name, &locked.version));
         let status = self.session.vendor_checks().status(&dir, locked);
         let usable = status.is_ok_and(|status| status == Status::Matches);
         usable.then_some((dir, locked))
@@ -584,7 +578,8 @@ impl<'a> Loader<'a> {
                         git::checkout(self.session, url, reference, locked_commit.as_deref())
                             .map_err(|source| GraphError::Git { name: name.clone(), source })?;
                     let (url, reference) = (url.clone(), reference.clone());
-                    (checkout.dir, Origin::Git { url, reference, commit: checkout.commit }, None)
+                    let git = GitSource { url, reference, commit: checkout.commit };
+                    (checkout.dir, Origin::Git(git), None)
                 }
             };
             if let Some(known) = self.placed.get(name) {
@@ -621,7 +616,7 @@ impl<'a> Loader<'a> {
         reference: &GitReference,
     ) -> Result<Option<String>, GraphError> {
         let recorded = self.recorded.get(name).filter(|_| !self.locking.refreshes(name));
-        let Some(source) = recorded.and_then(|locked| GitSource::parse(locked.source.as_deref()?))
+        let Some(LockedSource::Git(source)) = recorded.and_then(|locked| locked.source.clone())
         else {
             return Ok(None);
         };
@@ -734,7 +729,7 @@ impl<'a> Loader<'a> {
     fn list(&self, name: &PackageName) -> Result<Vec<Candidate>, GraphError> {
         if let Some((dir, _)) = self.vendored(name) {
             let package = Package::load(&dir)?;
-            let candidate = candidate_of(&package.manifest);
+            let candidate = candidate_of(&package);
             self.listings
                 .borrow_mut()
                 .insert(name.clone(), vec![(candidate.version.clone(), Listed::Vendored { dir })]);
@@ -803,7 +798,7 @@ impl<'a> Loader<'a> {
                 if listed.iter().all(|(known, _)| *known != version) {
                     candidates.push(Candidate {
                         version: version.clone(),
-                        cxx_std: package.cxx_std,
+                        cxx_std: Some(package.cxx_std),
                         dependencies: Vec::new(),
                         yanked: false,
                     });
@@ -842,15 +837,16 @@ impl<'a> Loader<'a> {
             },
             Listed::Builtin(builtin) => Placed {
                 package: self.package(&builtin.unpack(&self.session.home)?)?,
-                origin: Origin::Registry(builtin::REGISTRY.to_owned()),
+                origin: Origin::Builtin,
                 checksum: None,
             },
             Listed::Registry { registry, entry } => {
                 let unchanged = recorded
                     .and_then(|locked| locked.checksum.as_ref())
                     .is_none_or(|checksum| *checksum == entry.sha256);
-                let from_same =
-                    recorded.is_none_or(|locked| locked.source.as_deref() == Some(&registry));
+                let from_same = recorded.is_none_or(|locked| {
+                    locked.source == Some(LockedSource::Registry(registry.clone()))
+                });
                 if let (false, true, Some(locked)) = (unchanged, from_same, recorded) {
                     return Err(GraphError::ChecksumChanged {
                         name: name.clone(),
@@ -881,7 +877,7 @@ impl PackageSource for Loader<'_> {
     fn candidates(&self, name: &PackageName) -> Result<Vec<Candidate>, Box<GraphError>> {
         // A package pinned to a place replaces every other source of its name.
         if let Some(placed) = self.placed.get(name) {
-            return Ok(vec![candidate_of(&placed.package.manifest)]);
+            return Ok(vec![candidate_of(&placed.package)]);
         }
         self.list(name).map_err(Box::new)
     }
@@ -894,6 +890,26 @@ mod tests {
     fn want(registry: &str, by: &str, root: bool, named: bool) -> Want {
         let in_index = !root;
         Want { registry: registry.to_owned(), by: by.to_owned(), root, named, in_index }
+    }
+
+    #[test]
+    fn fixed_input_names_the_source_as_the_lockfile_does() {
+        let (name, version) = ("fmt".parse().unwrap(), "10.2.1".parse().unwrap());
+        let git = GitSource {
+            url: "https://example.com/fmt.git".to_owned(),
+            reference: GitReference::Tag("10.2.1".to_owned()),
+            commit: "abc".to_owned(),
+        };
+        let input = |origin| fixed_input(&name, &version, &origin);
+        assert_eq!(input(Origin::Registry("default".to_owned())).unwrap(), "fmt 10.2.1 default\n");
+        assert_eq!(input(Origin::Builtin).unwrap(), "fmt 10.2.1 builtin\n");
+        assert_eq!(
+            input(Origin::Git(git)).unwrap(),
+            "fmt 10.2.1 git+https://example.com/fmt.git?tag=10.2.1#abc\n"
+        );
+        let vendored = Origin::Vendored(Some(LockedSource::Registry("default".to_owned())));
+        assert_eq!(input(vendored), None);
+        assert_eq!(input(Origin::Path), None);
     }
 
     #[test]

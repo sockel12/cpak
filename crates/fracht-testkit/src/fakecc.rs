@@ -243,10 +243,24 @@ impl Identity {
         if short { major } else { &self.version }
     }
 
-    /// Roughly the release in which each `-std=` name appeared.
+    /// The release in which each `-std=` name appeared. For C, as GCC's
+    /// `c.opt` and Clang's `LangStandards.def` of each release list them.
     fn accepts_standard(&self, name: &str) -> bool {
         let [major, minor, _] = self.version_numbers();
         let since = match (self.vendor, name) {
+            (_, "c89" | "gnu89" | "c99" | "gnu99" | "c9x" | "gnu9x") => (0, 0),
+            (Vendor::Gcc, "c90" | "gnu90") => (4, 5),
+            (Vendor::Gcc, "c1x" | "gnu1x") => (4, 6),
+            (Vendor::Gcc, "c11" | "gnu11") => (4, 7),
+            (Vendor::Gcc, "c17" | "gnu17" | "c18" | "gnu18") => (8, 0),
+            (Vendor::Gcc, "c2x" | "gnu2x") => (9, 0),
+            (Vendor::Gcc, "c23" | "gnu23") => (14, 0),
+            (Vendor::Clang, "c90" | "gnu90" | "c1x" | "gnu1x") => (3, 0),
+            (Vendor::Clang, "c11" | "gnu11") => (3, 1),
+            (Vendor::Clang, "c17" | "gnu17") => (6, 0),
+            (Vendor::Clang, "c18" | "gnu18") => (8, 0),
+            (Vendor::Clang, "c2x" | "gnu2x") => (9, 0),
+            (Vendor::Clang, "c23" | "gnu23") => (18, 0),
             (_, "c++98" | "c++03") => (0, 0),
             (Vendor::Gcc, "c++0x") => (4, 3),
             (Vendor::Gcc, "c++11") => (4, 7),
@@ -270,9 +284,20 @@ impl Identity {
     }
 
     fn rejected_standard(&self, program: &str, args: &[String]) -> Option<Reply> {
-        let flag = args.iter().find(|arg| {
-            arg.strip_prefix("-std=").is_some_and(|name| !self.accepts_standard(name))
-        })?;
+        let flag = args
+            .iter()
+            .find(|arg| arg.strip_prefix("-std=").is_some_and(|name| !self.accepts_standard(name)));
+        // GCC only warns about a standard of the other language; Clang refuses it.
+        let other_language = || {
+            let flag = args.iter().find(|arg| arg.starts_with("-std="))?;
+            let cxx_flag = flag.contains("++");
+            let c_input = match value_of(args, "-x") {
+                Some(language) => language == "c",
+                None => args.iter().any(|arg| arg.ends_with(".c")),
+            };
+            (self.vendor == Vendor::Clang && cxx_flag == c_input).then_some(flag)
+        };
+        let flag = flag.or_else(other_language)?;
         Some(Reply::failing(match self.vendor {
             Vendor::Gcc => format!("{program}: error: unrecognized command line option '{flag}'\n"),
             Vendor::Clang => format!("error: invalid value '{}' in '{flag}'\n", &flag[5..]),

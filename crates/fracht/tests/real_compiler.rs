@@ -415,3 +415,19 @@ fn program_knows_its_version_and_tests_find_their_helpers_and_data() {
         .success()
         .stdout_has("[       OK ] Reader.ReadsTheData[..]");
 }
+
+#[test]
+fn c_program_that_init_finds_builds_with_the_gnu_dialect_and_runs() {
+    if !compiler_present() {
+        return;
+    }
+    let p = project()
+        .file(
+            "legacy/src/main.c",
+            "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+             int main(void) { char *copy = strdup(\"from C\"); puts(copy); free(copy); return 0; }\n",
+        )
+        .build();
+    p.fracht("init --vcs none legacy").assert().success();
+    p.fracht("-C legacy run").assert().success().stdout_has("from C");
+}
