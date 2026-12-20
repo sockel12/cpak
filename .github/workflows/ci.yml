@@ -34,6 +34,93 @@ jobs:
           tool: cargo-deny
       - run: cargo xtask ci
 
+  coverage:
+    name: Test coverage
+    runs-on: ubuntu-latest
+    env:
+      IGNORE: '(^|/)(crates/fracht-testkit|xtask|tests|examples)/'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the Rust toolchain that rust-toolchain.toml names
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-llvm-cov
+      - name: Run the tests
+        run: cargo llvm-cov --no-report --workspace --exclude xtask --exclude guest-init --locked
+      - name: Report
+        id: report
+        run: |
+          cargo llvm-cov report --ignore-filename-regex "$IGNORE"
+          cargo llvm-cov report --ignore-filename-regex "$IGNORE" \
+            --json --summary-only --output-path target/llvm-cov.json
+          .github/scripts/coverage-report.sh target/llvm-cov.json "$GITHUB_WORKSPACE" > target/report
+          sed '$d' target/report >> "$GITHUB_STEP_SUMMARY"
+          echo "percent=$(tail -n 1 target/report)" >> "$GITHUB_OUTPUT"
+      - name: Write the badge data
+        env:
+          PERCENT: ${{ steps.report.outputs.percent }}
+        run: |
+          mkdir -p target/badge
+          .github/scripts/coverage-badge.sh "$PERCENT" > target/badge/coverage.json
+          cat target/badge/coverage.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: target/badge/coverage.json
+          retention-days: 7
+      # A total this low means the coverage of the fracht processes that the tests start got lost.
+      - name: Check that the total is plausible
+        env:
+          PERCENT: ${{ steps.report.outputs.percent }}
+        run: |
+          if [ "$PERCENT" -lt 40 ]; then
+            echo "::error::Line coverage is $PERCENT%, below the plausible minimum of 40%."
+            exit 1
+          fi
+
+  publish-coverage:
+    name: Publish the coverage badge
+    needs: coverage
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/coverage
+      - name: Commit coverage.json to the badges branch
+        env:
+          BADGE: ${{ runner.temp }}/coverage/coverage.json
+        run: |
+          set -eu
+          status=0
+          git ls-remote --exit-code --heads origin badges > /dev/null || status=$?
+          case $status in
+            0) git fetch --depth=1 origin badges && git switch --create badges FETCH_HEAD ;;
+            2) git switch --orphan badges ;;
+            *) exit "$status" ;;
+          esac
+          cp "$BADGE" coverage.json
+          printf '%s\n' '# Badge data' \
+            'The CI workflow writes `coverage.json` on every push to `main`.' > README.md
+          git add coverage.json README.md
+          if git diff --cached --quiet; then
+            echo "coverage.json is unchanged."
+            exit 0
+          fi
+          percent=$(jq --raw-output .message coverage.json)
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --quiet --message "chore: coverage $percent"
+          git push origin HEAD:refs/heads/badges
+
   minimum-rust:
     name: Minimum Rust version
     runs-on: ubuntu-latest
