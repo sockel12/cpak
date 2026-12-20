@@ -392,8 +392,8 @@ impl Graph {
         Ok(units)
     }
 
-    /// Names the package and everything it depends on, or is `None` if any
-    /// of them has a source that can change.
+    /// Names the package and everything it depends on, a [`fixed_input`]
+    /// line each, or is `None` if any of them has a source that can change.
     fn fixed_inputs(&self, index: usize) -> Option<String> {
         let mut closure = BTreeSet::new();
         let mut pending = vec![index];
@@ -404,14 +404,18 @@ impl Graph {
         }
         let mut inputs = String::new();
         for node in closure.into_iter().map(|member| &self.nodes[member]) {
-            if !node.origin.is_immutable() {
-                return None;
-            }
             let package = &node.package.manifest.package;
-            inputs.push_str(&format!("{} {} {:?}\n", package.name, package.version, node.origin));
+            inputs.push_str(&fixed_input(&package.name, &package.version, &node.origin)?);
         }
         Some(inputs)
     }
+}
+
+/// `<name> <version> <source>`, with the source as the lockfile records it;
+/// `None` for a package whose source can change.
+fn fixed_input(name: &PackageName, version: &Version, origin: &Origin) -> Option<String> {
+    let source = origin.source().filter(|_| origin.is_immutable())?;
+    Some(format!("{name} {version} {source}\n"))
 }
 
 /// Every version the sources offer for a package that no manifest mentions
@@ -890,6 +894,26 @@ mod tests {
     fn want(registry: &str, by: &str, root: bool, named: bool) -> Want {
         let in_index = !root;
         Want { registry: registry.to_owned(), by: by.to_owned(), root, named, in_index }
+    }
+
+    #[test]
+    fn fixed_input_names_the_source_as_the_lockfile_does() {
+        let (name, version) = ("fmt".parse().unwrap(), "10.2.1".parse().unwrap());
+        let git = GitSource {
+            url: "https://example.com/fmt.git".to_owned(),
+            reference: GitReference::Tag("10.2.1".to_owned()),
+            commit: "abc".to_owned(),
+        };
+        let input = |origin| fixed_input(&name, &version, &origin);
+        assert_eq!(input(Origin::Registry("default".to_owned())).unwrap(), "fmt 10.2.1 default\n");
+        assert_eq!(input(Origin::Builtin).unwrap(), "fmt 10.2.1 builtin\n");
+        assert_eq!(
+            input(Origin::Git(git)).unwrap(),
+            "fmt 10.2.1 git+https://example.com/fmt.git?tag=10.2.1#abc\n"
+        );
+        let vendored = Origin::Vendored(Some(LockedSource::Registry("default".to_owned())));
+        assert_eq!(input(vendored), None);
+        assert_eq!(input(Origin::Path), None);
     }
 
     #[test]
