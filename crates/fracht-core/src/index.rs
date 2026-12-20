@@ -116,6 +116,62 @@ pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, IndexError> {
         .collect()
 }
 
+/// An index file as it was written. A change rewrites only the lines it
+/// changes, so the others keep keys that this version of fracht does not know.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexFile {
+    entries: Vec<IndexEntry>,
+    /// The line of each entry. Blank lines are dropped.
+    lines: Vec<String>,
+}
+
+impl IndexFile {
+    pub fn parse(text: &str) -> Result<Self, IndexError> {
+        let entries = parse_index(text)?;
+        let lines =
+            text.lines().filter(|line| !line.trim().is_empty()).map(str::to_owned).collect();
+        Ok(Self { entries, lines })
+    }
+
+    pub fn entries(&self) -> &[IndexEntry] {
+        &self.entries
+    }
+
+    pub fn to_text(&self) -> String {
+        self.lines.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    fn set(&mut self, entries: Vec<IndexEntry>) {
+        let mut unused: Vec<Option<(&IndexEntry, String)>> =
+            self.entries.iter().zip(self.lines.drain(..)).map(Some).collect();
+        let mut lines = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            let kept = unused
+                .iter_mut()
+                .find(|old| old.as_ref().is_some_and(|(known, _)| *known == entry))
+                .and_then(Option::take);
+            lines.push(kept.map_or_else(|| entry.to_line(), |(_, line)| line));
+        }
+        self.lines = lines;
+        self.entries = entries;
+    }
+}
+
+/// Whether two versions are one release. Build metadata does not tell
+/// releases apart (SemVer 2.0, section 10). Case is ignored because on a
+/// case-insensitive file system `1.0.0-RC1` and `1.0.0-rc1` would share one
+/// archive path.
+pub fn is_same_release(a: &Version, b: &Version) -> bool {
+    (a.major, a.minor, a.patch) == (b.major, b.minor, b.patch)
+        && a.pre.as_str().eq_ignore_ascii_case(b.pre.as_str())
+}
+
+/// Whether two names stand for one package: `-` and `_` count as the same,
+/// as crates.io treats them.
+pub fn is_same_name(a: &PackageName, b: &PackageName) -> bool {
+    a.as_str().replace('-', "_") == b.as_str().replace('-', "_")
+}
+
 /// One change that `fracht publish` or `fracht yank` makes to an index file
 /// on plain storage. Each is applied to the file as it is read just before
 /// writing, so that the lines of other writers stay, and checked again after
@@ -152,7 +208,7 @@ impl IndexChange<'_> {
     /// Changes `entries`; anything but [`ChangeState::Holds`] leaves them as they were.
     pub fn apply(&self, entries: &mut Vec<IndexEntry>) -> ChangeState {
         let version = self.version();
-        let position = entries.iter().position(|known| known.vers == *version);
+        let position = entries.iter().position(|known| is_same_release(&known.vers, version));
         match (self, position) {
             (Self::Yank { .. }, None) => ChangeState::NoSuchVersion,
             (Self::Yank { yanked, .. }, Some(at)) => {
@@ -187,6 +243,16 @@ impl IndexChange<'_> {
                 ChangeState::Holds
             }
         }
+    }
+
+    /// Changes `file` like [`IndexChange::apply`] changes its entries.
+    pub fn apply_to_file(&self, file: &mut IndexFile) -> ChangeState {
+        let mut entries = file.entries.clone();
+        let state = self.apply(&mut entries);
+        if state == ChangeState::Holds {
+            file.set(entries);
+        }
+        state
     }
 
     /// Whether `entries`, read back after writing, still show the change.
@@ -290,6 +356,60 @@ mod tests {
         assert_eq!(entries, [first.clone(), IndexEntry { yanked: true, ..second }]);
         assert_eq!(yank.check(&entries), ChangeState::Holds);
         assert_eq!(yank.check(&[first]), ChangeState::NoSuchVersion);
+    }
+
+    #[test]
+    fn build_metadata_and_case_do_not_make_another_release() {
+        let version = |text: &str| -> Version { text.parse().unwrap() };
+        assert!(is_same_release(&version("1.0.0"), &version("1.0.0+build.2")));
+        assert!(is_same_release(&version("1.0.0-rc1+a"), &version("1.0.0-RC1+b")));
+        assert!(!is_same_release(&version("1.0.0-rc1"), &version("1.0.0")));
+        assert!(!is_same_release(&version("1.0.0"), &version("1.0.1")));
+    }
+
+    #[test]
+    fn dash_and_underscore_make_no_other_name() {
+        assert!(is_same_name(&name("my-lib_x"), &name("my_lib-x")));
+        assert!(is_same_name(&name("ab"), &name("ab")));
+        assert!(!is_same_name(&name("ab-c"), &name("abc")));
+    }
+
+    #[test]
+    fn a_version_with_other_build_metadata_is_the_same_version() {
+        let theirs = line("1.0.0+a", 'a');
+        let mine = line("1.0.0+b", 'b');
+        let mut entries = vec![theirs.clone()];
+        let taken = ChangeState::Taken { sha256: theirs.sha256.clone() };
+        assert_eq!(IndexChange::Claim(&mine).apply(&mut entries), taken);
+        let version = "1.0.0".parse().unwrap();
+        let yank = IndexChange::Yank { version: &version, yanked: true };
+        assert_eq!(yank.apply(&mut entries), ChangeState::Holds);
+        assert_eq!(entries, [IndexEntry { yanked: true, ..theirs }]);
+    }
+
+    #[test]
+    fn a_change_rewrites_only_the_lines_it_changes() {
+        let (old, mine) = (line("0.9.0", 'a'), line("1.0.0", 'b'));
+        let unknown_key = old.to_line().replace("}", ",\"future-key\":1}");
+        let text = format!("{unknown_key}\n\n{}\n", mine.to_line());
+        let mut file = IndexFile::parse(&text).unwrap();
+        assert_eq!(file.entries(), [old, mine.clone()]);
+
+        let version = mine.vers.clone();
+        let yank = IndexChange::Yank { version: &version, yanked: true };
+        assert_eq!(yank.apply_to_file(&mut file), ChangeState::Holds);
+        let yanked = IndexEntry { yanked: true, ..mine.clone() };
+        assert_eq!(file.to_text(), format!("{unknown_key}\n{}\n", yanked.to_line()));
+
+        let other = line("1.1.0", 'c');
+        let taken = IndexChange::Complete(&IndexEntry { sha256: other.sha256.clone(), ..mine });
+        let before = file.clone();
+        assert!(matches!(taken.apply_to_file(&mut file), ChangeState::Taken { .. }));
+        assert_eq!(file, before);
+        assert_eq!(IndexChange::Complete(&other).apply_to_file(&mut file), ChangeState::Holds);
+        assert!(file.to_text().starts_with(&unknown_key));
+        assert!(file.to_text().ends_with(&format!("{}\n", other.to_line())));
+        assert_eq!(IndexFile::parse("").unwrap().to_text(), "");
     }
 
     #[test]

@@ -48,7 +48,7 @@ pub fn checkout(
 
     let repository = session.home.git()?.join(&key);
     // Other fracht processes may clone or fetch the same repository.
-    let _lock = store::lock(&store::lock_file(&repository))?;
+    let _lock = fsx::lock(&store::lock_file(&repository), || {})?;
     let offline = session.http.offline();
     let git = |args: &[&str]| run(url, &repository, args);
     store::remove_partials(&repository)?;

@@ -97,7 +97,15 @@ type GitFiles = Option<BTreeSet<String>>;
 fn git_files(root: &Path) -> Result<(GitFiles, Vec<String>), PackError> {
     let git = |args: &[&str]| Command::new("git").args(args).current_dir(root).output();
     let failed = |message: String| PackError::Git { dir: root.to_owned(), message };
-    let inside = match git(&["rev-parse", "--is-inside-work-tree"]) {
+    // git ends every fatal error with the same status, so only its message
+    // tells "not a repository" apart, and only untranslated.
+    let probe = Command::new("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(root)
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
+        .output();
+    let inside = match probe {
         Ok(output) if output.status.success() => {
             String::from_utf8_lossy(&output.stdout).trim() == "true"
         }

@@ -46,10 +46,16 @@ impl Registry {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("connection refused")]
+struct Unreachable;
+
 impl PackageSource for Registry {
-    fn candidates(&self, name: &PackageName) -> Result<Vec<Candidate>, SourceError> {
+    type Error = Unreachable;
+
+    fn candidates(&self, name: &PackageName) -> Result<Vec<Candidate>, Unreachable> {
         if self.unreachable.as_ref() == Some(name) {
-            return Err(SourceError::new("connection refused"));
+            return Err(Unreachable);
         }
         Ok(self.packages.get(name).cloned().unwrap_or_default())
     }
@@ -85,7 +91,7 @@ impl Project {
         self
     }
 
-    fn resolve(&self, registry: &Registry) -> Result<Resolution, ResolveError> {
+    fn resolve(&self, registry: &Registry) -> Result<Resolution, ResolveError<Unreachable>> {
         resolve(
             &Request {
                 root: &ROOT.parse().unwrap(),
@@ -432,10 +438,7 @@ fn source_failures_are_passed_on() {
 
     assert_eq!(
         error,
-        ResolveError::Source {
-            package: "fmt".parse().unwrap(),
-            source: SourceError::new("connection refused"),
-        }
+        ResolveError::Source { package: "fmt".parse().unwrap(), source: Unreachable }
     );
     assert_eq!(error.to_string(), "cannot look up the versions of `fmt`: connection refused");
 }

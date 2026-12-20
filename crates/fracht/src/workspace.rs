@@ -80,7 +80,7 @@ pub fn load_graph(
     locking: &Locking,
 ) -> crate::Result<(Graph, Session)> {
     let (graph, session) = load_graph_ignoring_vendor_state(context, network, locking)?;
-    let stale = vendor::stale(&graph.root().root)?;
+    let stale = vendor::stale(&graph.root().root, session.vendor_checks())?;
     if !stale.is_empty() {
         context.shell.warn(format!(
             "{VENDOR_DIR}/ is out of date, so these packages were taken from their sources:\n{}  \
@@ -105,7 +105,7 @@ pub fn load_graph_ignoring_vendor_state(
     let session = open_session(Some(&project), network)?;
     warn_about_withheld_credentials(context, &session);
     let graph = graph::load(root, &session, locking).map_err(|error| -> crate::Error {
-        match vendor::stale(&project) {
+        match vendor::stale(&project, session.vendor_checks()) {
             Ok(stale) if !stale.is_empty() => Box::new(VendorHint { error, stale }),
             _ => Box::new(error),
         }

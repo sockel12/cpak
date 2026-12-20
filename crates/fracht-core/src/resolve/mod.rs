@@ -27,8 +27,11 @@ use crate::version::{Version, VersionReq};
 /// What the resolver may ask about the world. Callers implement it over
 /// registries, path dependencies and built-in packages.
 pub trait PackageSource {
+    /// Why the source could not answer, in the caller's terms.
+    type Error: std::error::Error + 'static;
+
     /// Every known version of a package. Empty if the package is unknown.
-    fn candidates(&self, name: &PackageName) -> Result<Vec<Candidate>, SourceError>;
+    fn candidates(&self, name: &PackageName) -> Result<Vec<Candidate>, Self::Error>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,31 +61,19 @@ pub struct Resolution {
     pub packages: BTreeMap<PackageName, Version>,
 }
 
-/// Why a [`PackageSource`] could not answer, in the caller's words.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
-pub struct SourceError {
-    pub message: String,
-}
-
-impl SourceError {
-    pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
-    }
-}
-
+/// `E` is the error of the [`PackageSource`].
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ResolveError {
+pub enum ResolveError<E: std::error::Error + 'static> {
     #[error("no combination of versions satisfies every requirement\n{explanation}")]
     NoSolution { explanation: String },
     #[error("cannot look up the versions of `{package}`: {source}")]
-    Source { package: PackageName, source: SourceError },
+    Source { package: PackageName, source: E },
 }
 
-pub fn resolve(
+pub fn resolve<E: std::error::Error + 'static>(
     request: &Request<'_>,
-    source: &dyn PackageSource,
-) -> Result<Resolution, ResolveError> {
+    source: &dyn PackageSource<Error = E>,
+) -> Result<Resolution, ResolveError<E>> {
     let catalog = Catalog { request, source, listings: RefCell::new(BTreeMap::new()) };
     match pubgrub::resolve(&catalog, request.root.clone(), request.root_version.clone()) {
         Ok(selected) => Ok(Resolution {
@@ -101,9 +92,9 @@ pub fn resolve(
 
 /// The answers of the source, fetched once per package and sorted into what
 /// this request may use and what it may not.
-struct Catalog<'a> {
+struct Catalog<'a, E> {
     request: &'a Request<'a>,
-    source: &'a dyn PackageSource,
+    source: &'a dyn PackageSource<Error = E>,
     listings: RefCell<BTreeMap<PackageName, Rc<Listing>>>,
 }
 
@@ -120,8 +111,8 @@ enum Rejection {
     NeedsStd(CxxStd),
 }
 
-impl Catalog<'_> {
-    fn listing(&self, name: &PackageName) -> Result<Rc<Listing>, ResolveError> {
+impl<E: std::error::Error + 'static> Catalog<'_, E> {
+    fn listing(&self, name: &PackageName) -> Result<Rc<Listing>, ResolveError<E>> {
         if let Some(listing) = self.fetched(name) {
             return Ok(listing);
         }
@@ -183,14 +174,14 @@ impl Listing {
     }
 }
 
-impl DependencyProvider for Catalog<'_> {
+impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
     type P = PackageName;
     type V = Version;
     type VS = Versions;
     /// No version is ever reported as unavailable to pubgrub. The type is the
     /// wording `explain` attaches to the proof afterwards.
     type M = String;
-    type Err = ResolveError;
+    type Err = ResolveError<E>;
     type Priority = (u32, Reverse<usize>);
 
     /// Packages that caused conflicts go first, then those with the fewest
@@ -211,7 +202,7 @@ impl DependencyProvider for Catalog<'_> {
         &self,
         package: &PackageName,
         range: &Versions,
-    ) -> Result<Option<Version>, ResolveError> {
+    ) -> Result<Option<Version>, ResolveError<E>> {
         let listing = self.listing(package)?;
         let mut allowed =
             listing.usable.iter().map(|candidate| &candidate.version).filter(|v| range.contains(v));
@@ -224,7 +215,7 @@ impl DependencyProvider for Catalog<'_> {
         &self,
         package: &PackageName,
         version: &Version,
-    ) -> Result<Dependencies<PackageName, Versions, String>, ResolveError> {
+    ) -> Result<Dependencies<PackageName, Versions, String>, ResolveError<E>> {
         let listing = self.listing(package)?;
         let mut constraints: BTreeMap<PackageName, Versions> = BTreeMap::new();
         for (name, requirement) in listing.dependencies_of(version) {

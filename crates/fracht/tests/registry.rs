@@ -385,6 +385,67 @@ fn package_and_publish_to_a_directory_registry() {
     );
 }
 
+/// SemVer: build metadata does not make another version, here as on the registry server.
+#[test]
+fn a_directory_registry_refuses_a_version_that_differs_only_in_build_metadata() {
+    let lib = package("mylib").build();
+    let reg = registry().package("zlib", "1.3.1").publish(&lib);
+    let manifest = lib.read("Fracht.toml");
+    lib.write("Fracht.toml", &manifest.replace("version = \"0.1.0\"", "version = \"0.1.0+a\""));
+    lib.fracht("publish").assert().success().stderr_has("Published mylib 0.1.0+a[..]");
+    lib.write("Fracht.toml", &manifest.replace("version = \"0.1.0\"", "version = \"0.1.0+b\""));
+    lib.fracht("publish").assert().failure().stderr_has(
+        "error: registry `default` refused mylib 0.1.0+b (409): this version is already published[..]",
+    );
+    assert!(!reg.archive_path("mylib", "0.1.0+b").exists());
+    lib.fracht("yank 0.1.0")
+        .assert()
+        .success()
+        .stderr_has("Yanked mylib 0.1.0 in registry `default`");
+    assert!(fs::read_to_string(reg.dir().join("my/li/mylib")).unwrap().contains("\"yanked\":true"));
+}
+
+#[test]
+fn publish_keeps_the_lines_of_other_versions_as_they_are() {
+    let lib = package("mylib").build();
+    let reg = registry().package("zlib", "1.3.1").publish(&lib);
+    let older = format!(
+        "{{\"name\":\"mylib\",\"vers\":\"0.0.9\",\"cxx-std\":\"17\",\"sha256\":\"{}\",\"future-key\":1}}\n",
+        "a".repeat(64)
+    );
+    fs::create_dir_all(reg.dir().join("my/li")).unwrap();
+    fs::write(reg.dir().join("my/li/mylib"), &older).unwrap();
+    lib.fracht("publish").assert().success();
+    lib.fracht("yank 0.1.0").assert().success();
+    let index = fs::read_to_string(reg.dir().join("my/li/mylib")).unwrap();
+    assert!(index.starts_with(&older), "{index}");
+    assert!(index.contains("\"vers\":\"0.1.0\""), "{index}");
+}
+
+/// A mirror stands in for its registry for writes as well as for reads, so
+/// that a publish checks the index file it wrote.
+#[test]
+fn publish_to_a_mirrored_directory_registry_writes_the_mirror() {
+    let lib = package("mylib").build();
+    let mirror = registry().package("zlib", "1.3.1").publish(&lib);
+    let original = lib.root().with_file_name("original");
+    lib.write_home(
+        "config.toml",
+        &format!(
+            "[registries.default]\nindex = \"{0}\"\n\n[mirrors]\n\"{0}\" = \"{1}\"\n",
+            original.display(),
+            mirror.dir().display()
+        ),
+    );
+    lib.fracht("publish")
+        .assert()
+        .success()
+        .stderr_has("Published mylib 0.1.0 to registry `default`");
+    assert!(mirror.archive_path("mylib", "0.1.0").is_file());
+    assert!(fs::read_to_string(mirror.dir().join("my/li/mylib")).unwrap().contains("0.1.0"));
+    assert!(!original.exists());
+}
+
 #[test]
 fn publish_and_consume_through_the_registry_server_with_a_token() {
     let lib = package("mylib").build();

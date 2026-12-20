@@ -11,6 +11,8 @@ use fracht_core::settings::Settings;
 use rustls::CertificateError;
 use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem};
 
+use crate::fsx::{self, IoError};
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_REDIRECTS: usize = 10;
 const MAX_BODY_BYTES: u64 = 1024 * 1024 * 1024;
@@ -40,13 +42,15 @@ pub enum HttpError {
     TooManyRedirects { url: String },
     #[error("cannot read {}: {source}", path.display())]
     File { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Write(IoError),
     #[error("cannot use the certificate bundle {}: {message}", path.display())]
     CaBundle { path: PathBuf, message: String },
     #[error("invalid proxy `{proxy}`: {message}")]
     Proxy { proxy: String, message: String },
 }
 
-pub struct Response {
+struct Response {
     pub status: u16,
     pub body: Vec<u8>,
     /// The URL that answered, after any redirects.
@@ -136,7 +140,12 @@ impl Http {
         }
     }
 
-    /// Sends a body and returns whatever the server answers; the caller judges the status.
+    /// Whether [`Http::send`] writes a file for `url` rather than asking a server.
+    pub fn writes_file(&self, url: &str) -> bool {
+        local_path(&self.settings.mirrored(url)).is_some()
+    }
+
+    /// Sends a body, or writes it to the file that a path or `file://` URL names.
     pub fn send(
         &self,
         method: &str,
@@ -144,8 +153,19 @@ impl Http {
         auth: Option<&AuthHeader>,
         body: &[u8],
         headers: &[(&str, &str)],
-    ) -> Result<Response, HttpError> {
-        self.request(method, url, &self.settings.mirrored(url), auth, Some(body), headers)
+    ) -> Result<(), HttpError> {
+        let target = self.settings.mirrored(url);
+        if let Some(path) = local_path(&target) {
+            return fsx::write(&path, body).map_err(HttpError::Write);
+        }
+        let response = self.request(method, url, &target, auth, Some(body), headers)?;
+        if matches!(response.status, 200 | 201 | 204) {
+            return Ok(());
+        }
+        let detail = server_message(&response.body)
+            .unwrap_or_else(|| String::from_utf8_lossy(&response.body).trim().to_owned());
+        let Response { url, status, authenticated, mirrored, .. } = response;
+        Err(HttpError::Status { url, status, detail, authenticated, mirrored })
     }
 
     /// `auth` belongs to the origin of `requested`; `url` is where `[mirrors]` sends it.

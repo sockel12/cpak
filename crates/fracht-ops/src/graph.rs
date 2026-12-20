@@ -14,7 +14,7 @@ use fracht_core::lockfile::{self, GitSource, LockedPackage, Lockfile, LockfileEr
 use fracht_core::manifest::{Dependency, GitReference, Manifest};
 use fracht_core::name::PackageName;
 use fracht_core::plan::Unit;
-use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError, SourceError};
+use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::target::{CompilerKind, Target};
 use fracht_core::version::{Version, VersionReq};
@@ -134,7 +134,7 @@ pub enum GraphError {
     #[error("`{0}` depends on itself\n  remove `{0}` from the dependencies in its {file}", file = brand::MANIFEST_FILE)]
     DependsOnItself(PackageName),
     #[error(transparent)]
-    Resolve(#[from] ResolveError),
+    Resolve(#[from] ResolveError<Box<GraphError>>),
     #[error(
         "{} is out of date and `--locked` forbids changing it\n  run without `--locked` to update it",
         brand::LOCK_FILE
@@ -536,7 +536,8 @@ impl<'a> Loader<'a> {
     fn vendored(&self, name: &PackageName) -> Option<(PathBuf, &LockedPackage)> {
         let locked = self.recorded.get(name).filter(|_| !self.locking.refreshes(name))?;
         let dir = self.vendor_dir.join(vendor::dir_name(name, &locked.version));
-        let usable = vendor::status(&dir, locked).is_ok_and(|status| status == Status::Matches);
+        let status = self.session.vendor_checks().status(&dir, locked);
+        let usable = status.is_ok_and(|status| status == Status::Matches);
         usable.then_some((dir, locked))
     }
 
@@ -874,12 +875,15 @@ impl<'a> Loader<'a> {
 }
 
 impl PackageSource for Loader<'_> {
-    fn candidates(&self, name: &PackageName) -> Result<Vec<Candidate>, SourceError> {
+    // Boxed, since a `GraphError` holds the `ResolveError` that holds this.
+    type Error = Box<GraphError>;
+
+    fn candidates(&self, name: &PackageName) -> Result<Vec<Candidate>, Box<GraphError>> {
         // A package pinned to a place replaces every other source of its name.
         if let Some(placed) = self.placed.get(name) {
             return Ok(vec![candidate_of(&placed.package.manifest)]);
         }
-        self.list(name).map_err(|error| SourceError::new(error.to_string()))
+        self.list(name).map_err(Box::new)
     }
 }
 

@@ -15,7 +15,7 @@ use crate::fsx::{self, IoError};
 use crate::home::Home;
 use crate::http::{self, Http, HttpError};
 use crate::registry::RegistryClient;
-use crate::store;
+use crate::{store, vendor};
 
 /// Set to a non-empty value to forbid network access, like `--offline`.
 pub const OFFLINE_ENV: &str = "FRACHT_OFFLINE";
@@ -31,6 +31,7 @@ pub struct Session {
     project: Option<(PathBuf, Settings)>,
     credentials: Credentials,
     pub http: Http,
+    vendor_checks: vendor::Checks,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -101,7 +102,8 @@ impl Session {
         let offline =
             offline || std::env::var_os(OFFLINE_ENV).is_some_and(|value| !value.is_empty());
         let http = Http::new(settings.clone(), offline)?;
-        Ok(Self { home, settings, user_settings, project, credentials, http })
+        let vendor_checks = vendor::Checks::default();
+        Ok(Self { home, settings, user_settings, project, credentials, http, vendor_checks })
     }
 
     /// The client for a configured registry, or `None` if no such registry is configured.
@@ -113,6 +115,10 @@ impl Session {
             None => settings::auth_header(name, &registry.auth, credential.as_ref()),
         };
         Some(RegistryClient::new(name, &registry.index, auth, self))
+    }
+
+    pub fn vendor_checks(&self) -> &vendor::Checks {
+        &self.vendor_checks
     }
 
     /// Registries whose credentials stay home because a project points them elsewhere.
@@ -315,6 +321,9 @@ mod tests {
         syntax_error_without_source(PathBuf::from("/h/credentials.toml"), text, &error).to_string()
     }
 
+    /// `without_values` depends on how toml and serde word their messages,
+    /// which they do not promise to keep: this runs the real parser on each
+    /// kind of mistake that can put a secret into a message.
     #[test]
     fn syntax_errors_in_credentials_show_no_values() {
         let typo = error_of("[registries.a]\ntoken = \"SECRET1\"\ntokn = \"SECRET2\"\n");
@@ -325,6 +334,12 @@ mod tests {
             "[registries.a]\ntoken = \"SECRET4\n",
             "[registries]\na = \"SECRET5\"\n",
             "[registries.a]\ntoken = 'x'\ntoken = 'SECRET6'\n",
+            "[registries.a]\nSECRET7\n",
+            "[registries.a]\ntoken = [\"SECRET8\"]\n",
+            "[registries.a]\ntoken = \"SECRET9\" \"SECRET10\"\n",
+            "[registries.a]\ntoken = \"\"\"SECRET11\n",
+            "[registries.a]\ntoken = { value = \"SECRET12\" }\n",
+            "registries = \"SECRET14\"\n",
         ] {
             let error = error_of(text);
             assert!(!error.contains("SECRET") && !error.contains("123456789"), "{error}");

@@ -1,7 +1,7 @@
 //! Package sources unpacked below the home directory. A source directory is
 //! never changed once it exists.
 
-use std::fs::{self, File, TryLockError};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -15,27 +15,6 @@ const PARTIAL: &str = ".partial-";
 /// A short name for a directory derived from a longer identity such as a URL.
 pub fn key(identity: &str) -> String {
     fingerprint::command_hash([identity])[..16].to_owned()
-}
-
-/// Held while one process creates something in a directory that other
-/// fracht processes share; released when dropped.
-pub struct Lock {
-    _file: File,
-}
-
-/// Waits until no other process holds the lock of `path`, a file that is
-/// created if needed and left in place.
-pub fn lock(path: &Path) -> Result<Lock, IoError> {
-    if let Some(parent) = path.parent() {
-        fsx::create_dir_all(parent)?;
-    }
-    let file = File::create(path).map_err(fsx::error("create", path))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => file.lock().map_err(fsx::error("lock", path))?,
-        Err(TryLockError::Error(source)) => return Err(fsx::error("lock", path)(source)),
-    }
-    Ok(Lock { _file: file })
 }
 
 /// Where a process creates `destination` before renaming it into place.
@@ -78,7 +57,7 @@ pub fn lock_file(destination: &Path) -> PathBuf {
 pub fn place(destination: &Path, entries: &[Entry]) -> Result<(), IoError> {
     // One process at a time writes next to the destination and renames, so
     // that an interrupted run never leaves a half-filled directory behind.
-    let _lock = lock(&lock_file(destination))?;
+    let _lock = fsx::lock(&lock_file(destination), || {})?;
     if destination.is_dir() {
         return Ok(());
     }

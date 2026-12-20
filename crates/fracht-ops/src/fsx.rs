@@ -1,6 +1,6 @@
 //! File operations whose errors name the path, which `std::io::Error` does not.
 
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -54,6 +54,32 @@ pub fn remove_file(path: &Path) -> Result<(), IoError> {
         }
         _ => Ok(()),
     }
+}
+
+/// Held while one process uses something that other fracht processes share;
+/// released when dropped.
+#[derive(Debug)]
+pub struct FileLock {
+    _file: File,
+}
+
+/// Waits until no other process holds the lock of `path`, a file that is
+/// created with its parent directories if needed and left in place.
+/// `on_wait` runs before waiting, if there is anything to wait for.
+pub fn lock(path: &Path, on_wait: impl FnOnce()) -> Result<FileLock, IoError> {
+    if let Some(parent) = path.parent() {
+        create_dir_all(parent)?;
+    }
+    let file = File::create(path).map_err(error("create", path))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            on_wait();
+            file.lock().map_err(error("lock", path))?;
+        }
+        Err(TryLockError::Error(source)) => return Err(error("lock", path)(source)),
+    }
+    Ok(FileLock { _file: file })
 }
 
 /// Copies a directory with everything in it, hidden files included.
@@ -182,6 +208,23 @@ mod tests {
         assert_eq!(files_below(&root).unwrap(), ["build/dev/obj.o", "src/a.cpp", "src/b.cpp"]);
         assert_eq!(files_below_except(&root, &["build"]).unwrap(), ["src/a.cpp", "src/b.cpp"]);
         assert_eq!(files_below_except(&root.join("src"), &["build"]).unwrap(), ["a.cpp", "b.cpp"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_held_lock_makes_the_next_taker_wait_and_say_so() {
+        let root = std::env::temp_dir().join(format!("fracht-fsx-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let path = root.join("below/the.lock");
+        let held = lock(&path, || panic!("nobody holds the lock yet")).unwrap();
+        let (waiting, waited) = std::sync::mpsc::channel();
+        let taker = {
+            let path = path.clone();
+            std::thread::spawn(move || lock(&path, || waiting.send(()).unwrap()).map(drop))
+        };
+        waited.recv().unwrap();
+        drop(held);
+        taker.join().unwrap().unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 }
