@@ -20,7 +20,9 @@ for test in /fracht/tests/*; do "$test"; done"#;
 /// with it, both as C++98 and in the compiler's draft of C++11.
 const GCC_SCRIPT: &str = r#"set -e
 g++ --version | head -n 1
-for test in /fracht/tests/*; do FRACHT_TEST_REQUIRE=cxx,env,sh "$test"; done
+failed=
+for test in /fracht/tests/*; do FRACHT_TEST_REQUIRE=cxx,env,sh "$test" || failed="$failed ${test##*/}"; done
+test -z "$failed" || { echo "failed with GCC 4.4.7:$failed"; exit 1; }
 export HOME=/tmp/home
 mkdir -p /tmp/work
 cd /tmp/work
