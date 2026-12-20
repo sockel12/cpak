@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::brand;
 
-use crate::fsx::{self, IoError};
+use crate::fsx::{self, BadLinks, Hidden, IoError, Kind, Links, Vanished, Walk};
 use crate::home::{self, CACHE_MARKER, Cache, Home};
 
 #[derive(Debug, thiserror::Error)]
@@ -101,18 +101,21 @@ fn inspect(path: &Path) -> Result<Option<Metadata>, IoError> {
     }
 }
 
+/// A link counts as itself: what it leads to may be anything, also not fracht's.
 fn size(dir: &Path) -> Result<u64, IoError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(fsx::error("list", dir)(error)),
+    const MEASURE: Walk = Walk {
+        hidden: Hidden::Include,
+        links: Links::Keep,
+        bad_links: BadLinks::Skip,
+        vanished: Vanished::Skip,
     };
     let mut bytes = 0;
-    for entry in entries {
-        let path = entry.map_err(fsx::error("list", dir))?.path();
-        let Some(metadata) = inspect(&path)? else { continue };
-        bytes += if metadata.is_dir() { size(&path)? } else { metadata.len() };
-    }
+    fsx::walk(dir, MEASURE, |entry| {
+        if let Kind::NotDir(metadata) = &entry.kind {
+            bytes += metadata.len();
+        }
+        Ok::<_, IoError>(matches!(entry.kind, Kind::Dir))
+    })?;
     Ok(bytes)
 }
 

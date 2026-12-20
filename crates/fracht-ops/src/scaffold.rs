@@ -1,13 +1,11 @@
 //! Writes a rendered project template to disk.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use fracht_core::layout;
 use fracht_core::template::TemplateFile;
 
-use crate::fsx::{self, IoError};
+use crate::fsx::{self, BadLink, BadLinks, Hidden, IoError, Kind, Links, Vanished, Walk};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScaffoldError {
@@ -55,39 +53,29 @@ pub fn ensure_layout(dir: &Path) -> Result<(), IoError> {
 /// Reads one layer of a template kept on disk. Unlike source scanning this
 /// includes hidden files, which templates use for `.gitignore` and the like.
 pub fn read_layer(dir: &Path) -> Result<Vec<TemplateFile>, IoError> {
+    const TEMPLATE: Walk = Walk {
+        hidden: Hidden::Include,
+        links: Links::Follow,
+        bad_links: BadLinks::Report,
+        vanished: Vanished::Fail,
+    };
     let mut files = Vec::new();
-    collect(dir, "", &mut files, &mut Vec::new())?;
+    if dir.is_dir() {
+        fsx::walk(dir, TEMPLATE, |entry| match entry.kind {
+            Kind::Dir => Ok(true),
+            Kind::NotDir(_) => {
+                let contents = fsx::read(&entry.path)?;
+                files.push(TemplateFile { path: entry.relative, contents });
+                Ok(false)
+            }
+            Kind::BadLink(BadLink::Dangling(source)) => {
+                Err(fsx::error("read", &entry.path)(source))
+            }
+            Kind::BadLink(_) => Err(fsx::error("read", &entry.path)(fsx::too_many_links())),
+        })?;
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
-}
-
-fn collect(
-    dir: &Path,
-    prefix: &str,
-    files: &mut Vec<TemplateFile>,
-    inside: &mut Vec<PathBuf>,
-) -> Result<(), IoError> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    let entries = dir.read_dir().map_err(fsx::error("list", dir))?;
-    inside.push(fs::canonicalize(dir).map_err(fsx::error("inspect", dir))?);
-    for entry in entries {
-        let entry = entry.map_err(fsx::error("list", dir))?;
-        let path = entry.path();
-        let relative = format!("{prefix}{}", entry.file_name().to_string_lossy());
-        if path.is_dir() {
-            if fsx::leads_back(&path, inside) {
-                let source = io::Error::from_raw_os_error(fsx::ELOOP);
-                return Err(fsx::error("read", &path)(source));
-            }
-            collect(&path, &format!("{relative}/"), files, inside)?;
-        } else {
-            files.push(TemplateFile { path: relative, contents: fsx::read(&path)? });
-        }
-    }
-    inside.pop();
-    Ok(())
 }
 
 #[cfg(test)]
