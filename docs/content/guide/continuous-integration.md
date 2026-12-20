@@ -19,7 +19,7 @@ $ fracht tidy --locked
 | `fracht build --locked` | Fails if `Fracht.lock` is out of date. |
 | `fracht test --locked` | Runs the tests. Fails if a test program fails. |
 | `fracht fmt --check` | Fails if a file needs formatting. |
-| `fracht tidy --locked` | Fails if clang-tidy reports an error. |
+| `fracht tidy --locked` | Fails if clang-tidy reports an error. Warnings alone end with 0; see below. |
 
 Pin the tool versions in `[tools]` so a new clang release does not change results.
 
@@ -27,6 +27,12 @@ Pin the tool versions in `[tools]` so a new clang release does not change result
 [tools]
 clang-format = ">=18, <19"
 clang-tidy = ">=18, <19"
+```
+
+clang-tidy's findings are warnings unless the package's `.clang-tidy` makes them errors, so `fracht tidy` fails a job on findings only with this line in `.clang-tidy`:
+
+```yaml
+WarningsAsErrors: '*'
 ```
 
 On a machine that cannot reach the registry, use [`--offline` and `vendor/`]({{< relref "guide/offline.md" >}}). For registry credentials in CI, set `FRACHT_REGISTRY_<NAME>_TOKEN`, and if only the package's `.fracht/config.toml` defines the registry, also `FRACHT_REGISTRY_<NAME>_INDEX` to its index; see [Configuration]({{< relref "reference/configuration.md" >}}).

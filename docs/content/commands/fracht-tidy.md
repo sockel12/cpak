@@ -17,6 +17,8 @@ fracht tidy [OPTIONS] [FILES]...
 
 With `--fix`, fracht applies the suggested fixes with `clang-apply-replacements`. The command needs the dependency graph, so it accepts `--release`, `--target`, `--locked` and `--offline` like `fracht build`.
 
+The command ends with 1 if clang-tidy reports an error in a file, and with 0 if it reports only warnings. clang-tidy's findings are warnings unless the package's `.clang-tidy` makes them errors: with `WarningsAsErrors: '*'` there, any finding makes the command fail, as a CI job needs.
+
 clang-tidy's findings go to standard output and its remarks to standard error, as without fracht. With `--message-format json`, standard output holds JSON lines instead: each finding becomes a `compiler-message` whose `option` is the check; see [JSON messages]({{< relref "reference/message-format.md" >}}).
 
 ## Options
