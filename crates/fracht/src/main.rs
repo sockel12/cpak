@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use fracht_core::brand;
 
-use crate::commands::{build, cache, deps, doctor, fmt, new, publish, self_test, tidy};
+use crate::commands::{build, cache, deps, doctor, fmt, lsp, new, publish, self_test, tidy};
 use crate::shell::Shell;
 
 pub type Error = Box<dyn std::error::Error>;
@@ -75,6 +75,8 @@ enum Command {
     Doctor(doctor::DoctorArgs),
     /// Manage the downloads kept in the home directory
     Cache(cache::CacheArgs),
+    /// Run a language server for Fracht.toml and the settings files on stdin and stdout
+    Lsp,
     #[command(hide = true)]
     SelfTest(self_test::Args),
 }
@@ -125,6 +127,7 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
         Command::Tidy(args) => tidy::tidy(&context, &args)?,
         Command::Doctor(args) => return Ok(doctor::doctor(&context, &args)),
         Command::Cache(args) => cache::cache(&context, &args)?,
+        Command::Lsp => return lsp::lsp(),
         Command::SelfTest(args) => return Ok(self_test::run(&args)),
     }
     Ok(ExitCode::SUCCESS)

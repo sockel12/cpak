@@ -1,0 +1,20 @@
+[package]
+name = "fracht-lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fracht-core.workspace = true
+fracht-ops.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+fracht-testkit.workspace = true
+
+[lints]
+workspace = true

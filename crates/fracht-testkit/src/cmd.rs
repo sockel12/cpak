@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::Path;
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::fakecc::{CMake, ClangTools, Toolchain};
@@ -99,6 +100,32 @@ impl Cmd {
         }
     }
 
+    /// Runs the command with `input` on its stdin, which is closed after it.
+    #[track_caller]
+    pub fn assert_with_input(mut self, input: &[u8]) -> Assert {
+        let mut child = self
+            .command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|error| panic!("cannot run {:?}: {error}", self.command));
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let input = input.to_vec();
+        // A command that stops reading early closes the pipe; that is its business.
+        let writer = std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+        let output = child.wait_with_output().unwrap_or_else(|error| panic!("{error}"));
+        let _ = writer.join();
+        Assert {
+            command: format!("{:?}", self.command),
+            status: output.status,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
     #[track_caller]
     pub fn assert(mut self) -> Assert {
         let output = self
@@ -174,6 +201,10 @@ impl Assert {
 
     pub fn stdout(&self) -> &str {
         &self.stdout
+    }
+
+    pub fn stderr(&self) -> &str {
+        &self.stderr
     }
 
     pub fn code(&self) -> Option<i32> {

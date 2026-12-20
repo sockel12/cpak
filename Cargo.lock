@@ -339,6 +339,7 @@ dependencies = [
  "clap",
  "flate2",
  "fracht-core",
+ "fracht-lsp",
  "fracht-ops",
  "fracht-registry",
  "fracht-testkit",
@@ -362,6 +363,18 @@ dependencies = [
  "thiserror",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "fracht-lsp"
+version = "0.3.0"
+dependencies = [
+ "fracht-core",
+ "fracht-ops",
+ "fracht-testkit",
+ "serde_json",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]
