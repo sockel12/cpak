@@ -28,7 +28,7 @@ pub const BUILD_OUTPUTS: [&str; 5] = [
 pub const REQUIRED_DIRS: [&str; 3] = [INCLUDE_DIR, SOURCE_DIR, TEST_DIR];
 
 /// Compared exactly, as GCC does: `.C` is C++ and `.c` is C.
-const CXX_EXTENSIONS: [&str; 6] = ["cpp", "cc", "cxx", "c++", "C", "CPP"];
+const CXX_EXTENSIONS: [&str; 6] = ["cc", "cpp", "cxx", "c++", "C", "CPP"];
 const C_EXTENSION: &str = "c";
 const HEADER_EXTENSIONS: [&str; 8] = ["h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp"];
 
@@ -146,8 +146,9 @@ pub enum LayoutError {
     ClaimedTwice { file: String, first: Origin, second: Origin },
     #[error(
         "{target} has the pattern `{pattern}`, which matches none of the package's {what}\n  \
-         patterns are relative to the package root and match .c, .cc, .cpp and .cxx files \
-         that `exclude` under [build] does not leave out; correct the pattern or remove it"
+         patterns are relative to the package root and match {extensions} files \
+         that `exclude` under [build] does not leave out; correct the pattern or remove it",
+        extensions = source_extensions()
     )]
     UnmatchedProgram { target: Origin, pattern: String, what: &'static str },
     #[error(
@@ -380,6 +381,19 @@ pub fn is_source(path: &str) -> bool {
     extension(path).is_some_and(is_source_extension)
 }
 
+/// `.c, .cc, … and .CPP`, for messages.
+fn source_extensions() -> String {
+    let all: Vec<String> = std::iter::once(&C_EXTENSION)
+        .chain(&CXX_EXTENSIONS)
+        .map(|extension| format!(".{extension}"))
+        .collect();
+    match all.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 fn is_source_extension(extension: &str) -> bool {
     extension == C_EXTENSION || CXX_EXTENSIONS.contains(&extension)
 }
@@ -589,6 +603,13 @@ mod tests {
             assert!(!is_code(file), "{file}");
         }
         assert!(is_code("src/v1.2/a.hpp") && !is_code("src/v1.cpp/readme"));
+    }
+
+    #[test]
+    fn unmatched_program_pattern_names_every_source_extension() {
+        let bin = "[[bin]]\nname = \"pack\"\nsources = [\"tools/*.cpp\"]\n";
+        let error = error_of(&["src/app.cpp"], bin);
+        assert!(error.contains("match .c, .cc, .cpp, .cxx, .c++, .C and .CPP files"), "{error}");
     }
 
     #[test]
