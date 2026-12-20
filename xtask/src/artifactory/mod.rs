@@ -12,10 +12,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::docker;
 use crate::scenario::{
-    APP_MAIN, Fracht, GREETER_CPP, GREETER_TEST, build_fracht, expect_status, has, output,
-    remove_container, stdout_of, write,
+    Container, Fracht, Scenario, after_yank, bump_base, consume_greeter, expect_status, has,
+    make_greeter, output, registry_toml, set_version, stdout_of, write,
 };
 use crate::shell::{self, Result};
 
@@ -27,51 +26,27 @@ const REPOSITORY: &str = "fracht-generic";
 const BOOTSTRAP_KEYS: &str = "/var/opt/jfrog/artifactory/bootstrap/etc/access/keys";
 const ADMIN_TOKEN_FILE: &str = "/var/opt/jfrog/artifactory/etc/access/keys/token.json";
 
-pub fn run() -> Result<()> {
-    docker::require()?;
-    for tool in ["curl", "c++"] {
-        if !shell::on_path(tool) {
-            return Err(
-                format!("`{tool}` is not on PATH; the Artifactory scenario needs it").into()
-            );
-        }
-    }
-    let program = build_fracht()?;
+static ARTIFACTORY: Scenario = Scenario { name: "artifactory", host: "Artifactory" };
 
-    let started = Instant::now();
-    let scratch = std::env::temp_dir().join(format!("fracht-artifactory-{}", std::process::id()));
-    if scratch.exists() {
-        fs::remove_dir_all(&scratch)?;
-    }
-    fs::create_dir_all(&scratch)?;
-    let network = Network::create()?;
-    let artifactory = Artifactory::start(&network)?;
-    let ready = started.elapsed().as_secs();
-    let all = || -> Result<()> {
-        scenario(&artifactory, &scratch, &program)?;
-        race::scenario(&artifactory, &scratch, &program)?;
-        let proxy = proxy::Proxy::start(&network, &artifactory, &scratch)?;
-        proxy::scenario(&artifactory, &proxy, &scratch, &program)
-    };
-    match all() {
-        Ok(()) => {
-            fs::remove_dir_all(&scratch)?;
-            println!(
-                "artifactory: all steps passed in {} s, {ready} s of them until Artifactory was ready",
-                started.elapsed().as_secs()
-            );
-            Ok(())
-        }
-        Err(error) => {
-            artifactory.show_log();
-            eprintln!("artifactory: kept {} for inspection", scratch.display());
-            Err(error)
-        }
-    }
+pub fn run() -> Result<()> {
+    ARTIFACTORY.run(&["curl", "c++"], |scratch, program| {
+        let started = Instant::now();
+        let network = Network::create()?;
+        let artifactory = Artifactory::start(&network)?;
+        let ready = started.elapsed().as_secs();
+        let all = || -> Result<()> {
+            scenario(&artifactory, scratch, program)?;
+            race::scenario(&artifactory, scratch, program)?;
+            let proxy = proxy::Proxy::start(&network, &artifactory, scratch)?;
+            proxy::scenario(&artifactory, &proxy, scratch, program)
+        };
+        all().inspect_err(|_| artifactory.container.show_log())?;
+        Ok(format!(", {ready} s of them until Artifactory was ready"))
+    })
 }
 
 fn step(what: &str) {
-    println!("artifactory: {what}");
+    ARTIFACTORY.step(what);
 }
 
 /// Prints what fracht said when it refused, so that the log shows the message itself.
@@ -85,8 +60,6 @@ fn scenario(artifactory: &Artifactory, scratch: &Path, program: &Path) -> Result
     let repository = artifactory.repository_url();
     let index = format!("{repository}index/");
     let base = scratch.join("base");
-    let greeter = scratch.join("greeter");
-    let app = scratch.join("app");
 
     step("the repository REST API is for Artifactory Pro; patching the configuration works");
     let refused = artifactory.call(
@@ -139,11 +112,7 @@ fn scenario(artifactory: &Artifactory, scratch: &Path, program: &Path) -> Result
     step(
         "greeter 0.1.0 depends on base and is published the same way; a second publish is refused",
     );
-    fracht.ok(scratch, &["new", "greeter", "--lib", "--vcs", "none"])?;
-    fracht.ok(&greeter, &["add", "base@0.1"])?;
-    write(&greeter.join("src/greeter.cpp"), GREETER_CPP)?;
-    write(&greeter.join("tests/greeter_test.cpp"), GREETER_TEST)?;
-    fracht.ok(&greeter, &["test"])?;
+    let greeter = make_greeter(&fracht, scratch)?;
     fracht.ok(&greeter, &["publish"])?.stderr_has("Published greeter 0.1.0")?;
     fracht.fails(
         &greeter,
@@ -158,24 +127,14 @@ fn scenario(artifactory: &Artifactory, scratch: &Path, program: &Path) -> Result
         &basic.home.join("credentials.toml"),
         "[registries.default]\nusername = \"admin\"\npassword = \"password\"\n",
     )?;
-    set_version(&base, "0.1.0", "0.1.1")?;
-    for file in ["src/base.cpp", "tests/base_test.cpp"] {
-        let text = fs::read_to_string(base.join(file))?;
-        write(&base.join(file), &text.replace("Hello from base!", "Hello from base 0.1.1!"))?;
-    }
+    bump_base(&base)?;
     basic.ok(&base, &["publish"])?.stderr_has("Published base 0.1.1")?;
 
     step("an application resolves, fetches, builds, runs and tests with a read-only token");
     let reader = Fracht::new(program, &scratch.join("reader-home"));
     write(&reader.home.join("config.toml"), &registry_toml(&index, "bearer"))?;
     let reader = reader.with_token(&artifactory.reader_token);
-    reader.ok(scratch, &["new", "app", "--vcs", "none"])?;
-    reader.ok(&app, &["add", "greeter"])?;
-    write(&app.join("src/main.cpp"), APP_MAIN)?;
-    reader.ok(&app, &["fetch"])?.stderr_has("Fetched 3 packages")?;
-    reader.ok(&app, &["run"])?.stdout_has("Hello from base 0.1.1! via greeter")?;
-    reader.ok(&app, &["test"])?;
-    has(&fs::read_to_string(app.join("Fracht.lock"))?, "name = \"base\"\nversion = \"0.1.1\"")?;
+    let app = consume_greeter(&reader, scratch)?;
     reader.ok(&app, &["clean"])?;
     reader.ok(&app, &["run", "--offline"])?.stdout_has("Hello from base 0.1.1! via greeter")?;
 
@@ -226,12 +185,7 @@ fn scenario(artifactory: &Artifactory, scratch: &Path, program: &Path) -> Result
         artifactory.call(Auth::Admin, &[], &[], &base_index)?.expect(200, "the index file")?;
     has(&lines, "\"vers\":\"0.1.1\",\"cxx-std\":\"17\",\"deps\":[],\"sha256\"")?;
     has(&lines, "\"yanked\":true")?;
-    reader.ok(&app, &["build"])?;
-    has(&fs::read_to_string(app.join("Fracht.lock"))?, "name = \"base\"\nversion = \"0.1.1\"")?;
-    reader.ok(&app, &["update"])?.stderr_has("Updating base 0.1.1 -> 0.1.0")?;
-    reader.ok(&app, &["run"])?.stdout_has("Hello from base! via greeter")?;
-    reader.ok(scratch, &["new", "newcomer", "--vcs", "none"])?;
-    reader.ok(&scratch.join("newcomer"), &["add", "greeter"])?.stderr_has("Adding base 0.1.0")?;
+    after_yank(&reader, scratch, &app)?;
     header.ok(scratch, &["yank", "0.1.1", "--package", "base", "--undo"])?;
     has(
         &artifactory.call(Auth::Admin, &[], &[], &base_index)?.body,
@@ -346,18 +300,6 @@ fn scenario(artifactory: &Artifactory, scratch: &Path, program: &Path) -> Result
     Ok(())
 }
 
-fn registry_toml(index: &str, auth: &str) -> String {
-    format!("[registries.default]\nindex = \"{index}\"\nauth = \"{auth}\"\n")
-}
-
-fn set_version(dir: &Path, from: &str, to: &str) -> Result<()> {
-    let manifest = fs::read_to_string(dir.join("Fracht.toml"))?;
-    write(
-        &dir.join("Fracht.toml"),
-        &manifest.replace(&format!("version = \"{from}\""), &format!("version = \"{to}\"")),
-    )
-}
-
 /// The `sha256` of the first line of an index file.
 fn sha256_of(index_line: &str) -> Result<String> {
     let entry: serde_json::Value = serde_json::from_str(index_line.lines().next().unwrap_or(""))?;
@@ -385,9 +327,8 @@ impl Answer {
     }
 }
 
-/// An Artifactory container that is removed when this value goes away, on failure too.
 struct Artifactory {
-    container: String,
+    container: Container,
     port: u16,
     url: String,
     /// Can deploy, overwrite and delete: an access token of the user `admin`.
@@ -400,38 +341,29 @@ struct Artifactory {
 
 impl Artifactory {
     fn start(network: &Network) -> Result<Artifactory> {
-        let container = format!("fracht-artifactory-{}", std::process::id());
-        step(&format!("starting {IMAGE} as container {container}"));
+        let name = ARTIFACTORY.run_name();
+        step(&format!("starting {IMAGE} as container {name}"));
         let entrypoint = format!(
             "mkdir -p {BOOTSTRAP_KEYS} && touch {BOOTSTRAP_KEYS}/generate.token.json \
              && exec /usr/local/bin/fips-entrypoint.sh /entrypoint-artifactory.sh"
         );
+        // Docker picks the host port: one that we found free could be taken
+        // again by the time Docker binds it.
+        let container = Container::start(&ARTIFACTORY, name, |run| {
+            run.args(["--network", &network.name, "--publish", "127.0.0.1::8082"])
+                // The embedded Derby; since 7.84.7, anything but PostgreSQL needs this switch.
+                .args(["--env", "JF_SHARED_DATABASE_ALLOWNONPOSTGRESQL=true"])
+                .args(["--entrypoint", "sh", IMAGE, "-c", &entrypoint]);
+        })?;
+        let port = container.published_port("8082/tcp")?;
         let mut artifactory = Artifactory {
             container,
-            port: 0,
-            url: String::new(),
+            port,
+            url: format!("http://127.0.0.1:{port}"),
             publisher_token: String::new(),
             reader_token: String::new(),
             outsider_token: String::new(),
         };
-        // Docker picks the host port: one that we found free could be taken
-        // again by the time Docker binds it.
-        shell::run_quiet(
-            Command::new("docker")
-                .args(["run", "--detach", "--name", &artifactory.container])
-                .args(["--network", &network.name, "--publish", "127.0.0.1::8082"])
-                // The embedded Derby; since 7.84.7, anything but PostgreSQL needs this switch.
-                .args(["--env", "JF_SHARED_DATABASE_ALLOWNONPOSTGRESQL=true"])
-                .args(["--entrypoint", "sh", IMAGE, "-c", &entrypoint]),
-        )?;
-        let published =
-            stdout_of(Command::new("docker").args(["port", &artifactory.container, "8082/tcp"]))?;
-        artifactory.port = published
-            .lines()
-            .find_map(|line| line.strip_prefix("127.0.0.1:"))
-            .and_then(|port| port.trim().parse().ok())
-            .ok_or_else(|| format!("`docker port` gave no port: {published}"))?;
-        artifactory.url = format!("http://127.0.0.1:{}", artifactory.port);
         step(&format!("Artifactory answers on {}", artifactory.url));
 
         step("waiting for Artifactory to start, which takes minutes");
@@ -467,10 +399,12 @@ impl Artifactory {
                 "inspect",
                 "--format",
                 "{{.State.Running}}",
-                &self.container,
+                &self.container.name,
             ]))?;
             if running.trim() != "true" {
-                return Err(format!("container {} stopped while starting", self.container).into());
+                return Err(
+                    format!("container {} stopped while starting", self.container.name).into()
+                );
             }
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -481,7 +415,7 @@ impl Artifactory {
         for _ in 0..90 {
             let read = output(Command::new("docker").args([
                 "exec",
-                &self.container,
+                &self.container.name,
                 "cat",
                 ADMIN_TOKEN_FILE,
             ]))?;
@@ -566,31 +500,6 @@ impl Artifactory {
         let (status, redirect) = last.split_once(' ').unwrap_or((last, ""));
         Ok(Answer { status: status.parse()?, body: body.to_owned(), redirect: redirect.to_owned() })
     }
-
-    fn show_log(&self) {
-        if let Ok(log) =
-            output(Command::new("docker").args(["logs", "--tail", "40", &self.container]))
-        {
-            eprintln!(
-                "artifactory: last lines of the container log:\n{}{}",
-                String::from_utf8_lossy(&log.stdout),
-                String::from_utf8_lossy(&log.stderr)
-            );
-        }
-    }
-}
-
-impl Drop for Artifactory {
-    fn drop(&mut self) {
-        if remove_container(&self.container) {
-            step(&format!("removed container {} and its volume", self.container));
-        } else {
-            eprintln!(
-                "artifactory: could not remove container {}; run `docker rm -f -v {0}`",
-                self.container
-            );
-        }
-    }
 }
 
 /// A Docker network for Artifactory and the proxy in front of it, removed
@@ -601,7 +510,7 @@ struct Network {
 
 impl Network {
     fn create() -> Result<Network> {
-        let name = format!("fracht-artifactory-{}", std::process::id());
+        let name = ARTIFACTORY.run_name();
         shell::run_quiet(Command::new("docker").args(["network", "create", &name]))?;
         Ok(Network { name })
     }

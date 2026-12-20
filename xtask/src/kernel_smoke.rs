@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
+use fracht_core::checksum::Sha256;
 
 use crate::cpio::Archive;
 use crate::shell::{self, Result, root};
@@ -57,7 +57,7 @@ fn fetch_kernel(dir: &Path) -> Result<()> {
 }
 
 fn sha256(path: &Path) -> Result<String> {
-    Ok(Sha256::digest(fs::read(path)?).iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(Sha256::of(&fs::read(path)?).as_str().to_owned())
 }
 
 fn initramfs(binaries: &Path) -> Result<Vec<u8>> {
