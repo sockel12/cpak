@@ -21,7 +21,7 @@ Dependencies point inward: `fracht` uses `fracht-ops` and `fracht-core`; `fracht
 
 | Command | What it does | Needs |
 |---|---|---|
-| `cargo xtask ci` | Format check, clippy, all tests, and that `LICENSE_THIRD_PARTY.txt` is current | Rust |
+| `cargo xtask ci` | Format check, clippy, all tests, that `LICENSE_THIRD_PARTY.txt` is current, and `cargo deny check` if `cargo-deny` is installed, as it is in CI | Rust |
 | `cargo xtask dist` | Static i686, x86_64 and arm64 musl binaries in `target/dist/`, with the license files next to them | Docker |
 | `cargo xtask centos6` | Runs the i686 binaries and tests in a CentOS 6 container, then builds and tests a new project there with GCC 4.4.7 | Docker, `dist` |
 | `cargo xtask kernel-smoke` | Runs them on kernel 2.6.32 in QEMU | Docker or QEMU, `dist` |
@@ -42,9 +42,10 @@ The workflows in `.github/workflows/` call the same commands as above.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6` and `kernel-smoke`; the static arm64 binaries on an arm64 machine; the documentation build; `gitea` and `artifactory`; test coverage, which a push to `main` publishes to the `badges` branch |
+| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6` and `kernel-smoke`; the static arm64 binaries on an arm64 machine; the documentation build and the check of its Markdown; `gitea` and `artifactory`; test coverage, which a push to `main` publishes to the `badges` branch |
 | `docs.yml` | push to `main` that changes `docs/` | Publishes the documentation to GitHub Pages |
 | `audit.yml` | weekly | `cargo deny check advisories` |
+| `windows.yml` | push to a branch `windows/**`, by hand | Builds on Windows and runs the `fracht-core` tests, which may fail, and a lab of experiments; nothing in it blocks a merge |
 | `release.yml` | a tag `v<version>` | All checks, then archives for Linux (i686, x86_64, arm64) and macOS (Apple silicon, Intel) with checksums and a build attestation, as a draft release |
 
 To release: set the version in `Cargo.toml`, merge, then tag that commit

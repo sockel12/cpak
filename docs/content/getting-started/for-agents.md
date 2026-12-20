@@ -1,0 +1,124 @@
+---
+title: fracht for agents
+weight: 5
+summary: The layout, commands, files and first errors of a fracht package on one page, for coding agents.
+---
+This page is for a coding agent, or a person, working in a C++ package that fracht builds. It links to the reference for everything else.
+
+## Recognizing a package
+
+A directory with a `Fracht.toml` is a package. Commands look for it in the current directory and its parents. The layout is fixed; there is no list of source files and no build script:
+
+| Path | Role |
+|---|---|
+| `include/<name>/` | Public headers. |
+| `src/` | Library sources and private headers. `src/main.cpp` makes a program, `src/bin/<name>.cpp` further programs. |
+| `tests/` | Test sources, built only by `fracht test`. |
+
+All three directories must exist. New files are found on the next build. Include the package's own headers with quotes, `#include "app/app.hpp"`, and those of dependencies with angle brackets. A minimal `Fracht.toml`:
+
+```toml
+[package]
+name = "app"
+version = "0.1.0"
+cxx-std = "17"
+
+[dev-dependencies]
+googletest = "1"
+```
+
+A package with `.c` files also needs `c-std`, such as `c-std = "11"`. See [Package layout]({{< relref "guide/package-layout.md" >}}) and [the manifest]({{< relref "reference/manifest.md" >}}).
+
+## A working session
+
+```console
+$ fracht new app            # or `fracht new --lib app`, or `fracht init` in an existing directory
+$ fracht build
+$ fracht run -- <args>
+$ fracht test               # build and run every test program
+$ fracht test Greeting      # only the tests whose name contains Greeting
+$ fracht add fmt@10         # a dependency from the registry; --dev for tests only
+$ fracht add mylib --path ../mylib
+$ fracht fmt                # format with clang-format; --check changes nothing
+$ fracht tidy               # check with clang-tidy
+```
+
+Programs go to `build/dev/bin/<name>`, the test program to `build/dev/bin/<name>-tests`, and with `--release` to `build/release/`. The flags that matter:
+
+| Flag | Effect |
+|---|---|
+| `--release` | Optimized build in `build/release/`. |
+| `--offline` | Use only what is already downloaded; never touch the network. |
+| `--locked` | Fail if `Fracht.lock` would have to change. For CI. |
+| `-C <DIR>` | Run as if started in `DIR`. |
+
+`fracht add` without a source needs a configured registry; fracht has none built in. Only the built-in googletest is available without one. See [Configuration]({{< relref "reference/configuration.md" >}}).
+
+## Machine-readable output
+
+- `build/compile_commands.json` describes the most recent build, for clangd and other tools. `fracht compdb` writes it without compiling.
+- `fracht metadata` prints the package, its programs and test programs with their paths, and the locked dependencies as JSON. It needs no compiler and writes nothing. See [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}).
+- `fracht test --no-run` builds the test programs without running them.
+- `fracht doctor` shows the compiler and tools fracht finds.
+
+## What not to do
+
+- Do not edit `Fracht.lock`. `fracht add`, `fracht remove`, `fracht update` and `fracht build` write it. Commit it.
+- Do not write into `build/dev/`, `build/release/`, `build/target/`, `build/package/` or `build/compile_commands.json`; fracht owns them and `fracht clean` removes them. See [Build output]({{< relref "reference/build-output.md" >}}).
+- Do not edit files in `vendor/`. `fracht vendor` writes them; a changed copy is not used, and the build warns and takes the package from its source.
+- Do not run `fracht publish` or `fracht yank` unless asked. They change a shared registry.
+- Do not keep a copy such as `src/app_old.cpp` next to the original: every source in `src/` is compiled. `exclude` under `[build]` leaves a file out.
+
+## First errors
+
+A `.c` file without `c-std`. Add the key it names:
+
+```text
+error: package `app` has the C source src/util.c, but no C standard
+  add c-std = "11" to [package] in its Fracht.toml, or the standard the code is written for: 90, 99, 11, 17, 23, or gnu90, gnu99, gnu11, gnu17, gnu23 for the GNU dialect
+```
+
+An own header in angle brackets. Write the include as the hint says:
+
+```text
+error: headers of the package itself must be included with quotes
+  src/g.cpp:1: write #include "app/app.hpp" instead of <app/app.hpp>
+```
+
+An unknown key in the manifest, here `cxx_std` for `cxx-std`. Use one of the keys listed:
+
+```text
+error: /home/you/app/Fracht.toml: TOML parse error at line 4, column 1
+  |
+4 | cxx_std = "17"
+  | ^^^^^^^
+unknown field `cxx_std`, expected one of `name`, `version`, `cxx-std`, `c-std`, `description`, `license`, `upstream-version`
+```
+
+Two dependencies that need different versions of a third. fracht uses one version of each package; change a requirement so that one version satisfies both, and see `fracht tree`:
+
+```text
+error: no combination of versions satisfies every requirement
+Because c 1.0.0 depends on a ^2 and b 1.0.0 depends on a ^1, b 1.0.0 is incompatible with c 1.0.0.
+And because app depends on b ^1.0.0 and c ^1.0.0, the dependencies of app cannot be satisfied.
+```
+
+No compiler. Install GCC or Clang, or set `CXX`:
+
+```text
+error: no C++ compiler found
+  looked for c++, g++ and clang++ in PATH; set CXX to choose one
+```
+
+`Fracht.lock` out of date under `--locked`. Build once without `--locked` and commit `Fracht.lock`:
+
+```text
+error: Fracht.lock is out of date and `--locked` forbids changing it
+  run without `--locked` to update it
+```
+
+## More
+
+- [Commands]({{< relref "commands/_index.md" >}}): every command, the global options and the exit codes.
+- [The manifest]({{< relref "reference/manifest.md" >}}), [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}}), [Compiler and standard]({{< relref "reference/compiler-and-standard.md" >}}), [Limitations]({{< relref "reference/limitations.md" >}}).
+- Every page of this documentation is also Markdown, at its address with `.md` in place of `.html`. <https://sockel12.github.io/fracht/llms.txt> lists them, and <https://sockel12.github.io/fracht/llms-full.txt> holds all of them in one file.

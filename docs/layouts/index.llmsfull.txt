@@ -1,0 +1,7 @@
+{{- $pages := slice . -}}
+{{- range .Sections.ByWeight -}}
+  {{- $pages = $pages | append . | append .RegularPages.ByWeight -}}
+{{- end -}}
+{{- range $i, $p := $pages -}}
+{{ if $i }}{{ "\n\n" }}{{ end }}{{ partial "markdown/page.md" (dict "page" $p "address" true) | strings.TrimRight "\n" }}
+{{- end }}

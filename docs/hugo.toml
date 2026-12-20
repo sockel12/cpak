@@ -18,3 +18,26 @@ unsafe = false
 [markup.tableOfContents]
 startLevel = 2
 endLevel = 3
+
+[params]
+publishedURL = "https://sockel12.github.io/fracht/"
+
+[outputFormats.markdown]
+mediaType = "text/markdown"
+isPlainText = true
+rel = "alternate"
+
+[outputFormats.llms]
+mediaType = "text/plain"
+baseName = "llms"
+isPlainText = true
+
+[outputFormats.llmsfull]
+mediaType = "text/plain"
+baseName = "llms-full"
+isPlainText = true
+
+[outputs]
+home = ["html", "markdown", "llms", "llmsfull"]
+section = ["html", "markdown"]
+page = ["html", "markdown"]

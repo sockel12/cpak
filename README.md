@@ -11,6 +11,7 @@ googletest. It runs as one static binary, down to CentOS 6 with kernel 2.6.32.
 
 - Documentation: [docs/](docs/), a Hugo site (`hugo server --source docs`)
 - Working on fracht: [CONTRIBUTING.md](CONTRIBUTING.md)
+- For coding agents: [fracht for agents](docs/content/getting-started/for-agents.md) to use fracht, [AGENTS.md](AGENTS.md) to work on it
 
 ## License
 

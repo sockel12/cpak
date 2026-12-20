@@ -1,0 +1,19 @@
+# {{ site.Title }}
+
+> {{ .RawSummary }}
+
+Base URL: {{ site.Params.publishedURL }}
+
+Every link below leads to a page in Markdown. The same address with `.html` in place of `.md` is the page for a browser.
+{{ range .Sections.ByWeight }}
+## {{ .Title }}
+
+{{ .RawSummary }}
+
+{{ range .RegularPages.ByWeight }}- [{{ .Title }}]({{ (.OutputFormats.Get "markdown").RelPermalink | strings.TrimPrefix "/" }}): {{ .RawSummary }}
+{{ end }}- [{{ .Title }}: overview]({{ (.OutputFormats.Get "markdown").RelPermalink | strings.TrimPrefix "/" }})
+{{ end }}
+## Everything in one file
+
+- [llms-full.txt](llms-full.txt): every page in reading order, each under its title and address
+- [{{ .Title }}]({{ (.OutputFormats.Get "markdown").RelPermalink | strings.TrimPrefix "/" }}): the start page

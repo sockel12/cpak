@@ -4,7 +4,7 @@
 {{ .Content }}
 {{ if not .Params.nolist }}
 <ul class="pagelist">
-{{ range .Pages.ByWeight }}<li><a href="{{ .RelPermalink }}">{{ .Title }}</a>{{ with .Params.summary }} &mdash; {{ . }}{{ end }}</li>
+{{ range .Pages.ByWeight }}<li><a href="{{ .RelPermalink }}">{{ .Title }}</a>{{ with .RawSummary }} &mdash; {{ . }}{{ end }}</li>
 {{ end }}
 </ul>
 {{ end }}
