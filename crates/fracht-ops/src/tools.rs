@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
+use fracht_core::locale::{self, EnvChange};
 use fracht_core::plan::CommandSpec;
 use fracht_core::tools::{self, Tool};
 use fracht_core::version::{Version, VersionReq};
@@ -135,7 +136,7 @@ pub struct Outcome {
 }
 
 pub fn run(command: &CommandSpec) -> Result<Outcome, ToolError> {
-    let output = Command::new(&command.program)
+    let output = in_english(&mut Command::new(&command.program))
         .args(&command.args)
         .current_dir(&command.cwd)
         .stdin(Stdio::null())
@@ -147,6 +148,17 @@ pub fn run(command: &CommandSpec) -> Result<Outcome, ToolError> {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
+}
+
+/// For a compiler or clang tool whose messages fracht reads or keeps.
+pub(crate) fn in_english(command: &mut Command) -> &mut Command {
+    for change in locale::english_messages(std::env::var_os("LC_ALL").as_deref()) {
+        match change {
+            EnvChange::Set(name, value) => command.env(name, value),
+            EnvChange::Remove(name) => command.env_remove(name),
+        };
+    }
+    command
 }
 
 /// Runs the commands, at most `jobs` at a time. `finished` gets each result

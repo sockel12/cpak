@@ -12,6 +12,7 @@ pub mod index;
 pub mod language;
 pub mod layout;
 pub mod license;
+pub mod locale;
 pub mod lockfile;
 pub mod manifest;
 pub mod manifest_edit;

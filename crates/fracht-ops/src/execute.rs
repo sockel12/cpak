@@ -14,6 +14,7 @@ use fracht_core::{depfile, layout};
 
 use crate::fingerprint::{self, Fingerprint, Verdict};
 use crate::fsx::{self, FileLock, IoError};
+use crate::tools;
 
 pub struct Options<'a> {
     pub jobs: usize,
@@ -361,7 +362,7 @@ fn perform(
         let title = action.title();
         Stop::Failure(Box::new(Failure { title, command: command.clone(), output, reason }))
     };
-    let output = Command::new(&command.program)
+    let output = tools::in_english(&mut Command::new(&command.program))
         .args(&command.args)
         .current_dir(&command.cwd)
         .env(CMAKE_JOBS_VARIABLE, options.jobs.to_string())
