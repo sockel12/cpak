@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fracht_testkit::{package, project, registry};
+use fracht_testkit::{fakecc, package, project, registry};
 
 fn compiler_present() -> bool {
     let works = |program: &str| {
@@ -430,4 +430,39 @@ fn c_program_that_init_finds_builds_with_the_gnu_dialect_and_runs() {
         .build();
     p.fracht("init --vcs none legacy").assert().success();
     p.fracht("-C legacy run").assert().success().stdout_has("from C");
+}
+
+#[test]
+fn target_is_built_by_the_cross_compiler_for_its_processor() {
+    // The `e_machine` numbers of the ELF format.
+    let (triple, machine) = match std::env::consts::ARCH {
+        "x86_64" => ("aarch64-linux-gnu", 183),
+        _ => ("x86_64-linux-gnu", 62),
+    };
+    if !compiler_present() || std::env::consts::OS != "linux" {
+        eprintln!("SKIPPED: cross compiling is tested on Linux");
+        return;
+    }
+    let Some(cross) = installed(&format!("{triple}-g++")) else { return };
+    let mut path = std::env::split_paths("/usr/bin:/bin").collect::<Vec<_>>();
+    path.insert(0, cross.parent().unwrap().to_owned());
+    let path = std::env::join_paths(path).unwrap();
+    let p = project().build();
+    p.fracht("new app").assert().success();
+
+    p.fracht(&format!("-C app build --target {triple}"))
+        .env("PATH", &path)
+        .assert()
+        .success()
+        .stderr_has(&format!("Finished dev profile for {triple} in [..]"));
+    let program = p.root().join(format!("app/build/target/{triple}/dev/bin/app"));
+    assert_eq!(fakecc::elf_machine(&program), Some(machine), "{program:?}");
+
+    // A machine with an emulator registered for the processor runs it.
+    let run = p.fracht(&format!("-C app run --target {triple}")).env("PATH", &path).assert();
+    if !run.succeeded() {
+        run.stderr_has(&format!(
+            "  it was built for {triple} and cannot run on this machine; [..]"
+        ));
+    }
 }
