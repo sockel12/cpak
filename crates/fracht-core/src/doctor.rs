@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::brand;
 use crate::cxx_std::CxxStd;
-use crate::target::{CompilerKind, Os, Target};
-use crate::toolchain::{CompilerId, Vendor};
+use crate::target::{CompilerKind, Os};
+use crate::toolchain::{Toolchain, Vendor};
 use crate::tools::Tool;
 use crate::version::{Version, VersionReq};
 
@@ -25,11 +25,7 @@ pub struct Report {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Compiler {
-    pub cxx: PathBuf,
-    pub cc: PathBuf,
-    pub ar: PathBuf,
-    pub id: CompilerId,
-    pub target: String,
+    pub toolchain: Toolchain,
     /// The standards the compiler accepts, oldest first.
     pub standards: Vec<Standard>,
 }
@@ -139,8 +135,8 @@ impl Report {
                 {
                     problems.push(format!(
                         "{} ({}) does not support {}, which package `{}` requires",
-                        compiler.id,
-                        compiler.cxx.display(),
+                        compiler.toolchain.id,
+                        compiler.toolchain.cxx,
                         package.cxx_std,
                         package.name
                     ));
@@ -185,9 +181,9 @@ pub fn hints(facts: &Facts<'_>) -> Vec<String> {
         ));
     }
 
-    if let Some(compiler) = facts.compiler
+    if let Some(compiler) = facts.compiler.map(|compiler| &compiler.toolchain)
         && compiler.id.vendor == Vendor::Gcc
-        && let Some(dir) = compiler.cxx.parent()
+        && let Some(dir) = compiler.cxx.program.parent()
         && dir != Path::new(SYSTEM_COMPILER_DIR)
     {
         hints.push(format!(
@@ -198,8 +194,8 @@ pub fn hints(facts: &Facts<'_>) -> Vec<String> {
         ));
     }
 
-    if let Some(compiler) = facts.compiler {
-        let target = Target::from_triple(&compiler.target);
+    if let Some(compiler) = facts.compiler.map(|compiler| &compiler.toolchain) {
+        let target = compiler.target.target();
         let unknown: Vec<&str> = [("os", target.os.is_none()), ("arch", target.arch.is_none())]
             .into_iter()
             .filter_map(|(fact, unknown)| unknown.then_some(fact))
@@ -286,20 +282,22 @@ fn compiler_rows(compiler: &Compiler) -> Vec<Vec<String>> {
         })
         .collect();
     let standards = if standards.is_empty() { "none".to_owned() } else { standards.join(", ") };
+    let toolchain = &compiler.toolchain;
+    // The compilers as they are run, arguments included.
     vec![
-        row(["c++", &compiler.cxx.display().to_string()]),
-        row(["identity", &compiler.id.to_string()]),
-        row(["target", &compiler.target]),
-        row(["cfg", &cfg_facts(compiler)]),
+        row(["c++", &toolchain.cxx.to_string()]),
+        row(["identity", &toolchain.id.to_string()]),
+        row(["target", toolchain.target.as_str()]),
+        row(["cfg", &cfg_facts(toolchain)]),
         row(["standards", &standards]),
-        row(["cc", &compiler.cc.display().to_string()]),
-        row(["ar", &compiler.ar.display().to_string()]),
+        row(["cc", &toolchain.cc.to_string()]),
+        row(["ar", &toolchain.ar.display().to_string()]),
     ]
 }
 
 /// What the conditions of `[target.'cfg(…)']` tables are evaluated against.
-fn cfg_facts(compiler: &Compiler) -> String {
-    let target = Target::from_triple(&compiler.target);
+fn cfg_facts(compiler: &Toolchain) -> String {
+    let target = compiler.target.target();
     let mut facts = vec![
         target.os.map_or("os unknown".to_owned(), |os| format!("os = \"{os}\"")),
         target.arch.map_or("arch unknown".to_owned(), |arch| format!("arch = \"{arch}\"")),
@@ -329,11 +327,15 @@ fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<Strin
     let support = match compiler {
         None => String::new(),
         Some(compiler) => match compiler.support(cxx_std) {
-            Some(known) if known.complete => format!(", supported by {}", compiler.id),
+            Some(known) if known.complete => format!(", supported by {}", compiler.toolchain.id),
             Some(known) => {
-                format!(", supported by {} only as a draft ({})", compiler.id, known.draft_flag())
+                format!(
+                    ", supported by {} only as a draft ({})",
+                    compiler.toolchain.id,
+                    known.draft_flag()
+                )
             }
-            None => format!(", not supported by {}", compiler.id),
+            None => format!(", not supported by {}", compiler.toolchain.id),
         },
     };
     let mut rows = vec![
@@ -381,15 +383,21 @@ fn paragraphs(out: &mut String, paragraphs: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::Triple;
+    use crate::toolchain::{CompilerId, Driver};
     use crate::tools;
 
     fn old_gcc(dir: &str) -> Compiler {
         Compiler {
-            cxx: Path::new(dir).join("g++"),
-            cc: Path::new(dir).join("gcc"),
-            ar: "/usr/bin/ar".into(),
-            id: CompilerId { vendor: Vendor::Gcc, version: [4, 4, 7] },
-            target: "x86_64-redhat-linux".to_owned(),
+            toolchain: Toolchain {
+                cxx: Driver::new(Path::new(dir).join("g++")),
+                cc: Driver::new(Path::new(dir).join("gcc")),
+                ar: "/usr/bin/ar".into(),
+                id: CompilerId { vendor: Vendor::Gcc, version: [4, 4, 7] },
+                target: Triple::new("x86_64-redhat-linux".to_owned()),
+                std_flag: "-std=c++98".to_owned(),
+                std_complete: true,
+            },
             standards: vec![
                 Standard { standard: CxxStd::Cxx98, complete: true },
                 Standard { standard: CxxStd::Cxx11, complete: false },
@@ -617,19 +625,18 @@ Problems
         let system = old_gcc("/usr/bin");
         assert!(hints(&facts("linux", "6.8.0", 256, Some(&system))).is_empty());
 
-        let clang = Compiler {
-            id: CompilerId { vendor: Vendor::Clang, version: [18, 1, 0] },
-            ..old_gcc("/opt/llvm/bin")
-        };
+        let mut clang = old_gcc("/opt/llvm/bin");
+        clang.toolchain.id = CompilerId { vendor: Vendor::Clang, version: [18, 1, 0] };
         assert!(hints(&facts("linux", "6.8.0", 256, Some(&clang))).is_empty());
     }
 
     #[test]
     fn cfg_facts_follow_the_target_and_the_compiler() {
-        let compiler = |vendor, target: &str| Compiler {
-            id: CompilerId { vendor, version: [17, 0, 0] },
-            target: target.to_owned(),
-            ..old_gcc("/usr/bin")
+        let compiler = |vendor, target: &str| {
+            let mut compiler = old_gcc("/usr/bin");
+            compiler.toolchain.id = CompilerId { vendor, version: [17, 0, 0] };
+            compiler.toolchain.target = Triple::new(target.to_owned());
+            compiler
         };
         for (vendor, target, facts) in [
             (

@@ -14,7 +14,7 @@ $ fracht fmt --check
      Checked 4 files; none needs formatting
 ```
 
-`fracht fmt` formats every `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx`, `.ipp`, `.inl` and `.tpp` file below `include/`, `src/` and `tests/`. The style comes from the package's `.clang-format`. New packages get one with LLVM style, 4 spaces and 100 columns.
+`fracht fmt` formats every C and C++ source (`.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`, `.CPP`) and header (`.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.ipp`, `.inl`, `.tpp`) below `include/`, `src/` and `tests/`. The style comes from the package's `.clang-format`. New packages get one with LLVM style, 4 spaces and 100 columns.
 
 `--check` changes nothing. It lists the files that need formatting, one per line, and fails with `N of M files need formatting; fracht fmt formats them`.
 

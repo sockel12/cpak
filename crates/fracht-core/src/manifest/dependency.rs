@@ -1,0 +1,156 @@
+//! The tables of `[dependencies]` and `[dev-dependencies]`.
+
+use serde::Deserialize;
+
+use crate::checksum::Sha256;
+use crate::version::VersionReq;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawDependency")]
+pub enum Dependency {
+    Registry { req: VersionReq, registry: Option<String> },
+    Path { path: String, req: Option<VersionReq> },
+    Git { url: String, reference: GitReference, req: Option<VersionReq> },
+    Url { url: String, sha256: Sha256 },
+}
+
+impl Dependency {
+    /// The versions the dependent accepts. A dependency pinned to a place
+    /// without naming versions accepts whatever is there.
+    pub fn requirement(&self) -> VersionReq {
+        match self {
+            Self::Registry { req, .. } => req.clone(),
+            Self::Path { req, .. } | Self::Git { req, .. } => {
+                req.clone().unwrap_or(VersionReq::STAR)
+            }
+            Self::Url { .. } => VersionReq::STAR,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitReference {
+    Tag(String),
+    Rev(String),
+    Branch(String),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawDependency {
+    Requirement(VersionReq),
+    Table(DependencyTable),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DependencyTable {
+    version: Option<VersionReq>,
+    registry: Option<String>,
+    path: Option<String>,
+    git: Option<String>,
+    tag: Option<String>,
+    rev: Option<String>,
+    branch: Option<String>,
+    url: Option<String>,
+    sha256: Option<Sha256>,
+}
+
+impl TryFrom<RawDependency> for Dependency {
+    type Error = String;
+
+    fn try_from(raw: RawDependency) -> Result<Self, Self::Error> {
+        let table = match raw {
+            RawDependency::Requirement(req) => {
+                return Ok(Self::Registry { req, registry: None });
+            }
+            RawDependency::Table(table) => table,
+        };
+        let DependencyTable { version, registry, path, git, tag, rev, branch, url, sha256 } = table;
+        let has_reference = tag.is_some() || rev.is_some() || branch.is_some();
+
+        match (path, git, url) {
+            (None, None, None) => {
+                let req = version.ok_or("a dependency needs `version`, `path`, `git` or `url`")?;
+                reject(has_reference, "`tag`, `rev` and `branch` need `git`")?;
+                reject(sha256.is_some(), "`sha256` needs `url`")?;
+                Ok(Self::Registry { req, registry })
+            }
+            (Some(path), None, None) => {
+                reject(
+                    has_reference || sha256.is_some() || registry.is_some(),
+                    "`path` only combines with `version`",
+                )?;
+                Ok(Self::Path { path, req: version })
+            }
+            (None, Some(url), None) => {
+                reject(
+                    sha256.is_some() || registry.is_some(),
+                    "`git` only combines with `version` and a reference",
+                )?;
+                let reference = match (tag, rev, branch) {
+                    (Some(tag), None, None) => GitReference::Tag(tag),
+                    (None, Some(rev), None) => GitReference::Rev(rev),
+                    (None, None, Some(branch)) => GitReference::Branch(branch),
+                    _ => {
+                        return Err(
+                            "a git dependency needs exactly one of `tag`, `rev` or `branch`"
+                                .to_owned(),
+                        );
+                    }
+                };
+                Ok(Self::Git { url, reference, req: version })
+            }
+            (None, None, Some(url)) => {
+                reject(
+                    has_reference || version.is_some() || registry.is_some(),
+                    "`url` only combines with `sha256`",
+                )?;
+                let sha256 = sha256.ok_or("a `url` dependency needs `sha256`")?;
+                Ok(Self::Url { url, sha256 })
+            }
+            _ => Err("`path`, `git` and `url` exclude each other".to_owned()),
+        }
+    }
+}
+
+fn reject(condition: bool, message: &str) -> Result<(), String> {
+    if condition { Err(message.to_owned()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::ManifestError;
+    use crate::manifest::testing::parse_with;
+
+    fn dependency(spec: &str) -> Result<Dependency, ManifestError> {
+        let manifest = parse_with(&format!("[dependencies]\ndep = {spec}\n"))?;
+        Ok(manifest.dependencies.into_values().next().unwrap())
+    }
+
+    #[test]
+    fn dependency_forms() {
+        let registry = dependency("\"10.2\"").unwrap();
+        assert!(matches!(registry, Dependency::Registry { registry: None, .. }));
+        let named = dependency("{ version = \">=1.12, <2\", registry = \"company\" }").unwrap();
+        assert!(matches!(named, Dependency::Registry { registry: Some(_), .. }));
+        assert!(matches!(dependency("{ path = \"../dep\" }").unwrap(), Dependency::Path { .. }));
+        let git = dependency("{ git = \"https://example.com/dep.git\", tag = \"v1\" }").unwrap();
+        assert!(matches!(git, Dependency::Git { reference: GitReference::Tag(_), .. }));
+        let digest = "ab".repeat(32);
+        let url = dependency(&format!(
+            "{{ url = \"https://example.com/d.tar.gz\", sha256 = \"{digest}\" }}"
+        ));
+        assert!(matches!(url.unwrap(), Dependency::Url { .. }));
+    }
+
+    #[test]
+    fn contradictory_dependency_is_rejected_with_a_reason() {
+        let error =
+            dependency("{ git = \"https://example.com/dep.git\" }").unwrap_err().to_string();
+        assert!(error.contains("exactly one of `tag`, `rev` or `branch`"), "{error}");
+        let error = dependency("{ path = \"x\", url = \"y\" }").unwrap_err().to_string();
+        assert!(error.contains("exclude each other"), "{error}");
+    }
+}

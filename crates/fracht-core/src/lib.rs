@@ -14,6 +14,7 @@ pub mod lockfile;
 pub mod manifest;
 pub mod manifest_edit;
 pub mod name;
+pub mod path;
 pub mod placeholder;
 pub mod plan;
 pub mod resolve;

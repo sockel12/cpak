@@ -9,7 +9,7 @@ use crate::checksum::Sha256;
 use crate::cmake::{self, ImportedPackage, ToolchainFile};
 use crate::cxx_std::CxxStd;
 use crate::layout::{self, Program};
-use crate::manifest::{LinkMode, OptLevel, Profile};
+use crate::manifest::{LinkMode, Lists, OptLevel, Profile};
 use crate::name::PackageName;
 use crate::toolchain::Toolchain;
 
@@ -27,8 +27,7 @@ pub struct Unit {
     /// Test programs besides the one of `test_sources`.
     pub test_programs: Vec<Program>,
     /// `[build.test]`, for the unit's own test sources only.
-    pub test_defines: Vec<String>,
-    pub test_flags: Vec<String>,
+    pub test: Lists<String>,
     pub include_dirs: Vec<PathBuf>,
     pub private_include_dirs: Vec<PathBuf>,
     /// A package in the fixed layout reaches its own headers only with quotes.
@@ -36,13 +35,9 @@ pub struct Unit {
     pub quote_own_includes: bool,
     /// A recipe's code is someone else's: it is compiled with `-w` also as the root.
     pub is_recipe: bool,
-    pub defines: Vec<String>,
-    pub exported_defines: Vec<String>,
-    pub flags: Vec<String>,
-    pub exported_flags: Vec<String>,
-    /// Used only when the unit is the root of the plan.
-    pub link_flags: Vec<String>,
-    pub exported_link_flags: Vec<String>,
+    /// Its link flags are used only when the unit is the root of the plan.
+    pub own: Lists<String>,
+    pub exported: Lists<String>,
     pub system_libs: Vec<String>,
     /// Set if CMake builds the unit instead of the plan's own compile commands.
     pub cmake: Option<CMakeBuild>,
@@ -179,8 +174,17 @@ pub struct Executable {
     pub path: PathBuf,
 }
 
+/// Below the plan's output directory, or a unit's own.
 const FINGERPRINT_DIR: &str = "fingerprint";
 const DEPENDENCIES_DIR: &str = "deps";
+const LIB_DIR: &str = "lib";
+const OBJ_DIR: &str = "obj";
+const CMAKE_DIR: &str = "cmake";
+/// Below the CMake directory of a unit.
+const CMAKE_BUILD_DIR: &str = "build";
+const CMAKE_PREFIX_DIR: &str = "prefix";
+/// Holds the descriptions of the dependencies that CMake did not build.
+const CMAKE_DESCRIBED_DIR: &str = "deps";
 
 /// The output directory, below the plan's, of a dependency whose source
 /// cannot change. `built_from` is everything that makes two builds of that
@@ -231,10 +235,10 @@ pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
     }
     if with_dev {
         let default = (!root.test_sources.is_empty())
-            .then(|| (package, format!("{package}-tests"), &root.test_sources[..]));
+            .then(|| (package, layout::test_program_file(package, None), &root.test_sources[..]));
         let others = root.test_programs.iter().map(|program| {
             let name = program.name.as_str();
-            (name, format!("{package}-{name}-tests"), &program.sources[..])
+            (name, layout::test_program_file(package, Some(name)), &program.sources[..])
         });
         for (name, file_name, sources) in default.into_iter().chain(others) {
             let executable = planner.executable(name, &file_name, sources, Role::Test, &order);
@@ -290,8 +294,8 @@ impl Planner<'_> {
             .iter()
             .map(|source| self.compile(index, source, Role::Library))
             .collect();
-        let file_name = format!("lib{}.a", unit.label());
-        let output = self.out_dir(index).join("lib").join(&file_name);
+        let file_name = layout::static_library(unit.label());
+        let output = self.out_dir(index).join(LIB_DIR).join(&file_name);
         let inputs: Vec<PathBuf> =
             objects.iter().map(|&object| self.plan.actions[object].output.clone()).collect();
 
@@ -308,7 +312,7 @@ impl Planner<'_> {
             inputs,
             output: output.clone(),
             depfile: None,
-            fingerprint: self.fingerprint(index, &format!("lib/{file_name}")),
+            fingerprint: self.fingerprint(index, &format!("{LIB_DIR}/{file_name}")),
             needs: objects,
             after: Vec::new(),
         });
@@ -320,9 +324,8 @@ impl Planner<'_> {
         let unit = &input.units[index];
         let Some(build) = &unit.cmake else { return };
         let base = self.cmake_dir(index);
-        let (build_dir, prefix) = (base.join("build"), base.join("prefix"));
-        // Holds the descriptions of the dependencies that CMake did not build.
-        let described = base.join("deps");
+        let (build_dir, prefix) = (base.join(CMAKE_BUILD_DIR), base.join(CMAKE_PREFIX_DIR));
+        let described = base.join(CMAKE_DESCRIBED_DIR);
 
         let mut needs = Vec::new();
         let mut prefix_path = vec![described.clone()];
@@ -331,7 +334,7 @@ impl Planner<'_> {
         for &dependency in &closure[1..] {
             needs.extend(self.built[dependency].as_ref().map(|built| built.action));
             if input.units[dependency].cmake.is_some() {
-                prefix_path.push(self.cmake_dir(dependency).join("prefix"));
+                prefix_path.push(self.cmake_dir(dependency).join(CMAKE_PREFIX_DIR));
             } else {
                 let name = input.units[dependency].label();
                 let path = ImportedPackage::path_below(&described, name);
@@ -341,15 +344,15 @@ impl Planner<'_> {
         let toolchain_file = base.join("toolchain.cmake");
         let profile = input.profile;
         let mut flags = profile_flags(profile);
-        flags.extend(profile.defines.iter().map(|define| format!("-D{define}")));
-        flags.extend(profile.flags.iter().cloned());
+        flags.extend(profile.lists.defines.iter().map(|define| format!("-D{define}")));
+        flags.extend(profile.lists.flags.iter().cloned());
         let contents = ToolchainFile {
             toolchain: input.toolchain,
             cxx_std: input.cxx_std,
             flags: &flags,
-            link_flags: &profile.link_flags,
-            exported_flags: &exported_flags(input.units, &closure),
-            exported_link_flags: &exported_link_flags(input.units, &closure),
+            link_flags: &profile.lists.link_flags,
+            exported_flags: &self.inherited(List::Flags, &closure),
+            exported_link_flags: &self.inherited(List::LinkFlags, &closure),
             prefix_path: &prefix_path,
         }
         .render();
@@ -370,13 +373,15 @@ impl Planner<'_> {
             inputs: vec![build.source_dir.join(cmake::LISTS_FILE)],
             output: build_dir.join(cmake::CACHE_FILE),
             depfile: None,
-            fingerprint: self.fingerprint(index, &format!("cmake/{}/configure", unit.label())),
+            fingerprint: self
+                .fingerprint(index, &format!("{CMAKE_DIR}/{}/configure", unit.label())),
             needs,
             after: Vec::new(),
         });
 
+        let installed_libs = prefix.join(cmake::INSTALL_LIB_DIR);
         let libraries: Vec<PathBuf> =
-            build.libs.iter().map(|lib| prefix.join(format!("lib/lib{lib}.a"))).collect();
+            build.libs.iter().map(|lib| installed_libs.join(layout::static_library(lib))).collect();
         let installed = libraries.first().cloned();
         let args = ["--build", &path_arg(&build_dir), "--target", "install"].map(str::to_owned);
         let action = self.push(Action {
@@ -386,7 +391,7 @@ impl Planner<'_> {
             inputs: build.inputs.iter().map(|file| unit.root.join(file)).collect(),
             output: installed.unwrap_or_else(|| build_dir.join(cmake::INSTALL_MANIFEST)),
             depfile: None,
-            fingerprint: self.fingerprint(index, &format!("cmake/{}/build", unit.label())),
+            fingerprint: self.fingerprint(index, &format!("{CMAKE_DIR}/{}/build", unit.label())),
             needs: vec![configure],
             after: Vec::new(),
         });
@@ -405,11 +410,7 @@ impl Planner<'_> {
         links.extend(system_lib_flags(units, &closure));
         let include_dirs: Vec<PathBuf> =
             closure.iter().flat_map(|&unit| self.include_dirs(unit)).collect();
-        let defines: Vec<String> = closure
-            .iter()
-            .rev()
-            .flat_map(|&unit| units[unit].exported_defines.iter().cloned())
-            .collect();
+        let defines = self.inherited(List::Defines, &closure);
         ImportedPackage {
             name: units[index].label(),
             library: own.map(PathBuf::as_path),
@@ -421,7 +422,7 @@ impl Planner<'_> {
     }
 
     fn cmake_dir(&self, unit: usize) -> PathBuf {
-        self.out_dir(unit).join("cmake").join(self.input.units[unit].label())
+        self.out_dir(unit).join(CMAKE_DIR).join(self.input.units[unit].label())
     }
 
     /// Where the units that depend on this one find its headers.
@@ -429,7 +430,7 @@ impl Planner<'_> {
         let unit = &self.input.units[index];
         match &unit.cmake {
             Some(build) => {
-                let prefix = self.cmake_dir(index).join("prefix");
+                let prefix = self.cmake_dir(index).join(CMAKE_PREFIX_DIR);
                 build.include_dirs.iter().map(|dir| prefix.join(dir)).collect()
             }
             None => unit.include_dirs.clone(),
@@ -445,7 +446,7 @@ impl Planner<'_> {
         let is_test = role == Role::Test;
         let is_c = layout::is_c_source(source);
         let source_path = unit.root.join(source);
-        let relative = format!("obj/{}/{source}.o", unit.label());
+        let relative = format!("{OBJ_DIR}/{}/{source}.o", unit.label());
         let object = self.out_dir(index).join(&relative);
         let depfile = object.with_extension("d");
 
@@ -482,34 +483,21 @@ impl Planner<'_> {
                 after.extend(self.built[dependency].as_ref().map(|built| built.action));
             }
         }
-        let none: &[String] = &[];
-        let (test_defines, test_flags) =
-            if is_test { (&unit.test_defines[..], &unit.test_flags[..]) } else { (none, none) };
-        // As flags: what the package inherits first, so that its own come last and win.
-        let exported = closure.iter().rev().flat_map(|&unit| &input.units[unit].exported_defines);
-        let defines = profile.defines.iter().chain(exported).chain(&unit.defines);
-        for define in defines.chain(test_defines) {
-            args.push(format!("-D{define}"));
-        }
+        let list = |list| self.entries(&layers(list, &closure, role), list);
+        args.extend(list(List::Defines).map(|define| format!("-D{define}")));
         if closure.iter().any(|&unit| uses_threads(&input.units[unit])) {
             args.push("-pthread".to_owned());
         }
-        args.extend(profile.flags.iter().cloned());
-        args.extend(exported_flags(input.units, &closure));
-        args.extend(unit.flags.iter().chain(test_flags).cloned());
+        args.extend(list(List::Flags).cloned());
         args.extend(["-MD".to_owned(), "-MF".to_owned(), path_arg(&depfile)]);
         args.extend(["-c".to_owned(), path_arg(&source_path), "-o".to_owned(), path_arg(&object)]);
 
-        let (program, first) = if is_c {
-            (toolchain.cc.clone(), &toolchain.cc_args)
-        } else {
-            (toolchain.cxx.clone(), &toolchain.cxx_args)
-        };
-        let args = first.iter().cloned().chain(args).collect();
+        let driver = toolchain.driver(is_c);
+        let args = driver.args.iter().cloned().chain(args).collect();
         self.push(Action {
             step: Step::Compile { source: source_path.clone() },
             subject: format!("{} {source}", unit.label()),
-            command: CommandSpec { program, args, cwd: unit.root.clone() },
+            command: CommandSpec { program: driver.program.clone(), args, cwd: unit.root.clone() },
             inputs: vec![source_path],
             output: object,
             depfile: Some(depfile),
@@ -530,7 +518,7 @@ impl Planner<'_> {
         let root = self.input.root;
         let objects: Vec<usize> =
             sources.iter().map(|source| self.compile(root, source, role)).collect();
-        let path = self.input.out_dir.join("bin").join(file_name);
+        let path = self.input.out_dir.join(layout::BIN_DIR).join(file_name);
         let c_only = sources.iter().all(|source| layout::is_c_source(source))
             && units.iter().all(|&unit| is_c_only(&self.input.units[unit]));
         self.link(&objects, units, &path, c_only);
@@ -552,9 +540,8 @@ impl Planner<'_> {
         }
 
         let mut args: Vec<String> = inputs.iter().map(|input| path_arg(input)).collect();
-        args.extend(exported_link_flags(input.units, units));
-        args.extend(input.profile.link_flags.iter().cloned());
-        args.extend(root.link_flags.iter().cloned());
+        let link_flags = layers(List::LinkFlags, units, Role::Main);
+        args.extend(self.entries(&link_flags, List::LinkFlags).cloned());
         match input.profile.link {
             LinkMode::Dynamic => {}
             LinkMode::StaticRuntime if c_only => args.push("-static-libgcc".to_owned()),
@@ -567,27 +554,55 @@ impl Planner<'_> {
         args.extend(["-o".to_owned(), path_arg(output)]);
 
         let file_name = output.file_name().unwrap_or_default().to_string_lossy();
-        let toolchain = input.toolchain;
-        let (program, driver_args) = if c_only {
-            (&toolchain.cc, &toolchain.cc_args)
-        } else {
-            (&toolchain.cxx, &toolchain.cxx_args)
-        };
+        let driver = input.toolchain.driver(c_only);
         self.push(Action {
             step: Step::Link,
             subject: file_name.to_string(),
             command: CommandSpec {
-                program: program.clone(),
-                args: driver_args.iter().cloned().chain(args).collect(),
+                program: driver.program.clone(),
+                args: driver.args.iter().cloned().chain(args).collect(),
                 cwd: root.root.clone(),
             },
             inputs,
             output: output.to_owned(),
             depfile: None,
-            fingerprint: input.out_dir.join(FINGERPRINT_DIR).join(format!("bin/{file_name}")),
+            fingerprint: input
+                .out_dir
+                .join(FINGERPRINT_DIR)
+                .join(layout::BIN_DIR)
+                .join(file_name.as_ref()),
             needs,
             after: Vec::new(),
         });
+    }
+
+    /// The entries of `list` in `layers`, in order.
+    fn entries<'a>(
+        &'a self,
+        layers: &[Layer],
+        list: List,
+    ) -> impl Iterator<Item = &'a String> + use<'a> {
+        let units = self.input.units;
+        let lists: Vec<&Lists<String>> = layers
+            .iter()
+            .map(|layer| match *layer {
+                Layer::Profile => &self.input.profile.lists,
+                Layer::Exports(unit) => &units[unit].exported,
+                Layer::Own(unit) => &units[unit].own,
+                Layer::Test(unit) => &units[unit].test,
+            })
+            .collect();
+        lists.into_iter().flat_map(move |lists| list.of(lists))
+    }
+
+    /// What `closure[0]` passes on of `list`: the exports of the layers of
+    /// `list` without the profile and its own settings.
+    fn inherited(&self, list: List, closure: &[usize]) -> Vec<String> {
+        let layers: Vec<Layer> = layers(list, closure, Role::Library)
+            .into_iter()
+            .filter(|layer| matches!(layer, Layer::Exports(_)))
+            .collect();
+        self.entries(&layers, list).cloned().collect()
     }
 
     fn out_dir(&self, unit: usize) -> &Path {
@@ -609,16 +624,63 @@ fn is_c_only(unit: &Unit) -> bool {
     unit.cmake.is_none() && unit.library_sources.iter().all(|source| layout::is_c_source(source))
 }
 
-/// Deepest dependency first and the unit of `closure[0]` last, so that a
-/// package's own flags come after, and can override, what it inherits.
-fn exported_flags(units: &[Unit], closure: &[usize]) -> Vec<String> {
-    closure.iter().rev().flat_map(|&unit| units[unit].exported_flags.iter().cloned()).collect()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    Defines,
+    Flags,
+    LinkFlags,
 }
 
-/// In link order and not de-duplicated, because flags may come in pairs
-/// such as `-framework Cocoa`.
-fn exported_link_flags(units: &[Unit], linked: &[usize]) -> Vec<String> {
-    linked.iter().flat_map(|&unit| units[unit].exported_link_flags.iter().cloned()).collect()
+impl List {
+    fn of(self, lists: &Lists<String>) -> &[String] {
+        match self {
+            Self::Defines => &lists.defines,
+            Self::Flags => &lists.flags,
+            Self::LinkFlags => &lists.link_flags,
+        }
+    }
+}
+
+/// Where the entries of a list on a command line come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer {
+    /// The profile of the build.
+    Profile,
+    /// `[exports]` of a unit.
+    Exports(usize),
+    /// `[build]` of a unit.
+    Own(usize),
+    /// `[build.test]` of a unit.
+    Test(usize),
+}
+
+/// The layers of `list` on the command line for `closure[0]` with `role`,
+/// in the order in which their entries are written. `closure` is the unit
+/// and what it depends on, as [`link_order`] gives them.
+///
+/// Defines and flags are compiled in, and a later entry overrides an earlier
+/// one: the profile's, then the exports of the closure with the deepest
+/// dependency first and the unit's own exports last, then the unit's own
+/// lists, and for a test source its test lists last of all.
+///
+/// Link flags are for the program of `closure[0]`, the root. The exports
+/// come in link order, each package before its dependencies, as for the
+/// libraries they follow, and not de-duplicated, because flags may come in
+/// pairs such as `-framework Cocoa`. Then the profile's, then the root's own.
+fn layers(list: List, closure: &[usize], role: Role) -> Vec<Layer> {
+    let Some(&unit) = closure.first() else { return Vec::new() };
+    let exports = closure.iter().map(|&unit| Layer::Exports(unit));
+    match list {
+        List::Defines | List::Flags => {
+            let test = (role == Role::Test).then_some(Layer::Test(unit));
+            std::iter::once(Layer::Profile)
+                .chain(exports.rev())
+                .chain([Layer::Own(unit)])
+                .chain(test)
+                .collect()
+        }
+        List::LinkFlags => exports.chain([Layer::Profile, Layer::Own(unit)]).collect(),
+    }
 }
 
 fn uses_threads(unit: &Unit) -> bool {
@@ -666,17 +728,16 @@ fn path_arg(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::manifest::{Manifest, ProfileKind};
-    use crate::toolchain::{CompilerId, Vendor};
+    use crate::target::Triple;
+    use crate::toolchain::{CompilerId, Driver, Vendor};
 
     fn toolchain() -> Toolchain {
         Toolchain {
-            cxx: "/tc/g++".into(),
-            cxx_args: Vec::new(),
-            cc: "/tc/gcc".into(),
-            cc_args: Vec::new(),
+            cxx: Driver::new("/tc/g++".into()),
+            cc: Driver::new("/tc/gcc".into()),
             ar: "/tc/ar".into(),
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
-            target: "x86_64-pc-linux-gnu".to_owned(),
+            target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
             std_flag: "-std=c++17".to_owned(),
             std_complete: true,
         }
@@ -785,9 +846,10 @@ mod tests {
         let cpp_main = Unit { main: Some("src/main.cpp".to_owned()), ..app.clone() };
         assert_eq!(linker(&[cpp_main, c_unit("zlib", vec![])]), Path::new("/tc/g++"));
 
+        let args = |args: [&str; 2]| args.map(str::to_owned).to_vec();
         let toolchain = Toolchain {
-            cxx_args: vec!["-m32".to_owned(), "-cxx".to_owned()],
-            cc_args: vec!["-m32".to_owned(), "-cc".to_owned()],
+            cxx: Driver { args: args(["-m32", "-cxx"]), ..toolchain().cxx },
+            cc: Driver { args: args(["-m32", "-cc"]), ..toolchain().cc },
             ..toolchain()
         };
         let plan = plan(&PlanInput {
@@ -810,7 +872,7 @@ mod tests {
             Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
         let mid = Unit {
             dependencies: vec![2],
-            exported_defines: vec!["MID_API=1".to_owned()],
+            exported: Lists { defines: vec!["MID_API=1".to_owned()], ..Lists::default() },
             ..native("mid")
         };
         let low =
@@ -977,10 +1039,30 @@ mod tests {
         assert_eq!(titles, ["Compiling app src/bin/tool.cpp", "Linking tool"]);
     }
 
+    #[test]
+    fn inherited_layers_lie_between_the_profile_and_the_units_own() {
+        use Layer::{Exports, Own, Profile, Test};
+        let closure = [0, 1, 2];
+        let compiled = [Profile, Exports(2), Exports(1), Exports(0), Own(0)];
+        assert_eq!(layers(List::Flags, &closure, Role::Library), compiled);
+        assert_eq!(layers(List::Defines, &closure, Role::Main), compiled);
+        let mut tested = compiled.to_vec();
+        tested.push(Test(0));
+        assert_eq!(layers(List::Defines, &closure, Role::Test), tested);
+        assert_eq!(
+            layers(List::LinkFlags, &closure, Role::Main),
+            [Exports(0), Exports(1), Exports(2), Profile, Own(0)]
+        );
+        assert!(layers(List::Flags, &[], Role::Main).is_empty());
+    }
+
     fn exporting(name: &str, dependencies: Vec<usize>) -> Unit {
         Unit {
-            exported_flags: vec![format!("-f{name}"), "-include".to_owned(), format!("{name}.h")],
-            exported_link_flags: vec!["-framework".to_owned(), format!("{name}Kit")],
+            exported: Lists {
+                flags: vec![format!("-f{name}"), "-include".to_owned(), format!("{name}.h")],
+                link_flags: vec!["-framework".to_owned(), format!("{name}Kit")],
+                ..Lists::default()
+            },
             dependencies,
             ..native(name)
         }
@@ -992,8 +1074,11 @@ mod tests {
             main: Some("src/main.cpp".to_owned()),
             test_sources: vec!["tests/t.cpp".to_owned()],
             dev_dependencies: vec![3],
-            flags: vec!["-fown".to_owned()],
-            link_flags: vec!["-rdynamic".to_owned()],
+            own: Lists {
+                flags: vec!["-fown".to_owned()],
+                link_flags: vec!["-rdynamic".to_owned()],
+                ..Lists::default()
+            },
             system_libs: vec!["m".to_owned()],
             ..exporting("app", vec![1])
         };
@@ -1041,15 +1126,16 @@ mod tests {
     #[test]
     fn defines_come_deepest_first_and_the_packages_own_last() {
         let level = |name: &str| vec![format!("LEVEL={name}")];
+        let defines = |name: &str| Lists { defines: level(name), ..Lists::default() };
         let t = Unit {
             dependencies: vec![1, 2],
-            exported_defines: level("t-exported"),
-            defines: level("t"),
+            exported: defines("t-exported"),
+            own: defines("t"),
             ..native("t")
         };
-        let a = Unit { dependencies: vec![3], exported_defines: level("a"), ..native("a") };
-        let b = Unit { dependencies: vec![3], exported_defines: level("b"), ..native("b") };
-        let d = Unit { exported_defines: level("d"), ..native("d") };
+        let a = Unit { dependencies: vec![3], exported: defines("a"), ..native("a") };
+        let b = Unit { dependencies: vec![3], exported: defines("b"), ..native("b") };
+        let d = Unit { exported: defines("d"), ..native("d") };
         let plan = planned(&[t, a, b, d], false);
         let compile = plan.actions.iter().find(|a| a.subject == "t src/t.cpp").unwrap();
         assert!(
@@ -1090,19 +1176,25 @@ mod tests {
                         [profile.dev]\ndefines = [\"CHECKED\"]\nflags = [\"-fsanitize=address\"]\n\
                         link-flags = [\"-fsanitize=address\", \"-fuse-ld=gold\"]\n";
         let profile = Manifest::parse(manifest).unwrap().profile(ProfileKind::Dev);
-        let app = Unit {
+        let mut app = Unit {
             main: Some("src/main.cpp".to_owned()),
             test_sources: vec!["tests/t.cpp".to_owned()],
             test_programs: vec![program("long", &["tests/long.cpp"])],
-            defines: vec!["OWN".to_owned()],
-            exported_defines: vec!["APP_API".to_owned()],
-            test_defines: vec!["DATA=\"/work/app/tests/data\"".to_owned()],
-            flags: vec!["-fown".to_owned()],
-            test_flags: vec!["-ftest".to_owned()],
-            link_flags: vec!["-rdynamic".to_owned()],
+            own: Lists {
+                defines: vec!["OWN".to_owned()],
+                flags: vec!["-fown".to_owned()],
+                link_flags: vec!["-rdynamic".to_owned()],
+            },
+            test: Lists {
+                defines: vec!["DATA=\"/work/app/tests/data\"".to_owned()],
+                flags: vec!["-ftest".to_owned()],
+                ..Lists::default()
+            },
             ..exporting("app", vec![1, 2])
         };
-        let low = Unit { exported_defines: vec!["LOW".to_owned()], ..exporting("low", vec![]) };
+        app.exported.defines = vec!["APP_API".to_owned()];
+        let mut low = exporting("low", vec![]);
+        low.exported.defines = vec!["LOW".to_owned()];
         let units = [app, low, built_by_cmake("fmt", &["fmt"])];
         let plan = plan(&PlanInput {
             units: &units,
@@ -1331,17 +1423,22 @@ mod tests {
         let app = Unit { dependencies: vec![1], ..native("app") };
         let spdlog = Unit {
             dependencies: vec![2, 3],
-            exported_flags: vec!["-fspdlog".to_owned()],
-            exported_link_flags: vec!["-framework".to_owned(), "spdlogKit".to_owned()],
+            exported: Lists {
+                flags: vec!["-fspdlog".to_owned()],
+                link_flags: vec!["-framework".to_owned(), "spdlogKit".to_owned()],
+                ..Lists::default()
+            },
             ..built_by_cmake("spdlog", &["spdlog"])
         };
         let fmt_dir = "/work/app/build/dev/deps/fmt-10.2.1-0123456789abcdef";
         let fmt = Unit { out_dir: Some(fmt_dir.into()), ..built_by_cmake("fmt", &[]) };
         let zlib = Unit {
             system_libs: vec!["m".to_owned()],
-            exported_defines: vec!["ZLIB_CONST".to_owned()],
-            exported_flags: vec!["-fzlib".to_owned()],
-            exported_link_flags: vec!["-framework".to_owned(), "zlibKit".to_owned()],
+            exported: Lists {
+                defines: vec!["ZLIB_CONST".to_owned()],
+                flags: vec!["-fzlib".to_owned()],
+                link_flags: vec!["-framework".to_owned(), "zlibKit".to_owned()],
+            },
             ..native("zlib")
         };
         let plan = planned(&[app, spdlog, fmt, zlib], false);

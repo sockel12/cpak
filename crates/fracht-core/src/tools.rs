@@ -97,15 +97,6 @@ fn leading_version(text: &str) -> Option<Version> {
     Some(Version::new(major, numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)))
 }
 
-const C_FAMILY_EXTENSIONS: [&str; 11] =
-    ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "ipp", "inl", "tpp"];
-
-/// True for the sources and headers clang-format is run on.
-pub fn is_c_family(path: &str) -> bool {
-    let extension = Path::new(path).extension().and_then(|extension| extension.to_str());
-    extension.is_some_and(|extension| C_FAMILY_EXTENSIONS.contains(&extension))
-}
-
 /// Keeps a command line far below what any supported system accepts.
 const MAX_BATCH: usize = 50;
 
@@ -283,20 +274,6 @@ mod tests {
         let ubuntu = parse_version("Ubuntu clang-format version 18.1.3-1ubuntu1").unwrap();
         assert!(requirement.matches(&ubuntu));
         assert!(!requirement.matches(&parse_version("clang-format version 19.1.0").unwrap()));
-    }
-
-    #[test]
-    fn sources_and_headers_are_c_family_and_nothing_else_is() {
-        for file in ["src/a.c", "src/a.cc", "src/a.cpp", "src/a.cxx", "include/a/a.h"] {
-            assert!(is_c_family(file), "{file}");
-        }
-        for file in ["src/a.hh", "src/a.hpp", "src/a.hxx", "src/a.ipp", "src/a.inl", "src/a.tpp"] {
-            assert!(is_c_family(file), "{file}");
-        }
-        for file in ["src/notes.txt", "src/CMakeLists.txt", "tests/data.json", "src/cpp", "src/a"] {
-            assert!(!is_c_family(file), "{file}");
-        }
-        assert!(is_c_family("src/v1.2/a.hpp") && !is_c_family("src/v1.cpp/readme"));
     }
 
     #[test]

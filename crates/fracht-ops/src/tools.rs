@@ -120,7 +120,7 @@ pub fn package_files(root: &Path) -> Result<Vec<String>, IoError> {
     for dir in layout::REQUIRED_DIRS {
         let below = fsx::files_below(&root.join(dir))?;
         let in_package = below.into_iter().map(|file| format!("{dir}/{file}"));
-        files.extend(in_package.filter(|file| tools::is_c_family(file)));
+        files.extend(in_package.filter(|file| layout::is_code(file)));
     }
     Ok(files)
 }

@@ -3,6 +3,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::target::Triple;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vendor {
     Gcc,
@@ -94,15 +96,11 @@ impl fmt::Display for Driver {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolchain {
-    pub cxx: PathBuf,
-    /// Arguments from `CXX` that come before everything fracht adds.
-    pub cxx_args: Vec<String>,
-    pub cc: PathBuf,
-    /// Arguments from `CC` that come before everything fracht adds.
-    pub cc_args: Vec<String>,
+    pub cxx: Driver,
+    pub cc: Driver,
     pub ar: PathBuf,
     pub id: CompilerId,
-    pub target: String,
+    pub target: Triple,
     /// The complete flag for the project's standard, e.g. `-std=c++17`.
     pub std_flag: String,
     /// False if the compiler only knows the standard under its draft name,
@@ -111,11 +109,16 @@ pub struct Toolchain {
 }
 
 impl Toolchain {
+    /// The C compiler for C, the C++ compiler for anything else.
+    pub fn driver(&self, c: bool) -> &Driver {
+        if c { &self.cc } else { &self.cxx }
+    }
+
     /// Changes whenever objects built earlier may no longer be compatible.
     pub fn identity(&self) -> String {
-        let mut identity =
-            format!("{} {} {} {}", self.id, self.target, self.cxx.display(), self.std_flag);
-        for arg in self.cxx_args.iter().chain(&self.cc_args) {
+        let cxx = self.cxx.program.display();
+        let mut identity = format!("{} {} {cxx} {}", self.id, self.target, self.std_flag);
+        for arg in self.cxx.args.iter().chain(&self.cc.args) {
             identity.push(' ');
             identity.push_str(arg);
         }
@@ -140,6 +143,23 @@ mod tests {
         assert_eq!(parsed("clang++ -stdlib=libc++").as_deref(), Ok("/bin/clang++ -stdlib=libc++"));
         assert_eq!(parsed("distcc g++"), Err("distcc".to_owned()));
         assert_eq!(parsed("missing"), Err("missing".to_owned()));
+    }
+
+    #[test]
+    fn c_is_compiled_by_cc_and_the_rest_by_cxx() {
+        let toolchain = Toolchain {
+            cxx: Driver::new("/bin/g++".into()),
+            cc: Driver { program: "/bin/ccache".into(), args: vec!["gcc".to_owned()] },
+            ar: "/bin/ar".into(),
+            id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
+            target: Triple::new(" x86_64-pc-linux-gnu".to_owned()),
+            std_flag: "-std=c++17".to_owned(),
+            std_complete: true,
+        };
+        assert_eq!(toolchain.driver(true).to_string(), "/bin/ccache gcc");
+        assert_eq!(toolchain.driver(false).to_string(), "/bin/g++");
+        assert_eq!(toolchain.target.as_str(), " x86_64-pc-linux-gnu", "kept as printed");
+        assert_eq!(toolchain.target.target().os, Some(crate::target::Os::Linux));
     }
 
     #[test]

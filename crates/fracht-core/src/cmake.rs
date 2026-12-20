@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::cxx_std::CxxStd;
-use crate::toolchain::Toolchain;
+use crate::layout;
+use crate::toolchain::{Driver, Toolchain};
 
 pub const PROGRAM: &str = "cmake";
 pub const LISTS_FILE: &str = "CMakeLists.txt";
@@ -13,6 +14,8 @@ pub const LISTS_FILE: &str = "CMakeLists.txt";
 pub const CACHE_FILE: &str = "CMakeCache.txt";
 /// Written by CMake into its build directory when it has installed a project.
 pub const INSTALL_MANIFEST: &str = "install_manifest.txt";
+/// Below the install prefix: the libraries.
+pub const INSTALL_LIB_DIR: &str = "lib";
 
 const HEADER: &str = "# Written by fracht. Changes are overwritten.\n";
 
@@ -21,8 +24,8 @@ const HEADER: &str = "# Written by fracht. Changes are overwritten.\n";
 pub fn unnamed_libraries(files: &[String], libs: &[String]) -> Vec<String> {
     let mut unnamed: Vec<String> = files
         .iter()
-        .filter_map(|file| file.strip_prefix("lib")?.strip_suffix(".a"))
-        .filter(|name| !name.is_empty() && !name.contains('/') && !libs.iter().any(|l| l == name))
+        .filter_map(|file| layout::static_library_name(file))
+        .filter(|name| !name.contains('/') && !libs.iter().any(|l| l == name))
         .map(str::to_owned)
         .collect();
     unnamed.sort();
@@ -33,12 +36,13 @@ pub struct ToolchainFile<'a> {
     pub toolchain: &'a Toolchain,
     pub cxx_std: CxxStd,
     /// Optimization and debug flags of the profile, its defines as `-D` and its flags.
+    /// CMake puts them after `exported_flags`, unlike a native compile.
     pub flags: &'a [String],
     /// `link-flags` of the profile.
     pub link_flags: &'a [String],
-    /// `exports.flags` of the package and everything it depends on.
+    /// `exports.flags` of the package and everything it depends on, deepest first.
     pub exported_flags: &'a [String],
-    /// `exports.link-flags` of the package and everything it depends on.
+    /// `exports.link-flags` of the package and everything it depends on, in link order.
     pub exported_link_flags: &'a [String],
     /// Install prefixes of the dependencies. Packages are searched nowhere else.
     pub prefix_path: &'a [PathBuf],
@@ -46,7 +50,7 @@ pub struct ToolchainFile<'a> {
 
 impl ToolchainFile<'_> {
     pub fn render(&self) -> String {
-        let Toolchain { cxx, cxx_args, cc, cc_args, ar, .. } = self.toolchain;
+        let Toolchain { cxx, cc, ar, .. } = self.toolchain;
         let flags = quoted(&self.flags.join(" "));
         let prefixes = quoted(&list(self.prefix_path.iter().map(|path| path.to_string_lossy())));
         let mut text = String::from(HEADER);
@@ -55,12 +59,12 @@ impl ToolchainFile<'_> {
             text.push_str(&format!("set({name} {value}{cache})\n"));
         };
         // CMake takes arguments the compiler cannot do without as further list items.
-        let compiler = |program: &Path, args: &[String]| {
-            let args = args.iter().map(|arg| format!(" {}", quoted(arg)));
-            std::iter::once(quoted_path(program)).chain(args).collect::<String>()
+        let compiler = |driver: &Driver| {
+            let args = driver.args.iter().map(|arg| format!(" {}", quoted(arg)));
+            std::iter::once(quoted_path(&driver.program)).chain(args).collect::<String>()
         };
-        set("CMAKE_C_COMPILER", &compiler(cc, cc_args), "");
-        set("CMAKE_CXX_COMPILER", &compiler(cxx, cxx_args), "");
+        set("CMAKE_C_COMPILER", &compiler(cc), "");
+        set("CMAKE_CXX_COMPILER", &compiler(cxx), "");
         set("CMAKE_AR", &quoted_path(ar), "FILEPATH");
         set("CMAKE_CXX_STANDARD", self.cxx_std.year(), "");
         set("CMAKE_CXX_STANDARD_REQUIRED", "ON", "");
@@ -93,7 +97,7 @@ impl ToolchainFile<'_> {
                 set(&format!("CMAKE_{kind}_LINKER_FLAGS_RELEASE"), &link_flags, "STRING");
             }
         }
-        set("CMAKE_INSTALL_LIBDIR", "lib", "STRING");
+        set("CMAKE_INSTALL_LIBDIR", INSTALL_LIB_DIR, "STRING");
         set("BUILD_SHARED_LIBS", "OFF", "BOOL");
         set("BUILD_TESTING", "OFF", "BOOL");
         set("FETCHCONTENT_FULLY_DISCONNECTED", "ON", "BOOL");
@@ -194,6 +198,7 @@ pub fn version_at_least(found: &str, minimum: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::Triple;
     use crate::toolchain::{CompilerId, Vendor};
 
     #[test]
@@ -209,13 +214,11 @@ mod tests {
     #[test]
     fn toolchain_file_carries_compiler_standard_profile_and_prefixes() {
         let toolchain = Toolchain {
-            cxx: "/tc/g++".into(),
-            cxx_args: Vec::new(),
-            cc: "/tc/gcc".into(),
-            cc_args: Vec::new(),
+            cxx: Driver::new("/tc/g++".into()),
+            cc: Driver::new("/tc/gcc".into()),
             ar: "/tc/ar".into(),
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
-            target: "x86_64-pc-linux-gnu".to_owned(),
+            target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
             std_flag: "-std=c++17".to_owned(),
             std_complete: true,
         };
@@ -244,8 +247,7 @@ mod tests {
         assert!(!text.contains("LINKER_FLAGS"), "{text}");
 
         let launched = Toolchain {
-            cxx: "/usr/bin/ccache".into(),
-            cxx_args: vec!["g++".to_owned()],
+            cxx: Driver { program: "/usr/bin/ccache".into(), args: vec!["g++".to_owned()] },
             ..toolchain.clone()
         };
         let text = ToolchainFile {

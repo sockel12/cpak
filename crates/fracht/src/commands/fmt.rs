@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use fracht_core::brand;
+use fracht_core::layout;
 use fracht_core::plan::CommandSpec;
 use fracht_core::tools::{self as tool, FormatMode};
 use fracht_ops::detect::Env;
@@ -26,7 +27,7 @@ pub fn fmt(context: &Context, args: &FmtArgs) -> crate::Result<()> {
     let clang_format = tools::require(&tool::CLANG_FORMAT, &env, &package.manifest.tools)?;
 
     let mut files = tools::package_files(&root)?;
-    let elsewhere = package.sources.elsewhere.iter().filter(|file| tool::is_c_family(file));
+    let elsewhere = package.sources.elsewhere.iter().filter(|file| layout::is_code(file));
     files.extend(elsewhere.cloned());
     if files.is_empty() {
         context.shell.note(format!(

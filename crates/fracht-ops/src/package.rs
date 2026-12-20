@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use fracht_core::layout::{self, AngleInclude, LayoutError, Rules, Sources};
-use fracht_core::manifest::{BuildSystem, Manifest, ManifestError};
+use fracht_core::manifest::{BuildSystem, Manifest, ManifestError, Table};
 use fracht_core::placeholder::{Expandable, Facts};
 use fracht_core::plan::{CMakeBuild, Unit};
 use fracht_core::target::{CompilerKind, Target};
@@ -47,7 +47,7 @@ pub enum PackageError {
          correct the pattern or remove it",
         root.display()
     )]
-    UnmatchedExclude { table: String, name: String, pattern: String, root: PathBuf },
+    UnmatchedExclude { table: Table, name: String, pattern: String, root: PathBuf },
     #[error("package `{name}`: {source}")]
     Layout { name: String, source: LayoutError },
     #[error(
@@ -78,6 +78,17 @@ fn describe(found: &[OwnHeaderInAngles]) -> String {
         ));
     }
     text
+}
+
+/// `root` is the directory the patterns of the package are relative to.
+fn layout_error(manifest: &Manifest, root: &Path, error: LayoutError) -> PackageError {
+    let name = manifest.package.name.to_string();
+    match error {
+        LayoutError::UnmatchedExclude { table, pattern } => {
+            PackageError::UnmatchedExclude { table, name, pattern, root: root.to_owned() }
+        }
+        source => PackageError::Layout { name, source },
+    }
 }
 
 /// The directory of the nearest manifest at or above `start`.
@@ -119,20 +130,11 @@ impl Package {
             let rules = Rules {
                 package: &manifest.package.name,
                 exclude: &manifest.build.exclude,
-                conditional_exclude: manifest.conditional_excludes(),
+                excludes: manifest.excludes(),
                 programs: &manifest.programs,
                 test_programs: &manifest.test_programs,
             };
-            layout::arrange(&files, &rules).map_err(|error| {
-                let name = manifest.package.name.to_string();
-                match error {
-                    LayoutError::UnmatchedExclude { table, pattern } => {
-                        let root = root.to_owned();
-                        PackageError::UnmatchedExclude { table, name, pattern, root }
-                    }
-                    source => PackageError::Layout { name, source },
-                }
-            })?
+            layout::arrange(&files, &rules).map_err(|error| layout_error(&manifest, root, error))?
         } else {
             Sources::default()
         };
@@ -195,18 +197,8 @@ impl Package {
             .chain(conditional_sources.iter().flatten())
             .map(String::as_str)
             .collect();
-        let unconditional = (layout::UNCONDITIONAL.to_owned(), &manifest.build.exclude[..]);
-        let excludes = std::iter::once(unconditional).chain(manifest.conditional_excludes());
-        for (table, exclude) in excludes {
-            if let Some(pattern) = layout::unmatched(exclude, &compiled) {
-                return Err(PackageError::UnmatchedExclude {
-                    table,
-                    name: name(),
-                    pattern: pattern.to_owned(),
-                    root: self.source_root.clone(),
-                });
-            }
-        }
+        layout::check_excludes(&manifest.excludes(), &compiled)
+            .map_err(|error| layout_error(manifest, &self.source_root, error))?;
         self.sources.exclude(&manifest.build.exclude);
         self.conditional_sources = conditional_sources;
         Ok(self)
@@ -339,7 +331,7 @@ impl Package {
             version: &version,
             package_dir: &package_dir,
         };
-        let expand = |list: &[Expandable]| list.iter().map(|entry| entry.expand(&facts)).collect();
+        let expand = |entry: &Expandable| entry.expand(&facts);
         Unit {
             name: Some(self.manifest.package.name.clone()),
             root: self.source_root.clone(),
@@ -348,18 +340,13 @@ impl Package {
             programs: self.sources.programs.clone(),
             test_sources: self.sources.tests.clone(),
             test_programs: self.sources.test_programs.clone(),
-            test_defines: expand(&build.test.defines),
-            test_flags: expand(&build.test.flags),
+            test: build.test.lists.map(expand),
             include_dirs,
             private_include_dirs,
             quote_own_includes: fixed,
             is_recipe: self.manifest.source.is_some(),
-            defines: expand(&build.defines),
-            exported_defines: expand(&exports.defines),
-            flags: expand(&build.flags),
-            exported_flags: expand(&exports.flags),
-            link_flags: expand(&build.link_flags),
-            exported_link_flags: expand(&exports.link_flags),
+            own: build.lists.map(expand),
+            exported: exports.lists.map(expand),
             system_libs: exports.system_libs.iter().map(|lib| lib.as_str().to_owned()).collect(),
             cmake,
             out_dir: None,

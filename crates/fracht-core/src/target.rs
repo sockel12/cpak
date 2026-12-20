@@ -115,6 +115,34 @@ impl Target {
     }
 }
 
+/// A triple as the compiler prints it for `-dumpmachine`, and what it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Triple {
+    text: String,
+    target: Target,
+}
+
+impl Triple {
+    pub fn new(text: String) -> Self {
+        let target = Target::from_triple(&text);
+        Self { text, target }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub fn target(&self) -> Target {
+        self.target
+    }
+}
+
+impl fmt::Display for Triple {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 fn arch_of(part: &str) -> Option<Arch> {
     let is_x86 = |name: &str| match name.as_bytes() {
         [b'i', digit, b'8', b'6'] => (b'3'..=b'7').contains(digit),

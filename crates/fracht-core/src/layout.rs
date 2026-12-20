@@ -4,15 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::manifest::{ProfileKind, ProgramTable, RelativePath};
+use crate::manifest::{ProfileKind, ProgramTable, Table};
 use crate::name::{InvalidName, PackageName};
+use crate::path::RelativePath;
 
-/// The table of the settings that apply on every system.
-pub const UNCONDITIONAL: &str = "[build]";
 pub const INCLUDE_DIR: &str = "include";
 pub const SOURCE_DIR: &str = "src";
 pub const TEST_DIR: &str = "tests";
 pub const BUILD_DIR: &str = "build";
+/// Below the directory of a profile: the programs and test programs.
+pub const BIN_DIR: &str = "bin";
 pub const COMPILE_COMMANDS_FILE: &str = "compile_commands.json";
 pub const PACKAGE_OUTPUT_DIR: &str = "package";
 pub const BUILD_LOCK_FILE: &str = ".lock";
@@ -28,8 +29,9 @@ pub const BUILD_OUTPUTS: [&str; 5] = [
 pub const REQUIRED_DIRS: [&str; 3] = [INCLUDE_DIR, SOURCE_DIR, TEST_DIR];
 
 /// Compared exactly, as GCC does: `.C` is C++ and `.c` is C.
-const CXX_EXTENSIONS: [&str; 6] = ["cpp", "cc", "cxx", "c++", "C", "CPP"];
+const CXX_EXTENSIONS: [&str; 6] = ["cc", "cpp", "cxx", "c++", "C", "CPP"];
 const C_EXTENSION: &str = "c";
+const HEADER_EXTENSIONS: [&str; 8] = ["h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp"];
 
 /// A package's files by role. Paths are relative to the package root with `/` separators.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -88,10 +90,11 @@ fn excluded<P: AsRef<str>>(patterns: &[P], file: &str) -> bool {
 /// What the manifest says about a package in the fixed layout.
 pub struct Rules<'a> {
     pub package: &'a PackageName,
+    /// What is left out on every system.
     pub exclude: &'a [RelativePath],
-    /// The `exclude` lists of the target tables, each with the name of its table.
-    /// They are checked like `exclude`; which of them apply is decided later.
-    pub conditional_exclude: Vec<(String, &'a [RelativePath])>,
+    /// Every `exclude` list, each with its table. All of them are checked;
+    /// which of the conditional ones apply is decided later.
+    pub excludes: Vec<(Table, &'a [RelativePath])>,
     pub programs: &'a [ProgramTable],
     pub test_programs: &'a [ProgramTable],
 }
@@ -125,7 +128,7 @@ impl fmt::Display for Origin {
 pub enum LayoutError {
     /// Reported by the caller, which knows where the package lies.
     #[error("the `exclude` pattern `{pattern}` under {table} matches none of the sources")]
-    UnmatchedExclude { table: String, pattern: String },
+    UnmatchedExclude { table: Table, pattern: String },
     #[error(
         "{file} would make the program `{name}`, but that is not a valid name: {reason}\n  \
          program names follow the rules of package names; rename the {kind}"
@@ -134,7 +137,7 @@ pub enum LayoutError {
     #[error("two programs are named `{name}`: {first} and {second}\n  rename one of them")]
     SameName { name: String, first: Origin, second: Origin },
     #[error(
-        "{first} and {second} both have the output file build/<profile>/bin/{name}\n  \
+        "{first} and {second} both have the output file {BUILD_DIR}/<profile>/{BIN_DIR}/{name}\n  \
          rename the program"
     )]
     SameOutput { name: String, first: Origin, second: Origin },
@@ -145,8 +148,9 @@ pub enum LayoutError {
     ClaimedTwice { file: String, first: Origin, second: Origin },
     #[error(
         "{target} has the pattern `{pattern}`, which matches none of the package's {what}\n  \
-         patterns are relative to the package root and match .c, .cc, .cpp and .cxx files \
-         that `exclude` under [build] does not leave out; correct the pattern or remove it"
+         patterns are relative to the package root and match {extensions} files \
+         that `exclude` under [build] does not leave out; correct the pattern or remove it",
+        extensions = source_extensions()
     )]
     UnmatchedProgram { target: Origin, pattern: String, what: &'static str },
     #[error(
@@ -186,10 +190,7 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
             continue;
         }
         if let Some(in_src) = file.strip_prefix("src/") {
-            let is_main = in_src
-                .strip_prefix("main.")
-                .is_some_and(|ext| ext == C_EXTENSION || CXX_EXTENSIONS.contains(&ext));
-            if is_main {
+            if is_main_source(in_src) {
                 mains.push(file.clone());
             } else if in_src.starts_with("bin/") {
                 in_bin.push(file.clone());
@@ -210,13 +211,7 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
         .chain(&outside)
         .map(String::as_str)
         .collect();
-    let unconditional = (UNCONDITIONAL.to_owned(), rules.exclude);
-    for (table, exclude) in std::iter::once(&unconditional).chain(&rules.conditional_exclude) {
-        if let Some(pattern) = unmatched(exclude, &compiled) {
-            let (table, pattern) = (table.clone(), pattern.to_owned());
-            return Err(LayoutError::UnmatchedExclude { table, pattern });
-        }
-    }
+    check_excludes(&rules.excludes, &compiled)?;
     sources.exclude(rules.exclude);
     in_bin.retain(|file| !excluded(rules.exclude, file));
     outside.retain(|file| !excluded(rules.exclude, file));
@@ -293,9 +288,10 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
     sources.tests.retain(|file| !owners.contains_key(file));
 
     let default_tests =
-        (format!("{package}-tests"), Origin::DefaultTests { name: package.clone() });
+        (test_program_file(&package, None), Origin::DefaultTests { name: package.clone() });
     let test_outputs = std::iter::once(default_tests).chain(rules.test_programs.iter().map(|t| {
-        (format!("{package}-{}-tests", t.name), Origin::Test { name: t.name.to_string() })
+        let file = test_program_file(&package, Some(t.name.as_str()));
+        (file, Origin::Test { name: t.name.to_string() })
     }));
     for (output, test) in test_outputs {
         if let Some((name, program)) = names.iter().find(|(name, _)| name.as_str() == output) {
@@ -307,6 +303,25 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
         }
     }
     Ok(sources)
+}
+
+/// The file name of a test program of `package`: of the default one, or of
+/// the `[[test]]` named `test`.
+pub fn test_program_file(package: &str, test: Option<&str>) -> String {
+    match test {
+        Some(test) => format!("{package}-{test}-tests"),
+        None => format!("{package}-tests"),
+    }
+}
+
+/// The file name of the static library `name`.
+pub fn static_library(name: &str) -> String {
+    format!("lib{name}.a")
+}
+
+/// The name of the static library in the file `file`, if it is one.
+pub fn static_library_name(file: &str) -> Option<&str> {
+    file.strip_prefix("lib")?.strip_suffix(".a").filter(|name| !name.is_empty())
 }
 
 /// The program a file below `src/bin/` belongs to, and what to rename to fix its name.
@@ -361,24 +376,76 @@ fn claim(
     Ok(claimed.into_iter().collect())
 }
 
+/// Refuses an `exclude` pattern that matches none of `compiled`, the files
+/// that are compiled on some system: it would be a typo.
+pub fn check_excludes(
+    excludes: &[(Table, &[RelativePath])],
+    compiled: &[&str],
+) -> Result<(), LayoutError> {
+    for (table, exclude) in excludes {
+        if let Some(pattern) = unmatched(exclude, compiled) {
+            let (table, pattern) = (table.clone(), pattern.to_owned());
+            return Err(LayoutError::UnmatchedExclude { table, pattern });
+        }
+    }
+    Ok(())
+}
+
 /// The first of `patterns` that matches none of `files`.
-pub fn unmatched<'a, P: AsRef<str>>(patterns: &'a [P], files: &[&str]) -> Option<&'a str> {
+fn unmatched<'a, P: AsRef<str>>(patterns: &'a [P], files: &[&str]) -> Option<&'a str> {
     patterns.iter().map(AsRef::as_ref).find(|pattern| !files.iter().any(|file| fits(pattern, file)))
 }
 
 /// Whether `file` is matched by `pattern`, which is a path or contains `*`
 /// and `**` as in [`select`].
 fn fits(pattern: &str, file: &str) -> bool {
-    let pattern: Vec<&str> = pattern.split('/').filter(|part| *part != ".").collect();
-    matches(&pattern, &file.split('/').collect::<Vec<_>>())
+    matches(&parts(pattern), &file.split('/').collect::<Vec<_>>())
+}
+
+/// The names of a path or pattern, without `.`, which stands for the directory it is in.
+fn parts(pattern: &str) -> Vec<&str> {
+    pattern.split('/').filter(|part| *part != ".").collect()
 }
 
 pub fn is_c_source(path: &str) -> bool {
     extension(path) == Some(C_EXTENSION)
 }
 
-fn is_source(path: &str) -> bool {
-    extension(path).is_some_and(|ext| ext == C_EXTENSION || CXX_EXTENSIONS.contains(&ext))
+/// Whether the build compiles `path`, as C or as C++.
+pub fn is_source(path: &str) -> bool {
+    extension(path).is_some_and(is_source_extension)
+}
+
+/// `.c, .cc, … and .CPP`, for messages.
+fn source_extensions() -> String {
+    let all: Vec<String> = std::iter::once(&C_EXTENSION)
+        .chain(&CXX_EXTENSIONS)
+        .map(|extension| format!(".{extension}"))
+        .collect();
+    match all.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+fn is_source_extension(extension: &str) -> bool {
+    extension == C_EXTENSION || CXX_EXTENSIONS.contains(&extension)
+}
+
+pub fn is_header(path: &str) -> bool {
+    extension(path).is_some_and(|ext| HEADER_EXTENSIONS.contains(&ext))
+}
+
+/// Sources and headers: the files of C and C++ code.
+pub fn is_code(path: &str) -> bool {
+    is_source(path) || is_header(path)
+}
+
+/// Whether a file, relative to `src/`, is the main source of the program
+/// named after the package.
+pub fn is_main_source(in_src: &str) -> bool {
+    in_src.strip_prefix("main.").is_some_and(is_source_extension)
 }
 
 fn extension(path: &str) -> Option<&str> {
@@ -392,8 +459,7 @@ pub fn program_dirs(programs: &[ProgramTable]) -> BTreeSet<String> {
     let sources = programs.iter().flat_map(|program| &program.sources);
     sources
         .map(|pattern| {
-            let parts: Vec<&str> =
-                pattern.as_str().split('/').filter(|part| *part != ".").collect();
+            let parts = parts(pattern.as_str());
             let file = parts.len().saturating_sub(1);
             let fixed = parts.iter().position(|part| is_pattern(part)).unwrap_or(file);
             parts[..fixed].join("/")
@@ -412,7 +478,7 @@ pub fn select(entries: &[String], files: &[String]) -> Vec<String> {
     let mut selected = Vec::new();
     for entry in entries {
         if is_pattern(entry) {
-            let pattern: Vec<&str> = entry.split('/').collect();
+            let pattern = parts(entry);
             let fits = |file: &&String| {
                 is_source(file) && matches(&pattern, &file.split('/').collect::<Vec<_>>())
             };
@@ -554,6 +620,54 @@ mod tests {
         assert_eq!(select(&["src/**/u*.cc", "src/a.cc"]), ["src/a.cc", "src/os/unix.cc"]);
         assert_eq!(select(&["src/**/*.cc"]).len(), 4);
         assert_eq!(select(&["gen/missing.cc"]), ["gen/missing.cc"], "a path is taken as it is");
+        assert_eq!(select(&["./src/*.cc"]), ["src/a.cc", "src/b.cc"]);
+        assert_eq!(parts("./src/./**/*.cc"), ["src", "**", "*.cc"]);
+    }
+
+    #[test]
+    fn sources_and_headers_are_code_and_nothing_else_is() {
+        let sources = ["src/a.c", "src/a.cc", "src/a.cpp", "src/a.cxx", "src/a.c++", "src/a.C"];
+        for file in sources.into_iter().chain(["src/a.CPP"]) {
+            assert!(is_source(file) && is_code(file) && !is_header(file), "{file}");
+        }
+        let headers = ["include/a/a.h", "src/a.hh", "src/a.hpp", "src/a.hxx", "src/a.h++"];
+        for file in headers.into_iter().chain(["src/a.ipp", "src/a.inl", "src/a.tpp"]) {
+            assert!(is_header(file) && is_code(file) && !is_source(file), "{file}");
+        }
+        let other = ["src/notes.txt", "src/CMakeLists.txt", "src/cpp", "src/a", "src/a.Cpp"];
+        for file in other.into_iter().chain(["src/a.H"]) {
+            assert!(!is_code(file), "{file}");
+        }
+        assert!(is_code("src/v1.2/a.hpp") && !is_code("src/v1.cpp/readme"));
+    }
+
+    #[test]
+    fn unmatched_program_pattern_names_every_source_extension() {
+        let bin = "[[bin]]\nname = \"pack\"\nsources = [\"tools/*.cpp\"]\n";
+        let error = error_of(&["src/app.cpp"], bin);
+        assert!(error.contains("match .c, .cc, .cpp, .cxx, .c++, .C and .CPP files"), "{error}");
+    }
+
+    #[test]
+    fn output_files_are_named_after_their_package_or_library() {
+        assert_eq!(test_program_file("app", None), "app-tests");
+        assert_eq!(test_program_file("app", Some("long")), "app-long-tests");
+        assert_eq!(static_library("z"), "libz.a");
+        assert_eq!(static_library_name("libz.a"), Some("z"));
+        for other in ["lib.a", "libz.so", "z.a", "cmake"] {
+            assert_eq!(static_library_name(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn main_source_is_main_with_a_source_extension_directly_in_src() {
+        for main in ["main.cpp", "main.cc", "main.cxx", "main.c++", "main.C", "main.CPP", "main.c"]
+        {
+            assert!(is_main_source(main), "{main}");
+        }
+        for other in ["bin/main.cpp", "main.hpp", "main.Cpp", "main.x.cpp", "domain.cpp"] {
+            assert!(!is_main_source(other), "{other}");
+        }
     }
 
     fn files(paths: &[&str]) -> Vec<String> {
@@ -568,7 +682,7 @@ mod tests {
         let rules = Rules {
             package: &manifest.package.name,
             exclude: &manifest.build.exclude,
-            conditional_exclude: manifest.conditional_excludes(),
+            excludes: manifest.excludes(),
             programs: &manifest.programs,
             test_programs: &manifest.test_programs,
         };
@@ -670,7 +784,7 @@ mod tests {
         assert_eq!(
             error.unwrap_err(),
             LayoutError::UnmatchedExclude {
-                table: "[build]".to_owned(),
+                table: Table::Build(None),
                 pattern: "src/legasy/**".to_owned()
             }
         );

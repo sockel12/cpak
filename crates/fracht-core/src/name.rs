@@ -79,9 +79,49 @@ impl fmt::Display for PackageName {
     }
 }
 
+/// A library that is linked as `-l<name>`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct SystemLib(String);
+
+impl SystemLib {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for SystemLib {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let problem = if name.is_empty() {
+            "is empty"
+        } else if name.chars().any(char::is_whitespace) {
+            "contains whitespace"
+        } else if name.starts_with('-') {
+            "starts with `-`"
+        } else if name.contains(['/', '\\']) {
+            "contains a path separator"
+        } else {
+            return Ok(Self(name));
+        };
+        let instead = match name.strip_prefix("-l").map(|lib| Self::try_from(lib.to_owned())) {
+            Some(Ok(lib)) => format!("write {:?} for -l{}", lib.0, lib.0),
+            _ => "put other linker arguments into `exports.link-flags`, one argument per entry, \
+                  such as link-flags = [\"-framework\", \"Cocoa\"]"
+                .to_owned(),
+        };
+        Err(format!(
+            "the entry {name:?} of `exports.system-libs` {problem}; \
+             it takes library names such as \"m\", which become -l<name>\n  {instead}"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::testing::parse_with;
 
     #[test]
     fn accepts_common_library_names() {
@@ -101,5 +141,25 @@ mod tests {
     fn identifier_is_valid_in_cxx() {
         let name: PackageName = "yaml-cpp".parse().unwrap();
         assert_eq!(name.identifier(), "yaml_cpp");
+    }
+
+    #[test]
+    fn system_lib_that_is_not_a_library_name_points_to_link_flags() {
+        for (entry, problem) in [
+            ("framework Cocoa", "contains whitespace"),
+            ("", "is empty"),
+            ("-pthread", "starts with `-`"),
+            ("/usr/lib/libz.a", "contains a path separator"),
+            ("a\\b", "contains a path separator"),
+        ] {
+            let toml = format!("[exports]\nsystem-libs = [\"m\", {entry:?}]\n");
+            let error = parse_with(&toml).unwrap_err().to_string();
+            let expected = format!("the entry {entry:?} of `exports.system-libs` {problem}");
+            assert!(error.contains(&expected), "{error}");
+            assert!(error.contains("line 6"), "{error}");
+            assert!(error.contains("`exports.link-flags`"), "{error}");
+        }
+        let error = parse_with("[exports]\nsystem-libs = [\"-lz\"]\n").unwrap_err().to_string();
+        assert!(error.contains("write \"z\" for -lz"), "{error}");
     }
 }

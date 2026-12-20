@@ -281,6 +281,16 @@ fn init_adds_no_code_next_to_existing_code() {
 }
 
 #[test]
+fn init_takes_a_main_source_in_c_for_a_program() {
+    let p = project().file("legacy/src/main.c", "int main(void) { return 0; }\n").build();
+    p.fracht("init --vcs none legacy")
+        .assert()
+        .success()
+        .stderr_has("Created application `legacy`; added [..]")
+        .stderr_has("src/main.c makes the package an application");
+}
+
+#[test]
 fn init_adds_the_missing_entries_to_an_existing_gitignore() {
     let p = project().file("legacy/.gitignore", "my ignore\n/.cache").build();
     p.fracht("init --vcs none legacy")
