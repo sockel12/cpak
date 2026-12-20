@@ -30,6 +30,7 @@ pub const REQUIRED_DIRS: [&str; 3] = [INCLUDE_DIR, SOURCE_DIR, TEST_DIR];
 /// Compared exactly, as GCC does: `.C` is C++ and `.c` is C.
 const CXX_EXTENSIONS: [&str; 6] = ["cpp", "cc", "cxx", "c++", "C", "CPP"];
 const C_EXTENSION: &str = "c";
+const HEADER_EXTENSIONS: [&str; 8] = ["h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp"];
 
 /// A package's files by role. Paths are relative to the package root with `/` separators.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -186,10 +187,7 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
             continue;
         }
         if let Some(in_src) = file.strip_prefix("src/") {
-            let is_main = in_src
-                .strip_prefix("main.")
-                .is_some_and(|ext| ext == C_EXTENSION || CXX_EXTENSIONS.contains(&ext));
-            if is_main {
+            if is_main_source(in_src) {
                 mains.push(file.clone());
             } else if in_src.starts_with("bin/") {
                 in_bin.push(file.clone());
@@ -377,8 +375,28 @@ pub fn is_c_source(path: &str) -> bool {
     extension(path) == Some(C_EXTENSION)
 }
 
-fn is_source(path: &str) -> bool {
-    extension(path).is_some_and(|ext| ext == C_EXTENSION || CXX_EXTENSIONS.contains(&ext))
+/// Whether the build compiles `path`, as C or as C++.
+pub fn is_source(path: &str) -> bool {
+    extension(path).is_some_and(is_source_extension)
+}
+
+fn is_source_extension(extension: &str) -> bool {
+    extension == C_EXTENSION || CXX_EXTENSIONS.contains(&extension)
+}
+
+pub fn is_header(path: &str) -> bool {
+    extension(path).is_some_and(|ext| HEADER_EXTENSIONS.contains(&ext))
+}
+
+/// Sources and headers: the files of C and C++ code.
+pub fn is_code(path: &str) -> bool {
+    is_source(path) || is_header(path)
+}
+
+/// Whether a file, relative to `src/`, is the main source of the program
+/// named after the package.
+pub fn is_main_source(in_src: &str) -> bool {
+    in_src.strip_prefix("main.").is_some_and(is_source_extension)
 }
 
 fn extension(path: &str) -> Option<&str> {
@@ -554,6 +572,23 @@ mod tests {
         assert_eq!(select(&["src/**/u*.cc", "src/a.cc"]), ["src/a.cc", "src/os/unix.cc"]);
         assert_eq!(select(&["src/**/*.cc"]).len(), 4);
         assert_eq!(select(&["gen/missing.cc"]), ["gen/missing.cc"], "a path is taken as it is");
+    }
+
+    #[test]
+    fn sources_and_headers_are_code_and_nothing_else_is() {
+        let sources = ["src/a.c", "src/a.cc", "src/a.cpp", "src/a.cxx", "src/a.c++", "src/a.C"];
+        for file in sources.into_iter().chain(["src/a.CPP"]) {
+            assert!(is_source(file) && is_code(file) && !is_header(file), "{file}");
+        }
+        let headers = ["include/a/a.h", "src/a.hh", "src/a.hpp", "src/a.hxx", "src/a.h++"];
+        for file in headers.into_iter().chain(["src/a.ipp", "src/a.inl", "src/a.tpp"]) {
+            assert!(is_header(file) && is_code(file) && !is_source(file), "{file}");
+        }
+        let other = ["src/notes.txt", "src/CMakeLists.txt", "src/cpp", "src/a", "src/a.Cpp"];
+        for file in other.into_iter().chain(["src/a.H"]) {
+            assert!(!is_code(file), "{file}");
+        }
+        assert!(is_code("src/v1.2/a.hpp") && !is_code("src/v1.cpp/readme"));
     }
 
     fn files(paths: &[&str]) -> Vec<String> {

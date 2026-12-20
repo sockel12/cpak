@@ -46,6 +46,21 @@ fn fmt_rewrites_the_packages_own_sources_and_headers_and_nothing_else() {
 }
 
 #[test]
+fn fmt_covers_every_extension_the_build_compiles() {
+    let p = package("app")
+        .file("src/upper.C", "// UNFORMATTED\n")
+        .file("src/plus.c++", "// UNFORMATTED\n")
+        .file("src/loud.CPP", "// UNFORMATTED\n")
+        .file("include/app/plus.h++", "// UNFORMATTED\n")
+        .build();
+    let tools = p.install_tools(clang_tools("18.1.8"));
+    p.fracht("fmt -j 1").clang_tools(&tools).assert().success().stderr_has("Formatted 8 files");
+    for file in ["src/upper.C", "src/plus.c++", "src/loud.CPP", "include/app/plus.h++"] {
+        assert_eq!(p.read(file), "// FORMATTED\n", "{file}");
+    }
+}
+
+#[test]
 fn fmt_splits_the_files_among_the_jobs() {
     let p = package("app").file("src/extra.cpp", "int extra();\n").build();
     let tools = p.install_tools(clang_tools("18.1.8"));
