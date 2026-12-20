@@ -4,7 +4,7 @@ use std::path::Path;
 
 use fracht_core::archive::{self, Entry};
 use fracht_core::checksum::Sha256;
-use fracht_testkit::{Project, fakecc, package, registry};
+use fracht_testkit::{Project, fakecc, package, project, registry};
 
 const GREET_MANIFEST: &str = "[package]\nname = \"greet\"\nversion = \"1.2.0\"\ncxx-std = \"11\"\n\n\
     [dependencies]\n\n[build]\nsystem = \"cmake\"\n\n[build.cmake]\noptions = { GREET_SHOUT = \"ON\" }\n\n\
@@ -494,4 +494,113 @@ fn recipe_excludes_some_of_the_sources_it_names() {
          which matches none of its sources",
         )
         .stderr_has("  patterns are relative to [..]/tiny/upstream, [..]");
+}
+
+#[test]
+fn source_in_another_format_is_named_not_called_damaged() {
+    let p = package("app").build();
+    let bzip2 = b"BZh91AY&SY not really compressed".to_vec();
+    let path = p.root().with_file_name("tiny-1.0.tar.bz2");
+    fs::write(&path, &bzip2).unwrap();
+    let (url, sha256) = (format!("file://{}", path.display()), Sha256::of(&bzip2));
+    let recipe = format!(
+        "\n[source]\nurl = \"{url}\"\nsha256 = \"{sha256}\"\n\n[build]\nsources = [\"*.c\"]\n"
+    );
+    registry().package("tiny", "1.0.0").manifest_tables(&recipe).publish(&p);
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n";
+    let expected = "is bzip2-compressed (.tar.bz2), not a gzip-compressed tar archive (.tar.gz)";
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+
+    p.write("Fracht.toml", &format!("{manifest}[dependencies]\ntiny = \"1\"\n"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has(&format!("error: the source of `tiny`: {url} {expected}"))
+        .stderr_has("  the file is not damaged, but fracht unpacks only .tar.gz; [..]")
+        .stderr_lacks("damaged:");
+
+    let dependency =
+        format!("[dependencies]\ntiny = {{ url = \"{url}\", sha256 = \"{sha256}\" }}\n");
+    p.write("Fracht.toml", &format!("{manifest}{dependency}"));
+    p.fracht("build").toolchain(&gcc).assert().failure().stderr_has(&format!("{url} {expected}"));
+}
+
+#[test]
+fn pinned_sources_may_unpack_to_4_gib() {
+    let p = package("app").build();
+    let claiming = |size: u64| {
+        let mut header = tar::Header::new_gnu();
+        header.set_path("tiny-1.0/big.bin").unwrap();
+        header.set_size(size);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, header.as_bytes()).unwrap();
+        gz.finish().unwrap()
+    };
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n";
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    for (version, size, expected) in [
+        ("1.0.0", 600 << 20, "the archive is damaged"),
+        (
+            "2.0.0",
+            5 << 30,
+            "the archive unpacks to more than 4 GiB, the limit for an archive pinned by `sha256`",
+        ),
+    ] {
+        let tarball = claiming(size);
+        let path = p.root().with_file_name(format!("tiny-{version}.tar.gz"));
+        fs::write(&path, &tarball).unwrap();
+        let (url, sha256) = (format!("file://{}", path.display()), Sha256::of(&tarball));
+        let recipe = format!("\n[source]\nurl = \"{url}\"\nsha256 = \"{sha256}\"\n");
+        registry().package("tiny", version).manifest_tables(&recipe).publish(&p);
+
+        p.write("Fracht.toml", &format!("{manifest}[dependencies]\ntiny = \"={version}\"\n"));
+        p.fracht("build")
+            .toolchain(&gcc)
+            .assert()
+            .failure()
+            .stderr_has(&format!("error: the source of `tiny`: {url}: {expected}"));
+
+        let dependency =
+            format!("[dependencies]\ntiny = {{ url = \"{url}\", sha256 = \"{sha256}\" }}\n");
+        p.write("Fracht.toml", &format!("{manifest}{dependency}"));
+        p.fracht("build")
+            .toolchain(&gcc)
+            .assert()
+            .failure()
+            .stderr_has(&format!("{url}: {expected}"));
+    }
+}
+
+#[test]
+fn recipe_built_as_the_root_is_compiled_with_w() {
+    let recipe = format!(
+        "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\ncxx-std = \"98\"\n\n\
+         [source]\nurl = \"https://example.com/tiny-1.0.tar.gz\"\nsha256 = \"{}\"\n\n\
+         [build]\nsources = [\"*.c\"]\ninclude-dirs = [\".\"]\n",
+        "0".repeat(64)
+    );
+    let p = project()
+        .file("Fracht.toml", &recipe)
+        .file("upstream/tiny.h", "int tiny(void);\n")
+        .file("upstream/tiny.c", "#include \"tiny.h\"\n")
+        .build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_has("Compiling tiny tiny.c");
+    let compile = gcc.compilation_of("tiny.c");
+    assert!(compile.has("-w") && !compile.has("-Wall"), "{:?}", compile.args);
+
+    let own = "[package]\nname = \"tiny\"\nversion = \"1.0.0\"\ncxx-std = \"98\"\n\n\
+               [build]\nsources = [\"upstream/*.c\"]\ninclude-dirs = [\"upstream\"]\n";
+    p.write("Fracht.toml", own);
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let compile = gcc.compilation_of("upstream/tiny.c");
+    assert!(
+        compile.has("-Wall") && !compile.has("-w"),
+        "own code named by `sources`: {:?}",
+        compile.args
+    );
 }

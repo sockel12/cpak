@@ -456,3 +456,33 @@ fn exclude_pattern_that_matches_no_source_is_an_error() {
         .stderr_has("Fracht.toml: TOML parse error at line 7[..]")
         .stderr_has("`../src/app.cpp` leaves the package through `..`");
 }
+
+#[test]
+fn test_passes_the_filter_unchanged_without_googletest() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n";
+    let p = package("app")
+        .file("Fracht.toml", manifest)
+        .file("tests/app_test.cpp", "int main(int, char**) { return 0; }\n")
+        .build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("test LexicalCast -- --durations yes")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stdout_has("fake program app-tests LexicalCast --durations yes")
+        .stdout_lacks("gtest");
+}
+
+#[test]
+fn test_refuses_a_filter_given_twice() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    for args in ["--gtest_filter=Other.*", "--gtest_filter Other.*"] {
+        p.fracht(&format!("test Greeting -- {args}"))
+            .toolchain(&gcc)
+            .assert()
+            .failure()
+            .stderr_has("error: the test filter was given twice: as `Greeting` and as --gtest_filter after `--`")
+            .stderr_lacks("Compiling");
+    }
+}

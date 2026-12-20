@@ -16,8 +16,9 @@ sha256 = "<64 hex digits>"
 strip-prefix = "tiny-1.0"
 ```
 
-- The download is a gzip-compressed tar file (`.tar.gz`). No other format is supported.
+- The download is a gzip-compressed tar file (`.tar.gz`). No other format is supported. fracht recognizes `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.zip` and uncompressed `.tar` files by their first bytes and says which format it found; use the project's `.tar.gz` download instead, or repack the file as `.tar.gz` and point `url` to it with `file://`.
 - fracht checks `sha256` before unpacking. A mismatch is an error that shows both checksums.
+- The code may unpack to at most 4 GiB. Package archives from a registry have a limit of 512 MiB; an upstream archive is pinned by the `sha256` you wrote down, and projects such as Boost are larger. fracht unpacks the archive in memory before it writes the files, so it needs about as much free memory as the download and the unpacked code together.
 - `strip-prefix` names the leading directory to remove. Without it, a single wrapping directory is removed. With it, every file must lie below that directory.
 - Links to files inside the archive become copies. Other links and special files are left out.
 - The code is unpacked once into `~/.fracht/src/upstream/` and never changed.
@@ -53,7 +54,7 @@ system-libs = ["m"]
 - An entry without `*` is a path and is used as written.
 - An entry with `*` is a pattern. `*` matches part of one file or directory name, and `**` matches any number of directories. A pattern selects only files ending in `.c`, `.cc`, `.cpp` or `.cxx`. Examples: `src/*.cc`, `src/**/*.cc`, `src/**/u*.cc`.
 - `.c` files are compiled with the C compiler and without `-std=`. The others are compiled with the C++ compiler and the recipe's `cxx-std`.
-- Everything is compiled with `-w`.
+- Everything is compiled with `-w`, also when you build the recipe itself in its own directory: the warnings are upstream's. A package that names its `sources` but has no `[source]` table is your own code and gets `-Wall -Wextra` when you build it.
 
 `exclude` takes files out of what `sources` selects, such as the sources of another platform. Its entries are relative to the unpacked code as well, and each must match one of the selected files:
 

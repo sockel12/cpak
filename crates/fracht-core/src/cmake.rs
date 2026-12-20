@@ -229,6 +229,7 @@ mod tests {
             toolchain: &launched,
             cxx_std: CxxStd::Cxx17,
             flags: &[],
+            link_flags: &[],
             exported_flags: &[],
             exported_link_flags: &[],
             prefix_path: &[],
