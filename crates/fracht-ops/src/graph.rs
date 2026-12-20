@@ -281,7 +281,7 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
     let request = Request {
         root: &manifest.package.name,
         root_version: &manifest.package.version,
-        cxx_std: manifest.package.cxx_std,
+        cxx_std: manifest.package.cxx_std.map(|std| std.level),
         dependencies: &direct,
         locked: &locked,
     };
@@ -475,7 +475,7 @@ fn candidate_of(package: &Package) -> Candidate {
     let manifest = &package.manifest;
     Candidate {
         version: manifest.package.version.clone(),
-        cxx_std: language::offered_cxx_std(manifest, &package.sources),
+        cxx_std: language::offered_cxx_std(manifest, &package.sources).map(|std| std.level),
         dependencies: requirements(manifest.dependencies.iter()),
         yanked: false,
     }
@@ -772,7 +772,7 @@ impl<'a> Loader<'a> {
                     }
                     candidates.push(Candidate {
                         version: entry.vers.clone(),
-                        cxx_std: entry.cxx_std,
+                        cxx_std: entry.cxx_std.map(|std| std.level),
                         dependencies: entry
                             .deps
                             .iter()

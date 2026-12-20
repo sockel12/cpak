@@ -115,6 +115,8 @@ pub struct Toolchain {
     pub target: Triple,
     /// The C++ standard of the whole graph; `None` if the root package sets none.
     pub cxx_std: Option<StdFlag>,
+    /// The same level in the GNU dialect, if a package asks for it.
+    pub cxx_std_gnu: Option<StdFlag>,
     /// The C standards the packages ask for, each package its own.
     pub c_stds: BTreeMap<CStd, StdFlag>,
 }
@@ -166,6 +168,7 @@ mod tests {
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
             target: Triple::new(" x86_64-pc-linux-gnu".to_owned()),
             cxx_std: Some(StdFlag { flag: "-std=c++17".to_owned(), complete: true }),
+            cxx_std_gnu: None,
             c_stds: BTreeMap::new(),
         };
         assert_eq!(toolchain.driver(true).to_string(), "/bin/ccache gcc");

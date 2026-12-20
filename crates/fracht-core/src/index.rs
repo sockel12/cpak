@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::checksum::Sha256;
+use crate::cxx_std::CxxStandard;
+#[cfg(test)]
 use crate::cxx_std::CxxStd;
 use crate::language;
 use crate::layout::{self, Sources};
@@ -39,7 +41,7 @@ pub struct IndexEntry {
     /// The C++ standard the package asks of its dependents; see
     /// [`language::offered_cxx_std`]. None for a library of C.
     #[serde(rename = "cxx-std", default, skip_serializing_if = "Option::is_none")]
-    pub cxx_std: Option<CxxStd>,
+    pub cxx_std: Option<CxxStandard>,
     #[serde(default)]
     pub deps: Vec<IndexDependency>,
     /// Digest of the package archive.
@@ -116,7 +118,7 @@ impl IndexEntry {
 
 /// A package that was arranged before it was packed arranges the same way
 /// again; should that fail, it asks for the standard it names.
-fn offered_cxx_std(manifest: &Manifest, files: &[String]) -> Option<CxxStd> {
+fn offered_cxx_std(manifest: &Manifest, files: &[String]) -> Option<CxxStandard> {
     let sources = if manifest.uses_fixed_layout() {
         match layout::arrange(files, &manifest.layout_rules()) {
             Ok(sources) => sources,
@@ -507,8 +509,23 @@ mod tests {
         assert!(!c.to_line().contains("cxx-std"), "{}", c.to_line());
         assert_eq!(parse_index(&c.to_line()).unwrap(), [c]);
         let cxx = entry(&["Fracht.toml", "include/z.h", "src/z.c", "src/z.cpp"]);
-        assert_eq!(cxx.cxx_std, Some(CxxStd::Cxx17));
-        assert_eq!(entry(&["Fracht.toml", "include/z.h"]).cxx_std, Some(CxxStd::Cxx17));
+        assert_eq!(cxx.cxx_std, Some(CxxStd::Cxx17.into()));
+        assert_eq!(entry(&["Fracht.toml", "include/z.h"]).cxx_std, Some(CxxStd::Cxx17.into()));
+    }
+
+    #[test]
+    fn gnu_dialect_is_kept_as_written_and_compared_by_level() {
+        let manifest =
+            Manifest::parse("[package]\nname = \"g\"\nversion = \"1.0.0\"\ncxx-std = \"gnu17\"\n")
+                .unwrap();
+        let entry = IndexEntry::from_manifest(&manifest, &[], Sha256::of(b"x")).unwrap();
+        assert!(entry.to_line().contains("\"cxx-std\":\"gnu17\""), "{}", entry.to_line());
+        let parsed = parse_index(&entry.to_line()).unwrap();
+        assert_eq!(parsed, std::slice::from_ref(&entry));
+        let level = entry.cxx_std.map(|std| std.level);
+        assert_eq!(level, Some(CxxStd::Cxx17));
+        assert!(crate::resolve::fits(level, Some(CxxStd::Cxx17)));
+        assert!(!crate::resolve::fits(level, Some(CxxStd::Cxx14)));
     }
 
     #[test]

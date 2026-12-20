@@ -243,10 +243,13 @@ impl Identity {
         if short { major } else { &self.version }
     }
 
-    /// The release in which each `-std=` name appeared. For C, as GCC's
-    /// `c.opt` and Clang's `LangStandards.def` of each release list them.
+    /// The release in which each `-std=` name appeared, as GCC's `c.opt` and
+    /// Clang's `LangStandards.def` of each release list them.
     fn accepts_standard(&self, name: &str) -> bool {
         let [major, minor, _] = self.version_numbers();
+        // Every C++ name has its GNU twin since the same release.
+        let strict = name.strip_prefix("gnu++").map(|year| format!("c++{year}"));
+        let name = strict.as_deref().unwrap_or(name);
         let since = match (self.vendor, name) {
             (_, "c89" | "gnu89" | "c99" | "gnu99" | "c9x" | "gnu9x") => (0, 0),
             (Vendor::Gcc, "c90" | "gnu90") => (4, 5),

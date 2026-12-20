@@ -76,7 +76,7 @@ mod tests {
             let manifest = archive::manifest(&archive::unpack(package.archive).unwrap()).unwrap();
             assert_eq!(manifest.package.name.as_str(), package.name);
             assert_eq!(manifest.package.version.to_string(), package.version);
-            assert_eq!(manifest.package.cxx_std, Some(package.cxx_std));
+            assert_eq!(manifest.package.cxx_std, Some(package.cxx_std.into()));
             assert!(
                 manifest.dependencies.is_empty(),
                 "a built-in package cannot have dependencies"

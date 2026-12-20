@@ -232,7 +232,7 @@ mod tests {
         for release in RELEASES {
             let manifest = Manifest::parse(&manifest(release)).unwrap();
             assert_eq!(manifest.package.version.to_string(), release.version);
-            assert_eq!(manifest.package.cxx_std.map(|std| std.year()), Some(release.cxx_std));
+            assert_eq!(manifest.package.cxx_std.map(|std| std.level.year()), Some(release.cxx_std));
             assert_eq!(manifest.build.sources.unwrap(), SOURCES);
             let system_libs: Vec<&str> =
                 manifest.exports.system_libs.iter().map(|lib| lib.as_str()).collect();

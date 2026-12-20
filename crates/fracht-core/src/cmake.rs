@@ -36,6 +36,8 @@ pub struct ToolchainFile<'a> {
     pub toolchain: &'a Toolchain,
     /// The C++ standard of the graph; without one CMake and the compiler choose.
     pub cxx_std: Option<CxxStd>,
+    /// Whether the package's C++ is compiled in the GNU dialect.
+    pub cxx_gnu: bool,
     /// The flag for the package's own C standard.
     pub c_std_flag: Option<&'a StdFlag>,
     /// Optimization and debug flags of the profile, its defines as `-D` and its flags.
@@ -72,7 +74,7 @@ impl ToolchainFile<'_> {
         if let Some(cxx_std) = self.cxx_std {
             set("CMAKE_CXX_STANDARD", cxx_std.year(), "");
             set("CMAKE_CXX_STANDARD_REQUIRED", "ON", "");
-            set("CMAKE_CXX_EXTENSIONS", "OFF", "");
+            set("CMAKE_CXX_EXTENSIONS", if self.cxx_gnu { "ON" } else { "OFF" }, "");
         }
         // CMake before 3.1 ignores the three settings above; the flag reaches every version.
         // Exported flags go into these strings and not into target properties,
@@ -82,7 +84,9 @@ impl ToolchainFile<'_> {
             let flag = std.map_or("", |std| std.flag.as_str());
             [flag, &exported].join(" ").trim().to_owned()
         };
-        let cxx_flags = with_std(self.toolchain.cxx_std.as_ref());
+        let cxx_std =
+            if self.cxx_gnu { &self.toolchain.cxx_std_gnu } else { &self.toolchain.cxx_std };
+        let cxx_flags = with_std(cxx_std.as_ref());
         if !cxx_flags.is_empty() {
             set("CMAKE_CXX_FLAGS", &quoted(&cxx_flags), "STRING");
         }
@@ -232,11 +236,13 @@ mod tests {
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
             target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
             cxx_std: Some(StdFlag { flag: "-std=c++17".to_owned(), complete: true }),
+            cxx_std_gnu: None,
             c_stds: Default::default(),
         };
         let text = ToolchainFile {
             toolchain: &toolchain,
             cxx_std: Some(CxxStd::Cxx17),
+            cxx_gnu: false,
             c_std_flag: None,
             flags: &["-O2".to_owned(), "-DNDEBUG".to_owned()],
             link_flags: &[],
@@ -266,6 +272,7 @@ mod tests {
         let text = ToolchainFile {
             toolchain: &launched,
             cxx_std: Some(CxxStd::Cxx17),
+            cxx_gnu: false,
             c_std_flag: None,
             flags: &[],
             link_flags: &[],
@@ -281,6 +288,7 @@ mod tests {
         let text = ToolchainFile {
             toolchain: &toolchain,
             cxx_std: Some(CxxStd::Cxx17),
+            cxx_gnu: false,
             c_std_flag: None,
             flags: &["-O0", "-DCHECKED", "-fsanitize=address"].map(str::to_owned),
             link_flags: &["-fsanitize=address".to_owned()],
@@ -312,6 +320,7 @@ mod tests {
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
             target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
             cxx_std: None,
+            cxx_std_gnu: None,
             c_stds: Default::default(),
         };
         let gnu99 = StdFlag { flag: "-std=gnu99".to_owned(), complete: true };
@@ -319,6 +328,7 @@ mod tests {
         let text = ToolchainFile {
             toolchain: &toolchain,
             cxx_std: None,
+            cxx_gnu: false,
             c_std_flag: Some(&gnu99),
             flags: &[],
             link_flags: &[],
@@ -333,6 +343,40 @@ mod tests {
         );
         assert!(text.contains("set(CMAKE_CXX_FLAGS \"-DZ\" CACHE STRING \"\")\n"), "{text}");
         assert!(!text.contains("CMAKE_CXX_STANDARD"), "{text}");
+    }
+
+    #[test]
+    fn gnu_dialect_turns_on_the_extensions_and_passes_the_gnu_flag() {
+        let toolchain = Toolchain {
+            cxx: Driver::new("/tc/g++".into()),
+            cc: Driver::new("/tc/gcc".into()),
+            ar: "/tc/ar".into(),
+            id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
+            target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
+            cxx_std: Some(StdFlag { flag: "-std=c++20".to_owned(), complete: true }),
+            cxx_std_gnu: Some(StdFlag { flag: "-std=gnu++20".to_owned(), complete: true }),
+            c_stds: Default::default(),
+        };
+        let file = |cxx_gnu| {
+            ToolchainFile {
+                toolchain: &toolchain,
+                cxx_std: Some(CxxStd::Cxx20),
+                cxx_gnu,
+                c_std_flag: None,
+                flags: &[],
+                link_flags: &[],
+                exported_flags: &[],
+                exported_link_flags: &[],
+                prefix_path: &[],
+            }
+            .render()
+        };
+        let (strict, gnu) = (file(false), file(true));
+        assert!(strict.contains("set(CMAKE_CXX_EXTENSIONS OFF)\n"), "{strict}");
+        assert!(strict.contains("set(CMAKE_CXX_FLAGS \"-std=c++20\" CACHE STRING \"\")\n"));
+        assert!(gnu.contains("set(CMAKE_CXX_EXTENSIONS ON)\n"), "{gnu}");
+        assert!(gnu.contains("set(CMAKE_CXX_FLAGS \"-std=gnu++20\" CACHE STRING \"\")\n"));
+        assert!(gnu.contains("set(CMAKE_CXX_STANDARD 20)\n"));
     }
 
     #[test]

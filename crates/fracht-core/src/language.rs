@@ -2,7 +2,7 @@
 //! files that are compiled of it.
 
 use crate::brand;
-use crate::cxx_std::CxxStd;
+use crate::cxx_std::{CxxStandard, CxxStd};
 use crate::layout::{self, Sources};
 use crate::manifest::Manifest;
 use crate::plan::Unit;
@@ -66,7 +66,7 @@ pub fn check(units: &[Unit], root: usize) -> Result<(), StandardError> {
             } else {
                 unit.library_sources.iter().any(|file| !layout::is_c_source(file))
             };
-            Some((unit, unit.cxx_std.filter(|_| cxx)?))
+            Some((unit, unit.cxx_std.filter(|_| cxx)?.level))
         });
     match as_cxx {
         Some((unit, needs)) => Err(StandardError::RootWithoutCxx {
@@ -80,6 +80,11 @@ pub fn check(units: &[Unit], root: usize) -> Result<(), StandardError> {
 
 /// Whether the unit's C standard reaches a compiler: through its own C
 /// sources, or through CMake, which is handed the flag.
+/// Whether the unit compiles C++: its own sources, or anything through CMake.
+pub fn compiles_cxx(unit: &Unit, is_root: bool) -> bool {
+    unit.cmake.is_some() || compiled(unit, is_root).any(|file| !layout::is_c_source(file))
+}
+
 pub fn compiles_c(unit: &Unit, is_root: bool) -> bool {
     unit.cmake.is_some() || compiled(unit, is_root).any(|file| layout::is_c_source(file))
 }
@@ -105,7 +110,7 @@ fn compiled(unit: &Unit, is_root: bool) -> impl Iterator<Item = &String> + Clone
 /// compile, so a C library whose only C++ is its tests asks for none. A
 /// package that compiles no library may be headers for C++, and a recipe's
 /// or CMake's sources are not known here; these ask for what they name.
-pub fn offered_cxx_std(manifest: &Manifest, sources: &Sources) -> Option<CxxStd> {
+pub fn offered_cxx_std(manifest: &Manifest, sources: &Sources) -> Option<CxxStandard> {
     let declared = manifest.package.cxx_std?;
     if !manifest.uses_fixed_layout() || sources.library.is_empty() {
         return Some(declared);
@@ -149,7 +154,7 @@ mod tests {
         assert!(error(std::slice::from_ref(&mixed)).starts_with(
             "package `app` has the C++ source src/b.cpp, but no C++ standard\n  add cxx-std = \"17\""
         ));
-        assert_eq!(check(&[Unit { cxx_std: Some(CxxStd::Cxx11), ..mixed }], 0), Ok(()));
+        assert_eq!(check(&[Unit { cxx_std: Some(CxxStd::Cxx11.into()), ..mixed }], 0), Ok(()));
         assert_eq!(check(&[unit("headers", &[])], 0), Ok(()), "headers need neither");
     }
 
@@ -163,7 +168,7 @@ mod tests {
         assert!(
             error(std::slice::from_ref(&with_tests)).contains("the C++ source tests/zlib_test.cpp")
         );
-        let app = Unit { cxx_std: Some(CxxStd::Cxx17), ..unit("app", &["src/app.cpp"]) };
+        let app = Unit { cxx_std: Some(CxxStd::Cxx17.into()), ..unit("app", &["src/app.cpp"]) };
         assert_eq!(check(&[app.clone(), with_tests], 0), Ok(()));
 
         let tool =
@@ -194,10 +199,11 @@ mod tests {
     fn root_without_cxx_std_refuses_a_dependency_compiled_as_cxx() {
         let app = Unit { c_std: C11, main: Some("src/main.c".to_owned()), ..unit("app", &[]) };
         let zlib = Unit { c_std: C11, ..unit("zlib", &["src/adler32.c"]) };
-        let headers = Unit { cxx_std: Some(CxxStd::Cxx20), ..unit("span", &[]) };
+        let headers = Unit { cxx_std: Some(CxxStd::Cxx20.into()), ..unit("span", &[]) };
         assert_eq!(check(&[app.clone(), zlib, headers], 0), Ok(()));
 
-        let gtest = Unit { cxx_std: Some(CxxStd::Cxx14), ..unit("googletest", &["src/gtest.cc"]) };
+        let gtest =
+            Unit { cxx_std: Some(CxxStd::Cxx14.into()), ..unit("googletest", &["src/gtest.cc"]) };
         assert_eq!(
             error(&[app.clone(), gtest]),
             "package `googletest` is compiled as C++ and needs C++14, but package `app` names no C++ standard, \
@@ -206,7 +212,7 @@ mod tests {
         );
         let cmake =
             |cxx_std| Unit { cxx_std, cmake: Some(CMakeBuild::default()), ..unit("fmt", &[]) };
-        assert!(error(&[app.clone(), cmake(Some(CxxStd::Cxx11))]).contains("needs C++11"));
+        assert!(error(&[app.clone(), cmake(Some(CxxStd::Cxx11.into()))]).contains("needs C++11"));
         assert_eq!(check(&[app, cmake(None)], 0), Ok(()), "CMake is not asked for C++");
     }
 
@@ -228,11 +234,14 @@ mod tests {
         let offered = |sources: &Sources| offered_cxx_std(&manifest(""), sources);
         assert_eq!(offered(&sources(&["src/a.c"], None)), None);
         assert_eq!(offered(&sources(&["src/a.c"], Some("src/main.c"))), None);
-        assert_eq!(offered(&sources(&["src/a.c", "src/b.cpp"], None)), Some(CxxStd::Cxx17));
-        assert_eq!(offered(&sources(&["src/a.c"], Some("src/main.cpp"))), Some(CxxStd::Cxx17));
-        assert_eq!(offered(&sources(&[], None)), Some(CxxStd::Cxx17), "headers may be C++");
+        assert_eq!(offered(&sources(&["src/a.c", "src/b.cpp"], None)), Some(CxxStd::Cxx17.into()));
+        assert_eq!(
+            offered(&sources(&["src/a.c"], Some("src/main.cpp"))),
+            Some(CxxStd::Cxx17.into())
+        );
+        assert_eq!(offered(&sources(&[], None)), Some(CxxStd::Cxx17.into()), "headers may be C++");
 
         let recipe = manifest("[build]\nsources = [\"a.c\"]\n");
-        assert_eq!(offered_cxx_std(&recipe, &sources(&["a.c"], None)), Some(CxxStd::Cxx17));
+        assert_eq!(offered_cxx_std(&recipe, &sources(&["a.c"], None)), Some(CxxStd::Cxx17.into()));
     }
 }
