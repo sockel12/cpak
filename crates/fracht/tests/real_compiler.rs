@@ -439,11 +439,18 @@ fn target_is_built_by_the_cross_compiler_for_its_processor() {
         "x86_64" => ("aarch64-linux-gnu", 183),
         _ => ("x86_64-linux-gnu", 62),
     };
-    if !compiler_present() || std::env::consts::OS != "linux" {
+    // Set in the CI job that installs the cross compiler, so that the test cannot skip there.
+    let required = std::env::var_os("FRACHT_TEST_CROSS_COMPILER").is_some();
+    let cross = if compiler_present() && std::env::consts::OS == "linux" {
+        installed(&format!("{triple}-g++"))
+    } else {
         eprintln!("SKIPPED: cross compiling is tested on Linux");
+        None
+    };
+    let Some(cross) = cross else {
+        assert!(!required, "FRACHT_TEST_CROSS_COMPILER is set, but {triple}-g++ is missing");
         return;
-    }
-    let Some(cross) = installed(&format!("{triple}-g++")) else { return };
+    };
     let mut path = std::env::split_paths("/usr/bin:/bin").collect::<Vec<_>>();
     path.insert(0, cross.parent().unwrap().to_owned());
     let path = std::env::join_paths(path).unwrap();
@@ -458,10 +465,10 @@ fn target_is_built_by_the_cross_compiler_for_its_processor() {
     let program = p.root().join(format!("app/build/target/{triple}/dev/bin/app"));
     assert_eq!(fakecc::elf_machine(&program), Some(machine), "{program:?}");
 
-    // A machine with an emulator registered for the processor runs it.
+    // A machine with an emulator registered for the processor runs the program.
     let run = p.fracht(&format!("-C app run --target {triple}")).env("PATH", &path).assert();
-    if !run.succeeded() {
-        run.stderr_has(&format!(
+    if required || !run.succeeded() {
+        run.failure().stderr_has(&format!(
             "  it was built for {triple} and cannot run on this machine; [..]"
         ));
     }
