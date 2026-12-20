@@ -49,6 +49,13 @@ impl Cmd {
         self.env("PATH", path)
     }
 
+    /// Makes the directories of these toolchains all there is in `PATH`, to
+    /// hide the compilers of the machine.
+    pub fn on_path_only(self, toolchains: &[&Toolchain]) -> Self {
+        let dirs = toolchains.iter().map(|toolchain| toolchain.dir().to_owned());
+        self.env("PATH", std::env::join_paths(dirs).expect("join PATH"))
+    }
+
     pub fn cmake(self, cmake: &CMake) -> Self {
         self.env("CMAKE", cmake.program())
     }

@@ -14,7 +14,7 @@ use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, language, layout};
-use fracht_ops::detect::{self, Env};
+use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, ExecuteError, Options, Progress};
 use fracht_ops::graph::{self, Graph, GraphError, Locking, VENDOR_DIR};
 use fracht_ops::home::Home;
@@ -158,7 +158,15 @@ impl Workspace {
 
         let level = manifest.package.cxx_std.map(|std| std.level);
         let env = Env::from_process().with_target(options.target.clone());
-        let mut toolchain = detect::detect(&env, level)?;
+        // Which languages are compiled is known only once the target is, so a
+        // missing C++ compiler is an error only if the graph turns out to need one.
+        let (mut toolchain, missing_cxx) = match detect::detect(&env, level) {
+            Err(error @ (DetectError::NoCompiler | DetectError::NoCrossCompiler { .. })) => {
+                let message = error.to_string();
+                (detect::detect_c_only(&env, error)?, Some(message))
+            }
+            detected => (detected?, None),
+        };
 
         let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
         let profile = manifest.profile(profile_kind);
@@ -181,6 +189,11 @@ impl Workspace {
             plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
         })?;
         language::check(&units, 0)?;
+        let compiles_cxx =
+            units.iter().enumerate().any(|(index, unit)| language::compiles_cxx(unit, index == 0));
+        if let Some(message) = missing_cxx.filter(|_| compiles_cxx) {
+            return Err(message.into());
+        }
         add_cxx_dialects(context, &mut toolchain, &units, level)?;
         add_c_standards(context, &mut toolchain, &units)?;
         let cmake = find_cmake(&graph, &env)?;

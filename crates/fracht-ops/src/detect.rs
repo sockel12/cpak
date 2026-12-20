@@ -109,13 +109,21 @@ pub enum DetectError {
          it reports `{reported}` for -dumpmachine, whose processor or operating system differs; \
          {advice}",
         reported = reported.as_str().trim(),
-        advice = if *chosen {
-            format!("set CXX to a compiler for `{target}`, or unset it to look for {target}-g++ in PATH")
-        } else {
-            "check that the compiler is installed under the right name".to_owned()
+        advice = match chosen_by {
+            Some(variable) => format!(
+                "set {variable} to a compiler for `{target}`, or unset it to look for {target}-{} in PATH",
+                if *variable == "CC" { "gcc" } else { "g++" }
+            ),
+            None => "check that the compiler is installed under the right name".to_owned(),
         }
     )]
-    WrongTarget { compiler: Driver, reported: Triple, target: TargetName, chosen: bool },
+    WrongTarget {
+        compiler: Driver,
+        reported: Triple,
+        target: TargetName,
+        /// The variable that named the compiler, if one did.
+        chosen_by: Option<&'static str>,
+    },
     #[error("{variable} is set to `{value}`, which does not exist")]
     ChosenToolMissing { variable: &'static str, value: String },
     #[error(
@@ -211,15 +219,7 @@ pub fn compiler(env: &Env) -> Result<Driver, DetectError> {
 pub fn detect(env: &Env, required: Option<CxxStd>) -> Result<Toolchain, DetectError> {
     let cxx = compiler(env)?;
     let id = identify(&cxx)?;
-    let target = Triple::new(run(&cxx, &["-dumpmachine"], "")?.stdout.trim().to_owned());
-    if let Some(wanted) = env.target.as_ref().filter(|wanted| !wanted.is_built_by(&target)) {
-        return Err(DetectError::WrongTarget {
-            compiler: cxx,
-            reported: target,
-            target: wanted.clone(),
-            chosen: env.cxx.is_some(),
-        });
-    }
+    let target = target_of(env, &cxx, env.cxx.is_some().then_some("CXX"))?;
     let cxx_std = match required {
         None => None,
         Some(required) => Some(cxx_flag(&cxx, &id, required.into())?),
@@ -279,6 +279,73 @@ pub fn detect(env: &Env, required: Option<CxxStd>) -> Result<Toolchain, DetectEr
         id,
         target,
         cxx_std,
+        cxx_std_gnu: None,
+        c_stds: Default::default(),
+    })
+}
+
+/// What the compiler builds for, which must be the target of `--target` if there is one.
+fn target_of(
+    env: &Env,
+    driver: &Driver,
+    chosen_by: Option<&'static str>,
+) -> Result<Triple, DetectError> {
+    let target = Triple::new(run(driver, &["-dumpmachine"], "")?.stdout.trim().to_owned());
+    match env.target.as_ref().filter(|wanted| !wanted.is_built_by(&target)) {
+        Some(wanted) => Err(DetectError::WrongTarget {
+            compiler: driver.clone(),
+            reported: target,
+            target: wanted.clone(),
+            chosen_by,
+        }),
+        None => Ok(target),
+    }
+}
+
+/// The toolchain of a build that compiles no C++, for a machine without a
+/// C++ compiler: the C compiler, found as [`detect`] would find the C++
+/// compiler, stands in for it. `missing_cxx` is the error that says no C++
+/// compiler was found; it is returned if no C compiler is found either.
+pub fn detect_c_only(env: &Env, missing_cxx: DetectError) -> Result<Toolchain, DetectError> {
+    let cc = match env.chosen_driver("CC", env.cc.as_ref())? {
+        Some(cc) => cc,
+        None => {
+            let cross = env.cross_names(&CROSS_CC_NAMES);
+            let names = match &cross {
+                Some(names) => names.iter().map(String::as_str).collect(),
+                None => CC_NAMES.to_vec(),
+            };
+            Driver::new(env.find_first(&names).ok_or(missing_cxx)?)
+        }
+    };
+    let id = identify_c(&cc)?;
+    let target = target_of(env, &cc, env.cc.is_some().then_some("CC"))?;
+    let ar = match env.chosen("AR", env.ar.as_ref())? {
+        Some(ar) => ar,
+        None => {
+            let name = cc.program.file_name().unwrap_or_default().to_string_lossy();
+            let prefix = ["clang", "gcc", "cc"]
+                .into_iter()
+                .find_map(|driver| Some(&name[..name.rfind(driver)?]))
+                .unwrap_or_default();
+            let mut names = vec![format!("{prefix}ar")];
+            if id.vendor == Vendor::Clang {
+                names.insert(0, format!("{prefix}llvm-ar"));
+            }
+            names
+                .iter()
+                .find_map(|name| sibling_or_on_path(env, &cc.program, name))
+                .or_else(|| env.find(OsStr::new("ar")))
+                .unwrap_or_else(|| PathBuf::from("ar"))
+        }
+    };
+    Ok(Toolchain {
+        cxx: Driver::new(PathBuf::from(CXX_NAMES[0])),
+        cc,
+        ar,
+        id,
+        target,
+        cxx_std: None,
         cxx_std_gnu: None,
         c_stds: Default::default(),
     })
