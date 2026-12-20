@@ -19,7 +19,7 @@ fracht build [OPTIONS]
 
 It checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `include/`, `src/` and the sources of `[[bin]]`; the tests are checked by `fracht test`. `build/compile_commands.json` describes the tests as well.
 
-The dev profile builds into `build/dev`. `--release` builds into `build/release`. `--target <triple>` builds with the cross compiler `<triple>-g++` into `build/target/<triple>/dev` or `.../release`; see [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}). `--dry-run` prints every command of a full build and runs none. With `--locked`, the command fails if `Fracht.lock` would change. With `--offline`, it uses only what is already on the machine.
+The dev profile builds into `build/dev`. `--release` builds into `build/release`. `--target <triple>` builds with the cross compiler `<triple>-g++` into `build/target/<triple>/dev` or `.../release`; see [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}). `--dry-run` prints every command of a full build and runs none. `--features`, `--all-features` and `--no-default-features` choose the [features]({{< relref "reference/manifest.md#features" >}}) of the package; its dependencies are built with their default features. With `--locked`, the command fails if `Fracht.lock` would change. With `--offline`, it uses only what is already on the machine.
 
 Warnings of a step are printed under it, and again under a `Fresh` line on every later build while the step is up to date. `--message-format json` prints them, and fracht's own messages, as JSON lines on standard output; see [JSON messages]({{< relref "reference/message-format.md" >}}).
 
@@ -35,6 +35,9 @@ Warnings of a step are printed under it, and again under a `Fresh` line on every
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
 | `--locked` | Fail if Fracht.lock would have to change. |
 | `--target <TRIPLE>` | Build for this target with its cross compiler `<TRIPLE>-g++`, into `build/target/<TRIPLE>`. |
+| `--features <FEATURES>` | Switch on these [features]({{< relref "reference/manifest.md#features" >}}) of the package, separated by commas or spaces. May be given more than once. |
+| `--all-features` | Switch on every feature of the package. |
+| `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-h, --help` | Print help. |
 
@@ -59,6 +62,12 @@ $ fracht build --locked --offline
 ```
 
 Builds without changing the lockfile or touching the network.
+
+```console
+$ fracht build --no-default-features --features compress,tls
+```
+
+Builds with the features `compress` and `tls` and without those that `default` lists.
 
 ```console
 $ fracht build --dry-run

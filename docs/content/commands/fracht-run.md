@@ -40,6 +40,9 @@ With `--target`, the program is `build/target/<triple>/<profile>/bin/<name>`. If
 | `-v, --verbose` | Show the commands that are run. |
 | `--locked` | Fail if Fracht.lock would have to change. |
 | `--target <TRIPLE>` | Build for this target with its cross compiler `<TRIPLE>-g++`, into `build/target/<TRIPLE>`. |
+| `--features <FEATURES>` | Switch on these [features]({{< relref "reference/manifest.md#features" >}}) of the package, separated by commas or spaces. May be given more than once. |
+| `--all-features` | Switch on every feature of the package. |
+| `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-h, --help` | Print help. |
 

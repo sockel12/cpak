@@ -34,6 +34,9 @@ clang-tidy's findings go to standard output and its remarks to standard error, a
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
 | `--locked` | Fail if Fracht.lock would have to change. |
 | `--target <TRIPLE>` | Build for this target with its cross compiler `<TRIPLE>-g++`, into `build/target/<TRIPLE>`. |
+| `--features <FEATURES>` | Switch on these [features]({{< relref "reference/manifest.md#features" >}}) of the package, separated by commas or spaces. May be given more than once. |
+| `--all-features` | Switch on every feature of the package. |
+| `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-h, --help` | Print help. |
 
