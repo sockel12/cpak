@@ -422,6 +422,7 @@ mod tests {
              [features]\ndefault = [\"tls\"]\ntls = []\nfull = [\"tls\"]\n\
              [target.'cfg(unix)'.build]\nflags = [\"-pthread\"]\n\
              [target.'cfg(feature = \"tls\")'.build.test]\ndefines = [\"TLS\"]\n\
+             [target.\"cfg(feature = \\\"tls\\\")\".build]\ndefines = [\"TLS_BUILD\"]\n\
              [target.\"cfg(os = \\\"macos\\\")\".exports]\nlink-flags = [\"-framework\", \"Cocoa\"]\n\
              [[bin]]\nname = \"tool\"\nsources = [\"tools/*.cpp\"]\n\
              [[test]]\nname = \"slow\"\nsources = [\"tests/slow/**\"]\n",
