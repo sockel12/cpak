@@ -127,6 +127,18 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// As Cargo does, warnings stay in sight until their cause is fixed,
+    /// not only in the build that compiled the file. Without this, text
+    /// output shows a step's output only when the step runs.
+    fn repeat_as_text(&self, action: &Action, output: &str) {
+        if self.verbose || !action.step.is_external() {
+            self.status("Fresh", &action.subject);
+            stderr(output);
+        }
+    }
+}
+
 /// <https://no-color.org>: an empty `NO_COLOR` counts as not set.
 fn colored(terminal: bool, no_color: Option<&OsStr>, term: Option<&OsStr>) -> bool {
     let no_color = no_color.is_some_and(|value| !value.is_empty());
@@ -180,6 +192,8 @@ impl Progress for Shell {
     fn repeated(&self, action: &Action, output: &str) {
         if self.is_json() {
             self.diagnostics(action, output);
+        } else {
+            self.repeat_as_text(action, output);
         }
     }
 }
