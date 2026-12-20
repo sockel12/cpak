@@ -140,6 +140,11 @@ impl Project {
             .env(brand::HOME_ENV, self.home().join(".fracht"))
             .env("TMPDIR", self.temp())
             .env("LC_ALL", "C");
+        // Under `cargo llvm-cov` the programs are instrumented; without this they
+        // would write `default.profraw` into the project and their coverage would be lost.
+        if let Some(profile_file) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile_file);
+        }
         Cmd::new(command)
     }
 
