@@ -53,7 +53,7 @@ system-libs = ["m"]
 
 - An entry without `*` is a path and is used as written.
 - An entry with `*` is a pattern. `*` matches part of one file or directory name, and `**` matches any number of directories. A pattern selects only files ending in `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` or `.CPP`. Examples: `src/*.cc`, `src/**/*.cc`, `src/**/u*.cc`.
-- `.c` files are compiled with the C compiler and the recipe's own `c-std`, see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#c-std" >}}). The others are compiled with the C++ compiler and the standard of the package you build: one C++ standard applies to the whole build, see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#cxx-std" >}}).
+- `.c` files are compiled with the C compiler and the recipe's own `c-std`, see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#c-std" >}}). The others are compiled with the C++ compiler, at the level of the package you build and in the recipe's own dialect: one C++ level applies to the whole build, see [Compiler and standard]({{< relref "reference/compiler-and-standard.md#cxx-std" >}}).
 - Everything is compiled with `-w`, also when you build the recipe itself in its own directory: the warnings are upstream's. A package that names its `sources` but has no `[source]` table is your own code and gets `-Wall -Wextra` when you build it.
 
 `exclude` takes files out of what `sources` selects, such as the sources of another platform. Its entries are relative to the unpacked code as well, and each must match one of the selected files:
@@ -214,7 +214,7 @@ system-libs = ["ws2_32", "crypt32"]
 | Setting | Value |
 |---|---|
 | `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, `CMAKE_AR` | The compiler and archiver fracht found. |
-| `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The `cxx-std` of the package you build, which applies to the whole build, `ON`, `OFF`. Not set if that package has no `cxx-std`. |
+| `CMAKE_CXX_STANDARD`, `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_CXX_EXTENSIONS` | The level of the `cxx-std` of the package you build, which applies to the whole build, `ON`, and `ON` for a package in the GNU dialect, else `OFF`. Not set if that package has no `cxx-std`. |
 | `CMAKE_CXX_FLAGS` | The `-std=` flag, which CMake older than 3.1 needs, followed by the exported flags described below. |
 | `CMAKE_C_FLAGS` | The `-std=` flag of the recipe's own `c-std`, if it has one, followed by the exported flags. |
 | `CMAKE_C_STANDARD_LIBRARIES`, `CMAKE_CXX_STANDARD_LIBRARIES` | The exported link flags, if there are any. CMake appends them to every link command. |

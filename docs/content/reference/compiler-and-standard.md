@@ -22,7 +22,9 @@ fracht also asks the compiler for its target with `-dumpmachine`, such as `x86_6
 
 ## cxx-std
 
-`cxx-std` in `[package]` is the oldest C++ standard the package compiles with. Valid values are `"98"`, `"11"`, `"14"`, `"17"`, `"20"`, `"23"` and `"26"`. fracht compiles the package and every dependency with `-std=c++<N>`, the standard of the package you build.
+`cxx-std` in `[package]` is the oldest C++ standard the package compiles with. Valid values are `"98"`, `"11"`, `"14"`, `"17"`, `"20"`, `"23"` and `"26"`, and `"gnu98"` to `"gnu26"` for the GNU dialect.
+
+The level is the root's, the dialect each package's. The package you build decides the level of the whole build: every package is compiled with its number, such as 20. Each package decides its own dialect: a package with `cxx-std = "gnu17"` has its C++ sources compiled with `-std=gnu++20` in a build at C++20, while the root's sources, with `cxx-std = "20"`, get `-std=c++20`. The root's tests and programs follow the root's dialect; the built-in googletest is strict. A dependency's headers are compiled as part of each source that includes them, in the dialect of the package of that source: a header that needs a GNU extension breaks a dependent that compiles strictly. For choosing versions only the level counts; `gnu17` needs C++17 exactly as `17` does.
 
 A package that compiles a C++ file needs `cxx-std`: a file of its library or programs, or of its tests when it is the package you build. Otherwise it is an error that names the file:
 
@@ -48,12 +50,14 @@ error: GCC 4.4.7 (/usr/bin/g++) does not support C++17, which this package requi
 
 ## Draft standards
 
-A compiler released before a standard was final knows it only under a draft name. GCC 4.4 to 4.6 accept `-std=c++0x` but not `-std=c++11`. fracht tries the final name first, then the draft names `c++0x`, `c++1y`, `c++1z`, `c++2a`, `c++2b` and `c++2c`. If only the draft name works, the build goes ahead with a warning:
+A compiler released before a standard was final knows it only under a draft name. GCC 4.4 to 4.6 accept `-std=c++0x` but not `-std=c++11`. fracht tries the final name first, then the draft names `c++0x`, `c++1y`, `c++1z`, `c++2a`, `c++2b` and `c++2c`, and for the GNU dialect `gnu++0x` to `gnu++2c`, which GCC and Clang accept in the same releases. The GNU dialect is asked for only if a package that compiles C++ uses it. If only the draft name works, the build goes ahead with a warning:
 
 ```text
 warning: GCC 4.4.7 knows C++11 only as a draft (-std=c++0x); parts of the standard may be missing
   a dependency written for the finished standard may not compile; an older release of it can be chosen with a range such as "~1.8"
 ```
+
+For the GNU dialect the warning names it: `GCC 4.4.7 knows GNU C++11 only as a draft (-std=gnu++0x)`.
 
 ## Dependencies and the standard
 
