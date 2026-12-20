@@ -6,15 +6,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use fracht_core::archive::Entry;
+use fracht_core::checksum::Sha256;
 
-use crate::fingerprint;
 use crate::fsx::{self, IoError};
 
 const PARTIAL: &str = ".partial-";
 
 /// A short name for a directory derived from a longer identity such as a URL.
 pub fn key(identity: &str) -> String {
-    fingerprint::command_hash([identity])[..16].to_owned()
+    Sha256::of(format!("{identity}\0").as_bytes()).abbreviated(16).to_owned()
 }
 
 /// Where a process creates `destination` before renaming it into place.
@@ -104,6 +104,11 @@ mod tests {
 
     fn entry(path: &str, executable: bool) -> Entry {
         Entry { path: path.to_owned(), contents: b"x".to_vec(), executable }
+    }
+
+    #[test]
+    fn a_key_stays_what_it_was_or_existing_caches_are_fetched_again() {
+        assert_eq!(key("https://example.com/fmt.git"), "52044b19d89b2174");
     }
 
     #[test]

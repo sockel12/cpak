@@ -468,7 +468,7 @@ impl<'a> RegistryClient<'a> {
     pub fn source(&self, entry: &IndexEntry) -> Result<PathBuf, RegistryError> {
         // Named after the archive too: a registry that serves another archive
         // under the same version must not be answered with the old sources.
-        let digest = &entry.sha256.as_str()[..SOURCE_DIGEST_LENGTH];
+        let digest = entry.sha256.abbreviated(SOURCE_DIGEST_LENGTH);
         let id = format!("{}-{}-{digest}", entry.name, entry.vers);
         let destination = self.session.home.sources()?.join(&self.name).join(id);
         if !destination.is_dir() {
