@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use fracht_core::brand;
 
 use crate::fsx::{self, IoError};
-use crate::home::{CACHE_MARKER, Cache, Home};
-use crate::legacy;
+use crate::home::{self, CACHE_MARKER, Cache, Home};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CleanError {
@@ -32,11 +31,11 @@ pub struct Removed {
 
 pub struct Cleaned {
     pub removed: Vec<Removed>,
-    /// Cache directories that fracht cannot tell are its own, left in place.
+    /// Cache directories that hold something but no marker, left in place.
     pub kept: Vec<PathBuf>,
 }
 
-/// Removes the caches that exist and that fracht created. With `dry_run`
+/// Removes the caches that exist and that fracht created or that are empty. With `dry_run`
 /// they are only measured.
 pub fn clean(home: &Home, dry_run: bool) -> Result<Cleaned, CleanError> {
     let user_home = std::env::var_os("HOME").map(PathBuf::from);
@@ -53,7 +52,7 @@ pub fn clean(home: &Home, dry_run: bool) -> Result<Cleaned, CleanError> {
             metadata.len()
         } else if !metadata.is_dir() {
             continue;
-        } else if path.join(CACHE_MARKER).is_file() || legacy::recognizes(cache, &path)? {
+        } else if path.join(CACHE_MARKER).is_file() || home::is_empty_dir(&path)? {
             size(&path)?
         } else {
             cleaned.kept.push(path);
@@ -171,26 +170,26 @@ mod tests {
     }
 
     #[test]
-    fn unmarked_directories_are_removed_only_if_fracht_0_1_made_them() {
+    fn unmarked_directories_are_removed_only_if_empty() {
         let root = scratch("unmarked");
         let home = Home::at(root.clone());
         let manifest = "[package]\nname = \"fmt\"\nversion = \"1.0.0\"\n";
         fsx::write(&root.join("src/default/fmt-1.0.0/Fracht.toml"), manifest).unwrap();
-        fsx::write(&root.join("git/notes.txt"), "mine").unwrap();
+        fsx::create_dir_all(&root.join("registry")).unwrap();
         let cleaned = clean(&home, false).unwrap();
         let removed: Vec<&Path> =
             cleaned.removed.iter().map(|cache| cache.path.as_path()).collect();
-        assert_eq!(removed, [root.join("src")]);
-        assert_eq!(cleaned.kept, [root.join("git")]);
-        assert_eq!(names(&root), ["git"]);
+        assert_eq!(removed, [root.join("registry")]);
+        assert_eq!(cleaned.kept, [root.join("src")]);
+        assert_eq!(names(&root), ["src"]);
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn a_recognized_cache_is_marked_when_it_is_used() {
+    fn a_cache_is_marked_when_it_is_used_if_it_is_missing_or_empty() {
         let root = scratch("marked");
         let home = Home::at(root.clone());
-        fsx::write(&root.join(format!("src/url/{}/Fracht.toml", "ab".repeat(32))), "").unwrap();
+        fsx::create_dir_all(&root.join("src")).unwrap();
         fsx::write(&root.join("git/notes.txt"), "mine").unwrap();
         home.sources().unwrap();
         home.git().unwrap();
