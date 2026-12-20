@@ -3,7 +3,7 @@ use std::path::Path;
 use fracht_core::brand;
 use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{self, DEPENDENCIES, DEV_DEPENDENCIES, NewDependency};
-use fracht_core::name::PackageName;
+use fracht_core::name::{PackageName, package_id};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
 use fracht_ops::fsx;
@@ -99,7 +99,7 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
             continue;
         }
         let package = &node.package.manifest.package;
-        let target = vendor_dir.join(vendor::dir_name(&package.name, &package.version));
+        let target = vendor_dir.join(package_id(&package.name, &package.version));
         fsx::remove_dir_all(&target)?;
         fsx::copy_dir(&node.package.root, &target)?;
         if node.package.source_root != node.package.root {

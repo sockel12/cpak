@@ -14,7 +14,7 @@ use fracht_core::lockfile::{
     self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
 };
 use fracht_core::manifest::{Dependency, GitReference, Manifest};
-use fracht_core::name::PackageName;
+use fracht_core::name::{PackageName, package_id};
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError};
 use fracht_core::settings::DEFAULT_REGISTRY;
@@ -27,7 +27,7 @@ use crate::git::{self, GitError};
 use crate::package::{Package, PackageError};
 use crate::registry::{RegistryClient, RegistryError};
 use crate::session::{Session, UrlSourceError};
-use crate::vendor::{self, Status};
+use crate::vendor::Status;
 
 /// Copies of dependency sources kept inside a project, relative to its root.
 pub const VENDOR_DIR: &str = "vendor";
@@ -533,7 +533,7 @@ impl<'a> Loader<'a> {
     /// one and it is what `fracht vendor` copied there.
     fn vendored(&self, name: &PackageName) -> Option<(PathBuf, &LockedPackage)> {
         let locked = self.recorded.get(name).filter(|_| !self.locking.refreshes(name))?;
-        let dir = self.vendor_dir.join(vendor::dir_name(name, &locked.version));
+        let dir = self.vendor_dir.join(package_id(name, &locked.version));
         let status = self.session.vendor_checks().status(&dir, locked);
         let usable = status.is_ok_and(|status| status == Status::Matches);
         usable.then_some((dir, locked))

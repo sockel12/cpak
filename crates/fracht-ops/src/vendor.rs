@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::lockfile::{LockedPackage, LockedSource, Lockfile};
-use fracht_core::name::PackageName;
+use fracht_core::name::{PackageName, package_id};
 use fracht_core::version::Version;
 use serde::{Deserialize, Serialize};
 
@@ -57,7 +57,7 @@ pub struct Stale {
 
 impl fmt::Display for Stale {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let dir = format!("{VENDOR_DIR}/{}", dir_name(&self.name, &self.version));
+        let dir = format!("{VENDOR_DIR}/{}", package_id(&self.name, &self.version));
         let (name, version) = (&self.name, &self.version);
         match self.status {
             Status::Matches => write!(f, "{name} {version}: {dir} is up to date"),
@@ -78,10 +78,6 @@ impl fmt::Display for Stale {
             ),
         }
     }
-}
-
-pub fn dir_name(name: &PackageName, version: &Version) -> String {
-    format!("{name}-{version}")
 }
 
 /// Records what a copy that was just made came from.
@@ -163,7 +159,7 @@ pub fn stale(project: &Path, checks: &Checks) -> Result<Vec<Stale>, IoError> {
         if matches!(locked.source, None | Some(LockedSource::Builtin)) {
             continue;
         }
-        let dir = vendor_dir.join(dir_name(&locked.name, &locked.version));
+        let dir = vendor_dir.join(package_id(&locked.name, &locked.version));
         let status = checks.status(&dir, locked)?;
         if status != Status::Matches {
             let (name, version) = (locked.name.clone(), locked.version.clone());

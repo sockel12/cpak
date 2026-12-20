@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use fracht_core::manifest::{Profile, ProfileKind};
+use fracht_core::name::package_id;
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::target::CompilerKind;
 use fracht_core::toolchain::Toolchain;
@@ -172,7 +173,7 @@ impl Workspace {
         let compiler = CompilerKind::from(toolchain.id.vendor);
         let units = graph.units(&target, compiler, |node, fixed_inputs| {
             let package = &node.package.manifest.package;
-            let id = format!("{}-{}", package.name, package.version);
+            let id = package_id(&package.name, &package.version);
             plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
         })?;
         let cmake = find_cmake(&graph, &env)?;
