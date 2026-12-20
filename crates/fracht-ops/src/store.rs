@@ -64,11 +64,7 @@ pub fn place(destination: &Path, entries: &[Entry]) -> Result<(), IoError> {
     remove_partials(destination)?;
     let partial = partial(destination);
     let written = write_entries(&partial, entries).and_then(|()| {
-        match fs::rename(&partial, destination) {
-            // An older fracht, which takes no lock, may have been quicker.
-            Err(_) if destination.is_dir() => fsx::remove_dir_all(&partial),
-            renamed => renamed.map_err(fsx::error("create", destination)),
-        }
+        fs::rename(&partial, destination).map_err(fsx::error("create", destination))
     });
     if written.is_err() {
         // The first error is the one worth reporting.

@@ -58,7 +58,6 @@ pub fn checkout(
             && git(&["rev-parse", "--git-dir"]).is_ok()
     };
     if repository.exists() && !usable() {
-        // Left by a clone that was interrupted before fracht cloned beside it.
         fsx::remove_dir_all(&repository)?;
     }
     if !repository.is_dir() {
