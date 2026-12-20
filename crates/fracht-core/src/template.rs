@@ -49,19 +49,37 @@ const UNUSABLE: &[&str] = &[
     "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq", "main", "std",
 ];
 
-/// Why a package of this name, made from a template, would not compile. A
-/// manifest may still use such a name; only generated code cannot.
-pub fn unusable_name(name: &PackageName) -> Option<String> {
+/// A package name with which the code a template makes would not compile.
+/// A manifest may still use such a name; only generated code cannot.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the package name `{name}` cannot be used for new code: {reason}")]
+pub struct UnusableName {
+    pub name: PackageName,
+    pub reason: Unusable,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Unusable {
+    #[error("`{ident}` is a C++ keyword and cannot name the namespace `{ident}`")]
+    Keyword { ident: String },
+    #[error("the namespace `main` would clash with the program's function `main`")]
+    Main,
+    #[error("the namespace `std` belongs to the standard library")]
+    Std,
+}
+
+/// Why a package of this name, made from a template, would not compile, if it would not.
+pub fn unusable_name(name: &PackageName) -> Option<UnusableName> {
     let ident = name.identifier();
     if !UNUSABLE.contains(&ident.as_str()) {
         return None;
     }
     let reason = match ident.as_str() {
-        "main" => "the namespace `main` would clash with the program's function `main`".to_owned(),
-        "std" => "the namespace `std` belongs to the standard library".to_owned(),
-        _ => format!("`{ident}` is a C++ keyword and cannot name the namespace `{ident}`"),
+        "main" => Unusable::Main,
+        "std" => Unusable::Std,
+        _ => Unusable::Keyword { ident },
     };
-    Some(format!("the package name `{name}` cannot be used for new code: {reason}"))
+    Some(UnusableName { name: name.clone(), reason })
 }
 
 pub fn render(
@@ -130,6 +148,14 @@ mod tests {
         for name in ["class", "and-eq", "co_await", "main", "std", "new"] {
             assert!(unusable_name(&name.parse().unwrap()).is_some(), "{name}");
         }
+        let reason = |name: &str| unusable_name(&name.parse().unwrap()).unwrap().reason;
+        assert_eq!(reason("and-eq"), Unusable::Keyword { ident: "and_eq".to_owned() });
+        assert_eq!((reason("main"), reason("std")), (Unusable::Main, Unusable::Std));
+        assert_eq!(
+            unusable_name(&"and-eq".parse().unwrap()).unwrap().to_string(),
+            "the package name `and-eq` cannot be used for new code: \
+             `and_eq` is a C++ keyword and cannot name the namespace `and_eq`"
+        );
         for name in ["classy", "my-class", "standard", "hello"] {
             assert_eq!(unusable_name(&name.parse().unwrap()), None, "{name}");
         }

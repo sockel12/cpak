@@ -1126,18 +1126,27 @@ impl TryFrom<toml::Value> for OptLevel {
     }
 }
 
+/// Why the settings of a profile cannot be used for a target.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProfileError {
+    #[error(
+        "`link = \"static-runtime\"` under [profile.{}] is for GNU toolchains, \
+         but this build is for macOS\n  \
+         macOS has no static C++ runtime to link; remove the setting, \
+         or build with it on Linux",
+        kind.dir_name()
+    )]
+    StaticRuntimeOnMacos { kind: ProfileKind },
+}
+
 impl Profile {
-    /// Why the profile's settings cannot be used for `target`, if they cannot.
-    pub fn unsupported_on(&self, target: &Target, kind: ProfileKind) -> Option<String> {
-        (self.link == LinkMode::StaticRuntime && target.os == Some(Os::Macos)).then(|| {
-            format!(
-                "`link = \"static-runtime\"` under [profile.{}] is for GNU toolchains, \
-                 but this build is for macOS\n  \
-                 macOS has no static C++ runtime to link; remove the setting, \
-                 or build with it on Linux",
-                kind.dir_name()
-            )
-        })
+    /// Refuses settings of the profile, which is the profile `kind`, that
+    /// cannot be used for `target`.
+    pub fn check_target(&self, target: &Target, kind: ProfileKind) -> Result<(), ProfileError> {
+        if self.link == LinkMode::StaticRuntime && target.os == Some(Os::Macos) {
+            return Err(ProfileError::StaticRuntimeOnMacos { kind });
+        }
+        Ok(())
     }
 }
 
@@ -1193,12 +1202,12 @@ mod tests {
         let manifest = parse_with("[profile.release]\nlink = \"static-runtime\"\n").unwrap();
         let release = manifest.profile(ProfileKind::Release);
         let macos = Target::from_triple("arm64-apple-darwin25.1.0");
-        let problem = release.unsupported_on(&macos, ProfileKind::Release).unwrap();
+        let problem = release.check_target(&macos, ProfileKind::Release).unwrap_err().to_string();
         assert!(problem.starts_with("`link = \"static-runtime\"` under [profile.release]"));
         let linux = Target::from_triple("x86_64-pc-linux-gnu");
-        assert_eq!(release.unsupported_on(&linux, ProfileKind::Release), None);
+        assert_eq!(release.check_target(&linux, ProfileKind::Release), Ok(()));
         let dev = manifest.profile(ProfileKind::Dev);
-        assert_eq!(dev.unsupported_on(&macos, ProfileKind::Dev), None);
+        assert_eq!(dev.check_target(&macos, ProfileKind::Dev), Ok(()));
     }
 
     #[test]

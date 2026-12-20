@@ -292,7 +292,8 @@ fn check_name(name: &PackageName, files: &[TemplateFile]) -> crate::Result<()> {
     let code = [layout::SOURCE_DIR, layout::INCLUDE_DIR, layout::TEST_DIR];
     let writes_code =
         files.iter().any(|file| code.contains(&file.path.split('/').next().unwrap_or_default()));
-    let mut reason = template::unusable_name(name).filter(|_| writes_code);
+    let mut reason =
+        template::unusable_name(name).filter(|_| writes_code).map(|unusable| unusable.to_string());
     let manifest = files.iter().find(|file| file.path == brand::MANIFEST_FILE);
     let text = manifest.and_then(|file| std::str::from_utf8(&file.contents).ok());
     let manifest = text.and_then(|text| Manifest::parse(text).ok());

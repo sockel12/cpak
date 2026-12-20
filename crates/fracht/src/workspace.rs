@@ -169,9 +169,7 @@ impl Workspace {
         // The identity names the target and the compiler, so a dependency's
         // directory also stands for the target tables that applied to it.
         let target = toolchain.target.target();
-        if let Some(problem) = profile.unsupported_on(&target, profile_kind) {
-            return Err(problem.into());
-        }
+        profile.check_target(&target, profile_kind)?;
         let compiler = CompilerKind::from(toolchain.id.vendor);
         let units = graph.units(&target, compiler, |node, fixed_inputs| {
             let package = &node.package.manifest.package;
