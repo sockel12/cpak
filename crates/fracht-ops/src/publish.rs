@@ -76,8 +76,8 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
         })
         .collect::<Result<Vec<_>, IoError>>()?;
     let archive = archive::pack(&entries)?;
-    let entry = IndexEntry::from_manifest(&package.manifest, Sha256::of(&archive))?;
-    let files = found.into_iter().map(|found| found.path).collect();
+    let files: Vec<String> = found.into_iter().map(|found| found.path).collect();
+    let entry = IndexEntry::from_manifest(&package.manifest, &files, Sha256::of(&archive))?;
     Ok(Packed { archive, entry, files, notes })
 }
 

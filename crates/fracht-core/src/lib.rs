@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod brand;
+pub mod c_std;
 pub mod checksum;
 pub mod cmake;
 pub mod compdb;
@@ -8,6 +9,7 @@ pub mod cycle;
 pub mod depfile;
 pub mod doctor;
 pub mod index;
+pub mod language;
 pub mod layout;
 pub mod license;
 pub mod lockfile;

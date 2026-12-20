@@ -287,7 +287,15 @@ fn init_takes_a_main_source_in_c_for_a_program() {
         .assert()
         .success()
         .stderr_has("Created application `legacy`; added [..]")
-        .stderr_has("src/main.c makes the package an application");
+        .stderr_has("src/main.c makes the package an application")
+        .stderr_has("the package has C sources, so Fracht.toml sets c-std = \"gnu11\"");
+    let manifest = p.read("legacy/Fracht.toml");
+    assert!(manifest.contains("\ncxx-std = \"17\"\nc-std = \"gnu11\"\n"), "{manifest}");
+
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").dir(p.root().join("legacy")).toolchain(&gcc).assert().success();
+    assert!(gcc.compilation_of("src/main.c").has("-std=gnu11"));
+    assert_eq!(gcc.link_of("bin/legacy").program, "gcc");
 }
 
 #[test]
@@ -306,14 +314,19 @@ fn init_adds_the_missing_entries_to_an_existing_gitignore() {
 
 #[test]
 fn cxx_may_hold_a_program_with_arguments() {
-    let p = package("app").file("src/legacy.c", "int legacy(void) { return 0; }\n").build();
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\nc-std = \"99\"\n";
+    let p = package("app")
+        .file("Fracht.toml", manifest)
+        .file("src/legacy.c", "int legacy(void) { return 0; }\n")
+        .build();
     let gcc = p.install(fakecc::gcc("13.2.0"));
     let cxx = format!("{} -stdlib=libc++", gcc.cxx().display());
     p.fracht("build").env("CXX", &cxx).env("CC", gcc.cc()).env("AR", gcc.ar()).assert().success();
     assert_eq!(gcc.compilation_of("src/app.cpp").args[0], "-stdlib=libc++");
     assert_eq!(gcc.link_of("bin/app").args[0], "-stdlib=libc++");
     assert_ne!(gcc.compilation_of("src/legacy.c").args[0], "-stdlib=libc++");
-    let probes = gcc.invocations().into_iter().filter(|call| call.has("-E"));
+    let probes = gcc.invocations().into_iter().filter(|call| call.has("-E") && call.has("c++"));
     assert!(probes.into_iter().all(|call| call.args[0] == "-stdlib=libc++"));
     assert!(p.read("build/compile_commands.json").contains("-stdlib=libc++"));
 

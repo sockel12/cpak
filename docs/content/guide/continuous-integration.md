@@ -15,7 +15,7 @@ $ fracht tidy --locked
 
 | Command | Purpose |
 |---|---|
-| `fracht doctor` | Prints the compiler and tools. Exits with 1 if the compiler, the package's `cxx-std` or a `[tools]` requirement is not met. |
+| `fracht doctor` | Prints the compiler and tools. Exits with 1 if the compiler, the package's `cxx-std` or `c-std` or a `[tools]` requirement is not met. |
 | `fracht build --locked` | Fails if `Fracht.lock` is out of date. |
 | `fracht test --locked` | Runs the tests. Fails if a test program fails. |
 | `fracht fmt --check` | Fails if a file needs formatting. |

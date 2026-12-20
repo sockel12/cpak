@@ -10,10 +10,11 @@ use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::cycle;
 use fracht_core::index::IndexEntry;
+use fracht_core::language;
 use fracht_core::lockfile::{
     self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
 };
-use fracht_core::manifest::{Dependency, GitReference, Manifest};
+use fracht_core::manifest::{Dependency, GitReference};
 use fracht_core::name::{PackageName, package_id};
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError};
@@ -462,10 +463,11 @@ fn requirements<'a>(
     dependencies.map(|(name, dependency)| (name.clone(), dependency.requirement())).collect()
 }
 
-fn candidate_of(manifest: &Manifest) -> Candidate {
+fn candidate_of(package: &Package) -> Candidate {
+    let manifest = &package.manifest;
     Candidate {
         version: manifest.package.version.clone(),
-        cxx_std: manifest.package.cxx_std,
+        cxx_std: language::offered_cxx_std(manifest, &package.sources),
         dependencies: requirements(manifest.dependencies.iter()),
         yanked: false,
     }
@@ -727,7 +729,7 @@ impl<'a> Loader<'a> {
     fn list(&self, name: &PackageName) -> Result<Vec<Candidate>, GraphError> {
         if let Some((dir, _)) = self.vendored(name) {
             let package = Package::load(&dir)?;
-            let candidate = candidate_of(&package.manifest);
+            let candidate = candidate_of(&package);
             self.listings
                 .borrow_mut()
                 .insert(name.clone(), vec![(candidate.version.clone(), Listed::Vendored { dir })]);
@@ -796,7 +798,7 @@ impl<'a> Loader<'a> {
                 if listed.iter().all(|(known, _)| *known != version) {
                     candidates.push(Candidate {
                         version: version.clone(),
-                        cxx_std: package.cxx_std,
+                        cxx_std: Some(package.cxx_std),
                         dependencies: Vec::new(),
                         yanked: false,
                     });
@@ -875,7 +877,7 @@ impl PackageSource for Loader<'_> {
     fn candidates(&self, name: &PackageName) -> Result<Vec<Candidate>, Box<GraphError>> {
         // A package pinned to a place replaces every other source of its name.
         if let Some(placed) = self.placed.get(name) {
-            return Ok(vec![candidate_of(&placed.package.manifest)]);
+            return Ok(vec![candidate_of(&placed.package)]);
         }
         self.list(name).map_err(Box::new)
     }

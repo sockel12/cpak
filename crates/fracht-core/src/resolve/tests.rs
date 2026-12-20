@@ -26,7 +26,7 @@ impl Registry {
     ) -> Self {
         self.packages.entry(name.parse().unwrap()).or_default().push(Candidate {
             version: version.parse().unwrap(),
-            cxx_std,
+            cxx_std: Some(cxx_std),
             dependencies: requirements(dependencies),
             yanked: false,
         });
@@ -63,14 +63,14 @@ impl PackageSource for Registry {
 
 #[derive(Clone, Debug)]
 struct Project {
-    cxx_std: CxxStd,
+    cxx_std: Option<CxxStd>,
     dependencies: Vec<(PackageName, VersionReq)>,
     locked: BTreeMap<PackageName, Version>,
 }
 
 fn project(dependencies: &[(&str, &str)]) -> Project {
     Project {
-        cxx_std: CxxStd::Cxx17,
+        cxx_std: Some(CxxStd::Cxx17),
         dependencies: requirements(dependencies),
         locked: BTreeMap::new(),
     }
@@ -82,7 +82,7 @@ fn requirements(dependencies: &[(&str, &str)]) -> Vec<(PackageName, VersionReq)>
 
 impl Project {
     fn std(mut self, cxx_std: CxxStd) -> Self {
-        self.cxx_std = cxx_std;
+        self.cxx_std = Some(cxx_std);
         self
     }
 
@@ -298,6 +298,20 @@ fn versions_needing_a_newer_standard_are_passed_over_silently() {
 }
 
 #[test]
+fn project_without_a_standard_takes_any_and_a_c_library_fits_any() {
+    let mut no_standard = project(&[("fmt", ">=10")]);
+    no_standard.cxx_std = None;
+    assert_eq!(no_standard.outcome(&fmt_releases()).as_deref(), Ok("fmt 11.0.0"));
+
+    let mut registry = Registry::default().with_std("zlib", "1.0.0", CxxStd::Cxx98, &[]);
+    registry.packages.values_mut().flatten().for_each(|candidate| candidate.cxx_std = None);
+    let c98 = project(&[("zlib", "^1")]).std(CxxStd::Cxx98);
+    assert_eq!(c98.outcome(&registry).as_deref(), Ok("zlib 1.0.0"));
+    assert!(fits(None, Some(CxxStd::Cxx98)) && fits(Some(CxxStd::Cxx26), None));
+    assert!(!fits(Some(CxxStd::Cxx17), Some(CxxStd::Cxx11)));
+}
+
+#[test]
 fn explains_a_standard_that_is_too_old() {
     let explanation = project(&[("fmt", "^11")]).explanation(&fmt_releases());
 
@@ -447,9 +461,16 @@ const NAMES: [&str; 4] = ["a", "b", "c", "d"];
 const VERSIONS: [&str; 5] = ["1.0.0", "1.1.0", "2.0.0-rc.1", "2.0.0", "3.0.0"];
 const REQUIREMENTS: [&str; 12] =
     ["*", "*", ">=1", "<3", "^1", "^2", "~1.0", "=1.1.0", "<2", ">=1.1, <3", ">=2.0.0-rc.1", ">2"];
-const PROJECT_STANDARDS: [CxxStd; 3] = [CxxStd::Cxx11, CxxStd::Cxx17, CxxStd::Cxx20];
-const RELEASE_STANDARDS: [CxxStd; 5] =
-    [CxxStd::Cxx98, CxxStd::Cxx11, CxxStd::Cxx11, CxxStd::Cxx17, CxxStd::Cxx20];
+const PROJECT_STANDARDS: [Option<CxxStd>; 4] =
+    [Some(CxxStd::Cxx11), Some(CxxStd::Cxx17), Some(CxxStd::Cxx20), None];
+const RELEASE_STANDARDS: [Option<CxxStd>; 6] = [
+    Some(CxxStd::Cxx98),
+    Some(CxxStd::Cxx11),
+    Some(CxxStd::Cxx11),
+    Some(CxxStd::Cxx17),
+    Some(CxxStd::Cxx20),
+    None,
+];
 
 fn any_dependencies(
     count: std::ops::RangeInclusive<usize>,
@@ -506,7 +527,7 @@ fn is_valid(selection: &Selection, project: &Project, registry: &Registry) -> bo
         && selection.iter().all(|(name, version)| {
             registry.packages.get(name).into_iter().flatten().any(|candidate| {
                 candidate.version == *version
-                    && candidate.cxx_std <= project.cxx_std
+                    && fits(candidate.cxx_std, project.cxx_std)
                     && (!candidate.yanked || project.locked.get(name) == Some(version))
                     && meets(selection, &candidate.dependencies)
             })

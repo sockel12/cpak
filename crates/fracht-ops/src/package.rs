@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fracht_core::layout::{self, AngleInclude, LayoutError, Rules, Sources};
+use fracht_core::layout::{self, AngleInclude, LayoutError, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError, Table};
 use fracht_core::placeholder::{Expandable, Facts};
 use fracht_core::plan::{CMakeBuild, Unit};
@@ -135,14 +135,8 @@ impl Package {
             }
             files.sort();
             files.dedup();
-            let rules = Rules {
-                package: &manifest.package.name,
-                exclude: &manifest.build.exclude,
-                excludes: manifest.excludes(),
-                programs: &manifest.programs,
-                test_programs: &manifest.test_programs,
-            };
-            layout::arrange(&files, &rules).map_err(|error| layout_error(&manifest, root, error))?
+            layout::arrange(&files, &manifest.layout_rules())
+                .map_err(|error| layout_error(&manifest, root, error))?
         } else {
             Sources::default()
         };
@@ -367,6 +361,8 @@ impl Package {
             out_dir: None,
             dependencies: Vec::new(),
             dev_dependencies: Vec::new(),
+            c_std: self.manifest.package.c_std,
+            cxx_std: self.manifest.package.cxx_std,
         }
     }
 }

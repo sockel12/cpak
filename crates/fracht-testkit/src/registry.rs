@@ -22,7 +22,10 @@ pub struct RegistryBuilder {
 struct Published {
     name: String,
     version: String,
+    /// Empty for none.
     cxx_std: String,
+    /// Empty for none.
+    c_std: String,
     /// Name, requirement and, if named, registry.
     dependencies: Vec<(String, String, Option<String>)>,
     files: Vec<(String, String)>,
@@ -48,6 +51,7 @@ impl RegistryBuilder {
             name: name.to_owned(),
             version: version.to_owned(),
             cxx_std: "11".to_owned(),
+            c_std: String::new(),
             dependencies: Vec::new(),
             files,
             manifest_tables: String::new(),
@@ -62,6 +66,28 @@ impl RegistryBuilder {
 
     pub fn cxx_std(mut self, cxx_std: &str) -> Self {
         self.last().cxx_std = cxx_std.to_owned();
+        self
+    }
+
+    pub fn c_std(mut self, c_std: &str) -> Self {
+        self.last().c_std = c_std.to_owned();
+        self
+    }
+
+    /// Makes the package a library of C with the standard `c_std`, its
+    /// source `src/<name>.c`, which names no C++ standard.
+    pub fn written_in_c(mut self, c_std: &str) -> Self {
+        let package = self.last();
+        let name = package.name.clone();
+        package.cxx_std = String::new();
+        package.c_std = c_std.to_owned();
+        package.files = vec![
+            (format!("include/{name}/{name}.h"), format!("int {name}_version(void);\n")),
+            (
+                format!("src/{name}.c"),
+                format!("#include \"{name}/{name}.h\"\nint {name}_version(void) {{ return 1; }}\n"),
+            ),
+        ];
         self
     }
 
@@ -145,9 +171,13 @@ impl Registry {
     }
 
     fn add(&self, package: &Published) {
-        let Published { name, version, cxx_std, .. } = package;
+        let Published { name, version, cxx_std, c_std, .. } = package;
+        let line = |key: &str, value: &String| {
+            if value.is_empty() { String::new() } else { format!("{key} = \"{value}\"\n") }
+        };
+        let standard = format!("{}{}", line("cxx-std", cxx_std), line("c-std", c_std));
         let mut manifest = format!(
-            "[package]\nname = \"{name}\"\nversion = \"{version}\"\ncxx-std = \"{cxx_std}\"\n\n[dependencies]\n"
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n{standard}\n[dependencies]\n"
         );
         for (dependency, requirement, registry) in &package.dependencies {
             match registry {
@@ -176,8 +206,9 @@ impl Registry {
         self.write(&format!("archives/{name}-{version}.fracht"), &archive);
 
         let manifest = Manifest::parse(&manifest).expect("test package manifest");
-        let mut entry =
-            IndexEntry::from_manifest(&manifest, Sha256::of(&archive)).expect("index entry");
+        let files: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
+        let mut entry = IndexEntry::from_manifest(&manifest, &files, Sha256::of(&archive))
+            .expect("index entry");
         entry.yanked = package.yanked;
         let index_file = self.dir.join(index::index_path(&manifest.package.name));
         let mut lines = fs::read_to_string(&index_file).unwrap_or_default();

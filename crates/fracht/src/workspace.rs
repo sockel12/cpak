@@ -1,17 +1,19 @@
 //! The steps most commands share: load the package and its dependencies,
 //! find the compiler, plan, write the compilation database, build.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
+use fracht_core::c_std::CStd;
 use fracht_core::manifest::{Profile, ProfileKind};
 use fracht_core::name::package_id;
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::target::CompilerKind;
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
-use fracht_core::{brand, cmake, compdb, layout};
+use fracht_core::{brand, cmake, compdb, language, layout};
 use fracht_ops::detect::{self, Env};
 use fracht_ops::execute::{self, BuildLock, ExecuteError, Options, Progress};
 use fracht_ops::graph::{self, Graph, GraphError, Locking};
@@ -151,13 +153,15 @@ impl Workspace {
 
         let required = manifest.package.cxx_std;
         let env = Env::from_process();
-        let toolchain = detect::detect(&env, required)?;
-        if !toolchain.std_complete {
+        let mut toolchain = detect::detect(&env, required)?;
+        if let (Some(required), Some(std)) = (required, &toolchain.cxx_std)
+            && !std.complete
+        {
             context.shell.warn(format!(
                 "{} knows {required} only as a draft ({}); parts of the standard may be missing\n  \
                  a dependency written for the finished standard may not compile; \
                  an older release of it can be chosen with a range such as \"~1.8\"",
-                toolchain.id, toolchain.std_flag
+                toolchain.id, std.flag
             ));
         }
 
@@ -176,6 +180,8 @@ impl Workspace {
             let id = package_id(&package.name, &package.version);
             plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
         })?;
+        language::check(&units, 0)?;
+        add_c_standards(context, &mut toolchain, &units)?;
         let cmake = find_cmake(&graph, &env)?;
         let cpus = || std::thread::available_parallelism().ok().map(usize::from);
         let jobs = options.jobs.or_else(cpus).unwrap_or(1).max(1);
@@ -256,6 +262,39 @@ impl Workspace {
         shell.status("Finished", format!("{profile} profile in {seconds:.2}s"));
         Ok(())
     }
+}
+
+/// Asks the C compiler for the standards that the packages compiling C
+/// name, and warns about those it knows only as a draft.
+fn add_c_standards(
+    context: &Context,
+    toolchain: &mut Toolchain,
+    units: &[Unit],
+) -> crate::Result<()> {
+    let needed: Vec<(CStd, &str)> = units
+        .iter()
+        .enumerate()
+        .filter(|(index, unit)| language::compiles_c(unit, *index == 0))
+        .filter_map(|(_, unit)| Some((unit.c_std?, unit.name.as_ref()?.as_str())))
+        .collect();
+    detect::add_c_standards(toolchain, needed.iter().copied())?;
+    let mut warned = BTreeSet::new();
+    for (standard, package) in needed {
+        let Some(std) = toolchain.c_stds.get(&standard).filter(|std| !std.complete) else {
+            continue;
+        };
+        if !warned.insert(standard) {
+            continue;
+        }
+        let compiler = detect::identify_c(&toolchain.cc)
+            .map_or_else(|_| toolchain.cc.to_string(), |id| id.to_string());
+        context.shell.warn(format!(
+            "{compiler} knows {standard} only as a draft ({}); parts of the standard may be missing\n  \
+             package `{package}` asks for it with `c-std`; an older standard avoids the draft",
+            std.flag
+        ));
+    }
+    Ok(())
 }
 
 /// Passes the progress on to the shell and notes which CMake builds ran.

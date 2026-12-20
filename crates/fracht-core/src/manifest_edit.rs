@@ -49,6 +49,33 @@ pub fn add(
     Ok(document.to_string())
 }
 
+pub const PACKAGE: &str = "package";
+
+/// Sets a string under [package]. A new key goes right after `after`, if
+/// that key is there, and else to the end of the table.
+pub fn set_package_value(
+    manifest: &str,
+    key: &str,
+    text: &str,
+    after: &str,
+) -> Result<String, EditError> {
+    let mut document: DocumentMut = manifest.parse()?;
+    let item = document.entry(PACKAGE).or_insert(Item::Table(Table::new()));
+    let package = item.as_table_mut().ok_or(EditError::NotATable(PACKAGE))?;
+    let is_new = !package.contains_key(key);
+    package[key] = value(text);
+    if is_new && package.contains_key(after) {
+        let order: Vec<String> = package.iter().map(|(name, _)| name.to_owned()).collect();
+        let rank = |name: &str| {
+            let place = if name == key { after } else { name };
+            let index = order.iter().position(|known| known == place).unwrap_or(order.len());
+            (index, name == key)
+        };
+        package.sort_values_by(|a, _, b, _| rank(a.get()).cmp(&rank(b.get())));
+    }
+    Ok(document.to_string())
+}
+
 /// Removes a dependency from whichever table holds it.
 pub fn remove(manifest: &str, name: &PackageName) -> Result<String, EditError> {
     let mut document: DocumentMut = manifest.parse()?;
@@ -106,6 +133,20 @@ mod tests {
         )
         .unwrap();
         assert!(updated.contains("# logging\nspdlog = \"2\"\n"), "{updated}");
+    }
+
+    #[test]
+    fn package_value_is_set_next_to_its_neighbor() {
+        let manifest = "[package]\nname = \"app\"\ncxx-std = \"17\" # oldest\nlicense = \"MIT\"\n\n[dependencies]\n";
+        let set = set_package_value(manifest, "c-std", "gnu11", "cxx-std").unwrap();
+        assert_eq!(
+            set,
+            "[package]\nname = \"app\"\ncxx-std = \"17\" # oldest\nc-std = \"gnu11\"\nlicense = \"MIT\"\n\n[dependencies]\n"
+        );
+        let again = set_package_value(&set, "c-std", "99", "cxx-std").unwrap();
+        assert!(again.contains("c-std = \"99\"\nlicense"), "{again}");
+        let at_end = set_package_value("[package]\nname = \"a\"\n", "c-std", "11", "cxx-std");
+        assert_eq!(at_end.unwrap(), "[package]\nname = \"a\"\nc-std = \"11\"\n");
     }
 
     #[test]

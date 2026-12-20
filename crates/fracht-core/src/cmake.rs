@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cxx_std::CxxStd;
 use crate::layout;
-use crate::toolchain::{Driver, Toolchain};
+use crate::toolchain::{Driver, StdFlag, Toolchain};
 
 pub const PROGRAM: &str = "cmake";
 pub const LISTS_FILE: &str = "CMakeLists.txt";
@@ -34,7 +34,10 @@ pub fn unnamed_libraries(files: &[String], libs: &[String]) -> Vec<String> {
 
 pub struct ToolchainFile<'a> {
     pub toolchain: &'a Toolchain,
-    pub cxx_std: CxxStd,
+    /// The C++ standard of the graph; without one CMake and the compiler choose.
+    pub cxx_std: Option<CxxStd>,
+    /// The flag for the package's own C standard.
+    pub c_std_flag: Option<&'a StdFlag>,
     /// Optimization and debug flags of the profile, its defines as `-D` and its flags.
     /// CMake puts them after `exported_flags`, unlike a native compile.
     pub flags: &'a [String],
@@ -66,17 +69,26 @@ impl ToolchainFile<'_> {
         set("CMAKE_C_COMPILER", &compiler(cc), "");
         set("CMAKE_CXX_COMPILER", &compiler(cxx), "");
         set("CMAKE_AR", &quoted_path(ar), "FILEPATH");
-        set("CMAKE_CXX_STANDARD", self.cxx_std.year(), "");
-        set("CMAKE_CXX_STANDARD_REQUIRED", "ON", "");
-        set("CMAKE_CXX_EXTENSIONS", "OFF", "");
+        if let Some(cxx_std) = self.cxx_std {
+            set("CMAKE_CXX_STANDARD", cxx_std.year(), "");
+            set("CMAKE_CXX_STANDARD_REQUIRED", "ON", "");
+            set("CMAKE_CXX_EXTENSIONS", "OFF", "");
+        }
         // CMake before 3.1 ignores the three settings above; the flag reaches every version.
         // Exported flags go into these strings and not into target properties,
         // because CMake de-duplicates those and so breaks pairs such as `-include x.h`.
         let exported = self.exported_flags.join(" ");
-        let cxx_flags = [self.toolchain.std_flag.as_str(), &exported].join(" ");
-        set("CMAKE_CXX_FLAGS", &quoted(cxx_flags.trim_end()), "STRING");
-        if !exported.is_empty() {
-            set("CMAKE_C_FLAGS", &quoted(&exported), "STRING");
+        let with_std = |std: Option<&StdFlag>| {
+            let flag = std.map_or("", |std| std.flag.as_str());
+            [flag, &exported].join(" ").trim().to_owned()
+        };
+        let cxx_flags = with_std(self.toolchain.cxx_std.as_ref());
+        if !cxx_flags.is_empty() {
+            set("CMAKE_CXX_FLAGS", &quoted(&cxx_flags), "STRING");
+        }
+        let c_flags = with_std(self.c_std_flag);
+        if !c_flags.is_empty() {
+            set("CMAKE_C_FLAGS", &quoted(&c_flags), "STRING");
         }
         // Appended to every link line after the libraries, as for a native build.
         if !self.exported_link_flags.is_empty() {
@@ -219,12 +231,13 @@ mod tests {
             ar: "/tc/ar".into(),
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
             target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
-            std_flag: "-std=c++17".to_owned(),
-            std_complete: true,
+            cxx_std: Some(StdFlag { flag: "-std=c++17".to_owned(), complete: true }),
+            c_stds: Default::default(),
         };
         let text = ToolchainFile {
             toolchain: &toolchain,
-            cxx_std: CxxStd::Cxx17,
+            cxx_std: Some(CxxStd::Cxx17),
+            c_std_flag: None,
             flags: &["-O2".to_owned(), "-DNDEBUG".to_owned()],
             link_flags: &[],
             exported_flags: &[],
@@ -252,7 +265,8 @@ mod tests {
         };
         let text = ToolchainFile {
             toolchain: &launched,
-            cxx_std: CxxStd::Cxx17,
+            cxx_std: Some(CxxStd::Cxx17),
+            c_std_flag: None,
             flags: &[],
             link_flags: &[],
             exported_flags: &[],
@@ -266,7 +280,8 @@ mod tests {
         let link_flags = ["-framework", "Cocoa"].map(str::to_owned);
         let text = ToolchainFile {
             toolchain: &toolchain,
-            cxx_std: CxxStd::Cxx17,
+            cxx_std: Some(CxxStd::Cxx17),
+            c_std_flag: None,
             flags: &["-O0", "-DCHECKED", "-fsanitize=address"].map(str::to_owned),
             link_flags: &["-fsanitize=address".to_owned()],
             exported_flags: &exported,
@@ -286,6 +301,38 @@ mod tests {
         ] {
             assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
         }
+    }
+
+    #[test]
+    fn c_standard_goes_into_the_c_flags_and_no_cxx_standard_leaves_cmake_to_choose() {
+        let toolchain = Toolchain {
+            cxx: Driver::new("/tc/g++".into()),
+            cc: Driver::new("/tc/gcc".into()),
+            ar: "/tc/ar".into(),
+            id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
+            target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
+            cxx_std: None,
+            c_stds: Default::default(),
+        };
+        let gnu99 = StdFlag { flag: "-std=gnu99".to_owned(), complete: true };
+        let exported = ["-DZ".to_owned()];
+        let text = ToolchainFile {
+            toolchain: &toolchain,
+            cxx_std: None,
+            c_std_flag: Some(&gnu99),
+            flags: &[],
+            link_flags: &[],
+            exported_flags: &exported,
+            exported_link_flags: &[],
+            prefix_path: &[],
+        }
+        .render();
+        assert!(
+            text.contains("set(CMAKE_C_FLAGS \"-std=gnu99 -DZ\" CACHE STRING \"\")\n"),
+            "{text}"
+        );
+        assert!(text.contains("set(CMAKE_CXX_FLAGS \"-DZ\" CACHE STRING \"\")\n"), "{text}");
+        assert!(!text.contains("CMAKE_CXX_STANDARD"), "{text}");
     }
 
     #[test]
