@@ -113,6 +113,37 @@ fn package_outside_git_leaves_out_hidden_files_and_what_fracht_ignores() {
     );
 }
 
+/// A git that speaks the user's language must not turn "not a repository" into an error.
+#[cfg(unix)]
+#[test]
+fn package_outside_git_works_with_a_translated_git() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = cmake_package();
+    let bin = p.root().with_file_name("translated-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let git = bin.join("git");
+    fs::write(
+        &git,
+        "#!/bin/sh\n\
+         if [ \"$LC_ALL\" = C ]; then\n\
+         echo 'fatal: not a git repository (or any of the parent directories): .git' >&2\n\
+         else\n\
+         echo 'fatal: Kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git' >&2\n\
+         fi\n\
+         exit 128\n",
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    p.fracht("package --list")
+        .env("PATH", &bin)
+        .env("LC_ALL", "de_DE.UTF-8")
+        .assert()
+        .success()
+        .stdout_has("src/pk.cpp")
+        .stderr_lacks("note:");
+}
+
 #[test]
 fn fixed_layout_package_skips_ignored_and_hidden_files_too() {
     if !has_git() {
