@@ -60,7 +60,7 @@ Programs go to `build/dev/bin/<name>`, the test program to `build/dev/bin/<name>
 - `fracht metadata` prints the package, its programs and test programs with their paths, and the locked dependencies as JSON. It needs no compiler and writes nothing. See [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}).
 - `fracht doctor` shows the compiler and tools fracht finds.
 - `--message-format json` on `fracht build`, `fracht test --no-run` (which builds the test programs without running them), `fracht tidy` and `fracht compdb` prints the errors and warnings of the compilers, clang-tidy and fracht as one JSON object per line on standard output, with `file` and `line` where known; progress lines stay on standard error. `fracht run` and `fracht test` without `--no-run` do not take it. See [JSON messages]({{< relref "reference/message-format.md" >}}).
-- `fracht lsp` is a language server for `Fracht.toml` and fracht's `config.toml` and `credentials.toml`: errors in the words of `fracht build`, completion and hover. An editor starts it without arguments. See [`fracht lsp`]({{< relref "commands/fracht-lsp.md" >}}).
+- `fracht lsp` is a language server for `Fracht.toml` and fracht's `config.toml` and `credentials.toml`: errors in the words of `fracht build`, completion and hover. An editor starts it without arguments. Only 64-bit builds have it. See [`fracht lsp`]({{< relref "commands/fracht-lsp.md" >}}).
 
 ## What not to do
 
