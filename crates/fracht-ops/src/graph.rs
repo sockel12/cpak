@@ -537,7 +537,8 @@ impl<'a> Loader<'a> {
     fn vendored(&self, name: &PackageName) -> Option<(PathBuf, &LockedPackage)> {
         let locked = self.recorded.get(name).filter(|_| !self.locking.refreshes(name))?;
         let dir = self.vendor_dir.join(vendor::dir_name(name, &locked.version));
-        let usable = vendor::status(&dir, locked).is_ok_and(|status| status == Status::Matches);
+        let status = self.session.vendor_checks().status(&dir, locked);
+        let usable = status.is_ok_and(|status| status == Status::Matches);
         usable.then_some((dir, locked))
     }
 

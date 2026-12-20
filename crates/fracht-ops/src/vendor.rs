@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
@@ -97,18 +97,32 @@ pub fn record(dir: &Path, locked: &LockedPackage) -> Result<(), IoError> {
     fsx::write(&dir.join(RECORD_FILE), format!("{RECORD_HEADER}{text}"))
 }
 
-/// Whether `dir` holds the copy of `locked` as `fracht vendor` made it.
-/// Checked once per process, since the files are read in full.
-pub fn status(dir: &Path, locked: &LockedPackage) -> Result<Status, IoError> {
-    type Key = (PathBuf, Option<String>, Option<Sha256>);
-    static CHECKED: Mutex<BTreeMap<Key, Status>> = Mutex::new(BTreeMap::new());
-    let key = (dir.to_owned(), locked.source.clone(), locked.checksum.clone());
-    if let Some(status) = CHECKED.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
-        return Ok(*status);
+/// The copies a session has checked. Their files are read in full, so each
+/// copy is checked once for each record it has.
+#[derive(Debug, Default)]
+pub struct Checks {
+    known: Mutex<BTreeMap<CheckKey, Status>>,
+}
+
+type CheckKey = (PathBuf, Option<String>, Option<Sha256>, Option<String>);
+
+impl Checks {
+    /// Whether `dir` holds the copy of `locked` as `fracht vendor` made it.
+    pub fn status(&self, dir: &Path, locked: &LockedPackage) -> Result<Status, IoError> {
+        let record = fsx::read_to_string(&dir.join(RECORD_FILE)).ok();
+        let key = (dir.to_owned(), locked.source.clone(), locked.checksum.clone(), record);
+        if let Some(status) = self.known().get(&key) {
+            return Ok(*status);
+        }
+        let status = check(dir, locked)?;
+        self.known().insert(key, status);
+        Ok(status)
     }
-    let status = check(dir, locked)?;
-    CHECKED.lock().unwrap_or_else(PoisonError::into_inner).insert(key, status);
-    Ok(status)
+
+    fn known(&self) -> MutexGuard<'_, BTreeMap<CheckKey, Status>> {
+        // A panic while the lock was held leaves at worst a missing entry.
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn check(dir: &Path, locked: &LockedPackage) -> Result<Status, IoError> {
@@ -134,7 +148,7 @@ fn check(dir: &Path, locked: &LockedPackage) -> Result<Status, IoError> {
 /// The packages of the project's lockfile that `fracht vendor` would copy
 /// but that `vendor/` does not hold as recorded. Empty if the project has
 /// no `vendor/` or no usable lockfile.
-pub fn stale(project: &Path) -> Result<Vec<Stale>, IoError> {
+pub fn stale(project: &Path, checks: &Checks) -> Result<Vec<Stale>, IoError> {
     let vendor_dir = project.join(VENDOR_DIR);
     let lock_file = project.join(brand::LOCK_FILE);
     if !vendor_dir.is_dir() || !lock_file.is_file() {
@@ -150,7 +164,7 @@ pub fn stale(project: &Path) -> Result<Vec<Stale>, IoError> {
             continue;
         }
         let dir = vendor_dir.join(dir_name(&locked.name, &locked.version));
-        let status = status(&dir, locked)?;
+        let status = checks.status(&dir, locked)?;
         if status != Status::Matches {
             let (name, version) = (locked.name.clone(), locked.version.clone());
             stale.push(Stale { name, version, status });
@@ -207,5 +221,23 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(check(&dir, &locked).unwrap(), Status::Missing);
+    }
+
+    #[test]
+    fn a_copy_recorded_after_it_was_checked_matches() {
+        let dir = std::env::temp_dir().join(format!("fracht-vendor-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        fsx::write(&dir.join("Fracht.toml"), "[package]\n").unwrap();
+        let locked = LockedPackage {
+            name: "a".parse().unwrap(),
+            version: "1.0.0".parse().unwrap(),
+            source: Some("default".to_owned()),
+            checksum: Some(Sha256::of(b"archive")),
+        };
+        let checks = Checks::default();
+        assert_eq!(checks.status(&dir, &locked).unwrap(), Status::Unrecorded);
+        record(&dir, &locked).unwrap();
+        assert_eq!(checks.status(&dir, &locked).unwrap(), Status::Matches);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

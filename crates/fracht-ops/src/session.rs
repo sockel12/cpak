@@ -15,7 +15,7 @@ use crate::fsx::{self, IoError};
 use crate::home::Home;
 use crate::http::{self, Http, HttpError};
 use crate::registry::RegistryClient;
-use crate::store;
+use crate::{store, vendor};
 
 /// Set to a non-empty value to forbid network access, like `--offline`.
 pub const OFFLINE_ENV: &str = "FRACHT_OFFLINE";
@@ -31,6 +31,7 @@ pub struct Session {
     project: Option<(PathBuf, Settings)>,
     credentials: Credentials,
     pub http: Http,
+    vendor_checks: vendor::Checks,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -101,7 +102,8 @@ impl Session {
         let offline =
             offline || std::env::var_os(OFFLINE_ENV).is_some_and(|value| !value.is_empty());
         let http = Http::new(settings.clone(), offline)?;
-        Ok(Self { home, settings, user_settings, project, credentials, http })
+        let vendor_checks = vendor::Checks::default();
+        Ok(Self { home, settings, user_settings, project, credentials, http, vendor_checks })
     }
 
     /// The client for a configured registry, or `None` if no such registry is configured.
@@ -113,6 +115,10 @@ impl Session {
             None => settings::auth_header(name, &registry.auth, credential.as_ref()),
         };
         Some(RegistryClient::new(name, &registry.index, auth, self))
+    }
+
+    pub fn vendor_checks(&self) -> &vendor::Checks {
+        &self.vendor_checks
     }
 
     /// Registries whose credentials stay home because a project points them elsewhere.
