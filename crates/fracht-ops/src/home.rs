@@ -4,17 +4,13 @@ use std::path::{Path, PathBuf};
 use fracht_core::brand;
 
 use crate::fsx::{self, IoError};
-use crate::legacy;
 
 const SOURCES_DIR: &str = "src";
 const REGISTRY_DIR: &str = "registry";
 const GIT_DIR: &str = "git";
-/// Held the builds of dependencies until those moved into the projects. An
-/// older fracht may have left it behind.
-const FORMER_BUILDS_DIR: &str = "built";
 
 /// Written into every cache directory fracht creates. `fracht cache clean`
-/// removes only directories that have it, or that fracht can tell are its own.
+/// removes only directories that have it, or that are empty.
 pub const CACHE_MARKER: &str = ".fracht-cache";
 pub(crate) const CACHE_MARKER_TEXT: &str = "This directory was created by fracht. It holds only what fracht can \
      download or unpack again, and `fracht cache clean` removes it.\n";
@@ -36,18 +32,16 @@ pub enum Cache {
     Registry,
     Sources,
     Git,
-    FormerBuilds,
 }
 
 impl Cache {
-    pub const ALL: [Cache; 4] = [Cache::Registry, Cache::Sources, Cache::Git, Cache::FormerBuilds];
+    pub const ALL: [Cache; 3] = [Cache::Registry, Cache::Sources, Cache::Git];
 
     fn dir_name(self) -> &'static str {
         match self {
             Cache::Registry => REGISTRY_DIR,
             Cache::Sources => SOURCES_DIR,
             Cache::Git => GIT_DIR,
-            Cache::FormerBuilds => FORMER_BUILDS_DIR,
         }
     }
 }
@@ -94,9 +88,8 @@ impl Home {
     }
 
     /// The directory of a cache, created and marked as fracht's if it does
-    /// not exist. One that an older fracht created is marked once it is
-    /// recognized; one that is not recognized stays unmarked, and is used
-    /// all the same.
+    /// not exist or is empty. One that holds something but no marker stays
+    /// unmarked, and is used all the same.
     pub fn open_cache(&self, cache: Cache) -> Result<PathBuf, IoError> {
         let dir = self.cache_dir(cache);
         let marker = dir.join(CACHE_MARKER);
@@ -110,7 +103,7 @@ impl Home {
             }
             Err(error) => return Err(fsx::error("inspect", &dir)(error)),
             Ok(_) => {
-                if legacy::recognizes(cache, &dir)? {
+                if is_empty_dir(&dir)? {
                     fsx::write(&marker, CACHE_MARKER_TEXT)?;
                 }
             }
@@ -131,5 +124,20 @@ impl Home {
     /// Bare clones of git dependencies.
     pub fn git(&self) -> Result<PathBuf, IoError> {
         self.open_cache(Cache::Git)
+    }
+}
+
+/// An empty directory holds nothing to lose, so fracht takes it as its own:
+/// an interrupted first use leaves one behind between creating the directory
+/// and marking it.
+pub(crate) fn is_empty_dir(dir: &Path) -> Result<bool, IoError> {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => Ok(entries.next().is_none()),
+        Err(error)
+            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(fsx::error("list", dir)(error)),
     }
 }
