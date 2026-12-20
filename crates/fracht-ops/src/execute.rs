@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::SystemTime;
 
 use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
 use fracht_core::{depfile, layout};
 
-use crate::fingerprint::{self, Fingerprint, Verdict};
+use crate::fingerprint::{self, Fingerprint, Snapshot, Verdict};
 use crate::fsx::{self, FileLock, IoError};
 use crate::tools;
 
@@ -351,14 +352,9 @@ fn perform(
         match recorded.verdict(&command_hash) {
             Verdict::Stale => {}
             Verdict::Fresh => return Ok(Performed::Fresh(recorded.printed().to_owned())),
-            Verdict::FreshAndSettled => {
-                let printed = recorded.printed().to_owned();
-                if let Some(settled) =
-                    Fingerprint::of(command_hash, &recorded.inputs(), printed.clone())
-                {
-                    fsx::write(fingerprint_path, settled.to_json())?;
-                }
-                return Ok(Performed::Fresh(printed));
+            Verdict::FreshAndSettled(settled) => {
+                fsx::write(fingerprint_path, settled.to_json())?;
+                return Ok(Performed::Fresh(settled.printed().to_owned()));
             }
         }
     }
@@ -385,6 +381,9 @@ fn perform(
         }
         _ => {}
     }
+    let (started, _marker) = StartMarker::write(fingerprint_path)?;
+    // The dependency file still names the headers of the last run.
+    let snapshot = Snapshot::take(started, &action.inputs, &reported_inputs(action));
 
     let failure = |output: String, reason: String| {
         let title = action.title();
@@ -413,16 +412,47 @@ fn perform(
         progress.diagnostics(action, &text);
     }
 
-    if let Some(fingerprint) = Fingerprint::of(command_hash, &inputs_used(action), text) {
+    let reported = reported_inputs(action);
+    let fingerprint =
+        snapshot.and_then(|snapshot| Fingerprint::of(command_hash, snapshot, &reported, text));
+    if let Some(fingerprint) = fingerprint {
         fsx::write(fingerprint_path, fingerprint.to_json())?;
     }
     Ok(Performed::Executed)
 }
 
-/// The declared inputs plus the headers the compiler reports having read.
-fn inputs_used(action: &Action) -> Vec<PathBuf> {
-    let mut inputs = action.inputs.clone();
+/// A file next to the fingerprint while the action's command runs, whose
+/// time is when it started by the clock of the file system: that clock may
+/// run behind the system's, or count in whole seconds.
+struct StartMarker(PathBuf);
+
+impl StartMarker {
+    fn write(fingerprint: &Path) -> Result<(SystemTime, Self), IoError> {
+        let mut name = fingerprint.file_name().unwrap_or_default().to_owned();
+        name.push(".started");
+        let path = fingerprint.with_file_name(name);
+        if let Some(parent) = path.parent() {
+            fsx::create_dir_all(parent)?;
+        }
+        // A new file, as opening an empty one to truncate it may leave its time alone.
+        fsx::remove_file(&path)?;
+        let file = fs::File::create_new(&path).map_err(fsx::error("write", &path))?;
+        let marker = Self(path);
+        let started = file.metadata().and_then(|metadata| metadata.modified());
+        Ok((started.map_err(fsx::error("inspect", &marker.0))?, marker))
+    }
+}
+
+impl Drop for StartMarker {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The headers and other files the compiler reports having read.
+fn reported_inputs(action: &Action) -> Vec<PathBuf> {
     let reported = action.depfile.as_ref().and_then(|depfile| fs::read_to_string(depfile).ok());
+    let mut inputs: Vec<PathBuf> = Vec::new();
     for prerequisite in reported.iter().flat_map(|text| depfile::prerequisites(text)) {
         let path = action.command.cwd.join(prerequisite);
         if !inputs.contains(&path) {

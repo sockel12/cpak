@@ -117,6 +117,61 @@ fn second_build_does_nothing_and_a_changed_header_rebuilds_its_users() {
     assert_eq!(gcc.compiled_sources(), ["app.cpp", "main.cpp"]);
 }
 
+fn edited_while_compiling() -> fracht_testkit::Project {
+    project()
+        .file("Fracht.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n")
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("src/main.cpp", "#include \"app/app.hpp\"\nint main() {}\n")
+        .file("tests/.keep", "")
+        .build()
+}
+
+#[test]
+fn a_source_edited_while_it_is_compiled_is_compiled_again() {
+    let p = edited_while_compiling();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let source = p.root().join("src/main.cpp");
+    p.fracht("build").toolchain(&gcc).env(fakecc::EDIT_WHILE_COMPILING, &source).assert().success();
+
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_has("Compiling app");
+    assert_eq!(gcc.compiled_sources(), ["main.cpp"]);
+
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert!(gcc.compilations().is_empty());
+}
+
+#[test]
+fn a_header_edited_while_its_user_is_compiled_compiles_the_user_again() {
+    let header = |p: &fracht_testkit::Project| p.root().join("include/app/app.hpp");
+    // The first build learns of the header only from the compiler; the second knows it already.
+    let p = edited_while_compiling();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .env(fakecc::EDIT_WHILE_COMPILING, header(&p))
+        .assert()
+        .success();
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert_eq!(gcc.compiled_sources(), ["main.cpp"], "a header the build did not know");
+
+    p.write("src/main.cpp", "#include \"app/app.hpp\"\nint main() { return 0; }\n");
+    p.fracht("build")
+        .toolchain(&gcc)
+        .env(fakecc::EDIT_WHILE_COMPILING, header(&p))
+        .assert()
+        .success();
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert_eq!(gcc.compiled_sources(), ["main.cpp"], "a header the build knew");
+
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert!(gcc.compilations().is_empty());
+}
+
 #[test]
 fn deleted_source_leaves_the_library() {
     let p = package("app").file("src/extra.cpp", "int extra() { return 1; }\n").build();
