@@ -348,8 +348,6 @@ fn check_name(name: &PackageName, files: &[TemplateFile]) -> crate::Result<()> {
     }
 }
 
-/// C++17, or less if the compiler on this machine cannot do it, so that a
-/// new project builds where it was created.
 /// [`INIT_C_STANDARD`], or the newest GNU C that the C compiler of a build
 /// knows completely if that is older, with that compiler.
 fn init_c_standard() -> (CStd, Option<String>) {
@@ -373,6 +371,8 @@ fn init_c_standard() -> (CStd, Option<String>) {
     }
 }
 
+/// C++17, or less if the compiler on this machine cannot do it, so that a
+/// new project builds where it was created.
 fn default_standard(context: &Context) -> CxxStd {
     let env = Env::from_process();
     let Ok(cxx) = detect::compiler(&env) else { return DEFAULT_STANDARD };
