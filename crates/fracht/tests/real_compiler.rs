@@ -345,8 +345,9 @@ fn program_knows_its_version_and_tests_find_their_helpers_and_data() {
     );
     p.fracht("-C app run").assert().success().stdout_has("app 1.4.2");
 
-    // In a directory with a space, which the path in the define has to survive.
-    let manifest = "[package]\nname = \"reader\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
+    // In a directory with a space, which the path in the define has to survive. C++98, for
+    // which GCC 4.4.7 gets a googletest it can compile; for C++11 it would need "~1.8".
+    let manifest = "[package]\nname = \"reader\"\nversion = \"0.1.0\"\ncxx-std = \"98\"\n\n\
                     [dev-dependencies]\ngoogletest = \"1\"\n\n\
                     [build.test]\ndefines = [\"READER_TEST_DATA=\\\"${package-dir}/tests/data\\\"\"]\n";
     p.write("with space/reader/Fracht.toml", manifest);
