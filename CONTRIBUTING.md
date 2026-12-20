@@ -23,7 +23,7 @@ Dependencies point inward: `fracht` uses `fracht-ops` and `fracht-core`; `fracht
 |---|---|---|
 | `cargo xtask ci` | Format check, clippy, all tests, that `LICENSE_THIRD_PARTY.txt` is current, and `cargo deny check` if `cargo-deny` is installed, as it is in CI | Rust |
 | `cargo xtask dist` | Static i686, x86_64 and arm64 musl binaries in `target/dist/`, with the license files next to them | Docker |
-| `cargo xtask centos6` | Runs the i686 binaries and tests in a CentOS 6 container, then builds and tests a new project there with GCC 4.4.7 | Docker, `dist` |
+| `cargo xtask centos6` | Runs the i686 binaries and tests in a CentOS 6 container, then the tests again and a new project with GCC 4.4.7 there | Docker, `dist` |
 | `cargo xtask kernel-smoke` | Runs them on kernel 2.6.32 in QEMU | Docker or QEMU, `dist` |
 | `cargo xtask gitea` | Publishes to and consumes from a registry hosted on a Gitea in a throwaway container, as the registry hosting documentation describes, and removes the container again | Docker, git, curl, a C++ compiler |
 | `cargo xtask artifactory` | The same against Artifactory OSS in a throwaway container: `fracht publish` and `fracht yank` write the registry there | Docker, curl, a C++ compiler |
@@ -121,7 +121,9 @@ fn fake_compiler_records_what_it_was_asked() {
 - `registry().package("fmt", "10.2.1").dep("zlib", "^1").publish(&p)` writes a
   directory registry and makes it the project's default.
 - `tests/real_compiler.rs` runs with the compiler, CMake and clang-format of
-  the machine and prints `SKIPPED` where one is missing.
+  the machine. `fracht_testkit::machine` finds them and git, `/bin/sh` and
+  `/usr/bin/env`; a test without one prints `SKIPPED <test>: <reason>`, or
+  fails if `FRACHT_TEST_REQUIRE` names the requirement (see the testing page).
 - Run `cargo test -p fracht`, not a single `--test`: only the former rebuilds
   the fake tools, which are an example program of the `fracht` crate.
 - Helpers in a test file must not panic (the lints only allow it inside
