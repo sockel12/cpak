@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::c_std::CStd;
 use crate::checksum::Sha256;
 use crate::cxx_std::CxxStandard;
-use crate::feature::Features;
+use crate::feature::{FeatureEntry, Features, listed};
 use crate::layout;
 use crate::name::PackageName;
 use crate::version::{Version, VersionReq};
@@ -23,7 +23,7 @@ mod tables;
 pub use self::conditional::{
     TargetBuild, TargetBuildTest, TargetCMake, TargetExports, TargetTable, Targets,
 };
-pub use self::dependency::{Dependency, GitReference};
+pub use self::dependency::{Dependency, DependencySource, GitReference};
 pub use self::profile::{LinkMode, OptLevel, Profile, ProfileError, ProfileKind, Profiles};
 pub use self::tables::{Build, BuildSystem, BuildTest, CMake, Exports, Lists, ProgramTable, Table};
 pub use crate::name::SystemLib;
@@ -128,6 +128,27 @@ pub enum ManifestError {
          so the table would never apply\n  {declared}"
     )]
     UnknownCfgFeature { cfg: String, feature: String, declared: String },
+    #[error(
+        "`{name}` under [dev-dependencies] is optional, but only [dependencies] can be\n  \
+         a dev-dependency is there for the tests alone; remove `optional = true`, \
+         or move `{name}` to [dependencies]"
+    )]
+    OptionalDevDependency { name: PackageName },
+    #[error(
+        "the feature `{feature}` under [features] lists `dep:{name}`, but `{name}` is not optional\n  \
+         it is always on; add `optional = true` to it under [dependencies], or remove `dep:{name}`"
+    )]
+    RequiredDependencyEntry { feature: String, name: PackageName },
+    #[error(
+        "the feature `{feature}` under [features] lists `{entry}`, but `{name}` is not under \
+         [dependencies]\n  {declared}"
+    )]
+    UnknownDependencyEntry { feature: String, entry: String, name: PackageName, declared: String },
+    #[error(
+        "`{name}` under [dependencies] is optional, but no feature switches it on\n  \
+         list `dep:{name}` in a feature under [features], or remove `optional = true`"
+    )]
+    UnreachableOptional { name: PackageName },
 }
 
 impl Manifest {
@@ -173,6 +194,7 @@ impl Manifest {
         }
         manifest.check_targets()?;
         manifest.check_cfg_features()?;
+        manifest.check_optional()?;
         manifest.check_empty_entries()?;
         Ok(manifest)
     }
@@ -196,6 +218,59 @@ impl Manifest {
                     declared,
                 });
             }
+        }
+        Ok(())
+    }
+
+    fn check_optional(&self) -> Result<(), ManifestError> {
+        if let Some((name, _)) = self.dev_dependencies.iter().find(|(_, dev)| dev.optional) {
+            return Err(ManifestError::OptionalDevDependency { name: name.clone() });
+        }
+        for (feature, entry) in self.features.entries() {
+            let Some(name) = entry.dependency() else { continue };
+            match self.dependencies.get(name) {
+                None => {
+                    let declared = if self.dev_dependencies.contains_key(name) {
+                        format!(
+                            "a feature cannot switch on anything of a dev-dependency; \
+                             move `{name}` to [dependencies], or remove `{entry}`"
+                        )
+                    } else if self.dependencies.is_empty() {
+                        format!(
+                            "this package has no dependencies; add `{name}` under [dependencies]"
+                        )
+                    } else {
+                        let names = listed(self.dependencies.keys().map(PackageName::as_str));
+                        format!(
+                            "its dependencies are {names}; correct the name or add the dependency"
+                        )
+                    };
+                    return Err(ManifestError::UnknownDependencyEntry {
+                        feature: feature.to_string(),
+                        entry: entry.to_string(),
+                        name: name.clone(),
+                        declared,
+                    });
+                }
+                Some(dependency) if !dependency.optional => {
+                    if let FeatureEntry::Dependency(name) = entry {
+                        return Err(ManifestError::RequiredDependencyEntry {
+                            feature: feature.to_string(),
+                            name: name.clone(),
+                        });
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        let switched: Vec<&PackageName> =
+            self.features.entries().filter_map(|(_, entry)| entry.dependency()).collect();
+        let unreachable = self
+            .dependencies
+            .iter()
+            .find(|(name, dependency)| dependency.optional && !switched.contains(name));
+        if let Some((name, _)) = unreachable {
+            return Err(ManifestError::UnreachableOptional { name: name.clone() });
         }
         Ok(())
     }
@@ -298,6 +373,42 @@ mod tests {
                 .to_string();
         assert!(error.contains("line 2"), "{error}");
         assert!(error.contains("must start with a lowercase letter"), "{error}");
+    }
+
+    #[test]
+    fn optional_dependencies_are_switched_on_by_features_alone() {
+        let manifest = parse_with(
+            "[features]\ntls = [\"dep:ssl\", \"zip/fast\"]\n\
+             [dependencies]\nssl = { version = \"3\", optional = true }\nzip = \"1\"\n",
+        )
+        .unwrap();
+        assert!(manifest.dependencies.values().next().unwrap().optional);
+        for (extra, expected) in [
+            (
+                "[dev-dependencies]\nmock = { version = \"1\", optional = true }\n",
+                "`mock` under [dev-dependencies] is optional, but only [dependencies] can be",
+            ),
+            (
+                "[features]\ntls = [\"dep:zip\"]\n[dependencies]\nzip = \"1\"\n",
+                "lists `dep:zip`, but `zip` is not optional",
+            ),
+            (
+                "[features]\ntls = [\"dep:ssl\"]\n[dependencies]\nzip = \"1\"\n",
+                "lists `dep:ssl`, but `ssl` is not under [dependencies]\n  its dependencies are `zip`",
+            ),
+            ("[features]\ntls = [\"ssl/x\"]\n", "this package has no dependencies; add `ssl`"),
+            (
+                "[features]\ntls = [\"mock/x\"]\n[dev-dependencies]\nmock = \"1\"\n",
+                "a feature cannot switch on anything of a dev-dependency",
+            ),
+            (
+                "[dependencies]\nssl = { version = \"3\", optional = true }\n",
+                "`ssl` under [dependencies] is optional, but no feature switches it on",
+            ),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.contains(expected), "{extra}: {error}");
+        }
     }
 
     #[test]

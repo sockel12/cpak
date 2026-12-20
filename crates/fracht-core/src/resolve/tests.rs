@@ -28,6 +28,39 @@ impl Registry {
             version: version.parse().unwrap(),
             cxx_std: Some(cxx_std),
             dependencies: requirements(dependencies),
+            features: Features::default(),
+            yanked: false,
+        });
+        self
+    }
+
+    /// Adds a release with `[features]` and dependencies as written in a manifest.
+    fn with_features(
+        mut self,
+        name: &str,
+        version: &str,
+        features: &str,
+        dependencies: &str,
+    ) -> Self {
+        let manifest = crate::manifest::testing::parse_with(&format!(
+            "[features]\n{features}\n[dependencies]\n{dependencies}\n"
+        ))
+        .unwrap();
+        self.packages.entry(name.parse().unwrap()).or_default().push(Candidate {
+            version: version.parse().unwrap(),
+            cxx_std: None,
+            dependencies: manifest
+                .dependencies
+                .iter()
+                .map(|(name, dependency)| Requirement {
+                    name: name.clone(),
+                    req: dependency.requirement(),
+                    optional: dependency.optional,
+                    features: dependency.features.clone(),
+                    default_features: dependency.default_features,
+                })
+                .collect(),
+            features: manifest.features,
             yanked: false,
         });
         self
@@ -64,7 +97,8 @@ impl PackageSource for Registry {
 #[derive(Clone, Debug)]
 struct Project {
     cxx_std: Option<CxxStd>,
-    dependencies: Vec<(PackageName, VersionReq)>,
+    dependencies: Vec<Requirement>,
+    features: Features,
     locked: BTreeMap<PackageName, Version>,
 }
 
@@ -72,12 +106,16 @@ fn project(dependencies: &[(&str, &str)]) -> Project {
     Project {
         cxx_std: Some(CxxStd::Cxx17),
         dependencies: requirements(dependencies),
+        features: Features::default(),
         locked: BTreeMap::new(),
     }
 }
 
-fn requirements(dependencies: &[(&str, &str)]) -> Vec<(PackageName, VersionReq)> {
-    dependencies.iter().map(|(name, req)| (name.parse().unwrap(), req.parse().unwrap())).collect()
+fn requirements(dependencies: &[(&str, &str)]) -> Vec<Requirement> {
+    dependencies
+        .iter()
+        .map(|(name, req)| Requirement::new(name.parse().unwrap(), req.parse().unwrap()))
+        .collect()
 }
 
 impl Project {
@@ -98,6 +136,7 @@ impl Project {
                 root_version: &Version::new(0, 1, 0),
                 cxx_std: self.cxx_std,
                 dependencies: &self.dependencies,
+                features: &self.features,
                 locked: &self.locked,
             },
             registry,
@@ -457,7 +496,87 @@ fn source_failures_are_passed_on() {
     assert_eq!(error.to_string(), "cannot look up the versions of `fmt`: connection refused");
 }
 
+#[test]
+fn an_optional_dependency_is_chosen_only_if_a_requested_feature_switches_it_on() {
+    let registry = Registry::default()
+        .with_features(
+            "net",
+            "1.0.0",
+            "default = [\"zip\"]\nzip = [\"dep:zlib\"]\ntls = [\"dep:ssl\", \"zlib/fast\"]",
+            "ssl = { version = \"3\", optional = true }\nzlib = { version = \"1\", optional = true }",
+        )
+        .with("ssl", "3.0.0", &[])
+        .with_features("zlib", "1.0.0", "fast = [\"dep:simd\"]", "simd = { version = \"2\", optional = true }")
+        .with("simd", "2.0.0", &[]);
+    let net = |features: &[&str], default_features: bool| Requirement {
+        features: features.iter().map(|feature| feature.parse().unwrap()).collect(),
+        default_features,
+        ..Requirement::new("net".parse().unwrap(), "^1".parse().unwrap())
+    };
+    let with =
+        |requirement: Requirement| Project { dependencies: vec![requirement], ..project(&[]) };
+
+    assert_eq!(with(net(&[], false)).outcome(&registry).unwrap(), "net 1.0.0");
+    assert_eq!(with(net(&[], true)).outcome(&registry).unwrap(), "net 1.0.0, zlib 1.0.0");
+    assert_eq!(
+        with(net(&["tls"], false)).outcome(&registry).unwrap(),
+        "net 1.0.0, simd 2.0.0, ssl 3.0.0, zlib 1.0.0"
+    );
+}
+
+#[test]
+fn every_feature_of_the_project_counts() {
+    let registry = Registry::default().with("ssl", "3.0.0", &[]).with("zip", "1.0.0", &[]);
+    let manifest = crate::manifest::testing::parse_with(
+        "[features]\ntls = [\"dep:ssl\"]\n[dependencies]\nssl = { version = \"3\", optional = true }\nzip = \"1\"\n",
+    )
+    .unwrap();
+    let project = Project {
+        dependencies: manifest
+            .dependencies
+            .iter()
+            .map(|(name, dependency)| Requirement {
+                optional: dependency.optional,
+                ..Requirement::new(name.clone(), dependency.requirement())
+            })
+            .collect(),
+        features: manifest.features,
+        ..project(&[])
+    };
+    assert_eq!(project.outcome(&registry).unwrap(), "ssl 3.0.0, zip 1.0.0");
+}
+
+#[test]
+fn explains_a_conflict_that_a_feature_brings_in() {
+    let registry = Registry::default()
+        .with_features(
+            "net",
+            "1.0.0",
+            "tls = [\"dep:ssl\"]",
+            "ssl = { version = \"^1\", optional = true }",
+        )
+        .with("ssl", "1.0.0", &[])
+        .with("ssl", "3.0.0", &[]);
+    let project = Project {
+        dependencies: vec![
+            Requirement {
+                features: ["tls".parse().unwrap()].into(),
+                ..Requirement::new("net".parse().unwrap(), "^1".parse().unwrap())
+            },
+            Requirement::new("ssl".parse().unwrap(), "^3".parse().unwrap()),
+        ],
+        ..project(&[])
+    };
+    let explanation = project.explanation(&registry);
+    assert!(
+        explanation.contains("net 1.0.0 with feature `tls` depends on ssl ^1"),
+        "{explanation}"
+    );
+    assert!(explanation.contains("myapp depends on"), "{explanation}");
+}
+
 const NAMES: [&str; 4] = ["a", "b", "c", "d"];
+const FEATURES: [&str; 3] = ["default", "x", "y"];
 const VERSIONS: [&str; 5] = ["1.0.0", "1.1.0", "2.0.0-rc.1", "2.0.0", "3.0.0"];
 const REQUIREMENTS: [&str; 12] =
     ["*", "*", ">=1", "<3", "^1", "^2", "~1.0", "=1.1.0", "<2", ">=1.1, <3", ">=2.0.0-rc.1", ">2"];
@@ -472,12 +591,52 @@ const RELEASE_STANDARDS: [Option<CxxStd>; 6] = [
     None,
 ];
 
+fn feature_name(name: &str) -> FeatureName {
+    name.parse().unwrap()
+}
+
+fn any_feature_set() -> impl Strategy<Value = FeatureSet> {
+    prop::collection::btree_set(prop::sample::select(&FEATURES).prop_map(feature_name), 0..=1)
+}
+
 fn any_dependencies(
     count: std::ops::RangeInclusive<usize>,
-) -> impl Strategy<Value = Vec<(PackageName, VersionReq)>> {
-    let dependency = (prop::sample::select(&NAMES), prop::sample::select(&REQUIREMENTS))
-        .prop_map(|(name, requirement)| (name.parse().unwrap(), requirement.parse().unwrap()));
+) -> impl Strategy<Value = Vec<Requirement>> {
+    let dependency = (
+        prop::sample::select(&NAMES),
+        prop::sample::select(&REQUIREMENTS),
+        prop::bool::weighted(0.3),
+        any_feature_set(),
+        prop::bool::weighted(0.8),
+    )
+        .prop_map(|(name, req, optional, features, default_features)| Requirement {
+            name: name.parse().unwrap(),
+            req: req.parse().unwrap(),
+            optional,
+            features,
+            default_features,
+        });
     prop::collection::vec(dependency, count)
+}
+
+/// Entries may name what the package does not declare; they switch on nothing then.
+fn any_features() -> impl Strategy<Value = Features> {
+    let entry = prop_oneof![
+        prop::sample::select(&FEATURES).prop_map(|name| FeatureEntry::Feature(feature_name(name))),
+        prop::sample::select(&NAMES)
+            .prop_map(|name| FeatureEntry::Dependency(name.parse().unwrap())),
+        (prop::sample::select(&NAMES), prop::sample::select(&FEATURES)).prop_map(
+            |(name, feature)| {
+                FeatureEntry::DependencyFeature(name.parse().unwrap(), feature_name(feature))
+            }
+        ),
+    ];
+    let table = prop::collection::btree_map(
+        prop::sample::select(&FEATURES).prop_map(feature_name),
+        prop::collection::vec(entry, 0..=2),
+        0..=2,
+    );
+    table.prop_map(Features::from_iter)
 }
 
 fn any_registry() -> impl Strategy<Value = Registry> {
@@ -485,17 +644,19 @@ fn any_registry() -> impl Strategy<Value = Registry> {
         prop::sample::select(&RELEASE_STANDARDS),
         prop::bool::weighted(0.1),
         any_dependencies(0..=2),
+        any_features(),
     );
     let releases = prop::collection::vec(prop::option::weighted(0.8, release), VERSIONS.len());
     prop::collection::vec(releases, NAMES.len()).prop_map(|packages| {
         let mut registry = Registry::default();
         for (name, releases) in NAMES.iter().zip(packages) {
             for (version, release) in VERSIONS.iter().zip(releases) {
-                let Some((cxx_std, yanked, dependencies)) = release else { continue };
+                let Some((cxx_std, yanked, dependencies, features)) = release else { continue };
                 registry.packages.entry(name.parse().unwrap()).or_default().push(Candidate {
                     version: version.parse().unwrap(),
                     cxx_std,
                     dependencies,
+                    features,
                     yanked,
                 });
             }
@@ -510,48 +671,107 @@ fn any_project() -> impl Strategy<Value = Project> {
         prop::sample::select(&VERSIONS).prop_map(|version| version.parse().unwrap()),
         0..=2,
     );
-    (prop::sample::select(&PROJECT_STANDARDS), any_dependencies(1..=3), locked)
-        .prop_map(|(cxx_std, dependencies, locked)| Project { cxx_std, dependencies, locked })
+    (prop::sample::select(&PROJECT_STANDARDS), any_dependencies(1..=3), any_features(), locked)
+        .prop_map(|(cxx_std, dependencies, features, locked)| Project {
+            cxx_std,
+            dependencies,
+            features,
+            locked,
+        })
 }
 
 type Selection = BTreeMap<PackageName, Version>;
 
-fn meets(selection: &Selection, dependencies: &[(PackageName, VersionReq)]) -> bool {
-    dependencies.iter().all(|(name, requirement)| {
-        selection.get(name).is_some_and(|version| requirement.matches(version))
-    })
+/// What the project needs with `selection`: every package it reaches through
+/// required dependencies and those that switched-on features switch on, with
+/// every feature of the project on. `None` if a package it reaches is not
+/// selected, cannot be used, or does not meet a requirement.
+fn reached(
+    selection: &Selection,
+    project: &Project,
+    registry: &Registry,
+) -> Option<BTreeSet<PackageName>> {
+    enum Step<'a> {
+        Use(&'a Requirement),
+        Feature(PackageName, FeatureName),
+    }
+    let root: PackageName = ROOT.parse().unwrap();
+    let root_candidate = Candidate {
+        version: Version::new(0, 1, 0),
+        cxx_std: None,
+        dependencies: project.dependencies.clone(),
+        features: project.features.clone(),
+        yanked: false,
+    };
+    let candidate = |name: &PackageName| -> Option<&Candidate> {
+        if *name == root {
+            return Some(&root_candidate);
+        }
+        let version = selection.get(name)?;
+        let candidate = registry.packages.get(name)?.iter().find(|c| c.version == *version)?;
+        let usable = fits(candidate.cxx_std, project.cxx_std)
+            && (!candidate.yanked || project.locked.get(name) == Some(version));
+        usable.then_some(candidate)
+    };
+
+    let mut reached = BTreeSet::from([root.clone()]);
+    let mut on: BTreeSet<(PackageName, FeatureName)> = BTreeSet::new();
+    let mut steps: Vec<Step> = Vec::new();
+    steps.extend(root_candidate.dependencies.iter().filter(|r| !r.optional).map(Step::Use));
+    steps.extend(project.features.names().map(|f| Step::Feature(root.clone(), f.clone())));
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Use(requirement) => {
+                let used = candidate(&requirement.name)?;
+                if !requirement.req.matches(&used.version) {
+                    return None;
+                }
+                let name = &requirement.name;
+                let mut features: Vec<FeatureName> = requirement.features.iter().cloned().collect();
+                if requirement.default_features {
+                    features.push(feature_name("default"));
+                }
+                steps.extend(features.into_iter().map(|f| Step::Feature(name.clone(), f)));
+                if reached.insert(name.clone()) {
+                    steps.extend(used.dependencies.iter().filter(|r| !r.optional).map(Step::Use));
+                }
+            }
+            Step::Feature(name, feature) => {
+                if !on.insert((name.clone(), feature.clone())) {
+                    continue;
+                }
+                let owner = candidate(&name)?;
+                for entry in owner.features.get(feature.as_str()).unwrap_or_default() {
+                    let (dependency, wanted) = match entry {
+                        FeatureEntry::Feature(other) => {
+                            steps.push(Step::Feature(name.clone(), other.clone()));
+                            continue;
+                        }
+                        FeatureEntry::Dependency(dependency) => (dependency, None),
+                        FeatureEntry::DependencyFeature(dependency, wanted) => {
+                            (dependency, Some(wanted))
+                        }
+                    };
+                    for requirement in owner.dependencies.iter().filter(|r| r.name == *dependency) {
+                        steps.push(Step::Use(requirement));
+                        if let Some(wanted) = wanted {
+                            steps.push(Step::Feature(dependency.clone(), wanted.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    reached.remove(&root);
+    Some(reached)
 }
 
 fn is_valid(selection: &Selection, project: &Project, registry: &Registry) -> bool {
-    meets(selection, &project.dependencies)
-        && selection.iter().all(|(name, version)| {
-            registry.packages.get(name).into_iter().flatten().any(|candidate| {
-                candidate.version == *version
-                    && fits(candidate.cxx_std, project.cxx_std)
-                    && (!candidate.yanked || project.locked.get(name) == Some(version))
-                    && meets(selection, &candidate.dependencies)
-            })
-        })
+    reached(selection, project, registry).is_some()
 }
 
 fn needed(selection: &Selection, project: &Project, registry: &Registry) -> BTreeSet<PackageName> {
-    let mut needed = BTreeSet::new();
-    let mut queue: Vec<PackageName> =
-        project.dependencies.iter().map(|(name, _)| name.clone()).collect();
-    while let Some(name) = queue.pop() {
-        let chosen = registry
-            .packages
-            .get(&name)
-            .into_iter()
-            .flatten()
-            .find(|candidate| selection.get(&name) == Some(&candidate.version));
-        if let Some(candidate) = chosen
-            && needed.insert(name)
-        {
-            queue.extend(candidate.dependencies.iter().map(|(name, _)| name.clone()));
-        }
-    }
-    needed
+    reached(selection, project, registry).unwrap_or_default()
 }
 
 fn some_valid_selection_exists(project: &Project, registry: &Registry) -> bool {

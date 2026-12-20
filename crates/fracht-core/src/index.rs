@@ -7,9 +7,10 @@ use crate::checksum::Sha256;
 use crate::cxx_std::CxxStandard;
 #[cfg(test)]
 use crate::cxx_std::CxxStd;
+use crate::feature::{FeatureSet, Features};
 use crate::language;
 use crate::layout::{self, Sources};
-use crate::manifest::{Dependency, Manifest};
+use crate::manifest::{DependencySource, Manifest};
 use crate::name::PackageName;
 use crate::settings::DEFAULT_REGISTRY;
 use crate::version::{Version, VersionReq};
@@ -44,10 +45,29 @@ pub struct IndexEntry {
     pub cxx_std: Option<CxxStandard>,
     #[serde(default)]
     pub deps: Vec<IndexDependency>,
+    /// `[features]` as written.
+    #[serde(default, skip_serializing_if = "Features::is_empty")]
+    pub features: Features,
     /// Digest of the package archive.
     pub sha256: Sha256,
     #[serde(default)]
     pub yanked: bool,
+    /// The format of the line; see [`FORMAT`].
+    #[serde(default = "first_format", skip_serializing_if = "is_first_format")]
+    pub v: u32,
+}
+
+/// The newest format of an index line that this fracht understands. A line
+/// that needs a reader to know features says `"v": 2`; lines of a newer
+/// format are left out, as if the version were not published.
+pub const FORMAT: u32 = 2;
+
+fn first_format() -> u32 {
+    1
+}
+
+fn is_first_format(v: &u32) -> bool {
+    *v == 1
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +77,27 @@ pub struct IndexDependency {
     /// Name of another registry; absent means the one this entry is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    #[serde(default, skip_serializing_if = "FeatureSet::is_empty")]
+    pub features: FeatureSet,
+    #[serde(rename = "default-features", default = "yes", skip_serializing_if = "is_yes")]
+    pub default_features: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
+impl IndexDependency {
+    /// Whether a reader must know features to read the dependency right.
+    fn needs_features(&self) -> bool {
+        self.optional || !self.features.is_empty() || !self.default_features
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -79,22 +120,33 @@ impl IndexEntry {
         let deps = manifest
             .dependencies
             .iter()
-            .map(|(name, dependency)| match dependency {
-                Dependency::Registry { req, registry } => Ok(IndexDependency {
+            .map(|(name, dependency)| match &dependency.source {
+                DependencySource::Registry { req, registry } => Ok(IndexDependency {
                     name: name.clone(),
                     req: req.clone(),
                     registry: registry.clone(),
+                    optional: dependency.optional,
+                    features: dependency.features.clone(),
+                    default_features: dependency.default_features,
                 }),
                 _ => Err(IndexError::UnpublishableDependency(name.clone())),
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let features = manifest.features.clone();
+        let v = if features.is_empty() && !deps.iter().any(IndexDependency::needs_features) {
+            1
+        } else {
+            FORMAT
+        };
         Ok(Self {
             name: manifest.package.name.clone(),
             vers: manifest.package.version.clone(),
             cxx_std: offered_cxx_std(manifest, files),
             deps,
+            features,
             sha256: archive,
             yanked: false,
+            v,
         })
     }
 
@@ -467,6 +519,36 @@ mod tests {
         };
         let expected = format!("https://r.example/app/1.2.3/{}.fracht", entry.sha256);
         assert_eq!(config.download_url(&entry), expected);
+    }
+
+    #[test]
+    fn features_and_optional_dependencies_are_written_where_set_and_marked_as_a_newer_format() {
+        let manifest = Manifest::parse(
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\ncxx-std = \"14\"\n\
+             [features]\ndefault = [\"fast\"]\nfast = [\"zip/simd\"]\ntls = [\"dep:ssl\"]\n\
+             [dependencies]\nzip = { version = \"1\", features = [\"x\"], default-features = false }\n\
+             ssl = { version = \"3\", optional = true }\nfmt = \"10\"\n",
+        )
+        .unwrap();
+        let entry = IndexEntry::from_manifest(&manifest, &[], Sha256::of(b"x")).unwrap();
+        let line = entry.to_line();
+        for expected in [
+            r#""features":{"default":["fast"],"fast":["zip/simd"],"tls":["dep:ssl"]}"#,
+            r#"{"name":"fmt","req":"^10"}"#,
+            r#"{"name":"ssl","req":"^3","optional":true}"#,
+            r#"{"name":"zip","req":"^1","features":["x"],"default-features":false}"#,
+            r#""v":2"#,
+        ] {
+            assert!(line.contains(expected), "{expected} in {line}");
+        }
+        assert_eq!(parse_index(&line).unwrap(), [entry]);
+
+        let plain = Manifest::parse(
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\n[dependencies]\nfmt = \"10\"\n",
+        )
+        .unwrap();
+        let line = IndexEntry::from_manifest(&plain, &[], Sha256::of(b"x")).unwrap().to_line();
+        assert!(!line.contains("features") && !line.contains("\"v\""), "{line}");
     }
 
     #[test]

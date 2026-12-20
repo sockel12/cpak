@@ -4,6 +4,13 @@
 //! whole graph shares a single version per package. The search is pubgrub's;
 //! this module supplies the rules (yanked versions, C++ standards, the
 //! lockfile) and words the explanation when no selection exists.
+//!
+//! Features take part as packages of their own: `a` with the feature `tls`
+//! is a node that exists in the version of `a` that is chosen and depends on
+//! what `tls` switches on, so that an optional dependency is chosen only if
+//! a feature that somebody asks for switches it on. A feature that a version
+//! does not declare switches on nothing; asking for it is reported once the
+//! versions are chosen.
 
 mod explain;
 #[cfg(test)]
@@ -13,6 +20,7 @@ mod versions;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::rc::Rc;
 
 use pubgrub::{
@@ -21,6 +29,8 @@ use pubgrub::{
 
 use self::versions::Versions;
 use crate::cxx_std::CxxStd;
+use crate::feature::{self, FeatureEntry, FeatureName, FeatureSet, Features};
+use crate::manifest::Dependency;
 use crate::name::PackageName;
 use crate::version::{Version, VersionReq};
 
@@ -39,8 +49,37 @@ pub struct Candidate {
     pub version: Version,
     /// The oldest C++ standard this version compiles with, if it asks for one.
     pub cxx_std: Option<CxxStd>,
-    pub dependencies: Vec<(PackageName, VersionReq)>,
+    pub dependencies: Vec<Requirement>,
+    pub features: Features,
     pub yanked: bool,
+}
+
+/// One dependency as its dependent declares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requirement {
+    pub name: PackageName,
+    pub req: VersionReq,
+    pub optional: bool,
+    pub features: FeatureSet,
+    pub default_features: bool,
+}
+
+impl Requirement {
+    /// A required dependency with its default features.
+    pub fn new(name: PackageName, req: VersionReq) -> Self {
+        Self { name, req, optional: false, features: FeatureSet::new(), default_features: true }
+    }
+
+    /// The dependency `name` as a manifest declares it.
+    pub fn of(name: &PackageName, dependency: &Dependency) -> Self {
+        Self {
+            name: name.clone(),
+            req: dependency.requirement(),
+            optional: dependency.optional,
+            features: dependency.features.clone(),
+            default_features: dependency.default_features,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -49,7 +88,10 @@ pub struct Request<'a> {
     pub root_version: &'a Version,
     /// The standard the project is compiled with, if it names one.
     pub cxx_std: Option<CxxStd>,
-    pub dependencies: &'a [(PackageName, VersionReq)],
+    /// Those of the dependencies and dev-dependencies alike. Every feature of
+    /// the root counts as switched on.
+    pub dependencies: &'a [Requirement],
+    pub features: &'a Features,
     /// Versions from the lockfile. Each is kept as long as it still satisfies
     /// every requirement.
     pub locked: &'a BTreeMap<PackageName, Version>,
@@ -59,6 +101,8 @@ pub struct Request<'a> {
 pub struct Resolution {
     /// Every package the root needs, directly or not. The root is not listed.
     pub packages: BTreeMap<PackageName, Version>,
+    /// What the source said of each chosen version.
+    pub candidates: BTreeMap<PackageName, Candidate>,
 }
 
 /// `E` is the error of the [`PackageSource`].
@@ -80,15 +124,72 @@ pub fn fits(needed: Option<CxxStd>, project: Option<CxxStd>) -> bool {
     }
 }
 
+/// A package, or one of its features.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Node {
+    name: PackageName,
+    feature: Option<FeatureName>,
+}
+
+impl Node {
+    fn package(name: PackageName) -> Self {
+        Self { name, feature: None }
+    }
+
+    fn feature(name: PackageName, feature: FeatureName) -> Self {
+        Self { name, feature: Some(feature) }
+    }
+}
+
+impl fmt::Display for Node {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.feature {
+            None => write!(f, "{}", self.name),
+            Some(feature) => write!(f, "{}/{feature}", self.name),
+        }
+    }
+}
+
+/// The versions one node allows of another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Constraint {
+    Req(VersionReq),
+    /// A feature exists only in the version of its package.
+    Exactly(Version),
+    /// A version that excludes itself.
+    Nothing,
+}
+
+impl Constraint {
+    fn allows(&self, version: &Version) -> bool {
+        match self {
+            Self::Req(req) => req.matches(version),
+            Self::Exactly(exact) => exact == version,
+            Self::Nothing => false,
+        }
+    }
+}
+
 pub fn resolve<E: std::error::Error + 'static>(
     request: &Request<'_>,
     source: &dyn PackageSource<Error = E>,
 ) -> Result<Resolution, ResolveError<E>> {
     let catalog = Catalog { request, source, listings: RefCell::new(BTreeMap::new()) };
-    match pubgrub::resolve(&catalog, request.root.clone(), request.root_version.clone()) {
-        Ok(selected) => Ok(Resolution {
-            packages: selected.into_iter().filter(|(name, _)| name != request.root).collect(),
-        }),
+    let root = Node::package(request.root.clone());
+    match pubgrub::resolve(&catalog, root, request.root_version.clone()) {
+        Ok(selected) => {
+            let packages: BTreeMap<PackageName, Version> = selected
+                .into_iter()
+                .filter(|(node, _)| node.feature.is_none() && node.name != *request.root)
+                .map(|(node, version)| (node.name, version))
+                .collect();
+            let chosen = |(name, version): (&PackageName, &Version)| {
+                let listing = catalog.fetched(name)?;
+                Some((name.clone(), listing.candidate(version)?.clone()))
+            };
+            let candidates = packages.iter().filter_map(chosen).collect();
+            Ok(Resolution { packages, candidates })
+        }
         Err(PubGrubError::NoSolution(tree)) => {
             Err(ResolveError::NoSolution { explanation: explain::explain(&tree, &catalog) })
         }
@@ -131,6 +232,7 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
                 version: self.request.root_version.clone(),
                 cxx_std: self.request.cxx_std,
                 dependencies: self.request.dependencies.to_vec(),
+                features: self.request.features.clone(),
                 yanked: false,
             }]
         } else {
@@ -164,30 +266,118 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
     fn fetched(&self, name: &PackageName) -> Option<Rc<Listing>> {
         self.listings.borrow().get(name).cloned()
     }
+
+    /// What `node` in `candidate`, a version of its package, depends on.
+    fn requirements_of(
+        &self,
+        node: &Node,
+        candidate: &Candidate,
+    ) -> Result<Vec<(Node, Constraint)>, ResolveError<E>> {
+        let mut requirements = Vec::new();
+        let Some(feature) = &node.feature else {
+            for requirement in candidate.dependencies.iter().filter(|r| !r.optional) {
+                self.switch_on(node, candidate, requirement, None, &mut requirements)?;
+            }
+            if node.name == *self.request.root {
+                let version = Constraint::Exactly(candidate.version.clone());
+                for name in candidate.features.names() {
+                    let feature = Node::feature(node.name.clone(), name.clone());
+                    requirements.push((feature, version.clone()));
+                }
+            }
+            return Ok(requirements);
+        };
+        let itself = Constraint::Exactly(candidate.version.clone());
+        requirements.push((Node::package(node.name.clone()), itself.clone()));
+        for entry in candidate.features.get(feature.as_str()).unwrap_or_default() {
+            let (name, wanted) = match entry {
+                FeatureEntry::Feature(other) => {
+                    let other = Node::feature(node.name.clone(), other.clone());
+                    requirements.push((other, itself.clone()));
+                    continue;
+                }
+                FeatureEntry::Dependency(name) => (name, None),
+                FeatureEntry::DependencyFeature(name, wanted) => (name, Some(wanted)),
+            };
+            let declared = candidate.dependencies.iter().filter(|r| r.name == *name);
+            for requirement in declared {
+                self.switch_on(node, candidate, requirement, wanted, &mut requirements)?;
+            }
+        }
+        Ok(requirements)
+    }
+
+    /// The dependency `requirement` of `candidate`, with the features it asks
+    /// for, its defaults and `wanted`.
+    fn switch_on(
+        &self,
+        node: &Node,
+        candidate: &Candidate,
+        requirement: &Requirement,
+        wanted: Option<&FeatureName>,
+        requirements: &mut Vec<(Node, Constraint)>,
+    ) -> Result<(), ResolveError<E>> {
+        let name = &requirement.name;
+        let default = requirement.default_features.then(|| self.default_of(name)).transpose()?;
+        let default = default.flatten();
+        let features = requirement.features.iter().chain(wanted).chain(&default);
+        if *name == node.name {
+            // A version either satisfies a requirement on its own package or
+            // can never be used. Deciding that here keeps self-references out
+            // of pubgrub, whose incompatibilities hold one term per package.
+            if !requirement.req.matches(&candidate.version) {
+                requirements.push((Node::package(name.clone()), Constraint::Nothing));
+                return Ok(());
+            }
+            let itself = Constraint::Exactly(candidate.version.clone());
+            for feature in features {
+                let feature = Node::feature(name.clone(), feature.clone());
+                if feature != *node {
+                    requirements.push((feature, itself.clone()));
+                }
+            }
+            return Ok(());
+        }
+        let constraint = Constraint::Req(requirement.req.clone());
+        requirements.push((Node::package(name.clone()), constraint.clone()));
+        for feature in features {
+            requirements.push((Node::feature(name.clone(), feature.clone()), constraint.clone()));
+        }
+        Ok(())
+    }
+
+    /// `default`, if any version of the package declares it.
+    fn default_of(&self, name: &PackageName) -> Result<Option<FeatureName>, ResolveError<E>> {
+        let listing = self.listing(name)?;
+        let declares = listing.usable.iter().any(|c| c.features.contains(feature::DEFAULT));
+        Ok(declares.then(|| feature::DEFAULT.parse().ok()).flatten())
+    }
+
+    fn matching(
+        &self,
+        name: &PackageName,
+        constraint: &Constraint,
+    ) -> Result<Versions, ResolveError<E>> {
+        let listing = self.listing(name)?;
+        Ok(listing
+            .usable
+            .iter()
+            .filter(|candidate| constraint.allows(&candidate.version))
+            .map(|candidate| candidate.version.clone())
+            .collect())
+    }
 }
 
 impl Listing {
-    fn matching(&self, requirement: &VersionReq) -> Versions {
-        self.usable
-            .iter()
-            .filter(|candidate| requirement.matches(&candidate.version))
-            .map(|candidate| candidate.version.clone())
-            .collect()
-    }
-
     /// pubgrub only asks about versions that `choose_version` returned, which
     /// are all usable.
-    fn dependencies_of(&self, version: &Version) -> &[(PackageName, VersionReq)] {
-        self.usable
-            .iter()
-            .find(|candidate| candidate.version == *version)
-            .map(|candidate| candidate.dependencies.as_slice())
-            .unwrap_or_default()
+    fn candidate(&self, version: &Version) -> Option<&Candidate> {
+        self.usable.iter().find(|candidate| candidate.version == *version)
     }
 }
 
 impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
-    type P = PackageName;
+    type P = Node;
     type V = Version;
     type VS = Versions;
     /// No version is ever reported as unavailable to pubgrub. The type is the
@@ -200,11 +390,11 @@ impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
     /// versions left: both find a dead end before much work is built on it.
     fn prioritize(
         &self,
-        package: &PackageName,
+        package: &Node,
         range: &Versions,
         statistics: &PackageResolutionStatistics,
     ) -> Self::Priority {
-        let choices = self.fetched(package).map_or(0, |listing| {
+        let choices = self.fetched(&package.name).map_or(0, |listing| {
             listing.usable.iter().filter(|candidate| range.contains(&candidate.version)).count()
         });
         (statistics.conflict_count(), Reverse(choices))
@@ -212,37 +402,34 @@ impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
 
     fn choose_version(
         &self,
-        package: &PackageName,
+        package: &Node,
         range: &Versions,
     ) -> Result<Option<Version>, ResolveError<E>> {
-        let listing = self.listing(package)?;
+        let listing = self.listing(&package.name)?;
         let mut allowed =
             listing.usable.iter().map(|candidate| &candidate.version).filter(|v| range.contains(v));
-        let locked = self.request.locked.get(package);
+        let locked = self.request.locked.get(&package.name);
         let kept = allowed.clone().find(|version| Some(*version) == locked);
         Ok(kept.or_else(|| allowed.next()).cloned())
     }
 
     fn get_dependencies(
         &self,
-        package: &PackageName,
+        package: &Node,
         version: &Version,
-    ) -> Result<Dependencies<PackageName, Versions, String>, ResolveError<E>> {
-        let listing = self.listing(package)?;
-        let mut constraints: BTreeMap<PackageName, Versions> = BTreeMap::new();
-        for (name, requirement) in listing.dependencies_of(version) {
-            // A version either satisfies a requirement on its own package or
-            // can never be used. Deciding that here keeps self-references out
-            // of pubgrub, whose incompatibilities hold one term per package.
-            let matching = if name != package {
-                self.listing(name)?.matching(requirement)
-            } else if requirement.matches(version) {
-                continue;
-            } else {
-                Versions::empty()
+    ) -> Result<Dependencies<Node, Versions, String>, ResolveError<E>> {
+        let listing = self.listing(&package.name)?;
+        let Some(candidate) = listing.candidate(version) else {
+            return Ok(Dependencies::Available(Default::default()));
+        };
+        let mut constraints: BTreeMap<Node, Versions> = BTreeMap::new();
+        for (node, constraint) in self.requirements_of(package, candidate)? {
+            let matching = match constraint {
+                Constraint::Nothing => Versions::empty(),
+                _ => self.matching(&node.name, &constraint)?,
             };
             constraints
-                .entry(name.clone())
+                .entry(node)
                 .and_modify(|allowed| *allowed = allowed.intersection(&matching))
                 .or_insert(matching);
         }

@@ -14,16 +14,16 @@ use pubgrub::{
 };
 
 use super::versions::Versions;
-use super::{Catalog, Rejection};
+use super::{Catalog, Constraint, Node, Rejection};
 use crate::name::PackageName;
 use crate::version::{Version, VersionReq};
 
 const LISTED_AVAILABLE_VERSIONS: usize = 5;
 
 /// The custom fact attached to a tree node is its finished wording.
-type Tree = DerivationTree<PackageName, Versions, String>;
-type Fact = External<PackageName, Versions, String>;
-type Terms = Map<PackageName, Term<Versions>>;
+type Tree = DerivationTree<Node, Versions, String>;
+type Fact = External<Node, Versions, String>;
+type Terms = Map<Node, Term<Versions>>;
 type Mentions = RefCell<BTreeMap<PackageName, BTreeSet<Version>>>;
 
 pub(super) fn explain<E: std::error::Error + 'static>(
@@ -88,14 +88,19 @@ struct Clause {
 
 /// The versions of a package that declare the same requirements on another.
 struct Declaration {
-    requirements: Vec<VersionReq>,
+    requirements: Vec<Constraint>,
     versions: Vec<Version>,
 }
 
 impl Declaration {
     fn allows(&self, version: &Version) -> bool {
-        self.requirements.iter().all(|requirement| requirement.matches(version))
+        self.requirements.iter().all(|requirement| requirement.allows(version))
     }
+}
+
+/// ` with feature `tls``, or nothing for the package itself.
+fn suffix(node: &Node) -> String {
+    node.feature.as_ref().map(|feature| format!(" with feature `{feature}`")).unwrap_or_default()
 }
 
 impl<E: std::error::Error + 'static> Wording<'_, E> {
@@ -141,16 +146,12 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
         }
     }
 
-    fn unmet(
-        &self,
-        package: &PackageName,
-        dependents: &Versions,
-        dependency: &PackageName,
-    ) -> String {
-        if package == dependency {
+    fn unmet(&self, package: &Node, dependents: &Versions, dependency: &Node) -> String {
+        if package.name == dependency.name {
             return "that requirement excludes the version it comes from".to_owned();
         }
         let declarations = self.declarations(package, dependents, dependency);
+        let dependency = &dependency.name;
         let rejected = self.rejected(dependency, &declarations);
         if let Some(reason) = self.rejections(dependency, &rejected) {
             self.explained.borrow_mut().entry(dependency.clone()).or_default().extend(rejected);
@@ -185,19 +186,21 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
 
     fn declarations(
         &self,
-        package: &PackageName,
+        package: &Node,
         dependents: &Versions,
-        dependency: &PackageName,
+        dependency: &Node,
     ) -> Vec<Declaration> {
         let mut declarations: Vec<Declaration> = Vec::new();
-        let listing = self.catalog.fetched(package);
+        let listing = self.catalog.fetched(&package.name);
         let candidates = listing.iter().flat_map(|listing| listing.usable.iter().rev());
         for candidate in candidates.filter(|candidate| dependents.contains(&candidate.version)) {
-            let requirements: Vec<VersionReq> = candidate
-                .dependencies
-                .iter()
-                .filter(|(name, _)| name == dependency)
-                .map(|(_, requirement)| requirement.clone())
+            let requirements: Vec<Constraint> = self
+                .catalog
+                .requirements_of(package, candidate)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(node, _)| node == dependency)
+                .map(|(_, constraint)| constraint)
                 .collect();
             match declarations.iter_mut().find(|same| same.requirements == requirements) {
                 Some(declaration) => declaration.versions.push(candidate.version.clone()),
@@ -232,7 +235,7 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
         let clauses: Vec<String> = by_reason
             .iter()
             .map(|(reason, versions)| {
-                let subject = self.named(package, versions, "and");
+                let subject = self.named_package(package, versions, "and");
                 match reason {
                     Rejection::Yanked => {
                         format!("{} {} yanked", subject.text, subject.verb("was", "were"))
@@ -269,8 +272,8 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
         known
     }
 
-    fn within(&self, package: &PackageName, set: &Versions, joiner: &str) -> Phrase {
-        let listing = self.catalog.fetched(package);
+    fn within(&self, package: &Node, set: &Versions, joiner: &str) -> Phrase {
+        let listing = self.catalog.fetched(&package.name);
         let versions: Vec<Version> = listing
             .iter()
             .flat_map(|listing| listing.usable.iter().rev())
@@ -284,7 +287,13 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
     /// `versions` is sorted, oldest first. Three or more neighbors are
     /// written as `1.0.0 to 1.4.0`; a run ends where the source lists a
     /// version in between that is not meant.
-    fn named(&self, package: &PackageName, versions: &[Version], joiner: &str) -> Phrase {
+    fn named(&self, node: &Node, versions: &[Version], joiner: &str) -> Phrase {
+        let mut phrase = self.named_package(&node.name, versions, joiner);
+        phrase.text.push_str(&suffix(node));
+        phrase
+    }
+
+    fn named_package(&self, package: &PackageName, versions: &[Version], joiner: &str) -> Phrase {
         if package == self.root() {
             return Phrase { text: package.to_string(), plural: false };
         }
@@ -308,12 +317,13 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
 
     fn dependency(
         &self,
-        package: &PackageName,
+        package: &Node,
         dependents: &Versions,
-        dependency: &PackageName,
+        node: &Node,
         allowed: &Versions,
     ) -> Vec<Clause> {
-        let declarations = self.declarations(package, dependents, dependency);
+        let declarations = self.declarations(package, dependents, node);
+        let dependency = &node.name;
         if *allowed != Versions::empty() {
             let rejected = self.rejected(dependency, &declarations);
             self.passed_over.borrow_mut().entry(dependency.clone()).or_default().extend(rejected);
@@ -326,13 +336,17 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
                 let specific: Vec<String> = declaration
                     .requirements
                     .iter()
-                    .filter(|requirement| **requirement != VersionReq::STAR)
-                    .map(VersionReq::to_string)
+                    .filter_map(|requirement| match requirement {
+                        Constraint::Req(req) if *req == VersionReq::STAR => None,
+                        Constraint::Req(req) => Some(req.to_string()),
+                        Constraint::Exactly(version) => Some(format!("={version}")),
+                        Constraint::Nothing => Some("no version".to_owned()),
+                    })
                     .collect();
                 let wanted = if specific.is_empty() {
-                    format!("any version of {dependency}")
+                    format!("any version of {dependency}{}", suffix(node))
                 } else {
-                    format!("{dependency} {}", specific.join(", "))
+                    format!("{dependency} {}{}", specific.join(", "), suffix(node))
                 };
                 Clause { text: format!("{} {verb}", dependent.text), object: Some(wanted) }
             })
@@ -349,8 +363,12 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
                     clauses.extend(self.dependency(package, dependents, dependency, allowed));
                     continue;
                 }
-                External::NotRoot(package, _) => format!("{package} is the project being built"),
-                External::NoVersions(package, _) => format!("{package} has no version left to try"),
+                External::NotRoot(package, _) => {
+                    format!("{} is the project being built", package.name)
+                }
+                External::NoVersions(package, _) => {
+                    format!("{}{} has no version left to try", package.name, suffix(package))
+                }
                 External::Custom(_, _, wording) => wording.clone(),
             };
             clauses.push(Clause { text, object: None });
@@ -388,9 +406,7 @@ fn because(opening: &str, causes: &[String], consequence: &str) -> String {
     format!("{opening} {}, {consequence}.", causes.join(" and "))
 }
 
-impl<E: std::error::Error + 'static> ReportFormatter<PackageName, Versions, String>
-    for Wording<'_, E>
-{
+impl<E: std::error::Error + 'static> ReportFormatter<Node, Versions, String> for Wording<'_, E> {
     type Output = String;
 
     fn format_external(&self, external: &Fact) -> String {
@@ -398,7 +414,7 @@ impl<E: std::error::Error + 'static> ReportFormatter<PackageName, Versions, Stri
     }
 
     fn format_terms(&self, terms: &Terms) -> String {
-        let mut terms: Vec<(&PackageName, &Term<Versions>)> = terms.iter().collect();
+        let mut terms: Vec<(&Node, &Term<Versions>)> = terms.iter().collect();
         terms.sort_by_key(|(package, _)| *package);
 
         let mut conflicting = Vec::new();
@@ -407,7 +423,7 @@ impl<E: std::error::Error + 'static> ReportFormatter<PackageName, Versions, Stri
             match term {
                 // The root is always part of the selection, so it adds nothing
                 // to the list of things that cannot be combined.
-                Term::Positive(_) if package == self.root() => {}
+                Term::Positive(_) if package.name == *self.root() && package.feature.is_none() => {}
                 Term::Positive(set) => conflicting.push(self.within(package, set, "and")),
                 Term::Negative(set) => required.push(self.within(package, set, "or").text),
             }
@@ -451,9 +467,9 @@ impl<E: std::error::Error + 'static> ReportFormatter<PackageName, Versions, Stri
     fn explain_both_ref(
         &self,
         ref_id1: usize,
-        derived1: &Derived<PackageName, Versions, String>,
+        derived1: &Derived<Node, Versions, String>,
         ref_id2: usize,
-        derived2: &Derived<PackageName, Versions, String>,
+        derived2: &Derived<Node, Versions, String>,
         current_terms: &Terms,
     ) -> String {
         let causes = [
@@ -466,7 +482,7 @@ impl<E: std::error::Error + 'static> ReportFormatter<PackageName, Versions, Stri
     fn explain_ref_and_external(
         &self,
         ref_id: usize,
-        derived: &Derived<PackageName, Versions, String>,
+        derived: &Derived<Node, Versions, String>,
         external: &Fact,
         current_terms: &Terms,
     ) -> String {
@@ -484,7 +500,7 @@ impl<E: std::error::Error + 'static> ReportFormatter<PackageName, Versions, Stri
     fn and_explain_ref(
         &self,
         ref_id: usize,
-        derived: &Derived<PackageName, Versions, String>,
+        derived: &Derived<Node, Versions, String>,
         current_terms: &Terms,
     ) -> String {
         let cause = format!("{} ({ref_id})", self.format_terms(&derived.terms));

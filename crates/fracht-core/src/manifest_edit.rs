@@ -1,6 +1,6 @@
 //! Changes to the text of a manifest that keep its comments and layout.
 
-use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
 
 use crate::name::PackageName;
 
@@ -13,7 +13,55 @@ pub enum NewDependency {
     /// `name = "1.2"`
     Requirement(String),
     /// `name = { key = "value", ... }`
-    Table(Vec<(&'static str, String)>),
+    Table(Vec<(&'static str, Value)>),
+}
+
+/// The value of a key in a dependency's table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    Bool(bool),
+    List(Vec<String>),
+}
+
+impl From<String> for Value {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+/// What `fracht add` says about a dependency's features.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FeatureChoices {
+    pub features: Vec<String>,
+    pub no_default_features: bool,
+    pub optional: bool,
+}
+
+impl NewDependency {
+    /// The dependency with the keys that `choices` calls for; a requirement
+    /// becomes a table if there are any.
+    pub fn with(self, choices: &FeatureChoices) -> Self {
+        let mut extra: Vec<(&'static str, Value)> = Vec::new();
+        if choices.optional {
+            extra.push(("optional", Value::Bool(true)));
+        }
+        if !choices.features.is_empty() {
+            extra.push(("features", Value::List(choices.features.clone())));
+        }
+        if choices.no_default_features {
+            extra.push(("default-features", Value::Bool(false)));
+        }
+        if extra.is_empty() {
+            return self;
+        }
+        let mut pairs = match self {
+            Self::Requirement(requirement) => vec![("version", Value::Text(requirement))],
+            Self::Table(pairs) => pairs,
+        };
+        pairs.extend(extra);
+        Self::Table(pairs)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -40,12 +88,35 @@ pub fn add(
         NewDependency::Requirement(requirement) => value(requirement),
         NewDependency::Table(pairs) => {
             let mut inline = InlineTable::new();
-            for (key, text) in pairs {
-                inline.insert(*key, text.as_str().into());
+            for (key, entry) in pairs {
+                let entry: toml_edit::Value = match entry {
+                    Value::Text(text) => text.as_str().into(),
+                    Value::Bool(flag) => (*flag).into(),
+                    Value::List(items) => {
+                        items.iter().map(String::as_str).collect::<Array>().into()
+                    }
+                };
+                inline.insert(*key, entry);
             }
             value(inline)
         }
     };
+    Ok(document.to_string())
+}
+
+pub const FEATURES: &str = "features";
+
+/// Adds `entry` to the list of the feature `feature` under [features],
+/// creating either if it is missing.
+pub fn add_feature_entry(manifest: &str, feature: &str, entry: &str) -> Result<String, EditError> {
+    let mut document: DocumentMut = manifest.parse()?;
+    let item = document.entry(FEATURES).or_insert(Item::Table(Table::new()));
+    let features = item.as_table_mut().ok_or(EditError::NotATable(FEATURES))?;
+    let list = features.entry(feature).or_insert(value(Array::new()));
+    let list = list.as_array_mut().ok_or(EditError::NotATable(FEATURES))?;
+    if !list.iter().any(|known| known.as_str() == Some(entry)) {
+        list.push(entry);
+    }
     Ok(document.to_string())
 }
 
@@ -111,8 +182,8 @@ mod tests {
         assert_eq!(with_fmt, format!("{MANIFEST}fmt = \"10.2.1\"\n"));
 
         let dependency = NewDependency::Table(vec![
-            ("path", "../mock".to_owned()),
-            ("version", "^1".to_owned()),
+            ("path", "../mock".to_owned().into()),
+            ("version", "^1".to_owned().into()),
         ]);
         let with_dev = add(&with_fmt, DEV_DEPENDENCIES, &name("mock"), &dependency).unwrap();
         assert!(
@@ -121,6 +192,31 @@ mod tests {
             ),
             "{with_dev}"
         );
+    }
+
+    #[test]
+    fn features_and_optional_turn_a_requirement_into_a_table() {
+        let choices = FeatureChoices {
+            features: vec!["tls".to_owned(), "zip".to_owned()],
+            no_default_features: true,
+            optional: true,
+        };
+        let dependency = NewDependency::Requirement("3".to_owned()).with(&choices);
+        let added = add(MANIFEST, DEPENDENCIES, &name("ssl"), &dependency).unwrap();
+        assert!(
+            added.ends_with(
+                "ssl = { version = \"3\", optional = true, features = [\"tls\", \"zip\"], default-features = false }\n"
+            ),
+            "{added}"
+        );
+        let plain = NewDependency::Requirement("3".to_owned());
+        assert_eq!(plain.clone().with(&FeatureChoices::default()), plain);
+
+        let switched = add_feature_entry(&added, "ssl", "dep:ssl").unwrap();
+        assert!(switched.ends_with("\n[features]\nssl = [\"dep:ssl\"]\n"), "{switched}");
+        assert_eq!(add_feature_entry(&switched, "ssl", "dep:ssl").unwrap(), switched);
+        let more = add_feature_entry(&switched, "ssl", "zip/fast").unwrap();
+        assert!(more.contains("ssl = [\"dep:ssl\", \"zip/fast\"]"), "{more}");
     }
 
     #[test]

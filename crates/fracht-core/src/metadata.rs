@@ -2,7 +2,6 @@
 //! programs and test programs, and the dependencies `Fracht.lock` records,
 //! as JSON for editors and other tools.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -10,10 +9,10 @@ use serde::Serialize;
 use crate::brand;
 use crate::c_std::CStd;
 use crate::cxx_std::CxxStandard;
-use crate::feature::{FeatureName, FeatureSet};
+use crate::feature::{FeatureName, FeatureSet, Features};
 use crate::layout::{self, Linked, Sources};
 use crate::lockfile::Lockfile;
-use crate::manifest::{Dependency, Manifest, ProfileKind};
+use crate::manifest::{Dependency, DependencySource, Manifest, ProfileKind};
 use crate::target::TargetName;
 
 /// Raised when a key changes its meaning or disappears; new keys leave it alone.
@@ -45,7 +44,7 @@ pub struct Package {
     pub c_std: Option<CStd>,
     /// `[features]` as written, if the package has one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub features: Option<BTreeMap<FeatureName, Vec<FeatureName>>>,
+    pub features: Option<Features>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -146,10 +145,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
             manifest: text(&root.join(brand::MANIFEST_FILE))?,
             cxx_std: manifest.package.cxx_std,
             c_std: manifest.package.c_std,
-            features: declared.map(|declared| {
-                let table = declared.iter().map(|(name, entries)| (name.clone(), entries.to_vec()));
-                table.collect()
-            }),
+            features: declared.cloned(),
         },
         build: Build {
             profile: profile.dir_name(),
@@ -175,8 +171,10 @@ fn dependencies(manifest: &Manifest, lockfile: Option<&Lockfile>) -> Option<Vec<
     let versions = lockfile.versions();
     let recorded = |(name, dependency): (_, &Dependency)| {
         let version = versions.get(name);
-        match dependency {
-            Dependency::Registry { req, .. } => version.is_some_and(|version| req.matches(version)),
+        match &dependency.source {
+            DependencySource::Registry { req, .. } => {
+                version.is_some_and(|version| req.matches(version))
+            }
             _ => version.is_some(),
         }
     };

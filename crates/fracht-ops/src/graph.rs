@@ -6,22 +6,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use fracht_core::activate::{self, Activation, ActivationError};
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::cycle;
-use fracht_core::feature::{FeatureSet, Selection, SelectionError};
-use fracht_core::index::IndexEntry;
+use fracht_core::feature::{FeatureName, FeatureSet};
+use fracht_core::index::{self, IndexEntry};
 use fracht_core::language;
 use fracht_core::lockfile::{
     self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
 };
-use fracht_core::manifest::{Dependency, GitReference};
+use fracht_core::manifest::{Dependency, DependencySource, GitReference};
 use fracht_core::name::{PackageName, package_id};
 use fracht_core::plan::Unit;
-use fracht_core::resolve::{self, Candidate, PackageSource, Request, ResolveError};
+use fracht_core::resolve::{self, Candidate, PackageSource, Request, Requirement, ResolveError};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::target::{CfgFacts, CompilerKind, Target};
-use fracht_core::version::{Version, VersionReq};
+use fracht_core::version::Version;
 
 use crate::builtin::{self, Builtin, BuiltinError};
 use crate::fsx::{self, IoError};
@@ -35,15 +36,53 @@ use crate::vendor::Status;
 #[derive(Debug)]
 pub struct Graph {
     pub nodes: Vec<Node>,
+    /// What `fracht build` builds: the closure of the root's dependencies.
+    pub build: Set,
+    /// What `fracht test` builds: the closure of the root's dependencies and
+    /// dev-dependencies.
+    pub test: Set,
 }
 
 #[derive(Debug)]
 pub struct Node {
     pub package: Package,
     pub origin: Origin,
+    /// Indices into the graph's nodes, as the test set has them.
+    pub dependencies: Vec<usize>,
+    pub dev_dependencies: Vec<usize>,
+}
+
+/// The packages one build reaches, with the root's features as selected.
+#[derive(Clone, Debug, Default)]
+pub struct Set {
+    /// By node; `None` for a node the build does not reach.
+    pub members: Vec<Option<Member>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Member {
+    pub features: FeatureSet,
     /// Indices into the graph's nodes.
     pub dependencies: Vec<usize>,
     pub dev_dependencies: Vec<usize>,
+}
+
+/// What a command needs of the dependencies.
+#[derive(Clone, Copy, Debug)]
+pub struct Need<'a> {
+    /// The root's features that are on.
+    pub features: &'a FeatureSet,
+    /// Every package in the lockfile, rather than those the build and test sets reach.
+    pub everything: bool,
+}
+
+/// The units of a build and its tests: the build's first, with the root at
+/// index 0, then those that the tests need in another form.
+#[derive(Debug)]
+pub struct Units {
+    pub units: Vec<Unit>,
+    /// The root as the tests use it: 0, unless it differs.
+    pub test_root: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +163,8 @@ pub enum GraphError {
     #[error("`{0}` depends on itself\n  remove `{0}` from the dependencies in its {file}", file = brand::MANIFEST_FILE)]
     DependsOnItself(PackageName),
     #[error(transparent)]
+    Activation(#[from] ActivationError),
+    #[error(transparent)]
     Resolve(#[from] ResolveError<Box<GraphError>>),
     #[error(
         "{} is out of date and `--locked` forbids changing it\n  run without `--locked` to update it",
@@ -182,7 +223,7 @@ pub struct Want {
 
 impl Want {
     fn of(dependency: &Dependency, dependent: &Package, root: bool) -> Option<Self> {
-        let Dependency::Registry { registry, .. } = dependency else { return None };
+        let DependencySource::Registry { registry, .. } = &dependency.source else { return None };
         let package = &dependent.manifest.package;
         Some(Self {
             registry: registry.clone().unwrap_or_else(|| DEFAULT_REGISTRY.to_owned()),
@@ -254,7 +295,12 @@ pub fn package_in(
     Ok(package)
 }
 
-pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph, GraphError> {
+pub fn load(
+    root: Package,
+    session: &Session,
+    locking: &Locking,
+    need: Need<'_>,
+) -> Result<Graph, GraphError> {
     let lock_path = root.root.join(brand::LOCK_FILE);
     let recorded = read_lockfile(&lock_path)?;
     let recorded_packages: BTreeMap<PackageName, LockedPackage> = recorded
@@ -297,6 +343,7 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
         root_version: &manifest.package.version,
         cxx_std: manifest.package.cxx_std.map(|std| std.level),
         dependencies: &direct,
+        features: &manifest.features,
         locked: &locked,
     };
     let resolution = loop {
@@ -312,6 +359,19 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
         }
     };
 
+    let name = &manifest.package.name;
+    let candidate = candidate_of(&root);
+    let dev = requirements(manifest.dev_dependencies.iter());
+    let activate = |features: &FeatureSet, dev: Option<&[Requirement]>| {
+        let lookup = |name: &PackageName| resolution.candidates.get(name);
+        activate::activate(name, &candidate, features, dev, lookup)
+    };
+    let every_feature: FeatureSet = manifest.features.names().cloned().collect();
+    let full = activate(&every_feature, Some(&dev))?;
+    refuse_cycles(&full)?;
+    let build = activate(need.features, None)?;
+    let test = activate(need.features, Some(&dev))?;
+
     let mut nodes = vec![Node {
         package: root,
         origin: Origin::Root,
@@ -320,6 +380,10 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
     }];
     let mut lock_entries = Vec::new();
     for (name, version) in &resolution.packages {
+        if !need.everything && !test.packages.contains_key(name) {
+            lock_entries.push(loader.locked_unfetched(name, version)?);
+            continue;
+        }
         let Placed { package, origin, checksum } = loader.fetch(name, version)?;
         let (name, version, source) = (name.clone(), version.clone(), origin.source());
         lock_entries.push(LockedPackage { name, version, source, checksum });
@@ -331,29 +395,13 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
         });
     }
 
-    let index_of = |name: &PackageName| {
-        nodes.iter().position(|node| node.package.manifest.package.name == *name)
-    };
-    let edges: Vec<(Vec<usize>, Vec<usize>)> = nodes
-        .iter()
-        .map(|node| {
-            let manifest = &node.package.manifest;
-            let indices = |dependencies: &BTreeMap<PackageName, Dependency>| {
-                dependencies.keys().filter_map(index_of).collect()
-            };
-            let dev = if node.origin == Origin::Root {
-                indices(&manifest.dev_dependencies)
-            } else {
-                Vec::new()
-            };
-            (indices(&manifest.dependencies), dev)
-        })
-        .collect();
-    for (node, (dependencies, dev_dependencies)) in nodes.iter_mut().zip(edges) {
-        node.dependencies = dependencies;
-        node.dev_dependencies = dev_dependencies;
+    let build = set_of(&nodes, &build);
+    let test = set_of(&nodes, &test);
+    for (node, member) in nodes.iter_mut().zip(&test.members) {
+        let member = member.clone().unwrap_or_default();
+        node.dependencies = member.dependencies;
+        node.dev_dependencies = member.dev_dependencies;
     }
-    refuse_cycles(&nodes)?;
 
     let lockfile = Lockfile::new(lock_entries);
     if recorded.as_ref() != Some(&lockfile) {
@@ -362,19 +410,44 @@ pub fn load(root: Package, session: &Session, locking: &Locking) -> Result<Graph
         }
         fsx::write(&lock_path, lockfile.render())?;
     }
-    Ok(Graph { nodes })
+    Ok(Graph { nodes, build, test })
+}
+
+/// An activation in terms of the graph's nodes.
+fn set_of(nodes: &[Node], activation: &Activation) -> Set {
+    let index_of = |name: &PackageName| {
+        nodes.iter().position(|node| node.package.manifest.package.name == *name)
+    };
+    let members = nodes
+        .iter()
+        .map(|node| {
+            let active = activation.packages.get(&node.package.manifest.package.name)?;
+            Some(Member {
+                features: active.features.clone(),
+                dependencies: active.dependencies.iter().filter_map(index_of).collect(),
+                dev_dependencies: active.dev_dependencies.iter().filter_map(index_of).collect(),
+            })
+        })
+        .collect();
+    Set { members }
 }
 
 /// Development dependencies count too: a static library that the root's
-/// tests link cannot itself need the root, whose library comes first.
-fn refuse_cycles(nodes: &[Node]) -> Result<(), GraphError> {
-    let successors: Vec<Vec<usize>> = nodes
-        .iter()
-        .map(|node| node.dependencies.iter().chain(&node.dev_dependencies).copied().collect())
+/// tests link cannot itself need the root, whose library comes first. So do
+/// the dependencies that some feature switches on.
+fn refuse_cycles(full: &Activation) -> Result<(), GraphError> {
+    let names: Vec<&PackageName> = full.packages.keys().collect();
+    let index_of = |name: &PackageName| names.iter().position(|known| *known == name);
+    let successors: Vec<Vec<usize>> = full
+        .packages
+        .values()
+        .map(|active| {
+            let edges = active.dependencies.iter().chain(&active.dev_dependencies);
+            edges.filter_map(index_of).collect()
+        })
         .collect();
     let Some(cycle) = cycle::find(&successors) else { return Ok(()) };
-    let names: Vec<&PackageName> =
-        cycle.iter().map(|&index| &nodes[index].package.manifest.package.name).collect();
+    let names: Vec<&PackageName> = cycle.iter().map(|&index| names[index]).collect();
     match names.as_slice() {
         [name, _] => Err(GraphError::DependsOnItself((*name).clone())),
         _ => Err(GraphError::Cycle(names.iter().map(ToString::to_string).collect())),
@@ -386,72 +459,149 @@ impl Graph {
         &self.nodes[0].package
     }
 
-    /// The features that are on for each node: for the root those that
-    /// `selection` asks for, for every other package its defaults.
-    pub fn features(&self, selection: &Selection) -> Result<Vec<FeatureSet>, SelectionError> {
-        let root = &self.root().manifest;
-        let mut features = vec![root.features.select(&root.package.name, selection)?];
-        features
-            .extend(self.nodes[1..].iter().map(|node| node.package.manifest.features.defaults()));
-        Ok(features)
-    }
-
     /// The packages as the build planner sees them, all with the settings
     /// for one target, since one compiler builds them all, and each with the
-    /// `features` that are on for it. `own_dir` names the output directory of
-    /// a package that is built from sources that cannot change; it is given
-    /// the package and what [`Graph::fixed_inputs`] says.
+    /// features that are on for it. A package that the tests need with other
+    /// features, or on top of dependencies in another form, is a unit of its
+    /// own. `own_dir` names the output directory of a package that is built
+    /// from sources that cannot change; it is given the package and what
+    /// [`Graph::fixed_inputs`] says. The others go to the plan's output
+    /// directory, or to `test_dir` if the tests need another form of them.
     pub fn units(
         &self,
         target: &Target,
         compiler: CompilerKind,
-        features: &[FeatureSet],
+        test_dir: &Path,
         own_dir: impl Fn(&Node, &str) -> PathBuf,
-    ) -> Result<Vec<Unit>, IoError> {
-        let mut units = Vec::new();
-        let none = FeatureSet::new();
-        for (index, node) in self.nodes.iter().enumerate() {
-            let features = features.get(index).unwrap_or(&none);
-            let facts = CfgFacts { target, compiler, features };
-            let fixed = self.fixed_inputs(index);
-            let mut unit = Unit {
-                dependencies: node.dependencies.clone(),
-                dev_dependencies: node.dev_dependencies.clone(),
-                out_dir: fixed.map(|inputs| own_dir(node, &inputs)),
-                ..node.package.for_target(&facts).unit()
-            };
-            if let (Some(cmake), None) = (&mut unit.cmake, &unit.out_dir) {
-                cmake.inputs = node.package.tracked_files()?;
-            }
-            units.push(unit);
+    ) -> Result<Units, IoError> {
+        let count = self.nodes.len();
+        let mut separate = vec![None; count];
+        for index in 0..count {
+            self.differs(index, &mut separate);
         }
-        Ok(units)
+        let mut build_unit = vec![None; count];
+        let mut next = 0;
+        for (index, member) in self.build.members.iter().enumerate() {
+            if member.is_some() {
+                build_unit[index] = Some(next);
+                next += 1;
+            }
+        }
+        let mut test_unit = build_unit.clone();
+        for (index, member) in self.test.members.iter().enumerate() {
+            if member.is_some() && separate[index] == Some(true) {
+                test_unit[index] = Some(next);
+                next += 1;
+            } else if member.is_none() {
+                test_unit[index] = None;
+            }
+        }
+        let root_separate = separate[0] == Some(true);
+        let mapped = |indices: &[usize], to: &[Option<usize>]| -> Vec<usize> {
+            indices.iter().filter_map(|&index| to[index]).collect()
+        };
+
+        let mut units = Vec::new();
+        let variants = [(&self.build, &build_unit, false), (&self.test, &test_unit, true)];
+        for (set, numbering, is_test) in variants {
+            for (index, member) in set.members.iter().enumerate() {
+                let Some(member) = member else { continue };
+                if is_test && separate[index] != Some(true) {
+                    continue;
+                }
+                let node = &self.nodes[index];
+                let facts = CfgFacts { target, compiler, features: &member.features };
+                let fixed = self.fixed_inputs(set, index);
+                let out_dir = match &fixed {
+                    Some(inputs) => Some(own_dir(node, inputs)),
+                    // Only where both forms are built do they need two places.
+                    None => (is_test && self.build.members[index].is_some())
+                        .then(|| test_dir.to_owned()),
+                };
+                let dev = match (index, is_test, root_separate) {
+                    (0, true, _) | (0, false, false) => {
+                        let test_member = self.test.members[0].as_ref();
+                        mapped(test_member.map_or(&[], |m| &m.dev_dependencies), &test_unit)
+                    }
+                    _ => Vec::new(),
+                };
+                let mut unit = Unit {
+                    dependencies: mapped(&member.dependencies, numbering),
+                    dev_dependencies: dev,
+                    out_dir,
+                    ..node.package.for_target(&facts).unit()
+                };
+                if let (Some(cmake), None) = (&mut unit.cmake, &fixed) {
+                    cmake.inputs = node.package.tracked_files()?;
+                }
+                units.push(unit);
+            }
+        }
+        Ok(Units { units, test_root: test_unit[0].unwrap_or(0) })
     }
 
-    /// Names the package and everything it depends on, a [`fixed_input`]
-    /// line each, or is `None` if any of them has a source that can change.
-    fn fixed_inputs(&self, index: usize) -> Option<String> {
+    /// Whether the tests need the node in another form than the build:
+    /// because the build does not reach it, its features differ, or a
+    /// dependency differs. Memoized in `separate`; the graph has no cycles.
+    fn differs(&self, index: usize, separate: &mut Vec<Option<bool>>) -> bool {
+        if let Some(known) = separate[index] {
+            return known;
+        }
+        let differs = match (&self.build.members[index], &self.test.members[index]) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(build), Some(test)) => {
+                build
+                    != &Member { dev_dependencies: build.dev_dependencies.clone(), ..test.clone() }
+                    || test
+                        .dependencies
+                        .iter()
+                        .any(|&dependency| self.differs(dependency, separate))
+            }
+        };
+        separate[index] = Some(differs);
+        differs
+    }
+
+    /// Names the package and everything it depends on in `set`, a
+    /// [`fixed_input`] line each, or is `None` if any of them has a source
+    /// that can change.
+    fn fixed_inputs(&self, set: &Set, index: usize) -> Option<String> {
         let mut closure = BTreeSet::new();
         let mut pending = vec![index];
         while let Some(next) = pending.pop() {
             if closure.insert(next) {
-                pending.extend(&self.nodes[next].dependencies);
+                let member = set.members.get(next).and_then(Option::as_ref);
+                pending.extend(member.into_iter().flat_map(|member| &member.dependencies));
             }
         }
         let mut inputs = String::new();
-        for node in closure.into_iter().map(|member| &self.nodes[member]) {
+        for member in closure {
+            let node = &self.nodes[member];
             let package = &node.package.manifest.package;
-            inputs.push_str(&fixed_input(&package.name, &package.version, &node.origin)?);
+            let features = set.members.get(member).and_then(Option::as_ref);
+            let features = features.map(|member| &member.features);
+            inputs.push_str(&fixed_input(&package.name, &package.version, &node.origin, features)?);
         }
         Some(inputs)
     }
 }
 
-/// `<name> <version> <source>`, with the source as the lockfile records it;
-/// `None` for a package whose source can change.
-fn fixed_input(name: &PackageName, version: &Version, origin: &Origin) -> Option<String> {
+/// `<name> <version> <source>`, with the source as the lockfile records it,
+/// and the features that are on, if any; `None` for a package whose source
+/// can change.
+fn fixed_input(
+    name: &PackageName,
+    version: &Version,
+    origin: &Origin,
+    features: Option<&FeatureSet>,
+) -> Option<String> {
     let source = origin.source().filter(|_| origin.is_immutable())?;
-    Some(format!("{name} {version} {source}\n"))
+    let features = features.filter(|features| !features.is_empty()).map(|features| {
+        let names: Vec<&str> = features.iter().map(FeatureName::as_str).collect();
+        format!(" features={}", names.join(","))
+    });
+    Some(format!("{name} {version} {source}{}\n", features.unwrap_or_default()))
 }
 
 /// Every version the sources offer for a package that no manifest mentions
@@ -500,8 +650,8 @@ pub fn read_lockfile(path: &Path) -> Result<Option<Lockfile>, GraphError> {
 
 fn requirements<'a>(
     dependencies: impl Iterator<Item = (&'a PackageName, &'a Dependency)>,
-) -> Vec<(PackageName, VersionReq)> {
-    dependencies.map(|(name, dependency)| (name.clone(), dependency.requirement())).collect()
+) -> Vec<Requirement> {
+    dependencies.map(|(name, dependency)| Requirement::of(name, dependency)).collect()
 }
 
 fn candidate_of(package: &Package) -> Candidate {
@@ -510,6 +660,7 @@ fn candidate_of(package: &Package) -> Candidate {
         version: manifest.package.version.clone(),
         cxx_std: language::offered_cxx_std(manifest, &package.sources).map(|std| std.level),
         dependencies: requirements(manifest.dependencies.iter()),
+        features: manifest.features.clone(),
         yanked: false,
     }
 }
@@ -588,32 +739,32 @@ impl<'a> Loader<'a> {
                 }
                 continue;
             }
-            let locked_commit = match dependency {
-                Dependency::Git { url, reference, .. } => {
+            let locked_commit = match &dependency.source {
+                DependencySource::Git { url, reference, .. } => {
                     self.locked_commit(name, url, reference)?
                 }
                 _ => None,
             };
-            let vendored = match dependency {
-                Dependency::Git { .. } if locked_commit.is_none() => None,
+            let vendored = match &dependency.source {
+                DependencySource::Git { .. } if locked_commit.is_none() => None,
                 _ => self.vendored(name),
             };
-            let (dir, origin, checksum) = match (dependency, vendored) {
-                (Dependency::Registry { .. }, _) => continue,
-                (Dependency::Path { path, .. }, _) => {
+            let (dir, origin, checksum) = match (&dependency.source, vendored) {
+                (DependencySource::Registry { .. }, _) => continue,
+                (DependencySource::Path { path, .. }, _) => {
                     (path_dependency_dir(&dependent.root, path), Origin::Path, None)
                 }
                 (_, Some((dir, locked))) => {
                     (dir, Origin::Vendored(locked.source.clone()), locked.checksum.clone())
                 }
-                (Dependency::Url { url, sha256 }, None) => {
+                (DependencySource::Url { url, sha256 }, None) => {
                     let dir = self
                         .session
                         .url_source(url, sha256)
                         .map_err(|source| GraphError::Url { name: name.clone(), source })?;
                     (dir, Origin::Url(url.clone()), Some(sha256.clone()))
                 }
-                (Dependency::Git { url, reference, .. }, None) => {
+                (DependencySource::Git { url, reference, .. }, None) => {
                     let checkout =
                         git::checkout(self.session, url, reference, locked_commit.as_deref())
                             .map_err(|source| GraphError::Git { name: name.clone(), source })?;
@@ -780,7 +931,8 @@ impl<'a> Loader<'a> {
                         entries.iter().any(|entry| entry.vers == locked.version)
                     })
                 };
-                for entry in client.entries(name, cache_suffices)? {
+                let entries = client.entries(name, cache_suffices)?;
+                for entry in entries.into_iter().filter(|entry| entry.v <= index::FORMAT) {
                     for dependency in &entry.deps {
                         // Without a registry of its own, a dependency comes from where its dependent does.
                         let want = Want {
@@ -801,8 +953,15 @@ impl<'a> Loader<'a> {
                         dependencies: entry
                             .deps
                             .iter()
-                            .map(|dependency| (dependency.name.clone(), dependency.req.clone()))
+                            .map(|dependency| Requirement {
+                                name: dependency.name.clone(),
+                                req: dependency.req.clone(),
+                                optional: dependency.optional,
+                                features: dependency.features.clone(),
+                                default_features: dependency.default_features,
+                            })
                             .collect(),
+                        features: entry.features.clone(),
                         yanked: entry.yanked,
                     });
                     listed.push((
@@ -832,6 +991,7 @@ impl<'a> Loader<'a> {
                         version: version.clone(),
                         cxx_std: Some(package.cxx_std),
                         dependencies: Vec::new(),
+                        features: Default::default(),
                         yanked: false,
                     });
                     listed.push((version, Listed::Builtin(package)));
@@ -873,21 +1033,7 @@ impl<'a> Loader<'a> {
                 checksum: None,
             },
             Listed::Registry { registry, entry } => {
-                let unchanged = recorded
-                    .and_then(|locked| locked.checksum.as_ref())
-                    .is_none_or(|checksum| *checksum == entry.sha256);
-                let from_same = recorded.is_none_or(|locked| {
-                    locked.source == Some(LockedSource::Registry(registry.clone()))
-                });
-                if let (false, true, Some(locked)) = (unchanged, from_same, recorded) {
-                    return Err(GraphError::ChecksumChanged {
-                        name: name.clone(),
-                        version: version.clone(),
-                        registry,
-                        recorded: locked.checksum.clone().unwrap_or_else(|| entry.sha256.clone()),
-                        found: entry.sha256,
-                    });
-                }
+                self.check_checksum(name, version, &registry, &entry)?;
                 // `list` created the client for every registry it listed from.
                 let Some(client) = self.client(&registry)? else {
                     return Err(GraphError::NotADependency(name.clone()));
@@ -897,6 +1043,77 @@ impl<'a> Loader<'a> {
                     origin: Origin::Registry(registry),
                     checksum: Some(entry.sha256),
                 }
+            }
+        })
+    }
+}
+
+impl Loader<'_> {
+    fn check_checksum(
+        &self,
+        name: &PackageName,
+        version: &Version,
+        registry: &str,
+        entry: &IndexEntry,
+    ) -> Result<(), GraphError> {
+        let recorded = self.recorded_at(name, version);
+        let unchanged = recorded
+            .and_then(|locked| locked.checksum.as_ref())
+            .is_none_or(|checksum| *checksum == entry.sha256);
+        let from_same = recorded.is_none_or(|locked| {
+            locked.source == Some(LockedSource::Registry(registry.to_owned()))
+        });
+        if let (false, true, Some(locked)) = (unchanged, from_same, recorded) {
+            return Err(GraphError::ChecksumChanged {
+                name: name.clone(),
+                version: version.clone(),
+                registry: registry.to_owned(),
+                recorded: locked.checksum.clone().unwrap_or_else(|| entry.sha256.clone()),
+                found: entry.sha256.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn recorded_at(&self, name: &PackageName, version: &Version) -> Option<&LockedPackage> {
+        self.recorded
+            .get(name)
+            .filter(|locked| locked.version == *version && !self.locking.refreshes(name))
+    }
+
+    /// The lockfile's entry for a package that this build does not need,
+    /// from what its source said without downloading it.
+    fn locked_unfetched(
+        &self,
+        name: &PackageName,
+        version: &Version,
+    ) -> Result<LockedPackage, GraphError> {
+        let entry = |source, checksum| LockedPackage {
+            name: name.clone(),
+            version: version.clone(),
+            source,
+            checksum,
+        };
+        if let Some(placed) = self.placed.get(name) {
+            return Ok(entry(placed.origin.source(), placed.checksum.clone()));
+        }
+        let listings = self.listings.borrow();
+        let listed = listings
+            .get(name)
+            .and_then(|versions| versions.iter().find(|(listed, _)| listed == version));
+        let Some((_, listed)) = listed else {
+            return Err(GraphError::NotADependency(name.clone()));
+        };
+        let recorded = self.recorded_at(name, version);
+        Ok(match listed {
+            Listed::Vendored { .. } => entry(
+                recorded.and_then(|locked| locked.source.clone()),
+                recorded.and_then(|locked| locked.checksum.clone()),
+            ),
+            Listed::Builtin(_) => entry(Some(LockedSource::Builtin), None),
+            Listed::Registry { registry, entry: line } => {
+                self.check_checksum(name, version, registry, line)?;
+                entry(Some(LockedSource::Registry(registry.clone())), Some(line.sha256.clone()))
             }
         })
     }
@@ -932,8 +1149,19 @@ mod tests {
             reference: GitReference::Tag("10.2.1".to_owned()),
             commit: "abc".to_owned(),
         };
-        let input = |origin| fixed_input(&name, &version, &origin);
+        let input = |origin| fixed_input(&name, &version, &origin, None);
         assert_eq!(input(Origin::Registry("default".to_owned())).unwrap(), "fmt 10.2.1 default\n");
+        let features: FeatureSet = ["std".parse().unwrap(), "fast".parse().unwrap()].into();
+        let registry = Origin::Registry("default".to_owned());
+        assert_eq!(
+            fixed_input(&name, &version, &registry, Some(&features)).unwrap(),
+            "fmt 10.2.1 default features=fast,std\n"
+        );
+        let none = FeatureSet::new();
+        assert_eq!(
+            fixed_input(&name, &version, &registry, Some(&none)).unwrap(),
+            "fmt 10.2.1 default\n"
+        );
         assert_eq!(input(Origin::Builtin).unwrap(), "fmt 10.2.1 builtin\n");
         assert_eq!(
             input(Origin::Git(git)).unwrap(),

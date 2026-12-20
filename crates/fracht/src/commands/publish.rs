@@ -1,5 +1,5 @@
 use fracht_core::layout;
-use fracht_core::manifest::Dependency;
+use fracht_core::manifest::DependencySource;
 use fracht_core::name::PackageName;
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
@@ -103,7 +103,9 @@ pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
         .manifest
         .dependencies
         .iter()
-        .filter(|(_, dependency)| matches!(dependency, Dependency::Registry { registry: None, .. }))
+        .filter(|(_, dependency)| {
+            matches!(dependency.source, DependencySource::Registry { registry: None, .. })
+        })
         .map(|(name, _)| name.as_str())
         .collect();
     if args.registry != DEFAULT_REGISTRY && !unnamed.is_empty() {
