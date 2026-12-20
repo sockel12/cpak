@@ -176,11 +176,35 @@ impl Assert {
         &self.stdout
     }
 
+    pub fn stderr(&self) -> &str {
+        &self.stderr
+    }
+
     /// Standard output as one JSON document.
     #[track_caller]
     pub fn stdout_json(&self) -> serde_json::Value {
         serde_json::from_str(&self.stdout)
             .unwrap_or_else(|error| panic!("stdout is not JSON: {error}\n{}", self.report()))
+    }
+
+    /// Standard output as JSON lines that end with the line of a finished
+    /// build, which comes once.
+    #[track_caller]
+    pub fn json_lines(&self, success: bool) -> Vec<serde_json::Value> {
+        assert!(self.stdout.ends_with('\n'), "stdout does not end a line\n{}", self.report());
+        let lines: Vec<serde_json::Value> = self
+            .stdout
+            .lines()
+            .map(|line| {
+                serde_json::from_str(line)
+                    .unwrap_or_else(|error| panic!("not JSON: {error}: {line}\n{}", self.report()))
+            })
+            .collect();
+        let finished = serde_json::json!({"reason": "build-finished", "success": success});
+        assert_eq!(lines.last(), Some(&finished), "{}", self.report());
+        let count = lines.iter().filter(|line| line["reason"] == "build-finished").count();
+        assert_eq!(count, 1, "{}", self.report());
+        lines
     }
 
     pub fn code(&self) -> Option<i32> {

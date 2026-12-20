@@ -5,13 +5,17 @@
 //!
 //! A source file is "compiled" by looking at its preprocessor lines only:
 //! `#error` fails, `#warning` warns, and quoted includes that resolve end up
-//! in the dependency file. A "linked" program is a copy of this executable,
+//! in the dependency file. A line `// fakecc stderr: <text>` has the
+//! compiler print the text, with `$SOURCE` replaced by the source's path, so
+//! that a test can give it the words of a real compiler. A line
+//! `// fakecc link error: <text>` goes into the object, and linking it fails
+//! with the text. A "linked" program is a copy of this executable,
 //! which prints its name, arguments and directory when run, and fails if its name is
 //! in the comma-separated list of [`FAILING_PROGRAMS`] and aborts if it is
 //! in [`ABORTING_PROGRAMS`]. A compiler made with [`Identity::foreign`]
 //! "links" a program that no system can execute instead.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -35,6 +39,8 @@ pub const ABORTING_PROGRAMS: &str = "FAKECC_ABORTING_PROGRAMS";
 const IDENTITY_FILE: &str = "fakecc.json";
 const LOG_FILE: &str = "invocations.jsonl";
 const ARCHIVER: &str = "ar";
+const STDERR: &str = "// fakecc stderr:";
+const LINK_ERROR: &str = "// fakecc link error:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -107,9 +113,18 @@ pub struct Invocation {
     pub program: String,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    /// The variables of the environment that choose a language: `LANG`, `LANGUAGE` and `LC_*`.
+    pub locale: BTreeMap<String, String>,
 }
 
 impl Invocation {
+    pub(crate) fn new(program: String, args: Vec<String>, cwd: PathBuf) -> Self {
+        let locale = std::env::vars()
+            .filter(|(name, _)| name.starts_with("LC_") || name.starts_with("LANG"))
+            .collect();
+        Self { program, args, cwd, locale }
+    }
+
     /// The value following `flag`, e.g. the output path for `-o`.
     pub fn value_of(&self, flag: &str) -> Option<&str> {
         let position = self.args.iter().position(|arg| arg == flag)?;
@@ -408,7 +423,7 @@ impl Identity {
         match (args.iter().any(|arg| arg == "-c"), value_of(args, "-o")) {
             (true, Some(output)) => compile(args, Path::new(output)),
             (false, Some(output)) if self.foreign => link_foreign(Path::new(output)),
-            (false, Some(output)) => link(Path::new(output)),
+            (false, Some(output)) => link(args, Path::new(output)),
             _ => Reply::default(),
         }
     }
@@ -436,7 +451,19 @@ fn archive(args: &[String]) -> Reply {
     Reply::default()
 }
 
-fn link(output: &Path) -> Reply {
+fn link(args: &[String], output: &Path) -> Reply {
+    let errors: String = args
+        .iter()
+        .filter(|arg| arg.ends_with(".o"))
+        .filter_map(|object| fs::read_to_string(object).ok())
+        .flat_map(|text| {
+            let lines = text.lines().filter_map(|line| line.strip_prefix(LINK_ERROR));
+            lines.map(|line| format!("{}\n", line.trim())).collect::<Vec<_>>()
+        })
+        .collect();
+    if !errors.is_empty() {
+        return Reply::failing(errors + "collect2: error: ld returned 1 exit status\n");
+    }
     let _ = fs::remove_file(output);
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).expect("create output directory");
@@ -490,7 +517,16 @@ fn compile(args: &[String], output: &Path) -> Reply {
     };
 
     let mut reply = Reply::default();
+    let mut object = String::from("fakecc object\n");
     for (index, line) in text.lines().enumerate() {
+        if let Some(printed) = line.trim_start().strip_prefix(STDERR) {
+            reply
+                .stderr
+                .push_str(&format!("{}\n", printed.trim_start().replace("$SOURCE", source)));
+        }
+        if let Some(error) = line.trim_start().strip_prefix(LINK_ERROR) {
+            object.push_str(&format!("{LINK_ERROR} {}\n", error.trim()));
+        }
         let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
         let line = index + 1;
         if let Some(message) = directive.and_then(|rest| rest.strip_prefix("error")) {
@@ -504,7 +540,7 @@ fn compile(args: &[String], output: &Path) -> Reply {
         return reply;
     }
 
-    write_output(output, "fakecc object\n");
+    write_output(output, object);
     if let Some(depfile) = value_of(args, "-MF") {
         let mut headers = BTreeSet::new();
         collect_headers(Path::new(source), &search_dirs(args), &mut headers);
@@ -582,7 +618,7 @@ pub fn main() -> ExitCode {
         text
     };
     let reply = identity.reply(&program, &args, stdin);
-    record(dir, &Invocation { program, args, cwd: std::env::current_dir().unwrap_or_default() });
+    record(dir, &Invocation::new(program, args, std::env::current_dir().unwrap_or_default()));
 
     print!("{}", reply.stdout);
     eprint!("{}", reply.stderr);

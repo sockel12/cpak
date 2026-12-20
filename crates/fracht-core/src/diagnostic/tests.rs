@@ -243,24 +243,24 @@ fn real_outputs_are_read_as_expected_and_nothing_is_lost() {
     }
 }
 
-fn only_diagnostic(text: &str) -> Diagnostic {
-    match &read_sample(text)[..] {
-        [Item::Diagnostic(diagnostic), ..] => diagnostic.clone(),
-        other => panic!("{other:?}"),
-    }
+fn first_diagnostic(text: &str) -> Option<Diagnostic> {
+    read_sample(text).into_iter().find_map(|item| match item {
+        Item::Diagnostic(diagnostic) => Some(diagnostic),
+        Item::Text(_) => None,
+    })
 }
 
 #[test]
 fn rendered_holds_the_context_before_and_the_lines_after() {
-    let include = only_diagnostic(include_str!("samples/gcc13-include.txt"));
+    let include = first_diagnostic(include_str!("samples/gcc13-include.txt")).unwrap();
     assert!(include.rendered.starts_with("In file included from /work/include/outer.hpp:1,\n"));
     assert!(include.rendered.contains("inner.hpp: In function 'int inner()':\n"));
     assert!(include.rendered.ends_with("      |                          ^~~~~~\n"));
 
-    let template = only_diagnostic(include_str!("samples/gcc13-template.txt"));
+    let template = first_diagnostic(include_str!("samples/gcc13-template.txt")).unwrap();
     assert!(template.rendered.starts_with("/work/src/template.cpp: In instantiation of"));
 
-    let fatal = only_diagnostic(include_str!("samples/gcc13-fatal.txt"));
+    let fatal = first_diagnostic(include_str!("samples/gcc13-fatal.txt")).unwrap();
     assert!(fatal.rendered.ends_with("compilation terminated.\n"));
 }
 
@@ -280,7 +280,7 @@ fn colors_do_not_reach_the_text() {
 #[test]
 fn a_diagnostic_without_column_has_none() {
     let text = "a.cpp: In function 'int main()':\na.cpp:3: warning: unused variable 'x'\n";
-    let diagnostic = only_diagnostic(text);
+    let diagnostic = first_diagnostic(text).unwrap();
     assert_eq!(diagnostic.place, Place { file: "/work/a.cpp".into(), line: 3, column: None });
     assert_eq!(diagnostic.rendered, text);
 }
@@ -299,7 +299,7 @@ fn a_bracket_is_an_option_only_if_it_looks_like_one() {
 
 #[test]
 fn a_note_without_a_diagnostic_before_stands_alone() {
-    let diagnostic = only_diagnostic("a.cpp:1:9: note: '#pragma message: hello'\n");
+    let diagnostic = first_diagnostic("a.cpp:1:9: note: '#pragma message: hello'\n").unwrap();
     assert_eq!(diagnostic.severity, Severity::Note);
     assert!(diagnostic.notes.is_empty());
 }
