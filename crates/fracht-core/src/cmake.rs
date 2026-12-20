@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cxx_std::CxxStd;
 use crate::layout;
-use crate::toolchain::Toolchain;
+use crate::toolchain::{Driver, Toolchain};
 
 pub const PROGRAM: &str = "cmake";
 pub const LISTS_FILE: &str = "CMakeLists.txt";
@@ -50,7 +50,7 @@ pub struct ToolchainFile<'a> {
 
 impl ToolchainFile<'_> {
     pub fn render(&self) -> String {
-        let Toolchain { cxx, cxx_args, cc, cc_args, ar, .. } = self.toolchain;
+        let Toolchain { cxx, cc, ar, .. } = self.toolchain;
         let flags = quoted(&self.flags.join(" "));
         let prefixes = quoted(&list(self.prefix_path.iter().map(|path| path.to_string_lossy())));
         let mut text = String::from(HEADER);
@@ -59,12 +59,12 @@ impl ToolchainFile<'_> {
             text.push_str(&format!("set({name} {value}{cache})\n"));
         };
         // CMake takes arguments the compiler cannot do without as further list items.
-        let compiler = |program: &Path, args: &[String]| {
-            let args = args.iter().map(|arg| format!(" {}", quoted(arg)));
-            std::iter::once(quoted_path(program)).chain(args).collect::<String>()
+        let compiler = |driver: &Driver| {
+            let args = driver.args.iter().map(|arg| format!(" {}", quoted(arg)));
+            std::iter::once(quoted_path(&driver.program)).chain(args).collect::<String>()
         };
-        set("CMAKE_C_COMPILER", &compiler(cc, cc_args), "");
-        set("CMAKE_CXX_COMPILER", &compiler(cxx, cxx_args), "");
+        set("CMAKE_C_COMPILER", &compiler(cc), "");
+        set("CMAKE_CXX_COMPILER", &compiler(cxx), "");
         set("CMAKE_AR", &quoted_path(ar), "FILEPATH");
         set("CMAKE_CXX_STANDARD", self.cxx_std.year(), "");
         set("CMAKE_CXX_STANDARD_REQUIRED", "ON", "");
@@ -198,6 +198,7 @@ pub fn version_at_least(found: &str, minimum: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::Triple;
     use crate::toolchain::{CompilerId, Vendor};
 
     #[test]
@@ -213,13 +214,11 @@ mod tests {
     #[test]
     fn toolchain_file_carries_compiler_standard_profile_and_prefixes() {
         let toolchain = Toolchain {
-            cxx: "/tc/g++".into(),
-            cxx_args: Vec::new(),
-            cc: "/tc/gcc".into(),
-            cc_args: Vec::new(),
+            cxx: Driver::new("/tc/g++".into()),
+            cc: Driver::new("/tc/gcc".into()),
             ar: "/tc/ar".into(),
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
-            target: "x86_64-pc-linux-gnu".to_owned(),
+            target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
             std_flag: "-std=c++17".to_owned(),
             std_complete: true,
         };
@@ -248,8 +247,7 @@ mod tests {
         assert!(!text.contains("LINKER_FLAGS"), "{text}");
 
         let launched = Toolchain {
-            cxx: "/usr/bin/ccache".into(),
-            cxx_args: vec!["g++".to_owned()],
+            cxx: Driver { program: "/usr/bin/ccache".into(), args: vec!["g++".to_owned()] },
             ..toolchain.clone()
         };
         let text = ToolchainFile {

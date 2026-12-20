@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use fracht_core::cxx_std::CxxStd;
+use fracht_core::target::Triple;
 use fracht_core::toolchain::{self, CompilerId, Driver, Toolchain, Vendor};
 
 const CXX_NAMES: [&str; 3] = ["c++", "g++", "clang++"];
@@ -186,18 +187,8 @@ pub fn detect(env: &Env, required: CxxStd) -> Result<Toolchain, DetectError> {
             .or_else(|| env.find(OsStr::new("ar")))
             .unwrap_or_else(|| PathBuf::from("ar")),
     };
-    let target = run(&cxx, &["-dumpmachine"], "")?.stdout.trim().to_owned();
-    Ok(Toolchain {
-        cxx: cxx.program,
-        cxx_args: cxx.args,
-        cc: cc.program,
-        cc_args: cc.args,
-        ar,
-        id,
-        target,
-        std_flag,
-        std_complete: complete,
-    })
+    let target = Triple::new(run(&cxx, &["-dumpmachine"], "")?.stdout.trim().to_owned());
+    Ok(Toolchain { cxx, cc, ar, id, target, std_flag, std_complete: complete })
 }
 
 /// The newest standard the compiler knows under its final name, for choosing

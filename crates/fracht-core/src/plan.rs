@@ -492,16 +492,12 @@ impl Planner<'_> {
         args.extend(["-MD".to_owned(), "-MF".to_owned(), path_arg(&depfile)]);
         args.extend(["-c".to_owned(), path_arg(&source_path), "-o".to_owned(), path_arg(&object)]);
 
-        let (program, first) = if is_c {
-            (toolchain.cc.clone(), &toolchain.cc_args)
-        } else {
-            (toolchain.cxx.clone(), &toolchain.cxx_args)
-        };
-        let args = first.iter().cloned().chain(args).collect();
+        let driver = toolchain.driver(is_c);
+        let args = driver.args.iter().cloned().chain(args).collect();
         self.push(Action {
             step: Step::Compile { source: source_path.clone() },
             subject: format!("{} {source}", unit.label()),
-            command: CommandSpec { program, args, cwd: unit.root.clone() },
+            command: CommandSpec { program: driver.program.clone(), args, cwd: unit.root.clone() },
             inputs: vec![source_path],
             output: object,
             depfile: Some(depfile),
@@ -558,18 +554,13 @@ impl Planner<'_> {
         args.extend(["-o".to_owned(), path_arg(output)]);
 
         let file_name = output.file_name().unwrap_or_default().to_string_lossy();
-        let toolchain = input.toolchain;
-        let (program, driver_args) = if c_only {
-            (&toolchain.cc, &toolchain.cc_args)
-        } else {
-            (&toolchain.cxx, &toolchain.cxx_args)
-        };
+        let driver = input.toolchain.driver(c_only);
         self.push(Action {
             step: Step::Link,
             subject: file_name.to_string(),
             command: CommandSpec {
-                program: program.clone(),
-                args: driver_args.iter().cloned().chain(args).collect(),
+                program: driver.program.clone(),
+                args: driver.args.iter().cloned().chain(args).collect(),
                 cwd: root.root.clone(),
             },
             inputs,
@@ -737,17 +728,16 @@ fn path_arg(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::manifest::{Manifest, ProfileKind};
-    use crate::toolchain::{CompilerId, Vendor};
+    use crate::target::Triple;
+    use crate::toolchain::{CompilerId, Driver, Vendor};
 
     fn toolchain() -> Toolchain {
         Toolchain {
-            cxx: "/tc/g++".into(),
-            cxx_args: Vec::new(),
-            cc: "/tc/gcc".into(),
-            cc_args: Vec::new(),
+            cxx: Driver::new("/tc/g++".into()),
+            cc: Driver::new("/tc/gcc".into()),
             ar: "/tc/ar".into(),
             id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
-            target: "x86_64-pc-linux-gnu".to_owned(),
+            target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
             std_flag: "-std=c++17".to_owned(),
             std_complete: true,
         }
@@ -856,9 +846,10 @@ mod tests {
         let cpp_main = Unit { main: Some("src/main.cpp".to_owned()), ..app.clone() };
         assert_eq!(linker(&[cpp_main, c_unit("zlib", vec![])]), Path::new("/tc/g++"));
 
+        let args = |args: [&str; 2]| args.map(str::to_owned).to_vec();
         let toolchain = Toolchain {
-            cxx_args: vec!["-m32".to_owned(), "-cxx".to_owned()],
-            cc_args: vec!["-m32".to_owned(), "-cc".to_owned()],
+            cxx: Driver { args: args(["-m32", "-cxx"]), ..toolchain().cxx },
+            cc: Driver { args: args(["-m32", "-cc"]), ..toolchain().cc },
             ..toolchain()
         };
         let plan = plan(&PlanInput {
