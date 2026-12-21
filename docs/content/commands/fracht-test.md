@@ -34,6 +34,8 @@ error: 1 of 2 test programs failed
   build/dev/bin/app-tests (exit status: 1)
 ```
 
+In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), the test programs get the variables of the run environment Conan generated, as `fracht run` gives them to programs.
+
 Before compiling, it checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/` as well as in `include/`, `src/` and the sources of `[[bin]]`.
 
 What `FILTER` becomes depends on the package's test framework:

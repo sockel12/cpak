@@ -26,6 +26,8 @@ error: package `app` has several programs: app, pack, zip, pe_pack
 
 A package without any program has nothing to run, and the command fails.
 
+The program gets fracht's environment. In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), it also gets the variables of the run environment Conan generated, such as `LD_LIBRARY_PATH` or `QT_PLUGIN_PATH`, as after `source conanrun.sh`; see [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}).
+
 With `--target`, the program is `build/target/<triple>/<profile>/bin/<name>`. If this machine cannot execute it, the error says that it was built for that target and where it is; see [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}).
 
 ## Options

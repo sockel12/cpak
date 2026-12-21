@@ -65,8 +65,9 @@ Programs go to `build/dev/bin/<name>`, the test program to `build/dev/bin/<name>
 ## What not to do
 
 - Do not edit `Fracht.lock`. `fracht add`, `fracht remove`, `fracht update` and `fracht build` write it. Commit it.
-- Do not write into `build/dev/`, `build/release/`, `build/target/`, `build/package/` or `build/compile_commands.json`; fracht owns them and `fracht clean` removes them. See [Build output]({{< relref "reference/build-output.md" >}}).
+- Do not write into `build/dev/`, `build/release/`, `build/target/`, `build/package/`, `build/conan/` or `build/compile_commands.json`; fracht owns them and `fracht clean` removes them. See [Build output]({{< relref "reference/build-output.md" >}}).
 - Do not edit files in `vendor/`. `fracht vendor` writes them; a changed copy is not used, and the build warns and takes the package from its source.
+- Do not run `conan install` for a package with `[conan]`; `fracht build` runs it when the conanfile or the profile changed. Only a binary that Conan reports as missing needs `--build=missing` once, with the command fracht shows.
 - Do not run `fracht publish` or `fracht yank` unless asked. They change a shared registry.
 - Do not keep a copy such as `src/app_old.cpp` next to the original: every source in `src/` is compiled. `exclude` under `[build]` leaves a file out.
 
@@ -118,7 +119,7 @@ error: Fracht.lock is out of date and `--locked` forbids changing it
   run without `--locked` to update it
 ```
 
-A system dependency that is missing. Install the development package of the library, or add the directory of its `.pc` file to `PKG_CONFIG_PATH`. Never set `LD_LIBRARY_PATH`: fracht gives programs the run paths of the libraries they use. See [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}}):
+A system dependency that is missing. Install the development package of the library, or add the directory of its `.pc` file to `PKG_CONFIG_PATH`; if the package has `[conan]`, add the library to its conanfile instead. Never set `LD_LIBRARY_PATH` and never source a Conan `activate.sh` or `conanrun.sh`: fracht gives programs the run paths of the libraries they use and, with `[conan]`, Conan's run environment. See [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}}) and [`[conan]`]({{< relref "reference/manifest.md#conan" >}}):
 
 ```text
 error: system dependency `zlib` of package `app` was not found

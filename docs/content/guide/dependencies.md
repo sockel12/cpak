@@ -138,32 +138,64 @@ $ PKG_CONFIG_PATH=$(brew --prefix zlib)/lib/pkgconfig fracht run
 
 If the library is missing or too old, `fracht build` stops before compiling and lists the directories it searched; see [the manifest]({{< relref "reference/manifest.md#system-dependencies" >}}).
 
-Libraries built by [Conan](https://conan.io/) are found the same way. In Conan 2, a `conanfile.txt` with
+### Libraries from Conan
+
+Libraries that [Conan](https://conan.io/) provides come in through `[conan]`: fracht runs `conan install` itself and searches the `.pc` files Conan generates first. Keep the conanfile you have:
 
 ```ini
+# conanfile.txt
 [requires]
 fmt/11.0.2
+zlib/1.3.1
 
-[generators]
-PkgConfigDeps
+[options]
+*:shared=True
 ```
 
-and `conan install . --output-folder=build/conan` write `fmt.pc` into `build/conan`. Then:
-
 ```toml
+[conan]
+conanfile = "conanfile.txt"
+profile = "gcc11"            # optional
+
 [system-dependencies]
 fmt = "11"
+zlib = ">=1.3"
 ```
 
 ```console
-$ PKG_CONFIG_PATH=$PWD/build/conan fracht run
+$ fracht run
+  Installing conanfile.txt with profile gcc11 (Conan 2.35.0)
+…                           (what Conan prints)
+   Compiling app src/main.cpp
+     Linking app
+    Finished dev profile in 0.98s
+     Running build/dev/bin/app
 ```
 
-Conan 1 writes the same files with the `pkg_config` generator and `conan install . -if build/conan`. It writes run paths into them; fracht drops those and gives the program its own, so the program starts without `LD_LIBRARY_PATH`. A later version of fracht will run Conan itself.
+Conan 1.x and 2.x both work; fracht asks `conan --version` and adds the generators and options of that version on the command line, so the conanfile needs no `[generators]`. Conan runs again only when the conanfile, the profile or `conan.lock` changed; otherwise it is not started at all. `[system-dependencies]` still says what the package uses; `[conan]` only says where it comes from. Whether a library is static or shared is Conan's choice, through its `shared` option in the conanfile or the profile.
+
+fracht passes no settings of its own: the profile decides compiler, build type and architecture. A binary that the remote does not have makes the install fail with Conan's own message. Build it once yourself, with the command fracht shows and `--build=missing`; Conan keeps it in its cache, and the next `fracht build` finds it:
+
+```console
+$ conan install conanfile.txt -of build/conan -g PkgConfigDeps -g VirtualRunEnv --build=missing
+```
+
+The run environment that the packages define (`LD_LIBRARY_PATH`, `PATH`, and what recipes set, such as `QT_PLUGIN_PATH`) is given to the programs that `fracht run` and `fracht test` start. Compilers and other build steps do not get it. See [`[conan]`]({{< relref "reference/manifest.md#conan" >}}) for the details.
+
+### Coming from a Conan virtualenv
+
+If your project is built after `source activate.sh` or `source conanrun.sh`:
+
+1. Add `[conan]` with your conanfile and the profile you used with `conan install -pr`, and list the libraries under `[system-dependencies]` by the name of their `.pc` file.
+2. Delete `conan install …` and `source activate*.sh`/`conanrun.sh` from your scripts, `README` and CI. `fracht build` installs, `fracht run` and `fracht test` set the run environment.
+3. Leave `[generators]` in the conanfile if other tools use them; fracht adds its own on the command line.
+4. An environment still activated in the shell does not change which libraries are linked: fracht searches the files of its own install before `PKG_CONFIG_PATH`.
+
+A program started outside fracht, from a debugger or a script, does not get the run environment; `fracht metadata` lists it under `run-environment`. The program finds its shared libraries anyway, through the run paths fracht links into it.
 
 ## See also
 
 - [Offline builds]({{< relref "guide/offline.md" >}})
-- [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}})
+- [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}}), [`[conan]`]({{< relref "reference/manifest.md#conan" >}})
 - [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}})
 - [`fracht add`]({{< relref "commands/fracht-add.md" >}}), [`fracht update`]({{< relref "commands/fracht-update.md" >}}), [`fracht tree`]({{< relref "commands/fracht-tree.md" >}})
