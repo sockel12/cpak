@@ -71,6 +71,9 @@ pub fn read_layer(dir: &Path) -> Result<Vec<TemplateFile>, IoError> {
             Kind::BadLink(BadLink::Dangling(source)) => {
                 Err(fsx::error("read", &entry.path)(source))
             }
+            Kind::BadLink(BadLink::Repeated) => {
+                Err(fsx::error("read", &entry.path)(fsx::reached_already()))
+            }
             Kind::BadLink(_) => Err(fsx::error("read", &entry.path)(fsx::too_many_links())),
         })?;
     }

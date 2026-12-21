@@ -658,3 +658,25 @@ fn test_refuses_a_filter_given_twice() {
             .stderr_lacks("Compiling");
     }
 }
+
+#[test]
+fn links_that_multiply_the_sources_are_followed_once_per_directory() {
+    let p = package("app").file("n6/deep.cpp", "int deep() { return 0; }\n").build();
+    for level in 0..6 {
+        let dir =
+            if level == 0 { p.root().join("src") } else { p.root().join(format!("n{level}")) };
+        std::fs::create_dir_all(&dir).unwrap();
+        for link in 0..10 {
+            let target = p.root().join(format!("n{}", level + 1));
+            std::os::unix::fs::symlink(target, dir.join(format!("l{link}"))).unwrap();
+        }
+    }
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("Compiling app src/l0/l0/l0/l0/l0/l0/deep.cpp")
+        .stderr_lacks("src/l1");
+}
