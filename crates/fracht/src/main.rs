@@ -1,4 +1,5 @@
 mod commands;
+mod libraries;
 mod shell;
 mod templates;
 mod workspace;

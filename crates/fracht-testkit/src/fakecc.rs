@@ -16,7 +16,7 @@
 //! "links" a program that no system can execute instead. After
 //! [`Toolchain::link_elf`], a linked program is an ELF file that needs the
 //! shared libraries named on the link line, as a real linker writes it, and
-//! cannot run.
+//! cannot run; with `-shared` and `-Wl,-soname,<name>` it is a shared library.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -548,7 +548,14 @@ fn linked_elf(args: &[String]) -> Vec<u8> {
     }
     let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
     let run_path = run_paths.join(":");
-    crate::elf::program(&needed, (!run_path.is_empty()).then_some(run_path.as_str()))
+    let run_path = (!run_path.is_empty()).then_some(run_path.as_str());
+    let soname = args.iter().find_map(|arg| arg.strip_prefix("-Wl,-soname,"));
+    match soname {
+        Some(soname) if args.iter().any(|arg| arg == "-shared") => {
+            crate::elf::shared_library(soname, &needed, run_path)
+        }
+        _ => crate::elf::program(&needed, run_path),
+    }
 }
 
 fn make_executable(path: &Path) {

@@ -70,6 +70,7 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `package.manifest` | The path of `Fracht.toml`. |
 | `package.cxx-std` | `cxx-std` as the manifest spells it, such as `17` or `gnu17`. Left out if the manifest has none. |
 | `package.c-std` | `c-std` as the manifest spells it, such as `11` or `gnu11`. Left out if the manifest has none. |
+| `package.library` | How the package's own code is built, if it has any: `kind` is `static` or `shared`, `reason` says what decided it (`listed` in [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}), the package's `own` `library`, the `default` under `[libraries]`, or `unset`), and `path` is the file a build with the same `--release` and `--target` writes, such as `build/dev/lib/libapp.a`, or `build/dev/lib/libapp.so.0.1` for a shared package: the library its programs load. They find it through their run path, so a debugger that starts them needs no `LD_LIBRARY_PATH` for it. The test programs may load another one, built in `build/dev/test/lib/` when the tests switch on other features. Left out for a package with no library sources. |
 | `package.features` | The [`[features]`]({{< relref "reference/manifest.md#features" >}}) table as the manifest writes it: each feature with the entries it lists, such as `"tls"`, `"dep:openssl"` or `"curl/ssl"`. Left out if the package declares none. |
 | `build.profile` | `dev`, or `release` with `--release`. |
 | `build.target` | The triple given with `--target`. Left out without `--target`: then the target is the compiler's, which this command does not ask. |
@@ -103,6 +104,7 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `generate[].problem` | Present when it was not: the message, as `fracht build` prints it. |
 | `generate[].directory` | The step's directory, `build/<profile>/generated/<package>/<name>`. |
 | `generate[].outputs` | The files the step writes in the next build, sorted. They may not exist yet. |
+| `dependencies[].library` | `kind` and `reason`, as for `package.library`, for a dependency that may compile code, without `path`. Left out when the sources of the dependencies are not on this machine, and for header-only packages. |
 | `dependencies[].source` | `source` as `Fracht.lock` spells it: `builtin`, the name of a registry, `url+<url>` or `git+<url>`. Left out for a path dependency. |
 
 `sources` are the files compiled on every system: `exclude` under `[build]` applies, `exclude` under a [`[target.'cfg(…)']`]({{< relref "reference/manifest.md#target" >}}) table does not, since whether it applies depends on the compiler's target. A program whose files such a table leaves out entirely is still listed.

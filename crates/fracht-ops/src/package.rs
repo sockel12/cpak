@@ -10,7 +10,7 @@ use fracht_core::pkg_config::SystemFlags;
 use fracht_core::placeholder::{Expandable, Facts};
 use fracht_core::plan::{CMakeBuild, Unit};
 use fracht_core::target::CfgFacts;
-use fracht_core::{brand, cmake};
+use fracht_core::{brand, cmake, generate};
 
 use crate::fsx::{self, IoError};
 
@@ -432,7 +432,21 @@ impl Package {
             c_std: self.manifest.package.c_std,
             cxx_std: self.manifest.package.cxx_std,
             generate: self.generators.clone(),
+            // The root package decides, for the whole build.
+            shared: None,
         }
+    }
+
+    /// Whether the package has code of its own to link on some target:
+    /// sources, also those of a target table, generated sources, or
+    /// libraries that its CMake build installs.
+    pub fn may_have_code(&self) -> bool {
+        if self.is_built_by_cmake() {
+            return !self.manifest.exports.libs.is_empty();
+        }
+        !self.sources.library.is_empty()
+            || self.conditional_sources.iter().any(|files| !files.is_empty())
+            || generate::sources(&self.generators).next().is_some()
     }
 }
 

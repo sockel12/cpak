@@ -19,7 +19,7 @@ use fracht_core::run_env::{self, BundleValue, Declared, Merged, VariableName};
 use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
-use fracht_core::{brand, cmake, compdb, generate, language, layout};
+use fracht_core::{brand, cmake, compdb, generate, language, layout, libraries};
 use fracht_ops::conan::{self, ConanError};
 use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, Options, Progress};
@@ -32,6 +32,7 @@ use fracht_ops::vendor::{self, Stale};
 use fracht_ops::{fsx, pkg_config, tools};
 
 use crate::Context;
+use crate::libraries::Libraries;
 use crate::shell::{self, Shell};
 
 #[derive(clap::Args)]
@@ -264,12 +265,20 @@ impl Workspace {
         profile.check_target(&target, profile_kind)?;
         let compiler = CompilerKind::from(toolchain.id.vendor);
         let test_dir = out_dir.join(layout::TEST_VARIANT_DIR);
+        let libraries = Libraries::new(&graph);
+        libraries.warn(context, &graph);
+        let pic = libraries.position_independent().then_some("position-independent");
         let graph::Units { mut units, test_root } =
             graph.units(&target, compiler, &test_dir, |node, fixed_inputs| {
                 let package = &node.package.manifest.package;
                 let id = package_id(&package.name, &package.version);
-                plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
+                let mut built_from = vec![identity.as_str(), &configuration, fixed_inputs];
+                built_from.extend(pic);
+                plan::dependency_out_dir(&out_dir, &id, &built_from)
             })?;
+        let triple = toolchain.target.as_str().to_owned();
+        let kind = (&profile, profile_kind);
+        libraries.apply(context, &graph, &mut units, test_root, kind, (&triple, target.os))?;
         let link_static = profile.link == LinkMode::Static;
         let mut finder = pkg_config::finder(&target, &generated);
         pkg_config::resolve_units(&mut finder, &mut units, link_static)?;
@@ -477,8 +486,13 @@ impl Workspace {
         // Also after a failure, which a library nothing links can be the cause of.
         let cmake_builds =
             progress.cmake_builds.into_inner().unwrap_or_else(PoisonError::into_inner);
-        for (package, prefix, libs) in cmake_builds {
+        let os = self.toolchain.target.target().os;
+        for (package, step) in cmake_builds {
+            let Step::CMakeBuild { prefix, libs, shared } = step else { continue };
             let installed = fsx::files_below(&prefix.join("lib"))?;
+            if shared && let Some(error) = static_instead(&package, &installed, &libs, os) {
+                return Err(error.into());
+            }
             let unnamed = cmake::unnamed_libraries(&installed, &libs);
             if !unnamed.is_empty() {
                 shell.warn(unnamed_libraries(&package, &unnamed, &libs));
@@ -560,15 +574,15 @@ fn add_c_standards(
 /// Passes the progress on to the shell and notes which CMake builds ran.
 struct Watching<'a> {
     shell: &'a Shell,
-    /// The package, the install prefix and `[exports] libs` of each.
-    cmake_builds: Mutex<Vec<(String, PathBuf, Vec<String>)>>,
+    /// The package and the step of each.
+    cmake_builds: Mutex<Vec<(String, Step)>>,
 }
 
 impl Progress for Watching<'_> {
     fn started(&self, action: &Action) {
-        if let Step::CMakeBuild { prefix, libs } = &action.step {
+        if let Step::CMakeBuild { .. } = &action.step {
             let mut builds = self.cmake_builds.lock().unwrap_or_else(PoisonError::into_inner);
-            builds.push((action.subject.clone(), prefix.clone(), libs.clone()));
+            builds.push((action.subject.clone(), action.step.clone()));
         }
         self.shell.started(action);
     }
@@ -593,6 +607,29 @@ fn unnamed_libraries(package: &str, unnamed: &[String], libs: &[String]) -> Stri
         brand::MANIFEST_FILE,
         all.join(", ")
     )
+}
+
+/// The error for a CMake project built as shared libraries that installed
+/// an archive instead of one of them, as a project does that ignores
+/// `BUILD_SHARED_LIBS`. `installed` are the files below the prefix's `lib/`.
+fn static_instead(
+    package: &str,
+    installed: &[String],
+    libs: &[String],
+    os: Option<fracht_core::target::Os>,
+) -> Option<String> {
+    let lib = libs.iter().find(|lib| {
+        let shared = libraries::linker_name(lib, os);
+        !installed.contains(&shared) && installed.contains(&layout::static_library(lib))
+    })?;
+    Some(format!(
+        "package `{package}` is built as a shared library, but its CMake project installed {} \
+         and no {}: it builds a static library even with BUILD_SHARED_LIBS on\n  \
+         add `{package}` to `static` under [libraries], or have its CMakeLists.txt build \
+         `{lib}` with add_library({lib} SHARED …) or without a type",
+        layout::static_library(lib),
+        libraries::linker_name(lib, os)
+    ))
 }
 
 pub fn check_build_dir(dir: &Path) -> crate::Result<()> {

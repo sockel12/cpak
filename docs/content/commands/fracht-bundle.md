@@ -35,7 +35,7 @@ error: package `app` has no program to bundle
 
 fracht reads the dynamic section of the programs itself, ELF files of 32 and 64 bit and both byte orders; it needs no `readelf`, `ldd` or `patchelf`. A library that a program needs (`DT_NEEDED`) is bundled if it is found
 
-1. in a directory that fracht linked a run path for, which are the directories of the shared libraries of [`[system-dependencies]`]({{< relref "reference/manifest.md#run-paths" >}}), or then
+1. in a directory that fracht linked a run path for, which are the directories of the packages built as [shared libraries]({{< relref "guide/shared-libraries.md" >}}) and those of the shared libraries of [`[system-dependencies]`]({{< relref "reference/manifest.md#run-paths" >}}), or then
 2. in a directory of `LD_LIBRARY_PATH` of the run environment that fracht computed for `fracht run`, the one that [`[conan]`]({{< relref "reference/manifest.md#the-run-environment" >}}) generated with [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) over it. The directories of `LD_LIBRARY_PATH` in fracht's own environment are left out, so what a shell happens to have set never ends up in a bundle. Or then
 3. in the run path of the library that needs it: `DT_RUNPATH`, or `DT_RPATH` if it has none, with `$ORIGIN` resolved. System library directories in it are skipped.
 

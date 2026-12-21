@@ -13,10 +13,11 @@ use crate::cxx_std::CxxStandard;
 use crate::feature::{FeatureName, FeatureSet, Features};
 use crate::generate::{GENERATED_DIR, Generator};
 use crate::layout::{self, Linked, Sources};
+use crate::libraries::{self, Decision, LibraryKind, Reason, Soversion};
 use crate::lockfile::Lockfile;
-use crate::manifest::{Dependency, DependencySource, Manifest, ProfileKind};
+use crate::manifest::{BuildSystem, Dependency, DependencySource, Manifest, ProfileKind};
 use crate::pkg_config::{self, Found, ModuleName};
-use crate::target::TargetName;
+use crate::target::{Os, TargetName};
 
 /// Raised when a key changes its meaning or disappears; new keys leave it alone.
 pub const FORMAT: u32 = 1;
@@ -132,6 +133,34 @@ pub struct Package {
     /// `[features]` as written, if the package has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features: Option<Features>,
+    /// How its own code is built, if it has any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library: Option<Library>,
+}
+
+/// Whether a package is a static or a shared library, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Library {
+    pub kind: &'static str,
+    /// `listed` in `[libraries]` of the root, its `own` `library`, the
+    /// root's `default`, or `unset`.
+    pub reason: &'static str,
+    /// The file a build writes; only for the package itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl Library {
+    fn of(decision: Decision, path: Option<String>) -> Self {
+        let reason = match decision.reason {
+            Reason::Listed => "listed",
+            Reason::Own => "own",
+            Reason::Default => "default",
+            Reason::Unset => "unset",
+        };
+        Self { kind: decision.kind.as_str(), reason, path }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -171,6 +200,9 @@ pub struct LockedDependency {
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// How it is built, where the graph could be loaded and it has code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library: Option<Library>,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -197,6 +229,11 @@ pub struct Input<'a> {
     pub run_environment: &'a [(String, String)],
     /// The steps, each with the program found for it or why none was.
     pub generate: &'a [(Generator, Result<PathBuf, String>)],
+    /// The system the build is for, which names shared libraries.
+    pub os: Option<Os>,
+    /// How each dependency with code of its own is built, by name, where
+    /// the graph could be loaded.
+    pub libraries: &'a BTreeMap<String, Decision>,
 }
 
 pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
@@ -211,6 +248,8 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         system_dependencies,
         run_environment,
         generate,
+        os,
+        libraries,
     } = *input;
     let declared = (!manifest.features.is_empty()).then_some(&manifest.features);
     let name = manifest.package.name.as_str();
@@ -226,6 +265,20 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
             })
         })
         .collect::<Result<_, NotUtf8>>()?;
+    let library = has_code(manifest, sources, generate)
+        .then(|| {
+            let table = manifest.libraries.clone().unwrap_or_default();
+            let package = &manifest.package;
+            let decision = table.decide(&package.name, package.library, false);
+            let file = match decision.kind {
+                LibraryKind::Static => layout::static_library(name),
+                LibraryKind::Shared => {
+                    libraries::shared_library(name, &Soversion::of(&package.version), os)
+                }
+            };
+            text(&out_dir.join("lib").join(file)).map(|path| Library::of(decision, Some(path)))
+        })
+        .transpose()?;
     let googletest = manifest.uses_googletest();
     let tests = layout::test_programs(name, &sources.tests, &sources.test_programs)
         .iter()
@@ -249,6 +302,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
             cxx_std: manifest.package.cxx_std,
             c_std: manifest.package.c_std,
             features: declared.cloned(),
+            library,
         },
         build: Build {
             profile: profile.dir_name(),
@@ -259,7 +313,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         },
         programs,
         tests,
-        dependencies: dependencies(manifest, lockfile),
+        dependencies: dependencies(manifest, lockfile, libraries),
         system_dependencies: system_dependencies.to_vec(),
         run_environment: run_environment.iter().cloned().collect(),
         generate: generate
@@ -285,7 +339,11 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
 /// What the lockfile records, if it is there and records every direct
 /// dependency in a version the manifest accepts. Nothing is resolved, so
 /// what it records for the dependencies of dependencies is taken as it is.
-fn dependencies(manifest: &Manifest, lockfile: Option<&Lockfile>) -> Option<Vec<LockedDependency>> {
+fn dependencies(
+    manifest: &Manifest,
+    lockfile: Option<&Lockfile>,
+    libraries: &BTreeMap<String, Decision>,
+) -> Option<Vec<LockedDependency>> {
     let mut direct = manifest.dependencies.iter().chain(&manifest.dev_dependencies).peekable();
     let Some(lockfile) = lockfile else {
         return direct.peek().is_none().then(Vec::new);
@@ -307,8 +365,24 @@ fn dependencies(manifest: &Manifest, lockfile: Option<&Lockfile>) -> Option<Vec<
         name: package.name.to_string(),
         version: package.version.to_string(),
         source: package.source.as_ref().map(ToString::to_string),
+        library: libraries.get(package.name.as_str()).map(|decision| Library::of(*decision, None)),
     });
     Some(locked.collect())
+}
+
+/// Whether the package compiles code of its own into a library.
+fn has_code(
+    manifest: &Manifest,
+    sources: &Sources,
+    generate: &[(Generator, Result<PathBuf, String>)],
+) -> bool {
+    match manifest.build.system {
+        BuildSystem::Cmake => !manifest.exports.libs.is_empty(),
+        BuildSystem::Native => {
+            !sources.library.is_empty()
+                || generate.iter().any(|(generator, _)| generator.sources().next().is_some())
+        }
+    }
 }
 
 fn text(path: &Path) -> Result<String, NotUtf8> {
@@ -351,8 +425,12 @@ mod tests {
             system_dependencies: &[],
             run_environment: &[],
             generate: &[],
+            os: Some(Os::Linux),
+            libraries: &NO_LIBRARIES,
         }
     }
+
+    static NO_LIBRARIES: BTreeMap<String, Decision> = BTreeMap::new();
 
     static NO_FEATURES: FeatureSet = FeatureSet::new();
 
@@ -390,7 +468,12 @@ mod tests {
     "directory": "/work/app",
     "manifest": "/work/app/Fracht.toml",
     "cxx-std": "17",
-    "c-std": "gnu11"
+    "c-std": "gnu11",
+    "library": {
+      "kind": "static",
+      "reason": "unset",
+      "path": "/work/app/build/dev/lib/libapp.a"
+    }
   },
   "build": {
     "profile": "dev",
@@ -441,6 +524,61 @@ mod tests {
 }
 "#;
         assert_eq!(metadata.render(), expected);
+    }
+
+    #[test]
+    fn the_package_s_library_and_those_of_its_dependencies_say_how_they_are_built() {
+        let manifest = manifest(
+            "library = \"shared\"\n[libraries]\nstatic = [\"zlib\"]\n\
+             [dependencies]\nzlib = \"1\"\nfmt = \"10\"\n",
+        );
+        let sources = arranged(&manifest, &["src/app.cpp", "src/main.cpp"]);
+        let lockfile = Lockfile::parse(
+            "version = 1\n\n[[package]]\nname = \"fmt\"\nversion = \"10.2.1\"\n\n\
+             [[package]]\nname = \"zlib\"\nversion = \"1.3.1\"\n",
+        )
+        .unwrap();
+        let table = manifest.libraries.clone().unwrap();
+        let decisions: BTreeMap<String, Decision> = [
+            (
+                "fmt".to_owned(),
+                table.decide(&"fmt".parse().unwrap(), Some(LibraryKind::Shared), false),
+            ),
+            ("zlib".to_owned(), table.decide(&"zlib".parse().unwrap(), None, false)),
+        ]
+        .into();
+        let with_lockfile = Input {
+            lockfile: Some(&lockfile),
+            libraries: &decisions,
+            ..input(&manifest, &sources)
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&describe(&with_lockfile).unwrap().render()).unwrap();
+        assert_eq!(
+            json["package"]["library"],
+            serde_json::json!({
+                "kind": "shared",
+                "reason": "own",
+                "path": "/work/app/build/dev/lib/libapp.so.0.1"
+            })
+        );
+        assert_eq!(
+            json["dependencies"][0]["library"],
+            serde_json::json!({ "kind": "shared", "reason": "own" })
+        );
+        assert_eq!(
+            json["dependencies"][1]["library"],
+            serde_json::json!({ "kind": "static", "reason": "listed" })
+        );
+        let macos = Input { os: Some(Os::Macos), ..with_lockfile };
+        let json: serde_json::Value =
+            serde_json::from_str(&describe(&macos).unwrap().render()).unwrap();
+        assert_eq!(json["package"]["library"]["path"], "/work/app/build/dev/lib/libapp.0.1.dylib");
+
+        let headers = arranged(&manifest, &["src/main.cpp"]);
+        let json: serde_json::Value =
+            serde_json::from_str(&describe(&input(&manifest, &headers)).unwrap().render()).unwrap();
+        assert!(json["package"].get("library").is_none(), "no code, no library");
     }
 
     #[test]
@@ -604,14 +742,14 @@ mod tests {
         };
         let with_deps = manifest("[dependencies]\nfmt = \"10\"\nlocal = { path = \"../local\" }\n");
         let current = lockfile("10.2.1");
-        let listed = dependencies(&with_deps, Some(&current)).unwrap();
+        let listed = dependencies(&with_deps, Some(&current), &NO_LIBRARIES).unwrap();
         assert_eq!(listed[0].source.as_deref(), Some("default"));
         assert_eq!(listed[1].source, None, "a path dependency has no source");
-        assert_eq!(dependencies(&with_deps, Some(&lockfile("9.1.0"))), None);
-        assert_eq!(dependencies(&with_deps, None), None);
+        assert_eq!(dependencies(&with_deps, Some(&lockfile("9.1.0")), &NO_LIBRARIES), None);
+        assert_eq!(dependencies(&with_deps, None, &NO_LIBRARIES), None);
         let more = manifest("[dependencies]\nfmt = \"10\"\nzlib = \"1\"\n");
-        assert_eq!(dependencies(&more, Some(&current)), None);
-        assert_eq!(dependencies(&manifest(""), None), Some(Vec::new()));
+        assert_eq!(dependencies(&more, Some(&current), &NO_LIBRARIES), None);
+        assert_eq!(dependencies(&manifest(""), None, &NO_LIBRARIES), Some(Vec::new()));
     }
 
     #[cfg(unix)]

@@ -11,9 +11,11 @@ use crate::cmake::{self, ImportedPackage, ToolchainFile};
 use crate::cxx_std::{CxxStandard, CxxStd};
 use crate::generate::{self, GENERATED_DIR, Generator};
 use crate::layout::{self, Linked, Program};
+use crate::libraries::{self, Soversion};
 use crate::manifest::{LinkMode, Lists, OptLevel, Profile};
 use crate::name::PackageName;
 use crate::pkg_config::{ModuleName, SystemDependency, SystemFlags};
+use crate::target::Os;
 use crate::toolchain::{StdFlag, Toolchain};
 
 /// One package as the planner sees it. All directories are absolute.
@@ -61,6 +63,8 @@ pub struct Unit {
     pub cxx_std: Option<CxxStandard>,
     /// Its `[[generate]]` steps, with their tools found.
     pub generate: Vec<Generator>,
+    /// Set if the unit is built as a shared library; never for one without code.
+    pub shared: Option<Soversion>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -69,7 +73,7 @@ pub struct CMakeBuild {
     pub source_dir: PathBuf,
     /// Cache entries, passed as `-D<name>=<value>`.
     pub options: Vec<(String, String)>,
-    /// Names of the static libraries the build installs into `lib/`, in link order.
+    /// Names of the libraries the build installs into `lib/`, in link order.
     pub libs: Vec<String>,
     /// Include directories below the install prefix.
     pub include_dirs: Vec<String>,
@@ -130,8 +134,10 @@ pub enum Step {
     CMakeBuild {
         /// Where the build installs to.
         prefix: PathBuf,
-        /// The static libraries of `[exports] libs`, which users link.
+        /// The libraries of `[exports] libs`, which users link.
         libs: Vec<String>,
+        /// Whether they are shared libraries.
+        shared: bool,
     },
 }
 
@@ -251,7 +257,8 @@ struct Generated {
 /// What a unit leaves for the units that depend on it.
 #[derive(Clone)]
 struct Built {
-    /// Static libraries in link order; none for a package of headers only.
+    /// Its libraries in link order, static or shared as the unit is; none
+    /// for a package of headers only.
     libraries: Vec<PathBuf>,
     /// The action after which the libraries, and for CMake the headers, are there.
     action: usize,
@@ -279,6 +286,7 @@ fn plan_with(input: &PlanInput<'_>, bundled: Option<&BTreeMap<String, Vec<PathBu
         built: vec![None; input.units.len()],
         generated: vec![None; input.units.len()],
         bundled,
+        position_independent: position_independent(input.units),
     };
     let root = &input.units[input.root];
     let tested = &input.units[input.test_root];
@@ -297,7 +305,7 @@ fn plan_with(input: &PlanInput<'_>, bundled: Option<&BTreeMap<String, Vec<PathBu
     }
 
     if input.profile.link != LinkMode::Static {
-        planner.plan.run_paths = planner.system(&linked).run_paths;
+        planner.plan.run_paths = planner.run_paths(&linked);
     }
     let package = root.label();
     for program in layout::programs(package, root.main.as_ref(), &root.programs) {
@@ -346,6 +354,37 @@ struct Planner<'a> {
     generated: Vec<Option<Generated>>,
     /// The libraries each program names when it is linked for a bundle.
     bundled: Option<&'a BTreeMap<String, Vec<PathBuf>>>,
+    /// Whether everything is compiled with `-fPIC`, because some unit is shared.
+    position_independent: bool,
+}
+
+/// Whether the units are compiled as position-independent code: once any
+/// of them is a shared library, all of them, since an archive may end up
+/// in one.
+pub fn position_independent(units: &[Unit]) -> bool {
+    units.iter().any(|unit| unit.shared.is_some())
+}
+
+/// The units as the rule against code in two images sees them.
+pub fn library_nodes(units: &[Unit]) -> Vec<libraries::Node<'_>> {
+    units
+        .iter()
+        .map(|unit| libraries::Node {
+            name: unit.label(),
+            shared: unit.shared.is_some(),
+            has_code: has_code(unit),
+            dependencies: &unit.dependencies,
+        })
+        .collect()
+}
+
+/// Whether the unit has code of its own that is linked: sources it
+/// compiles, or libraries its CMake build installs.
+pub fn has_code(unit: &Unit) -> bool {
+    match &unit.cmake {
+        Some(build) => !build.libs.is_empty(),
+        None => has_library(unit),
+    }
 }
 
 impl Planner<'_> {
@@ -365,6 +404,11 @@ impl Planner<'_> {
             .collect();
         for (source, name, writer) in generated.sources {
             objects.push(self.compile_file(index, source, &name, Role::Library, Some(writer)));
+        }
+        if let Some(soversion) = &unit.shared {
+            let os = self.os();
+            let file_name = libraries::shared_library(unit.label(), soversion, os);
+            return self.shared_library(index, &objects, file_name);
         }
         let file_name = layout::static_library(unit.label());
         let output = self.out_dir(index).join(LIB_DIR).join(&file_name);
@@ -423,6 +467,8 @@ impl Planner<'_> {
         flags.extend(profile.lists.flags.iter().cloned());
         let contents = ToolchainFile {
             toolchain: input.toolchain,
+            position_independent: self.position_independent,
+            shared: unit.shared.is_some(),
             cxx_std: input.cxx_std,
             cxx_gnu: is_gnu(unit),
             c_std_flag: self.c_std_flag(index),
@@ -455,12 +501,18 @@ impl Planner<'_> {
         });
 
         let installed_libs = prefix.join(cmake::INSTALL_LIB_DIR);
+        let shared = unit.shared.is_some();
+        let os = self.os();
+        let file_name = |lib: &str| match shared {
+            true => libraries::linker_name(lib, os),
+            false => layout::static_library(lib),
+        };
         let libraries: Vec<PathBuf> =
-            build.libs.iter().map(|lib| installed_libs.join(layout::static_library(lib))).collect();
+            build.libs.iter().map(|lib| installed_libs.join(file_name(lib))).collect();
         let installed = libraries.first().cloned();
         let args = ["--build", &path_arg(&build_dir), "--target", "install"].map(str::to_owned);
         let action = self.push(Action {
-            step: Step::CMakeBuild { prefix: prefix.clone(), libs: build.libs.clone() },
+            step: Step::CMakeBuild { prefix: prefix.clone(), libs: build.libs.clone(), shared },
             package: unit.label().to_owned(),
             subject: unit.label().to_owned(),
             command: CommandSpec { program, args: args.to_vec(), cwd: build_dir.clone() },
@@ -479,15 +531,15 @@ impl Planner<'_> {
     fn imported(&self, index: usize) -> String {
         let units = self.input.units;
         let closure = link_order(units, index, false);
-        let mut libraries =
-            closure.iter().flat_map(|&unit| self.built[unit].iter().flat_map(|b| &b.libraries));
+        let reached = self.statically_reached(&[index]);
+        let mut libraries = self.linked_libraries(&closure, &reached, None).into_iter();
         let own = if has_library(&units[index]) { libraries.next() } else { None };
         let system = self.system(&closure);
-        let mut links: Vec<String> = libraries.map(|library| path_arg(library)).collect();
+        let mut links: Vec<String> = libraries.map(|library| path_arg(&library)).collect();
         links.extend(system.link_args());
         links.extend(system_lib_flags(units, &closure));
         if self.input.profile.link != LinkMode::Static {
-            links.extend(system.run_path_args());
+            links.extend(run_path_args(&self.run_paths(&closure)));
         }
         let mut include_dirs: Vec<PathBuf> =
             closure.iter().flat_map(|&unit| self.include_dirs(unit)).collect();
@@ -497,7 +549,8 @@ impl Planner<'_> {
         defines.extend(system_defines.filter(|define| !define.is_empty()).map(str::to_owned));
         ImportedPackage {
             name: units[index].label(),
-            library: own.map(PathBuf::as_path),
+            shared: units[index].shared.is_some(),
+            library: own.as_deref(),
             include_dirs: &include_dirs,
             defines: &defines,
             links: &links,
@@ -616,6 +669,9 @@ impl Planner<'_> {
         let std_flag = if is_c { self.c_std_flag(index) } else { cxx_std.as_ref() };
         args.extend(std_flag.map(|std| std.flag.clone()));
         args.extend(profile_flags(profile));
+        if self.position_independent {
+            args.push("-fPIC".to_owned());
+        }
         // Warnings in someone else's code are not the user's to fix.
         args.extend(if is_root && !unit.is_recipe {
             vec!["-Wall".to_owned(), "-Wextra".to_owned()]
@@ -690,19 +746,150 @@ impl Planner<'_> {
         };
         let c_only = linked.sources.iter().all(|source| layout::is_c_source(source))
             && units.iter().all(|&unit| is_c_only(&self.input.units[unit]));
-        self.link(&objects, units, &path, c_only);
+        let mut from = vec![root];
+        if role == Role::Test {
+            from.extend(self.input.units[root].dev_dependencies.iter().copied());
+        }
+        let reached = self.statically_reached(&from);
+        self.link(&objects, units, &reached, &path, c_only);
         Executable { name: linked.name.to_owned(), path }
     }
 
-    /// A program of C only is linked with the C compiler, which leaves out the C++ runtime.
-    fn link(&mut self, objects: &[usize], units: &[usize], output: &Path, c_only: bool) {
+    /// Links the objects of a unit and the libraries it needs into its
+    /// shared library, which has no undefined symbols of its own.
+    fn shared_library(&mut self, index: usize, objects: &[usize], file_name: String) {
+        let input = self.input;
+        let units = input.units;
+        let unit = &units[index];
+        let output = self.out_dir(index).join(LIB_DIR).join(&file_name);
+        let closure = link_order(units, index, false);
+        let reached = self.statically_reached(&unit.dependencies);
+        let os = self.os();
+
+        let mut args = vec!["-shared".to_owned()];
+        args.push(match os {
+            Some(Os::Macos) => format!("-Wl,-install_name,@rpath/{file_name}"),
+            _ => format!("-Wl,-soname,{file_name}"),
+        });
+        let mut inputs: Vec<PathBuf> =
+            objects.iter().map(|&object| self.plan.actions[object].output.clone()).collect();
+        let mut needs = objects.to_vec();
+        for &dependency in &closure[1..] {
+            if let Some(built) = self.built[dependency]
+                .as_ref()
+                .filter(|_| reached.contains(&dependency) || units[dependency].shared.is_some())
+            {
+                inputs.extend(built.libraries.iter().cloned());
+                needs.push(built.action);
+            }
+        }
+        args.extend(inputs.iter().map(|input| path_arg(input)));
+        let system = self.system(&closure);
+        inputs.extend(system.libraries.iter().cloned());
+        let link_flags: Vec<Layer> = layers(List::LinkFlags, &closure, Role::Library)
+            .into_iter()
+            .filter(|layer| !matches!(layer, Layer::Own(_)))
+            .collect();
+        args.extend(self.entries(&link_flags, List::LinkFlags).cloned());
+        args.extend(system.link_args());
+        args.extend(system_lib_flags(units, &closure));
+        // Clang links the runtimes of its sanitizers into programs only.
+        let profile = &input.profile.lists;
+        let sanitized = profile
+            .flags
+            .iter()
+            .chain(&profile.link_flags)
+            .any(|flag| flag.starts_with("-fsanitize"));
+        if os != Some(Os::Macos) && !sanitized {
+            args.push("-Wl,--no-undefined".to_owned());
+        }
+        args.extend(run_path_args(&self.run_paths(&closure)));
+        args.extend(["-o".to_owned(), path_arg(&output)]);
+
+        let c_only = closure.iter().all(|&unit| is_c_only(&units[unit]));
+        let driver = input.toolchain.driver(c_only);
+        let action = self.push(Action {
+            step: Step::Link,
+            package: unit.label().to_owned(),
+            subject: file_name.clone(),
+            command: CommandSpec {
+                program: driver.program.clone(),
+                args: driver.args.iter().cloned().chain(args).collect(),
+                cwd: unit.root.clone(),
+            },
+            inputs,
+            output: output.clone(),
+            depfile: None,
+            fingerprint: self.fingerprint(index, &format!("{LIB_DIR}/{file_name}")),
+            needs,
+            after: Vec::new(),
+        });
+        self.built[index] = Some(Built { libraries: vec![output], action });
+    }
+
+    /// The units reached from `from` through units that are not shared:
+    /// those whose code goes into the same image.
+    fn statically_reached(&self, from: &[usize]) -> BTreeSet<usize> {
+        libraries::statically_reached(&library_nodes(self.input.units), from)
+    }
+
+    /// The libraries an image links of `units`, in link order: the archives
+    /// of those it `reached`, and every shared library, but `except` its own.
+    fn linked_libraries(
+        &self,
+        units: &[usize],
+        reached: &BTreeSet<usize>,
+        except: Option<usize>,
+    ) -> Vec<PathBuf> {
+        let linked = units
+            .iter()
+            .filter(|&&unit| Some(unit) != except)
+            .filter(|&&unit| reached.contains(&unit) || self.input.units[unit].shared.is_some());
+        linked.flat_map(|&unit| self.built[unit].iter().flat_map(|b| b.libraries.clone())).collect()
+    }
+
+    /// The directories of the shared libraries of `units` that the loader
+    /// does not search anyway: those fracht builds, then the system's.
+    fn run_paths(&self, units: &[usize]) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for &unit in units.iter().filter(|&&unit| self.input.units[unit].shared.is_some()) {
+            let built = self.built[unit].iter().flat_map(|built| &built.libraries);
+            for dir in built.filter_map(|library| library.parent()) {
+                if !dirs.iter().any(|known| known == dir) {
+                    dirs.push(dir.to_owned());
+                }
+            }
+        }
+        for dir in self.system(units).run_paths {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        dirs
+    }
+
+    fn os(&self) -> Option<Os> {
+        self.input.toolchain.target.target().os
+    }
+
+    /// A program of C only is linked with the C compiler, which leaves out
+    /// the C++ runtime. `reached` are the units whose archives it links.
+    fn link(
+        &mut self,
+        objects: &[usize],
+        units: &[usize],
+        reached: &BTreeSet<usize>,
+        output: &Path,
+        c_only: bool,
+    ) {
         let input = self.input;
         let root = &input.units[input.root];
         let mut inputs: Vec<PathBuf> =
             objects.iter().map(|&object| self.plan.actions[object].output.clone()).collect();
         let mut needs = objects.to_vec();
         for &unit in units {
-            if let Some(built) = &self.built[unit] {
+            let linked = reached.contains(&unit) || input.units[unit].shared.is_some();
+            if let Some(built) = self.built[unit].as_ref().filter(|_| linked) {
                 inputs.extend(built.libraries.iter().cloned());
                 needs.push(built.action);
             }
@@ -726,11 +913,12 @@ impl Planner<'_> {
         let file_name = output.file_name().unwrap_or_default().to_string_lossy();
         // A fully static program loads no library, so it needs no run path.
         if input.profile.link != LinkMode::Static {
+            let run_paths = self.run_paths(units);
             match self.bundled {
-                None => args.extend(system.run_path_args()),
+                None => args.extend(run_path_args(&run_paths)),
                 Some(bundled) => {
                     let libraries = bundled.get(file_name.as_ref()).map_or(&[][..], Vec::as_slice);
-                    args.extend(bundle_link_args(&system.run_paths, libraries));
+                    args.extend(bundle_link_args(&run_paths, libraries));
                 }
             }
         }
@@ -825,6 +1013,10 @@ fn bundle_link_args(run_paths: &[PathBuf], libraries: &[PathBuf]) -> Vec<String>
         args.extend(libraries.iter().map(|library| path_arg(library)));
     }
     args
+}
+
+fn run_path_args(dirs: &[PathBuf]) -> Vec<String> {
+    dirs.iter().map(|dir| format!("-Wl,-rpath,{}", path_arg(dir))).collect()
 }
 
 fn is_gnu(unit: &Unit) -> bool {
@@ -2123,5 +2315,235 @@ mod tests {
             headers_only.output,
             Path::new(&format!("{fmt_dir}/cmake/fmt/build/install_manifest.txt"))
         );
+    }
+
+    fn shared(unit: Unit, version: &str) -> Unit {
+        Unit { shared: Some(Soversion::of(&version.parse().unwrap())), ..unit }
+    }
+
+    #[test]
+    fn a_shared_package_is_linked_from_its_objects_and_what_it_depends_on_and_programs_load_it() {
+        // app -> geometry (shared) -> zlib; geometry -> mesh (shared)
+        let app =
+            Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+        let geometry = Unit {
+            dependencies: vec![2, 3],
+            library_sources: vec!["src/a.cpp".to_owned(), "src/b.cpp".to_owned()],
+            system_libs: vec!["m".to_owned()],
+            ..shared(native("geometry"), "1.4.2")
+        };
+        let zlib = Unit { system: system("z", "-DZ", "z"), ..native("zlib") };
+        let mesh_dir = "/work/app/build/dev/deps/mesh-0.3.1-0123456789abcdef";
+        let mesh = Unit { out_dir: Some(mesh_dir.into()), ..shared(native("mesh"), "0.3.1") };
+        let units = [app, geometry, zlib, mesh];
+        let plan = planned(&units, false);
+
+        let titles: Vec<String> = plan.actions.iter().map(Action::title).collect();
+        assert_eq!(
+            titles,
+            [
+                "Compiling zlib src/zlib.cpp",
+                "Archiving libzlib.a",
+                "Compiling mesh src/mesh.cpp",
+                "Linking libmesh.so.0.3",
+                "Compiling geometry src/a.cpp",
+                "Compiling geometry src/b.cpp",
+                "Linking libgeometry.so.1",
+                "Compiling app src/app.cpp",
+                "Archiving libapp.a",
+                "Compiling app src/main.cpp",
+                "Linking app",
+            ]
+        );
+        for action in plan.actions.iter().filter(|a| matches!(a.step, Step::Compile { .. })) {
+            assert!(joined(action).starts_with("-std=c++17 -O0 -g -fPIC "), "{}", joined(action));
+        }
+        let lib = "/work/app/build/dev/lib";
+        let geometry = &plan.actions[6];
+        assert_eq!(geometry.package, "geometry");
+        assert_eq!(geometry.command.program, Path::new("/tc/g++"));
+        assert_eq!(
+            joined(geometry),
+            format!(
+                "-shared -Wl,-soname,libgeometry.so.1 \
+                 /work/app/build/dev/obj/geometry/src/a.cpp.o /work/app/build/dev/obj/geometry/src/b.cpp.o \
+                 {mesh_dir}/lib/libmesh.so.0.3 {lib}/libzlib.a \
+                 -L/opt/z/lib -lz -lm -lm -Wl,--no-undefined \
+                 -Wl,-rpath,{mesh_dir}/lib -Wl,-rpath,/opt/z/lib \
+                 -o {lib}/libgeometry.so.1"
+            )
+        );
+        assert_eq!(geometry.needs, [4, 5, 3, 1]);
+        assert_eq!(geometry.inputs[4], Path::new("/opt/z/lib/libz.so"), "a replaced one relinks");
+        assert_eq!(geometry.output, Path::new(&format!("{lib}/libgeometry.so.1")));
+        assert_eq!(
+            geometry.fingerprint,
+            Path::new("/work/app/build/dev/fingerprint/lib/libgeometry.so.1")
+        );
+
+        let link = plan.actions.last().unwrap();
+        assert_eq!(
+            joined(link),
+            format!(
+                "/work/app/build/dev/obj/app/src/main.cpp.o {lib}/libapp.a {lib}/libgeometry.so.1 \
+                 {mesh_dir}/lib/libmesh.so.0.3 -L/opt/z/lib -lz -lm -lm \
+                 -Wl,-rpath,{lib} -Wl,-rpath,{mesh_dir}/lib -Wl,-rpath,/opt/z/lib \
+                 -o /work/app/build/dev/bin/app"
+            ),
+            "zlib is inside libgeometry and not linked again"
+        );
+        assert_eq!(link.needs, [9, 8, 6, 3], "not the archive of zlib");
+        assert_eq!(
+            plan.run_paths,
+            [lib, &format!("{mesh_dir}/lib"), "/opt/z/lib"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn without_a_shared_package_nothing_is_position_independent() {
+        let app =
+            Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+        let plan = planned(&[app, native("zlib")], false);
+        assert!(plan.actions.iter().all(|action| !joined(action).contains("-fPIC")));
+    }
+
+    #[test]
+    fn a_shared_root_is_loaded_by_its_programs_and_its_tests_link_their_dev_dependencies() {
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            test_sources: vec!["tests/app_test.cpp".to_owned()],
+            dependencies: vec![1],
+            dev_dependencies: vec![2],
+            ..shared(native("app"), "2.0.0")
+        };
+        let gtest = Unit { quote_own_includes: false, ..native("googletest") };
+        let plan = planned(&[app, native("zlib"), gtest], true);
+        let titles: Vec<String> = plan.actions.iter().map(Action::title).collect();
+        assert!(titles.contains(&"Linking libapp.so.2".to_owned()), "{titles:?}");
+        assert!(!titles.iter().any(|title| title == "Archiving libapp.a"), "{titles:?}");
+        let lib = "/work/app/build/dev/lib";
+        let program = plan.actions.iter().find(|a| a.title() == "Linking app").unwrap();
+        assert!(
+            joined(program).starts_with(&format!(
+                "/work/app/build/dev/obj/app/src/main.cpp.o {lib}/libapp.so.2 -Wl,-rpath,{lib} -o"
+            )),
+            "{}",
+            joined(program)
+        );
+        let tests = plan.actions.iter().find(|a| a.title() == "Linking app-tests").unwrap();
+        let args = joined(tests);
+        assert!(args.contains(&format!("{lib}/libapp.so.2 {lib}/libgoogletest.a")), "{args}");
+        assert!(!args.contains("libzlib.a"), "zlib is inside libapp: {args}");
+    }
+
+    #[test]
+    fn on_macos_a_shared_package_is_a_dylib_found_through_the_run_path() {
+        let app =
+            Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+        let units = [app, shared(native("geometry"), "1.0.0")];
+        let toolchain =
+            Toolchain { target: Triple::new("arm64-apple-darwin25.1.0".to_owned()), ..toolchain() };
+        let plan = plan(&PlanInput {
+            units: &units,
+            root: 0,
+            test_root: 0,
+            toolchain: &toolchain,
+            cxx_std: Some(CxxStd::Cxx17),
+            cmake: Path::new("/tc/cmake"),
+            profile: &profile(ProfileKind::Dev),
+            out_dir: Path::new("/work/app/build/dev"),
+            with_tests: false,
+        });
+        let lib = "/work/app/build/dev/lib";
+        let library = plan.actions.iter().find(|a| a.package == "geometry" && a.step == Step::Link);
+        let args = joined(library.unwrap());
+        assert!(
+            args.starts_with("-shared -Wl,-install_name,@rpath/libgeometry.1.dylib "),
+            "{args}"
+        );
+        assert!(!args.contains("--no-undefined"), "{args}");
+        assert!(args.ends_with(&format!("-o {lib}/libgeometry.1.dylib")), "{args}");
+        let program = joined(plan.actions.last().unwrap());
+        assert!(
+            program.contains(&format!("{lib}/libgeometry.1.dylib -Wl,-rpath,{lib} -o")),
+            "{program}"
+        );
+    }
+
+    #[test]
+    fn a_sanitized_profile_leaves_undefined_symbols_to_the_program() {
+        let units = [shared(native("geometry"), "1.0.0")];
+        let toolchain = toolchain();
+        let mut profile = profile(ProfileKind::Dev);
+        profile.lists.flags.push("-fsanitize=address".to_owned());
+        let plan = plan(&PlanInput {
+            units: &units,
+            root: 0,
+            test_root: 0,
+            toolchain: &toolchain,
+            cxx_std: Some(CxxStd::Cxx17),
+            cmake: Path::new("/tc/cmake"),
+            profile: &profile,
+            out_dir: Path::new("/work/app/build/dev"),
+            with_tests: false,
+        });
+        let link = joined(plan.actions.last().unwrap());
+        assert!(link.starts_with("-shared ") && !link.contains("--no-undefined"), "{link}");
+    }
+
+    #[test]
+    fn a_cmake_package_built_as_shared_libraries_is_linked_by_them_and_a_shared_one_is_described_so()
+     {
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            dependencies: vec![1, 2],
+            ..native("app")
+        };
+        let fmt = shared(built_by_cmake("fmt", &["fmt"]), "10.2.1");
+        let spdlog = Unit { dependencies: vec![3], ..built_by_cmake("spdlog", &["spdlog"]) };
+        let zlib = shared(native("zlib"), "1.3.1");
+        let plan = planned(&[app, fmt, spdlog, zlib], false);
+        let base = "/work/app/build/dev/cmake/fmt";
+
+        let build = plan.actions.iter().find(|a| a.title() == "Building fmt").unwrap();
+        assert_eq!(
+            build.step,
+            Step::CMakeBuild {
+                prefix: format!("{base}/prefix").into(),
+                libs: vec!["fmt".to_owned()],
+                shared: true
+            }
+        );
+        assert_eq!(build.output, Path::new(&format!("{base}/prefix/lib/libfmt.so")));
+        let configure = plan.actions.iter().find(|a| a.title() == "Configuring fmt").unwrap();
+        let files = written_by(configure);
+        let toolchain = files.iter().find(|file| file.path.ends_with("toolchain.cmake")).unwrap();
+        assert!(toolchain.contents.contains("set(BUILD_SHARED_LIBS ON CACHE BOOL \"\" FORCE)\n"));
+        assert!(toolchain.contents.contains("set(CMAKE_POSITION_INDEPENDENT_CODE ON"));
+
+        let configure = plan.actions.iter().find(|a| a.title() == "Configuring spdlog").unwrap();
+        let files = written_by(configure);
+        let toolchain = files.iter().find(|f| f.path.ends_with("toolchain.cmake")).unwrap();
+        assert!(toolchain.contents.contains("set(BUILD_SHARED_LIBS OFF CACHE BOOL \"\" FORCE)\n"));
+        assert!(toolchain.contents.contains("set(CMAKE_POSITION_INDEPENDENT_CODE ON"));
+        let described = files.iter().find(|f| f.path.ends_with("zlib-config.cmake")).unwrap();
+        for line in [
+            "add_library(zlib::zlib SHARED IMPORTED)",
+            "IMPORTED_LOCATION \"/work/app/build/dev/lib/libzlib.so.1\"",
+            "IMPORTED_SONAME \"libzlib.so.1\"",
+            "INTERFACE_LINK_LIBRARIES \"-Wl,-rpath,/work/app/build/dev/lib\"",
+        ] {
+            assert!(described.contents.contains(line), "{line}: {}", described.contents);
+        }
+
+        let link = joined(plan.actions.last().unwrap());
+        assert!(
+            link.contains(&format!(
+                "libapp.a /work/app/build/dev/cmake/spdlog/prefix/lib/libspdlog.a \
+                 /work/app/build/dev/lib/libzlib.so.1 {base}/prefix/lib/libfmt.so"
+            )),
+            "{link}"
+        );
+        assert!(link.contains(&format!("-Wl,-rpath,{base}/prefix/lib")), "{link}");
     }
 }
