@@ -140,7 +140,9 @@ fn loopback_port(published: &str) -> Option<u16> {
 
 /// The fracht built for this run, from the target directory.
 pub fn build_fracht() -> Result<PathBuf> {
-    shell::run(shell::cargo().args(["build", "--package", "fracht", "--bin", "fracht"]))?;
+    let mut build = shell::cargo();
+    build.args(["build", "--locked", "--package", "fracht", "--bin", "fracht"]);
+    shell::run(&mut build)?;
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| shell::root().join("target"), PathBuf::from);
     Ok(target.join("debug").join("fracht"))
