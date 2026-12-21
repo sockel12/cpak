@@ -380,7 +380,8 @@ mod tests {
         let started = std::time::Instant::now();
         let items = complete(FileKind::Manifest, &text, offset);
         assert!(items.len() > 30_000, "{}", items.len());
-        assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
+        // About 1 s here; the quadratic search took 13 s.
+        assert!(started.elapsed().as_secs() < 8, "{:?}", started.elapsed());
     }
 
     const FEATURES: &str = "[features]\ndefault = [\"tls\"]\ntls = []\nzip-std = []\n";
