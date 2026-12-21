@@ -119,6 +119,9 @@ fn fake_compiler_records_what_it_was_asked() {
   A program it "links" prints its name and arguments when run, and exits with
   3 if its name is in `FAKECC_FAILING_PROGRAMS` (`fakecc::FAILING_PROGRAMS`), and aborts
   if it is in `FAKECC_ABORTING_PROGRAMS` (`fakecc::ABORTING_PROGRAMS`).
+  Each compilation appends a line to the file named by
+  `FAKECC_EDIT_WHILE_COMPILING` (`fakecc::EDIT_WHILE_COMPILING`), as an
+  edit saved during the build would.
 - `p.install_tools(fakecc::clang_tools(version))` does the same for
   clang-format, clang-tidy and clang-apply-replacements, which react to marker
   words such as `UNFORMATTED` and `TIDY_WARNING` in the files they are given.

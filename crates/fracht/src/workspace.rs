@@ -19,7 +19,7 @@ use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, language, layout};
 use fracht_ops::detect::{self, DetectError, Env};
-use fracht_ops::execute::{self, BuildLock, ExecuteError, Options, Progress};
+use fracht_ops::execute::{self, BuildLock, Options, Progress};
 use fracht_ops::graph::{self, Graph, GraphError, Locking, Need};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package, PackageError, VENDOR_DIR};
@@ -310,7 +310,7 @@ impl Workspace {
         let contents = compdb::compile_commands(&self.plan(true));
         // Rewriting an unchanged file would make editors reload it for nothing.
         if fsx::read_to_string(&path).ok().as_ref() != Some(&contents) {
-            fsx::write(&path, contents)?;
+            fsx::replace(&path, contents)?;
         }
         Ok(path)
     }
@@ -330,8 +330,8 @@ impl Workspace {
         let options = Options { jobs: self.jobs, salt: &identity };
         let progress = Watching { shell, cmake_builds: Mutex::new(Vec::new()) };
         let executed = execute::execute(plan, &options, &progress);
-        if let Err(ExecuteError::Failed(failures)) = &executed {
-            for failure in failures {
+        if let Err(error) = &executed {
+            for failure in error.failures() {
                 if let Some(action) = plan.actions.get(failure.action) {
                     shell.step_output(action, &failure.output);
                 }

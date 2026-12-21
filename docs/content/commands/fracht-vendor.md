@@ -29,7 +29,20 @@ warning: vendor/ is out of date, so these packages were taken from their sources
   run `fracht vendor` to bring vendor/ up to date, and commit it together with Fracht.lock
 ```
 
-Without the network, the build fails, and the error lists the same packages. This happens after `fracht update` or `fracht add`, after editing a vendored file, and with copies that have no `.fracht-vendored` file. `fracht vendor` copies these packages again; copies that match are left as they are.
+Without the network, the build fails, and the error lists the same packages. This happens after `fracht update` or `fracht add`, after editing a vendored file, and with copies that have no `.fracht-vendored` file. `fracht vendor` copies these packages again; copies that match are left as they are. When every copy matches, it says so:
+
+```console
+$ fracht vendor
+note: every dependency from a registry, a URL or git is already vendored in vendor/
+```
+
+A copy of a version that `Fracht.lock` no longer names, as after an update, is removed when it has a `.fracht-vendored` file. A directory without one was not made by `fracht vendor` and stays, with a warning:
+
+```console
+$ fracht vendor
+     Removed vendor/a-1.2.0, which Fracht.lock no longer names
+warning: vendor/mine is not named by Fracht.lock, but `fracht vendor` did not copy it there, so it stays; remove it if nothing needs it
+```
 
 ## Options
 

@@ -113,8 +113,13 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let vendor_dir = graph.root().root.join(VENDOR_DIR);
     let lock_file = graph.root().root.join(brand::LOCK_FILE);
     let locked = Lockfile::parse(&fsx::read_to_string(&lock_file)?)?;
-    let mut copied = 0;
+    let (mut copied, mut already) = (0, 0);
     for node in &graph.nodes {
+        // A copy in vendor/ is used only while it matches what it was copied from.
+        if let Origin::Vendored(source) = &node.origin {
+            already += usize::from(!matches!(source, None | Some(LockedSource::Builtin)));
+            continue;
+        }
         // Built-in packages travel with the executable.
         let embedded = node.origin == Origin::Builtin;
         if !node.origin.is_immutable() || embedded {
@@ -133,7 +138,25 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
         context.shell.status("Vendored", format!("{} {}", package.name, package.version));
         copied += 1;
     }
-    if copied == 0 {
+    let pruned = vendor::prune(&vendor_dir, &locked)?;
+    for dir in &pruned.removed {
+        context.shell.status(
+            "Removed",
+            format!("{VENDOR_DIR}/{dir}, which {} no longer names", brand::LOCK_FILE),
+        );
+    }
+    for dir in &pruned.foreign {
+        context.shell.warn(format!(
+            "{VENDOR_DIR}/{dir} is not named by {}, but `{} vendor` did not copy it there, so it stays; remove it if nothing needs it",
+            brand::LOCK_FILE,
+            brand::TOOL_NAME
+        ));
+    }
+    if copied == 0 && already > 0 {
+        context.shell.note(format!(
+            "every dependency from a registry, a URL or git is already vendored in {VENDOR_DIR}/"
+        ));
+    } else if copied == 0 {
         context
             .shell
             .note("there is nothing to vendor: no dependency comes from a registry, a URL or git");
@@ -286,7 +309,8 @@ pub fn remove(context: &Context, args: &RemoveArgs) -> crate::Result<()> {
 }
 
 /// Writes the edited manifest and resolves with it. If that fails, the
-/// manifest is put back, so a mistyped requirement leaves no damage.
+/// manifest is put back, so a mistyped requirement leaves no damage. Each
+/// write replaces the file as a whole: it is either as before or as edited.
 fn rewrite_manifest(
     context: &Context,
     network: &NetworkOptions,
@@ -295,7 +319,7 @@ fn rewrite_manifest(
     edited: &str,
 ) -> crate::Result<()> {
     let before = workspace::load_graph(context, network, &Locking::Keep, None).ok();
-    fsx::write(path, edited)?;
+    fsx::replace(path, edited)?;
     match workspace::load_graph(context, network, &Locking::Keep, None) {
         Ok((after, _)) => {
             if let Some((before, _)) = before {
@@ -303,10 +327,14 @@ fn rewrite_manifest(
             }
             Ok(())
         }
-        Err(error) => {
-            fsx::write(path, original)?;
-            Err(error)
-        }
+        Err(error) => match fsx::replace(path, original) {
+            Ok(()) => Err(error),
+            Err(restoring) => Err(format!(
+                "{error}\n{restoring}\n  {} keeps the change; undo it by hand",
+                path.display()
+            )
+            .into()),
+        },
     }
 }
 

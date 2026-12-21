@@ -37,8 +37,7 @@ pub fn write(dir: &Path, files: &[TemplateFile], mode: Mode) -> Result<Vec<Strin
     let mut written = Vec::new();
     for file in files {
         let path = dir.join(&file.path);
-        if !path.exists() {
-            fsx::write(&path, &file.contents)?;
+        if fsx::write_new(&path, &file.contents)? {
             written.push(file.path.clone());
         }
     }
@@ -87,6 +86,23 @@ mod tests {
 
     use super::*;
     use crate::testdir::TestDir;
+
+    #[test]
+    fn a_name_that_exists_as_a_link_to_nothing_is_left_alone() {
+        let dir = TestDir::new("scaffold-dangling");
+        std::fs::create_dir_all(&dir).unwrap();
+        symlink("elsewhere/target", dir.join("Fracht.toml")).unwrap();
+        let files = [
+            TemplateFile { path: "Fracht.toml".into(), contents: b"[package]\n".to_vec() },
+            TemplateFile { path: "src/main.cpp".into(), contents: Vec::new() },
+        ];
+
+        let written = write(&dir, &files, Mode::AddMissing).unwrap();
+
+        assert_eq!(written, ["src/main.cpp"]);
+        assert!(!dir.join("elsewhere").exists());
+        assert!(std::fs::symlink_metadata(dir.join("Fracht.toml")).unwrap().is_symlink());
+    }
 
     #[test]
     fn a_layer_with_a_link_back_into_itself_is_refused_at_the_link() {

@@ -419,7 +419,7 @@ pub fn load(
         if *locking == Locking::Frozen {
             return Err(GraphError::LockOutOfDate);
         }
-        fsx::write(&lock_path, lockfile.render())?;
+        fsx::replace(&lock_path, lockfile.render())?;
     }
     Ok(Graph { nodes, build, test })
 }
