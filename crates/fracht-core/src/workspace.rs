@@ -155,6 +155,11 @@ impl WorkspaceTable {
         !self.package.is_empty() || !self.dependencies.is_empty()
     }
 
+    /// The keys that `[workspace.package]` sets, in the order of [`INHERITABLE_FIELDS`].
+    pub fn package_keys(&self) -> Vec<&'static str> {
+        INHERITABLE_FIELDS.into_iter().filter(|key| self.package.contains_key(*key)).collect()
+    }
+
     /// The names in `[workspace.dependencies]`, for completion.
     pub fn dependency_names(&self) -> impl Iterator<Item = &PackageName> {
         self.dependencies.keys()
@@ -465,6 +470,28 @@ pub fn without_workspace(text: &str) -> String {
     document.to_string()
 }
 
+/// The manifest of a new member, which takes `keys` from the workspace: each
+/// of them that `[package]` has becomes `{ workspace = true }`.
+pub fn take_from_workspace(text: &str, keys: &[&str]) -> String {
+    let Ok(mut document) = text.parse::<DocumentMut>() else { return text.to_owned() };
+    let Some(package) = document.get_mut("package").and_then(Item::as_table_like_mut) else {
+        return text.to_owned();
+    };
+    for key in keys {
+        if let Some(item) = package.get_mut(key) {
+            let mut taken = InlineTable::new();
+            taken.insert(KEY, Value::from(true));
+            let decor = item.as_value().map(|value| value.decor().clone());
+            let mut value = Value::InlineTable(taken);
+            if let Some(decor) = decor {
+                *value.decor_mut() = decor;
+            }
+            *item = Item::Value(value);
+        }
+    }
+    document.to_string()
+}
+
 /// Whether a manifest's text has a `[package]` table.
 pub fn has_package(text: &str) -> bool {
     text.parse::<DocumentMut>().is_ok_and(|document| document.contains_key("package"))
@@ -646,6 +673,11 @@ mod tests {
         let error = virtual_root_tables("[workspace]\n[dependencies]\nfmt = \"1\"\n").unwrap_err();
         assert!(error.to_string().contains("unknown field `dependencies`"), "{error}");
         assert!(!has_package("[workspace]\n"));
+        let new = "[package]\nname = \"a\"\nversion = \"0.1.0\"\ncxx-std = \"17\" # oldest\nlicense = \"MIT\"\n";
+        assert_eq!(
+            take_from_workspace(new, &["version", "cxx-std", "c-std"]),
+            "[package]\nname = \"a\"\nversion = { workspace = true }\ncxx-std = { workspace = true } # oldest\nlicense = \"MIT\"\n"
+        );
         let top = "[package]\nname = \"a\"\n\n[workspace]\nmembers = [\"b\"]\n\n[dependencies]\nb = \"1\"\n";
         assert_eq!(
             without_workspace(top),

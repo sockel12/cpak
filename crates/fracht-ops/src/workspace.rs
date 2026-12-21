@@ -116,14 +116,28 @@ fn table_in(dir: &Path) -> Result<Option<WorkspaceTable>, WorkspaceError> {
 }
 
 /// How a package in `dir` stands to the nearest workspace above it: the top's
-/// directory, `dir` relative to it, and whether the top makes it a member.
-pub fn standing(dir: &Path) -> Result<Option<(PathBuf, String, Membership)>, WorkspaceError> {
-    let dir = canonical(dir);
+/// directory and table, `dir` relative to it, and whether the top makes it a member.
+pub fn standing(dir: &Path) -> Result<Option<Standing>, WorkspaceError> {
+    // The package may not be created yet.
+    let dir = dir
+        .ancestors()
+        .find_map(|existing| {
+            let below = dir.strip_prefix(existing).ok()?;
+            existing.canonicalize().ok().map(|canonical| canonical.join(below))
+        })
+        .unwrap_or_else(|| dir.to_owned());
     let Some(parent) = dir.parent() else { return Ok(None) };
     let Some((top, table)) = enclosing(parent)? else { return Ok(None) };
-    let Some(relative_dir) = relative(&dir, &top) else { return Ok(None) };
-    let membership = table.membership(&relative_dir);
-    Ok(Some((top, relative_dir, membership)))
+    let Some(relative) = relative(&dir, &top) else { return Ok(None) };
+    let membership = table.membership(&relative);
+    Ok(Some(Standing { top, relative, membership, table }))
+}
+
+pub struct Standing {
+    pub top: PathBuf,
+    pub relative: String,
+    pub membership: Membership,
+    pub table: WorkspaceTable,
 }
 
 /// The nearest workspace at or above `dir`: its top's directory and table.
