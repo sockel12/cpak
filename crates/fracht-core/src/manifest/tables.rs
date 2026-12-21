@@ -8,7 +8,7 @@ use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 
 use super::keyed::{Key, Unknown, keyed_table};
 use super::profile::ProfileKind;
-use crate::cmake::CMakeVersion;
+use crate::cmake::{CMakeVersion, OptionName};
 use crate::name::{PackageName, SystemLib};
 use crate::path::RelativePath;
 use crate::placeholder::Expandable;
@@ -132,7 +132,7 @@ pub struct BuildTest {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct CMake {
-    pub options: BTreeMap<String, String>,
+    pub options: BTreeMap<OptionName, String>,
     pub minimum: Option<CMakeVersion>,
     /// The directory with the top-level `CMakeLists.txt`, if not the root.
     pub source_dir: Option<RelativePath>,

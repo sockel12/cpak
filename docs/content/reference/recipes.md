@@ -228,6 +228,19 @@ system-libs = ["ws2_32", "crypt32"]
 
 The build type is always Release because many projects derive library file names from it. The profile's flags carry what the profile asks for.
 
+These settings are fracht's: the toolchain file forces them into CMake's cache, and `-DCMAKE_TOOLCHAIN_FILE`, `-DCMAKE_INSTALL_PREFIX` and `-DCMAKE_BUILD_TYPE` come after the options on CMake's command line. An option with one of these names is an error that says what to use instead:
+
+```text
+error: /home/you/greet/Fracht.toml: TOML parse error at line 10, column 13
+   |
+10 | options = { CMAKE_BUILD_TYPE = "Debug" }
+   |             ^^^^^^^^^^^^^^^^
+`CMAKE_BUILD_TYPE` is set by fracht and cannot be an option
+  the build type is always Release, and the flags of the profile say how to compile; use [profile.dev] or [profile.release]
+```
+
+The settings that keep a build hermetic, described below, are defaults that an option can change.
+
 The exported flags are the `exports.flags` of every package the CMake package depends on, directly or not, deepest first, followed by its own. The exported link flags are the `exports.link-flags` of the package and of everything it depends on, in link order. They are in the toolchain file and not in the targets that `find_package` provides, so they apply to every target of the project. CMake removes repeated flags from a target's options and would break pairs such as `-include config.h`; the strings of the toolchain file reach the compiler as written. fracht joins the flags with spaces, so an entry cannot contain a space there. That includes the path of [`${package-dir}`]({{< relref "reference/manifest.md#placeholders" >}}) in a directory whose name has a space, and the profile's lists.
 
 The `[build]` keys `sources`, `include-dirs`, `private-include-dirs`, `defines`, `flags` and `link-flags` have no effect on a CMake build and are an error. Set CMake options in `[build.cmake]` instead, and put what the users of the package need into `[exports]`.

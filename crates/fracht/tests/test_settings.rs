@@ -332,9 +332,9 @@ fn profile_settings_reach_a_package_that_cmake_builds() {
 
     let toolchain = p.read("build/dev/cmake/greet/toolchain.cmake");
     for line in [
-        "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -g -D_GLIBCXX_ASSERTIONS -fsanitize=address \\${name}\" CACHE STRING \"\")",
-        "set(CMAKE_C_FLAGS_RELEASE \"-O0 -g -D_GLIBCXX_ASSERTIONS -fsanitize=address \\${name}\" CACHE STRING \"\")",
-        "set(CMAKE_EXE_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\")",
+        "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -g -D_GLIBCXX_ASSERTIONS -fsanitize=address \\${name}\" CACHE STRING \"\" FORCE)",
+        "set(CMAKE_C_FLAGS_RELEASE \"-O0 -g -D_GLIBCXX_ASSERTIONS -fsanitize=address \\${name}\" CACHE STRING \"\" FORCE)",
+        "set(CMAKE_EXE_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\" FORCE)",
     ] {
         assert!(toolchain.contains(line), "`{line}` is missing in\n{toolchain}");
     }

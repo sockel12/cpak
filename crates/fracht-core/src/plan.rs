@@ -370,13 +370,9 @@ impl Planner<'_> {
         .render();
         files.push(GeneratedFile { path: toolchain_file.clone(), contents });
 
-        let mut args = vec![
-            path_arg(&build.source_dir),
-            format!("-DCMAKE_TOOLCHAIN_FILE={}", path_arg(&toolchain_file)),
-            format!("-DCMAKE_INSTALL_PREFIX={}", path_arg(&prefix)),
-            "-DCMAKE_BUILD_TYPE=Release".to_owned(),
-        ];
+        let mut args = vec![path_arg(&build.source_dir)];
         args.extend(build.options.iter().map(|(name, value)| format!("-D{name}={value}")));
+        args.extend(cmake::configure_settings(&path_arg(&toolchain_file), &path_arg(&prefix)));
         let program = input.cmake.to_owned();
         let configure = self.push(Action {
             step: Step::CMakeConfigure { dir: base, files },
@@ -1377,8 +1373,8 @@ mod tests {
         let configure = plan.actions.iter().find(|a| a.title() == "Configuring fmt").unwrap();
         let toolchain_file = &written_by(configure)[0].contents;
         for line in [
-            "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -g -DCHECKED -fsanitize=address\" CACHE STRING \"\")",
-            "set(CMAKE_EXE_LINKER_FLAGS_RELEASE \"-fsanitize=address -fuse-ld=gold\" CACHE STRING \"\")",
+            "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -g -DCHECKED -fsanitize=address\" CACHE STRING \"\" FORCE)",
+            "set(CMAKE_EXE_LINKER_FLAGS_RELEASE \"-fsanitize=address -fuse-ld=gold\" CACHE STRING \"\" FORCE)",
         ] {
             assert!(toolchain_file.contains(line), "{line} is missing in {toolchain_file}");
         }
@@ -1550,8 +1546,8 @@ mod tests {
         assert_eq!(
             joined(configure),
             format!(
-                "/src/fmt -DCMAKE_TOOLCHAIN_FILE={base}/toolchain.cmake \
-                 -DCMAKE_INSTALL_PREFIX={base}/prefix -DCMAKE_BUILD_TYPE=Release -DFMT_DOC=OFF"
+                "/src/fmt -DFMT_DOC=OFF -DCMAKE_TOOLCHAIN_FILE={base}/toolchain.cmake \
+                 -DCMAKE_INSTALL_PREFIX={base}/prefix -DCMAKE_BUILD_TYPE=Release"
             )
         );
         assert_eq!(configure.output, Path::new(&format!("{base}/build/CMakeCache.txt")));
@@ -1640,7 +1636,7 @@ mod tests {
             "{}",
             toolchain.contents
         );
-        let link_flags = "\"-framework spdlogKit -framework zlibKit\" CACHE STRING \"\")";
+        let link_flags = "\"-framework spdlogKit -framework zlibKit\" CACHE STRING \"\" FORCE)";
         assert!(
             toolchain.contents.contains(&format!("CMAKE_CXX_STANDARD_LIBRARIES {link_flags}")),
             "{}",
