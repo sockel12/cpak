@@ -425,3 +425,59 @@ fn a_registry_name_follows_the_rules_of_package_names() {
     p.fracht("tree").assert().success().stdout_has("└── lib 1.0.0 (company)");
     assert!(!p.home().join("escaped").exists());
 }
+
+/// A dependency's manifest chooses what fracht hands to git: nothing of it
+/// may read as an option or name a remote helper that runs a command.
+#[test]
+fn git_is_given_nothing_it_reads_as_an_option_or_a_command() {
+    let p = app("").build();
+    let pwned = p.root().with_file_name("PWNED");
+    let options = format!("--upload-pack=touch {}", pwned.display());
+    let helper = format!("ext::sh -c touch% {}", pwned.display());
+    for (dependency, key, value, why) in [
+        (
+            format!("git = {options:?}, branch = \"main\""),
+            "git",
+            options.as_str(),
+            "which git would read as an option",
+        ),
+        (
+            format!("git = {helper:?}, branch = \"main\""),
+            "git",
+            helper.as_str(),
+            "which names the remote helper `ext` instead of a repository",
+        ),
+        (
+            "git = \"https://example.com/g.git\", branch = \"--help\"".to_owned(),
+            "branch",
+            "--help",
+            "which git would read as an option",
+        ),
+        (
+            "git = \"https://example.com/g.git\", tag = \"-v\"".to_owned(),
+            "tag",
+            "-v",
+            "which git would read as an option",
+        ),
+        (
+            "git = \"https://example.com/g.git\", rev = \"--all\"".to_owned(),
+            "rev",
+            "--all",
+            "which git would read as an option",
+        ),
+    ] {
+        p.write(
+            "Fracht.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                 [dependencies]\ng = {{ {dependency} }}\n"
+            ),
+        );
+        p.fracht("tree")
+            .assert()
+            .failure()
+            .stderr_has("error: [..]/project/Fracht.toml: TOML parse error at line 7, column [..]")
+            .stderr_has(&format!("`{key}` is `{value}`, {why}[..]"));
+    }
+    assert!(!pwned.exists());
+}

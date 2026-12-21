@@ -73,11 +73,12 @@ pub fn checkout(
         }
         let partial = store::partial(&repository);
         let target = partial.to_string_lossy().into_owned();
-        let cloned = run(url, Git::new(), &["clone", "--bare", "--quiet", &fetch_url, &target])
-            .and_then(|_| {
-                std::fs::rename(&partial, &repository)
-                    .map_err(|error| GitError::Io(fsx::error("create", &repository)(error)))
-            });
+        let cloned =
+            run(url, Git::new(), &["clone", "--bare", "--quiet", "--", &fetch_url, &target])
+                .and_then(|_| {
+                    std::fs::rename(&partial, &repository)
+                        .map_err(|error| GitError::Io(fsx::error("create", &repository)(error)))
+                });
         if let Err(error) = cloned {
             let _ = fsx::remove_dir_all(&partial);
             return Err(error);
@@ -85,7 +86,15 @@ pub fn checkout(
     } else if !offline
         && !locked_commit.is_some_and(|commit| git(&["cat-file", "-e", commit.as_str()]).is_ok())
     {
-        git(&["fetch", "--quiet", "--force", "--tags", &fetch_url, "+refs/heads/*:refs/heads/*"])?;
+        git(&[
+            "fetch",
+            "--quiet",
+            "--force",
+            "--tags",
+            "--",
+            &fetch_url,
+            "+refs/heads/*:refs/heads/*",
+        ])?;
     }
 
     let commit = match locked_commit {
@@ -96,6 +105,8 @@ pub fn checkout(
                 GitReference::Branch(branch) => format!("refs/heads/{branch}^{{commit}}"),
                 GitReference::Rev(rev) => format!("{rev}^{{commit}}"),
             };
+            // No `--`: it would end the revisions, and `--verify` would find none. The
+            // name starts with `refs/`, or with a rev that the manifest keeps from `-`.
             let output = git(&["rev-parse", "--verify", "--quiet", &name])?;
             let output = String::from_utf8_lossy(&output).trim().to_owned();
             output.parse().map_err(|_| GitError::NotACommit {
