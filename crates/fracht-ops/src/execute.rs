@@ -10,7 +10,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
-use fracht_core::{depfile, layout};
+use fracht_core::{depfile, environment, layout};
 
 use crate::fingerprint::{self, Fingerprint, Verdict};
 use crate::fsx::{self, FileLock, IoError};
@@ -391,7 +391,9 @@ fn perform(
         let command = command.clone();
         Stop::Failure(Box::new(Failure { action: index, title, command, output, reason }))
     };
-    let output = tools::in_english(&mut Command::new(&command.program))
+    let mut process = Command::new(&command.program);
+    process.env_clear().envs(environment::for_build_steps(std::env::vars_os()));
+    let output = tools::in_english(&mut process)
         .args(&command.args)
         .current_dir(&command.cwd)
         .env(CMAKE_JOBS_VARIABLE, options.jobs.to_string())

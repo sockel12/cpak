@@ -115,6 +115,9 @@ pub struct Invocation {
     pub cwd: PathBuf,
     /// The variables of the environment that choose a language: `LANG`, `LANGUAGE` and `LC_*`.
     pub locale: BTreeMap<String, String>,
+    /// The names of all variables of the environment.
+    #[serde(default)]
+    pub env: BTreeSet<String>,
 }
 
 impl Invocation {
@@ -122,7 +125,9 @@ impl Invocation {
         let locale = std::env::vars()
             .filter(|(name, _)| name.starts_with("LC_") || name.starts_with("LANG"))
             .collect();
-        Self { program, args, cwd, locale }
+        let env =
+            std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned()).collect();
+        Self { program, args, cwd, locale, env }
     }
 
     /// The value following `flag`, e.g. the output path for `-o`.

@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 
 use fracht_core::c_std::{CStd, CYear};
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
+use fracht_core::environment;
 use fracht_core::target::{Mismatch, TargetName, Triple};
 use fracht_core::toolchain::{self, CompilerId, Driver, StdFlag, Toolchain, Vendor};
 
@@ -519,7 +520,10 @@ struct Output {
 
 fn run(driver: &Driver, args: &[&str], stdin: &str) -> Result<Output, DetectError> {
     let spawn_error = |source| DetectError::Spawn { program: driver.program.clone(), source };
+    // As the build steps run it, so that what is found holds for them.
     let mut child = Command::new(&driver.program)
+        .env_clear()
+        .envs(environment::for_build_steps(std::env::vars_os()))
         .args(&driver.args)
         .args(args)
         .stdin(Stdio::piped())

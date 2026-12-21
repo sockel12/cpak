@@ -141,6 +141,41 @@ fn options_cannot_change_what_fracht_sets() {
 }
 
 #[test]
+fn build_steps_get_none_of_the_settings_of_the_environment() {
+    let p = app_using_greet();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    let settings = [
+        ("LDFLAGS", "-L/elsewhere"),
+        ("CXXFLAGS", "-O3"),
+        ("CPATH", "/elsewhere/include"),
+        ("CMAKE_GENERATOR", "Ninja"),
+        ("CMAKE_PREFIX_PATH", "/elsewhere"),
+        ("MAKEFLAGS", "-n"),
+        ("DESTDIR", "/elsewhere"),
+    ];
+    let build = |value: &str| {
+        let mut command = p.fracht("build").toolchain(&gcc).cmake(&cmake);
+        for (name, _) in settings {
+            command = command.env(name, value);
+        }
+        command.env("TMPDIR", "/tmp").assert().success()
+    };
+    build("-x");
+    let calls = cmake.configurations().into_iter().chain(cmake.builds());
+    for call in calls.chain(gcc.invocations().into_iter().filter(|call| !call.has("--version"))) {
+        for (name, _) in settings {
+            assert!(!call.env.contains(name), "{name} reached {} {:?}", call.program, call.args);
+        }
+        assert!(call.env.contains("PATH") && call.env.contains("TMPDIR"), "{:?}", call.env);
+    }
+
+    cmake.clear_invocations();
+    build("-y").stderr_lacks("greet").stderr_lacks("Compiling");
+    assert!(cmake.configurations().is_empty());
+}
+
+#[test]
 fn cmake_package_finds_what_it_depends_on() {
     let p = app_using_greet();
     add_dependencies(
