@@ -24,6 +24,8 @@ warning: src/shared leads out of the package, so fracht fmt left what it leads t
 
 With `--check`, the command changes nothing, lists the files that need formatting and fails if there are any.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht fmt` at the top formats every member, and in a member's directory that member; `-p <name>` picks members. The files `--check` lists are relative to the top when it covers several members.
+
 ## Options
 
 | Option | Description |
@@ -32,6 +34,8 @@ With `--check`, the command changes nothing, lists the files that need formattin
 | `--check` | Change nothing; list the files that need formatting and fail if there are any. |
 | `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
 | `-v, --verbose` | Show the commands that are run. |
+| `-p, --package <NAME>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), act on this member; may be given more than once. |
+| `--workspace` | In a workspace, act on every member. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

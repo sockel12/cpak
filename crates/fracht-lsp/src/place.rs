@@ -161,6 +161,7 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
         ManifestError::GenerateModuleNotDeclared { name, .. } => {
             vec![Place::below(program(GENERATE, name, false), "tool", Spot::Value)]
         }
+        ManifestError::Workspace(_) => vec![Place::new(keys(&["workspace"]), Spot::Header)],
     }
 }
 
@@ -193,7 +194,12 @@ pub fn of_package_error(error: &PackageError) -> Vec<Place> {
         PackageError::NotFound { .. }
         | PackageError::Manifest { .. }
         | PackageError::AngleIncludes(_)
+        | PackageError::Workspace(_)
         | PackageError::Io(_) => Vec::new(),
+        PackageError::Inherit(failure) => {
+            let [table, key] = &failure.at;
+            vec![Place::new(keys(&[table, key]), Spot::Key)]
+        }
         PackageError::MissingDirectory { .. } => package_header(),
         PackageError::UnmatchedExclude { table, pattern, .. } => {
             vec![Place::below(table_path(table), "exclude", Spot::Entry(pattern.clone()))]

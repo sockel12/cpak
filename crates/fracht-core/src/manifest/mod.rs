@@ -81,6 +81,10 @@ pub struct Manifest {
     /// What `fracht bundle` copies and sets besides the programs and their libraries.
     #[serde(default)]
     pub bundle: BundleTable,
+    /// The `[workspace]` of a top manifest that is also a package, read by
+    /// [`crate::workspace::WorkspaceTable::parse`].
+    #[serde(default, rename = "workspace")]
+    pub workspace_table: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -185,11 +189,19 @@ pub enum ManifestError {
          so that fracht finds it and checks its version"
     )]
     GenerateModuleNotDeclared { name: String, module: String },
+    #[error("{0}")]
+    Workspace(String),
 }
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
         let manifest: Self = toml::from_str(text)?;
+        if manifest.workspace_table.is_some() {
+            crate::workspace::WorkspaceTable::parse(text).map_err(|error| match error {
+                crate::workspace::WorkspaceError::Syntax(error) => ManifestError::Syntax(error),
+                other => ManifestError::Workspace(other.to_string()),
+            })?;
+        }
         let build = &manifest.build;
         let conditional = manifest.target.iter().map(|table| &table.build);
         let excludes = conditional.clone().any(|build| !build.exclude.is_empty());

@@ -80,6 +80,9 @@ struct DependencyTable {
     features: Vec<FeatureName>,
     #[serde(default = "yes", rename = "default-features")]
     default_features: bool,
+    /// Replaced by what the workspace gives before a member's manifest is
+    /// read, so it is left only where there is no workspace.
+    workspace: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -117,6 +120,14 @@ impl TryFrom<DependencyTable> for Dependency {
     type Error = String;
 
     fn try_from(mut table: DependencyTable) -> Result<Self, Self::Error> {
+        if table.workspace.is_some() {
+            return Err(format!(
+                "`workspace` takes the dependency from [workspace.dependencies], but this package \
+                 is not a member of a workspace; write the requirement itself, or list the package \
+                 under `members` of the {} with [workspace] above it",
+                crate::brand::MANIFEST_FILE
+            ));
+        }
         let optional = table.optional;
         let default_features = table.default_features;
         let features = std::mem::take(&mut table.features).into_iter().collect();

@@ -54,6 +54,8 @@ The module is named when it is not the key. A system dependency that is not usab
 
 The command also works outside a package, where it skips the package part.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht doctor` adds a `Workspace` section with the top manifest and the members, and examines the member it runs in, with the `[conan]` of the top, which its builds use; at a top without `[package]`, no package.
+
 ## Options
 
 | Option | Description |

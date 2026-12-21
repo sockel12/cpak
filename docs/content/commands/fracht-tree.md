@@ -33,6 +33,8 @@ A package that several others depend on is printed with its dependencies where i
 
 The command may write `Fracht.lock`.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht tree` shows a tree for each member selected: at the top every member, in a member's directory that member, or those `-p` names.
+
 ## Options
 
 | Option | Description |
@@ -43,6 +45,8 @@ The command may write `Fracht.lock`.
 | `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-v, --verbose` | Show the commands that are run. |
+| `-p, --package <NAME>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), act on this member; may be given more than once. |
+| `--workspace` | In a workspace, act on every member. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

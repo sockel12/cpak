@@ -43,7 +43,9 @@ This page lists what fracht does not do.
 - **`--target` does not change what Conan installs.** The Conan profile decides the architecture; for a cross build, name a profile for the target in `[conan]`.
 - **Conan 1 with a `conanfile.py` that has `layout()`:** Conan 1 writes the files of `VirtualRunEnv` into the package's source tree, where fracht does not look; the variables recipes set with `env_info` still arrive, those set with `runenv_info` do not.
 - **CMake projects get search paths, not flags.** The flags of system dependencies do not reach a CMake project's own compile lines; see [Recipes]({{< relref "reference/recipes.md#system-dependencies" >}}).
-- **No workspaces.** One `Fracht.toml` is one package.
+- **A member that another member depends on is compiled twice.** In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht build` compiles such a member once as a member and once more as the path dependency of the member that uses it, into that member's directory. A member that `[libraries]` makes shared therefore exists as two files `lib<name>.so.<soversion>`, one in each directory; each program loads the one of its own member.
+- **A workspace is resolved as one, but built member by member.** The members are built one after the other, each with its own jobs. Features are not unified across members.
+- **Workspaces cannot nest, and only `version`, `license`, `cxx-std` and `c-std` can be taken from `[workspace.package]`.** A path dependency is not a member unless `members` names it.
 - **No examples, benchmarks or build scripts.** A package has programs (`src/main.cpp`, `src/bin/`, `[[bin]]`) and test programs (`tests/`, `[[test]]`), nothing else.
 - **No dependencies per program.** Every program links the whole library and all `[dependencies]`; every test program also all `[dev-dependencies]`.
 - **No `configure_file`.** fracht fills in no template of its own: a package learns its name, version and directory only through the [placeholders]({{< relref "reference/manifest.md#placeholders" >}}) in its defines and flags.
@@ -63,7 +65,7 @@ This page lists what fracht does not do.
 ## Dependencies and recipes
 
 - **One version per package.** Conflicts are errors.
-- **No shared builds.** Every package compiles its dependencies, including googletest, in its own `build/`. Only downloads and unpacked sources are shared.
+- **No shared builds between packages.** Every package compiles its dependencies, including googletest, in its own `build/`; only the members of one [workspace]({{< relref "reference/workspaces.md" >}}) share theirs. Only downloads and unpacked sources are shared beyond that.
 - **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`. A `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.zip` or plain `.tar` is reported by its format.
 - **Archives are unpacked in memory.** A package archive from a registry may unpack to 512 MiB and hold 100000 entries, directories and links included. The upstream archive of a recipe and the archive of a `url` dependency, both pinned by `sha256`, may unpack to 4 GiB and hold 1000000 entries, but fracht holds the download and its unpacked files in memory at once, so on a 32-bit system the real limit is lower.
 - **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.

@@ -23,6 +23,7 @@ pub mod store;
 pub mod tools;
 pub mod vcs;
 pub mod vendor;
+pub mod workspace;
 
 mod fingerprint;
 #[cfg(test)]

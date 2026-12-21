@@ -350,7 +350,8 @@ mod tests {
                 "sha256",
                 "optional",
                 "features",
-                "default-features"
+                "default-features",
+                "workspace"
             ]
         );
         assert!(labels(FileKind::Manifest, "[dependencies]\n|").is_empty());

@@ -25,6 +25,8 @@ Before it compiles anything, it checks the [system dependencies]({{< relref "ref
 
 Warnings of a step are printed under it, and again under a `Fresh` line on every later build while the step is up to date. `--message-format json` prints them, and fracht's own messages, as JSON lines on standard output; see [JSON messages]({{< relref "reference/message-format.md" >}}).
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht build` at the top builds every member, and in a member's directory that member; `-p <name>` picks members, `--workspace` takes all. The members share one `Fracht.lock` and one `build/`, and each member's programs go to `build/<profile>/<member>/bin/`.
+
 ## Options
 
 | Option | Description |
@@ -41,6 +43,8 @@ Warnings of a step are printed under it, and again under a `Fresh` line on every
 | `--all-features` | Switch on every feature of the package. |
 | `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
+| `-p, --package <NAME>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), act on this member; may be given more than once. |
+| `--workspace` | In a workspace, act on every member. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

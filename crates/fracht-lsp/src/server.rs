@@ -246,7 +246,8 @@ impl<W: Write> Server<W> {
     fn publish(&mut self, uri: &str) -> io::Result<Flow> {
         let Some(document) = self.documents.get(uri) else { return Ok(Flow::Continue) };
         let text = &document.text;
-        let problems: Vec<Problem> = match diagnose::check(document.kind, text) {
+        let problems: Vec<Problem> = match diagnose::check_file(document.kind, text, &document.path)
+        {
             Some(problem) => vec![problem],
             None => document
                 .on_disk

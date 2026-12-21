@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[libraries]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
+Tables: `[package]`, `[workspace]`, `[workspace.package]`, `[workspace.dependencies]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[libraries]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
 
 ## [package]
 
@@ -31,7 +31,7 @@ Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependenci
 | `description` | string | none | Free text. No command uses it yet. |
 | `license` | string | none | Free text, by convention an SPDX expression such as `MIT`. `fracht new` and `fracht init` write it. No other command uses it. |
 | `upstream-version` | string | none | The upstream version of a recipe when it is not valid SemVer, such as `1.1.1w`. No command uses it yet. |
-| `library` | string | `"static"` | How the package's own code is built when [`[libraries]`](#libraries) of the root package does not name it: `"static"` or `"shared"`. See [Shared libraries]({{< relref "guide/shared-libraries.md" >}}). |
+| `library` | string | `"static"` | How the package's own code is built when [`[libraries]`](#libraries) of the root package, or of the top of its workspace, does not name it: `"static"` or `"shared"`. See [Shared libraries]({{< relref "guide/shared-libraries.md" >}}). |
 
 `cxx-std` is a string. A package that compiles a C++ file needs it: the sources of its library and programs and, for the package you build, its tests. fracht compiles the package and all its dependencies with the level of the `cxx-std` of the package you build, such as C++20. Packages that depend on it need at least this level. The dialect is each package's own: with `cxx-std = "gnu17"`, the package's C++ sources are compiled with `-std=gnu++<level>`, and other packages are not affected. Other spellings, such as `"gnu++17"` or `"c++17"`, are errors that name the right one.
 
@@ -56,7 +56,11 @@ fmt = "10.2"
 mylib = { path = "../mylib" }
 ```
 
-The forms of a dependency, the rules for combining keys and the choice of versions are in [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}}).
+The forms of a dependency, the rules for combining keys and the choice of versions are in [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}}). In a member of a workspace, `fmt = { workspace = true }` takes the dependency from `[workspace.dependencies]`; see [Workspaces]({{< relref "reference/workspaces.md#the-workspacedependencies-table" >}}).
+
+## [workspace]
+
+`[workspace]`, `[workspace.package]` and `[workspace.dependencies]` make the manifest the top of a workspace. They are described in [Workspaces]({{< relref "reference/workspaces.md" >}}). In a member, `version`, `license`, `cxx-std` and `c-std` under `[package]` may be `{ workspace = true }`.
 
 ## [system-dependencies]
 
@@ -231,7 +235,7 @@ profile = "gcc11"
 | `conanfile` | string | required | A `conanfile.txt` or `conanfile.py`, relative to the package root. It is used as it is. |
 | `profile` | string | Conan's default | A Conan profile, by name or path, passed to Conan as written with `-pr`. A relative path is relative to the package root. An empty string is an error. |
 
-Only the root package's `[conan]` is used: the one of the package a command runs in. In a dependency the table is not used; for a path dependency `fracht build` notes it:
+Only the root package's `[conan]` is used: the one of the package a command runs in, or in a [workspace]({{< relref "reference/workspaces.md" >}}) that of its top. In a dependency the table is not used; for a path dependency `fracht build` notes it, once per command, naming the top's `Fracht.toml` in a workspace:
 
 ```text
 note: [conan] of package `low` is not used: only the [conan] of the package that a command runs in installs anything
@@ -334,7 +338,7 @@ error: cannot read the run environment that Conan generated: /bin/sh could not s
 
 ## [libraries]
 
-Which packages of the build are shared libraries instead of static ones. Only the root package's table counts: that of the package a command runs in. To start, see [Shared libraries]({{< relref "guide/shared-libraries.md" >}}).
+Which packages of the build are shared libraries instead of static ones. Only the root package's table counts: that of the package a command runs in, or in a [workspace]({{< relref "reference/workspaces.md" >}}) that of its top, for every member. To start, see [Shared libraries]({{< relref "guide/shared-libraries.md" >}}).
 
 ```toml
 [libraries]
@@ -436,7 +440,9 @@ warning: package `headers` is named in `shared` under [libraries], but it has no
   remove it from `shared`; what its headers call is linked as its dependencies are
 ```
 
-`[libraries]` in a dependency is not used. For a path dependency `fracht build` notes it:
+In a workspace the advice names the top's `Fracht.toml`, such as `add it to \`shared\` under [libraries] of /src/shop/Fracht.toml: shared = ["core", "text"]`. A name counts as known when it is a package of any member's build, whether or not the command builds that member: a member that does not use `core` gets no warning about `core`. A name that no member's build has is warned about once per command, as `` `nosuch` under [libraries] is no package of any member of the workspace ``.
+
+`[libraries]` in a dependency is not used. For a path dependency `fracht build` notes it; for a member of a workspace it is the warning about tables that only the top sets instead:
 
 ```text
 note: [libraries] of package `geometry` is not used: only the [libraries] of the package that a command runs in decides

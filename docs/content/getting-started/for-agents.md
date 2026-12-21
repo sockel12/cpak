@@ -29,6 +29,8 @@ googletest = "1"
 
 A package with `.c` files also needs `c-std`, such as `c-std = "11"`. Code that a program writes, such as Qt's `moc` or `protoc`, comes from a [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) table; fracht runs it before compiling and writes its output into `build/<profile>/generated/`. See [Package layout]({{< relref "guide/package-layout.md" >}}) and [the manifest]({{< relref "reference/manifest.md" >}}).
 
+A `Fracht.toml` with a `[workspace]` table, in the directory or above it, makes the packages it lists one [workspace]({{< relref "reference/workspaces.md" >}}): one `Fracht.lock` and one `build/` at the top. At the top, `build`, `test`, `fmt` and `tidy` act on every member and `-p <name>` picks one; inside a member, they act on that member. A member's programs go to `build/<profile>/<member>/bin/`. `[conan]` and `[profile]` count only at the top, and a value written `{ workspace = true }` comes from the top's `[workspace.package]` or `[workspace.dependencies]`.
+
 ## A working session
 
 ```console
@@ -58,7 +60,7 @@ Programs go to `build/dev/bin/<name>`, the test program to `build/dev/bin/<name>
 
 `fracht bundle --release` writes `build/release/bundle/` with the programs in `bin/` and the shared libraries they load in `lib/`, which is what one copies to another machine. `[run.env]` in `Fracht.toml` sets variables for the programs `fracht run` and `fracht test` start, with `${package-dir}`; `[[bundle.copy]]` and `[bundle.env]` say what else goes into the bundle and which variables its start scripts set. See [Shipping a program]({{< relref "guide/shipping.md" >}}) and [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}).
 
-Every package is a static library unless the root package's `[libraries]` names it in `shared`, or the package itself has `library = "shared"` under `[package]`; then it is built as `lib<name>.so.<soversion>` and programs load it through a run path, with no change to the sources. A static package that both a program and a shared package would link in is refused, with a message that says what to add to `shared`. See [Shared libraries]({{< relref "guide/shared-libraries.md" >}}).
+Every package is a static library unless the root package's `[libraries]`, in a workspace the top's, names it in `shared`, or the package itself has `library = "shared"` under `[package]`; then it is built as `lib<name>.so.<soversion>` and programs load it through a run path, with no change to the sources. A static package that both a program and a shared package would link in is refused, with a message that says what to add to `shared`. See [Shared libraries]({{< relref "guide/shared-libraries.md" >}}).
 
 ## Machine-readable output
 

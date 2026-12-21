@@ -54,6 +54,19 @@ pub fn out_dir(root: &Path, target: Option<&TargetName>, profile: ProfileKind) -
     root.join(BUILD_DIR).join(profile_dir(target, profile))
 }
 
+/// The output directory of a member of the workspace whose top is in `top`:
+/// one per member below the directory of the profile, which the members
+/// share for their dependencies, so that two members may each have a
+/// program or a test of the same name.
+pub fn member_out_dir(
+    top: &Path,
+    target: Option<&TargetName>,
+    profile: ProfileKind,
+    member: &PackageName,
+) -> PathBuf {
+    out_dir(top, target, profile).join(member.as_str())
+}
+
 pub fn compile_commands_file(root: &Path) -> PathBuf {
     root.join(BUILD_DIR).join(COMPILE_COMMANDS_FILE)
 }
@@ -650,6 +663,21 @@ fn without_comments(line: &str, in_comment: &mut bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_member_of_a_workspace_builds_into_a_directory_of_its_own() {
+        let top = Path::new("/w");
+        let core: PackageName = "core".parse().unwrap();
+        assert_eq!(
+            member_out_dir(top, None, ProfileKind::Dev, &core),
+            Path::new("/w/build/dev/core")
+        );
+        let target: TargetName = "aarch64-linux-gnu".parse().unwrap();
+        assert_eq!(
+            member_out_dir(top, Some(&target), ProfileKind::Release, &core),
+            Path::new("/w/build/target/aarch64-linux-gnu/release/core")
+        );
+    }
 
     #[test]
     fn recipe_sources_are_paths_and_patterns() {

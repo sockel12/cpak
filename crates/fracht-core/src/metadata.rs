@@ -13,7 +13,7 @@ use crate::cxx_std::CxxStandard;
 use crate::feature::{FeatureName, FeatureSet, Features};
 use crate::generate::{GENERATED_DIR, Generator};
 use crate::layout::{self, Linked, Sources};
-use crate::libraries::{self, Decision, LibraryKind, Reason, Soversion};
+use crate::libraries::{self, Decision, LibrariesTable, LibraryKind, Reason, Soversion};
 use crate::lockfile::Lockfile;
 use crate::manifest::{BuildSystem, Dependency, DependencySource, Manifest, ProfileKind};
 use crate::pkg_config::{self, Found, ModuleName};
@@ -42,6 +42,72 @@ pub struct Metadata {
     /// The `[[generate]]` steps, in the order of the manifest.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub generate: Vec<GenerateStep>,
+    /// The workspace the package is a member of, if it is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Workspace>,
+}
+
+/// A workspace: its top, where its members build, and its members.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Workspace {
+    pub directory: String,
+    pub manifest: String,
+    pub build_directory: String,
+    pub compile_commands: String,
+    pub members: Vec<Member>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Member {
+    pub name: String,
+    pub directory: String,
+}
+
+/// What `fracht metadata` says at the top of a workspace that is no package.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct WorkspaceMetadata {
+    pub format: u32,
+    pub fracht: String,
+    pub workspace: Workspace,
+}
+
+/// The top of a workspace and its members, by name and directory.
+pub struct WorkspaceInput<'a> {
+    pub root: &'a Path,
+    pub members: &'a [(String, PathBuf)],
+    /// The `[libraries]` of the top, which decides for every member.
+    pub libraries: Option<&'a LibrariesTable>,
+}
+
+pub fn describe_workspace(input: &WorkspaceInput<'_>) -> Result<Workspace, NotUtf8> {
+    let members = input
+        .members
+        .iter()
+        .map(|(name, dir)| Ok(Member { name: name.clone(), directory: text(dir)? }))
+        .collect::<Result<_, NotUtf8>>()?;
+    Ok(Workspace {
+        directory: text(input.root)?,
+        manifest: text(&input.root.join(brand::MANIFEST_FILE))?,
+        build_directory: text(&input.root.join(layout::BUILD_DIR))?,
+        compile_commands: text(&layout::compile_commands_file(input.root))?,
+        members,
+    })
+}
+
+impl WorkspaceMetadata {
+    pub fn new(workspace: Workspace) -> Self {
+        Self { format: FORMAT, fracht: brand::RELEASE.to_owned(), workspace }
+    }
+
+    /// The JSON document with a newline at its end.
+    pub fn render(&self) -> String {
+        // Every value is a string, a number or a list of them, which cannot fail.
+        let json = serde_json::to_string_pretty(self).unwrap_or_default();
+        format!("{json}\n")
+    }
 }
 
 /// A `[[generate]]` step, its tool and the files it writes in a build of the profile.
@@ -229,6 +295,8 @@ pub struct Input<'a> {
     pub run_environment: &'a [(String, String)],
     /// The steps, each with the program found for it or why none was.
     pub generate: &'a [(Generator, Result<PathBuf, String>)],
+    /// The workspace the package is a member of, which it builds into.
+    pub workspace: Option<&'a WorkspaceInput<'a>>,
     /// The system the build is for, which names shared libraries.
     pub os: Option<Os>,
     /// How each dependency with code of its own is built, by name, where
@@ -248,12 +316,20 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         system_dependencies,
         run_environment,
         generate,
+        workspace,
         os,
         libraries,
     } = *input;
     let declared = (!manifest.features.is_empty()).then_some(&manifest.features);
     let name = manifest.package.name.as_str();
-    let out_dir = layout::out_dir(root, target, profile);
+    let (out_dir, top) = match workspace {
+        None => (layout::out_dir(root, target, profile), root),
+        Some(workspace) => {
+            let dir =
+                layout::member_out_dir(workspace.root, target, profile, &manifest.package.name);
+            (dir, workspace.root)
+        }
+    };
     let path = |linked: &Linked<'_>| text(&layout::executable_path(&out_dir, &linked.file));
     let programs = layout::programs(name, sources.main.as_ref(), &sources.programs)
         .iter()
@@ -267,7 +343,11 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         .collect::<Result<_, NotUtf8>>()?;
     let library = has_code(manifest, sources, generate)
         .then(|| {
-            let table = manifest.libraries.clone().unwrap_or_default();
+            let table = match workspace {
+                Some(workspace) => workspace.libraries.cloned(),
+                None => manifest.libraries.clone(),
+            };
+            let table = table.unwrap_or_default();
             let package = &manifest.package;
             let decision = table.decide(&package.name, package.library, false);
             let file = match decision.kind {
@@ -308,7 +388,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
             profile: profile.dir_name(),
             target: target.map(ToString::to_string),
             directory: text(&out_dir)?,
-            compile_commands: text(&layout::compile_commands_file(root))?,
+            compile_commands: text(&layout::compile_commands_file(top))?,
             features: declared.map(|_| features.iter().cloned().collect()),
         },
         programs,
@@ -333,6 +413,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
                 })
             })
             .collect::<Result<_, NotUtf8>>()?,
+        workspace: workspace.map(describe_workspace).transpose()?,
     })
 }
 
@@ -425,12 +506,52 @@ mod tests {
             system_dependencies: &[],
             run_environment: &[],
             generate: &[],
+            workspace: None,
             os: Some(Os::Linux),
             libraries: &NO_LIBRARIES,
         }
     }
 
     static NO_LIBRARIES: BTreeMap<String, Decision> = BTreeMap::new();
+
+    #[test]
+    fn a_member_of_a_workspace_builds_below_the_top_and_names_it() {
+        let manifest = manifest("");
+        let sources = arranged(&manifest, &["src/app.cpp", "src/main.cpp"]);
+        let members = [
+            ("app".to_owned(), PathBuf::from("/w/app")),
+            ("core".to_owned(), PathBuf::from("/w/core")),
+        ];
+        let shared = crate::manifest::testing::parse_with("[libraries]\nshared = [\"app\"]\n")
+            .unwrap()
+            .libraries
+            .unwrap();
+        let workspace =
+            WorkspaceInput { root: Path::new("/w"), members: &members, libraries: Some(&shared) };
+        let input = Input {
+            root: Path::new("/w/app"),
+            workspace: Some(&workspace),
+            ..input(&manifest, &sources)
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&describe(&input).unwrap().render()).unwrap();
+        assert_eq!(json["build"]["directory"], "/w/build/dev/app");
+        assert_eq!(json["build"]["compile-commands"], "/w/build/compile_commands.json");
+        assert_eq!(json["programs"][0]["path"], "/w/build/dev/app/bin/app");
+        assert_eq!(json["package"]["library"]["kind"], "shared", "the top's [libraries] decides");
+        assert_eq!(
+            json["workspace"],
+            serde_json::json!({
+                "directory": "/w",
+                "manifest": "/w/Fracht.toml",
+                "build-directory": "/w/build",
+                "compile-commands": "/w/build/compile_commands.json",
+                "members": [{"name": "app", "directory": "/w/app"}, {"name": "core", "directory": "/w/core"}]
+            })
+        );
+        let top = WorkspaceMetadata::new(describe_workspace(&workspace).unwrap()).render();
+        assert!(top.starts_with("{\n  \"format\": 1,"), "{top}");
+    }
 
     static NO_FEATURES: FeatureSet = FeatureSet::new();
 

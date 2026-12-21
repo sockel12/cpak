@@ -9,7 +9,7 @@ use fracht_ops::package;
 use fracht_ops::publish::{self, Packed};
 use fracht_ops::registry::RegistryError;
 
-use crate::workspace::{self, NetworkOptions};
+use crate::build_session::{self, NetworkOptions};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -20,6 +20,9 @@ pub struct PackageArgs {
     /// Also print the line that describes this version in a registry's index
     #[arg(long)]
     index_line: bool,
+    /// The member of the workspace to package
+    #[arg(short = 'p', long = "package", value_name = "MEMBER")]
+    member: Option<PackageName>,
 }
 
 #[derive(clap::Args)]
@@ -30,6 +33,9 @@ pub struct PublishArgs {
     /// Do everything except the upload
     #[arg(long)]
     dry_run: bool,
+    /// The member of the workspace to publish
+    #[arg(short = 'p', long = "package", value_name = "MEMBER")]
+    member: Option<PackageName>,
     #[command(flatten)]
     network: NetworkOptions,
 }
@@ -52,7 +58,7 @@ pub struct YankArgs {
 }
 
 pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
-    let root = workspace::root_package(context)?;
+    let (dir, root) = build_session::root_package(context, args.member.as_ref(), "package")?;
     root.check_tests()?;
     let packed = publish::pack(&root)?;
     packed.notes.iter().for_each(|note| context.shell.note(note));
@@ -66,7 +72,7 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
     }
     let Packed { archive, entry, files, .. } = &packed;
     let file_name = archive::file_name(&entry.name, &entry.vers);
-    let path = root.root.join(layout::BUILD_DIR).join(layout::PACKAGE_OUTPUT_DIR).join(file_name);
+    let path = dir.join(layout::BUILD_DIR).join(layout::PACKAGE_OUTPUT_DIR).join(file_name);
     fsx::replace(&path, archive)?;
     context.shell.status(
         "Packaged",
@@ -86,12 +92,12 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
 }
 
 pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
-    let root = workspace::root_package(context)?;
+    let (dir, root) = build_session::root_package(context, args.member.as_ref(), "publish")?;
     root.check_tests()?;
     let Packed { archive, entry, notes, .. } = publish::pack(&root)?;
     notes.iter().for_each(|note| context.shell.note(note));
     let entry = entry.published_to(&args.registry);
-    let session = workspace::open_session(context, Some(&root.root), &args.network)?;
+    let session = build_session::open_session(context, Some(&dir), &args.network)?;
     let registry =
         session.registry(&args.registry).ok_or_else(|| RegistryError::NotConfigured {
             registry: args.registry.to_string(),
@@ -149,11 +155,15 @@ fn note_rewrites(context: &Context, name: &PackageName, rewrites: u32) {
 pub fn yank(context: &Context, args: &YankArgs) -> crate::Result<()> {
     let name = match &args.package {
         Some(name) => name.clone(),
-        None => workspace::root_package(context)?.manifest.package.name,
+        None => build_session::root_package(context, None, "yank")?.1.manifest.package.name,
     };
     // Naming the package makes the command usable outside of any package.
-    let project = package::locate(&context.cwd).ok();
-    let session = workspace::open_session(context, project.as_deref(), &args.network)?;
+    let project = match fracht_ops::workspace::find(&context.cwd) {
+        Ok(fracht_ops::workspace::Found::Package(dir)) => Some(dir),
+        Ok(fracht_ops::workspace::Found::Workspace { workspace, .. }) => Some(workspace.root),
+        Err(_) => package::locate(&context.cwd).ok(),
+    };
+    let session = build_session::open_session(context, project.as_deref(), &args.network)?;
     let registry = session.registry(&args.registry).ok_or_else(|| {
         RegistryError::NotConfigured { registry: args.registry.to_string(), package: name.clone() }
     })?;

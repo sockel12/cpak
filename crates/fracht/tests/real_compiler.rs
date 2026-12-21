@@ -72,6 +72,38 @@ fn path_dependency_links_into_the_program() {
 }
 
 #[test]
+fn a_workspace_builds_and_runs_from_the_top_and_from_a_member() {
+    if machine::cxx().is_none() {
+        return;
+    }
+    let p = project().file("Fracht.toml", "[workspace]\nmembers = [\"*\"]\n").build();
+    p.fracht("new mathlib --lib")
+        .assert()
+        .success()
+        .stderr_has("note: `mathlib` is a member of the workspace in [..]; it shares its Fracht.lock and build/");
+    p.fracht("new app").assert().success();
+    let header = p.read("mathlib/include/mathlib/mathlib.hpp") + "int twice(int value);\n";
+    p.write("mathlib/include/mathlib/mathlib.hpp", &header);
+    let source = p.read("mathlib/src/mathlib.cpp") + "int twice(int value) { return 2 * value; }\n";
+    p.write("mathlib/src/mathlib.cpp", &source);
+    p.write(
+        "app/Fracht.toml",
+        &p.read("app/Fracht.toml")
+            .replace("[dependencies]\n", "[dependencies]\nmathlib = { path = \"../mathlib\" }\n"),
+    );
+    p.write("app/src/main.cpp", "#include <mathlib/mathlib.hpp>\n#include <iostream>\nint main() { std::cout << twice(21) << '\\n'; }\n");
+    p.fracht("run").assert().success().stdout_has("42");
+    p.fracht("-C app run").assert().success().stdout_has("42").stderr_lacks("Compiling");
+    p.fracht("test")
+        .assert()
+        .success()
+        .stdout_has("[  PASSED  ] 1 test.")
+        .stderr_has("[..]Testing member `mathlib`[..]");
+    assert!(p.root().join("build/dev/app/bin/app").is_file());
+    assert!(!p.root().join("app/build").exists() && !p.root().join("app/Fracht.lock").exists());
+}
+
+#[test]
 fn a_feature_adds_a_source_and_a_define_and_a_dependency_gets_its_defaults() {
     if machine::cxx().is_none() {
         return;
@@ -1064,4 +1096,77 @@ fn the_bundle_of_a_shared_package_holds_its_program_and_its_library() {
         .assert()
         .success()
         .stdout_has("area 9, counted 2");
+}
+
+/// A workspace whose top makes `core` a shared library for every member:
+/// `app` and its test load it, and so does the bundle of `app`.
+#[test]
+fn a_workspace_top_makes_a_member_shared_for_the_others() {
+    if machine::cxx().is_none() {
+        return;
+    }
+    let p = project()
+        .file(
+            "Fracht.toml",
+            "[workspace]\nmembers = [\"app\", \"core\"]\n\n\
+             [workspace.package]\nversion = \"1.4.0\"\ncxx-std = \"11\"\n\n\
+             [libraries]\nshared = [\"core\"]\n",
+        )
+        .file(
+            "app/Fracht.toml",
+            "[package]\nname = \"app\"\nversion.workspace = true\ncxx-std.workspace = true\n\n\
+             [dependencies]\ncore = { path = \"../core\" }\n",
+        )
+        .file("app/include/app/.keep", "")
+        .file(
+            "app/src/main.cpp",
+            "#include <core/core.hpp>\n#include <cstdio>\n\
+             int main() { bump(); bump(); std::printf(\"counted %d\\n\", counted()); }\n",
+        )
+        .file(
+            "app/tests/app_test.cpp",
+            "#include <core/core.hpp>\nint main() { bump(); return counted() == 1 ? 0 : 1; }\n",
+        )
+        .file(
+            "core/Fracht.toml",
+            "[package]\nname = \"core\"\nversion.workspace = true\ncxx-std.workspace = true\n",
+        )
+        .file("core/include/core/core.hpp", "#pragma once\nvoid bump();\nint counted();\n")
+        .file(
+            "core/src/core.cpp",
+            "#include \"core/core.hpp\"\nstatic int count = 0;\n\
+             void bump() { ++count; }\nint counted() { return count; }\n",
+        )
+        .file(
+            "core/tests/core_test.cpp",
+            "#include \"core/core.hpp\"\nint main() { bump(); return counted() == 1 ? 0 : 1; }\n",
+        )
+        .build();
+    let file = if cfg!(target_os = "macos") { "libcore.1.dylib" } else { "libcore.so.1" };
+    p.fracht("run -p app")
+        .assert()
+        .success()
+        .stderr_has(&format!("Linking {file}"))
+        .stdout_has("counted 2");
+    p.fracht("test").assert().success();
+    assert!(p.root().join("build/dev/app/lib").join(file).is_file());
+    assert!(p.root().join("build/dev/core/lib").join(file).is_file());
+
+    if !machine::linux() || !machine::env() {
+        return;
+    }
+    p.fracht("bundle -p app")
+        .assert()
+        .success()
+        .stderr_has("Bundled build/dev/app/bundle: 1 program, 1 shared library");
+    let moved = p.root().with_file_name("moved");
+    std::fs::rename(p.root().join("build/dev/app/bundle"), &moved).unwrap();
+    std::fs::remove_dir_all(p.root().join("build")).unwrap();
+    assert!(moved.join("lib/libcore.so.1").is_file());
+    p.command("/usr/bin/env")
+        .arg("-i")
+        .arg(std::fs::canonicalize(&moved).unwrap().join("bin/app"))
+        .assert()
+        .success()
+        .stdout_has("counted 2");
 }

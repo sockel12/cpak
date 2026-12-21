@@ -44,6 +44,10 @@ pub struct LibrariesTable {
     pub default: LibraryKind,
     pub shared: BTreeSet<PackageName>,
     pub static_: BTreeSet<PackageName>,
+    /// The manifest that holds the table, when advice must name it: the
+    /// top of a workspace, which is not where a command runs.
+    #[serde(skip)]
+    pub manifest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,7 +73,7 @@ impl TryFrom<WrittenTable> for LibrariesTable {
                  a package is built one way, so remove it from one of the lists"
             ));
         }
-        Ok(Self { default: written.default, shared, static_ })
+        Ok(Self { default: written.default, shared, static_, manifest: None })
     }
 }
 
@@ -146,10 +150,11 @@ impl LibrariesTable {
     /// How to make `package`, built as `decision` says, static instead.
     pub fn how_to_make_static(&self, package: &PackageName, decision: Decision) -> String {
         match decision.reason {
-            Reason::Listed => format!("remove `{package}` from `shared` under [libraries]"),
-            Reason::Own => format!("add `{package}` to `static` under [libraries]"),
+            Reason::Listed => format!("remove `{package}` from `shared` {}", self.under()),
+            Reason::Own => format!("add `{package}` to `static` {}", self.under()),
             Reason::Default | Reason::Unset => format!(
-                "add `{package}` to `static` under [libraries], or remove `default = \"shared\"`"
+                "add `{package}` to `static` {}, or remove `default = \"shared\"`",
+                self.under()
             ),
         }
     }
@@ -157,12 +162,20 @@ impl LibrariesTable {
     /// How to make `package` shared: what to write, as the message names it.
     fn how_to_make_shared(&self, package: &PackageName) -> String {
         if self.static_.contains(package) {
-            return format!("remove `{package}` from `static` under [libraries]");
+            return format!("remove `{package}` from `static` {}", self.under());
         }
         let mut names: BTreeSet<&PackageName> = self.shared.iter().collect();
         names.insert(package);
         let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
-        format!("add it to `shared` under [libraries]: shared = [{}]", names.join(", "))
+        format!("add it to `shared` {}: shared = [{}]", self.under(), names.join(", "))
+    }
+
+    /// Where the table is, as advice names it.
+    fn under(&self) -> String {
+        match &self.manifest {
+            Some(manifest) => format!("under [libraries] of {manifest}"),
+            None => "under [libraries]".to_owned(),
+        }
     }
 }
 
@@ -396,7 +409,7 @@ pub fn duplication_error(
     let package = duplicate.package.parse::<PackageName>().ok();
     let advice = match &package {
         Some(name) => table.how_to_make_shared(name),
-        None => "add it to `shared` under [libraries]".to_owned(),
+        None => format!("add it to `shared` {}", table.under()),
     };
     let times = if names.len() > 2 { "more than once" } else { "twice" };
     LibrariesError::Duplicated { package: duplicate.package.clone(), images, times, advice }
@@ -643,6 +656,12 @@ mod tests {
         let excepted = table("default = \"shared\"\nstatic = [\"zlib\"]\n");
         let error = duplication_error(&excepted, &duplicate, "app", false).to_string();
         assert!(error.ends_with("remove `zlib` from `static` under [libraries]"), "{error}");
+        let at_top = LibrariesTable { manifest: Some("/w/Fracht.toml".to_owned()), ..excepted };
+        let error = duplication_error(&at_top, &duplicate, "app", false).to_string();
+        assert!(
+            error.ends_with("remove `zlib` from `static` under [libraries] of /w/Fracht.toml"),
+            "in a workspace the advice names the top: {error}"
+        );
 
         let geometry = name("geometry");
         let listed_decision = Decision { kind: LibraryKind::Shared, reason: Reason::Listed };

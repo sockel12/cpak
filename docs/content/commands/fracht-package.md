@@ -30,6 +30,8 @@ Run `fracht package --list` to see the result before publishing.
 
 All `[dependencies]` must come from registries.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht package` packs the member it runs in, or the one `-p` names, into `build/package/` at the top. The packed `Fracht.toml` has the values the member takes from the workspace written out, and no `[workspace]`.
+
 ## Options
 
 | Option | Description |
@@ -38,6 +40,7 @@ All `[dependencies]` must come from registries.
 | `--list` | Only print the files that would be packaged. |
 | `--index-line` | Also print the line that describes this version in a registry's index. |
 | `-v, --verbose` | Show the commands that are run. |
+| `-p, --package <MEMBER>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), the member to package; by default the member the command runs in. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

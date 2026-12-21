@@ -2,9 +2,12 @@
 //! file, from the same parser, with the place it belongs to.
 
 use std::ops::Range;
+use std::path::Path;
 
 use fracht_core::manifest::{Manifest, ManifestError};
 use fracht_core::settings::{self, Credentials, Settings};
+use fracht_core::workspace::{self, WorkspaceError, WorkspaceTable};
+use fracht_ops::package::PackageError;
 use toml::de::DeTable;
 
 use crate::kind::FileKind;
@@ -40,6 +43,62 @@ pub fn check(kind: FileKind, text: &str) -> Option<Problem> {
             .err()
             .map(|error| syntax_problem(text, &error, settings::credentials_message(&error))),
     }
+}
+
+/// As [`check`], for the file at `path`: a manifest at the top of a
+/// workspace may lack `[package]`, and a member's takes from that top.
+pub fn check_file(kind: FileKind, text: &str, path: &Path) -> Option<Problem> {
+    if kind != FileKind::Manifest {
+        return check(kind, text);
+    }
+    let is_top = matches!(WorkspaceTable::parse(text), Ok(Some(_)));
+    if is_top && !workspace::has_package(text) {
+        return virtual_top(text);
+    }
+    if workspace::inherited(text).is_empty() {
+        return check(kind, text);
+    }
+    let full = match fracht_ops::workspace::inherited_text(path.parent()?, text) {
+        Ok(full) => full,
+        Err(error) => {
+            // The editor shows the file and line that the command line names.
+            let message = match &error {
+                PackageError::Inherit(failure) => failure.source.to_string(),
+                other => other.to_string(),
+            };
+            return Some(placed(text, message, &place::of_package_error(&error)));
+        }
+    };
+    let error = Manifest::parse(&full).err()?;
+    match &error {
+        // Writing out what a member takes keeps every line where it was.
+        ManifestError::Syntax(syntax) => {
+            let before = syntax.span().and_then(|span| full.get(..span.start));
+            let line = before.map(|before| before.matches('\n').count());
+            let span = line.and_then(|line| line_span(text, line));
+            Some(finish(text, manifest_message(&error), span))
+        }
+        _ => Some(manifest_problem(text, &error)),
+    }
+}
+
+/// The bytes of line `line`, counted from 0, without its line break.
+fn line_span(text: &str, line: usize) -> Option<Range<usize>> {
+    let start =
+        if line == 0 { 0 } else { text.match_indices('\n').nth(line - 1).map(|(at, _)| at + 1)? };
+    let end = text[start..].find('\n').map_or(text.len(), |length| start + length);
+    Some(start..end)
+}
+
+fn virtual_top(text: &str) -> Option<Problem> {
+    if let Err(error) = workspace::virtual_root_tables(text) {
+        return Some(manifest_problem(text, &ManifestError::Syntax(error)));
+    }
+    let error = match WorkspaceTable::parse(text).err()? {
+        WorkspaceError::Syntax(error) => ManifestError::Syntax(error),
+        other => ManifestError::Workspace(other.to_string()),
+    };
+    Some(manifest_problem(text, &error))
 }
 
 /// What the command line prints for the error after the file's path. A

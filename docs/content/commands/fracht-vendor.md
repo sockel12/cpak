@@ -44,6 +44,8 @@ $ fracht vendor
 warning: vendor/mine is not named by Fracht.lock, but `fracht vendor` did not copy it there, so it stays; remove it if nothing needs it
 ```
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht vendor` writes one `vendor/` at the top with what every member needs.
+
 ## Options
 
 | Option | Description |

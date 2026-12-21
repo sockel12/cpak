@@ -30,6 +30,12 @@ impl PackageName {
         &self.0
     }
 
+    /// Stands for a whole workspace where the resolver needs one root. No
+    /// package can have it: it does not parse.
+    pub fn workspace_root() -> Self {
+        Self("the workspace".to_owned())
+    }
+
     /// The name as a C++ identifier, for namespaces and the like.
     pub fn identifier(&self) -> String {
         self.0.replace('-', "_")

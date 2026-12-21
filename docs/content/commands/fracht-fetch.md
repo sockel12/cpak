@@ -15,6 +15,8 @@ fracht fetch [OPTIONS]
 
 `fracht fetch` resolves the dependencies and downloads all of them into `~/.fracht`, so that later builds can run with `--offline`. It takes everything in `Fracht.lock`, also the [optional dependencies]({{< relref "reference/manifest.md#optional-dependencies" >}}) that only some features switch on, so that a build with any `--features` works offline. In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), it also runs `conan install` if the conanfile or the profile changed since the last install, because a build with `--offline` does not start Conan.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht fetch` downloads what every member needs.
+
 ## Options
 
 | Option | Description |

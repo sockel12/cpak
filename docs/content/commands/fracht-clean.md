@@ -17,6 +17,8 @@ fracht clean [OPTIONS]
 
 If a build of the package is running, `clean` waits for it to finish. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and prints a warning. If it is a file, `clean` stops with an error and changes nothing.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht clean` cleans the one `build/` at the top, from any member.
+
 ## Options
 
 | Option | Description |

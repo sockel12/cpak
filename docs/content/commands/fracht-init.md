@@ -19,6 +19,8 @@ fracht init [OPTIONS] [PATH]
 
 The options are those of `fracht new`, except `--eject-template`.
 
+Below the top of a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht init` notes whether the package is a member and, when it writes `Fracht.toml`, takes from the workspace what the top's `[workspace.package]` sets, as `fracht new` does.
+
 ## Options
 
 | Option | Description |
@@ -29,7 +31,7 @@ The options are those of `fracht new`, except `--eject-template`.
 | `--name <NAME>` | Package name; defaults to the directory's name. |
 | `-v, --verbose` | Show the commands that are run. |
 | `--cxx-std <STD>` | C++ standard, such as 17; defaults to 17 or the newest the compiler knows. |
-| `--license <SPDX>` | License of the package, as an SPDX expression such as "MIT OR Apache-2.0" [default: MIT]. |
+| `--license <SPDX>` | License of the package, as an SPDX expression such as "MIT OR Apache-2.0"; defaults to MIT. |
 | `--template <NAME>` | Use this template from the templates directory in fracht's home. |
 | `--vcs <VCS>` | Version control: git creates a repository unless the package lies in one [default: git] [possible values: git, none]. |
 | `-h, --help` | Print help. |

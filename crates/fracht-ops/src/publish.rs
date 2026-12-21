@@ -42,6 +42,8 @@ pub enum PackError {
     #[error("cannot ask git which files of {} it ignores: {message}", dir.display())]
     Git { dir: PathBuf, message: String },
     #[error(transparent)]
+    Package(#[from] crate::package::PackageError),
+    #[error(transparent)]
     Io(#[from] IoError),
 }
 
@@ -71,15 +73,26 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
     let entries = found
         .iter()
         .map(|found| {
-            let contents = fsx::read(&found.real)?;
+            let contents = if found.path == brand::MANIFEST_FILE {
+                standalone_manifest(&package.root, &fsx::read_to_string(&found.real)?)?.into_bytes()
+            } else {
+                fsx::read(&found.real)?
+            };
             let executable = fsx::is_executable(&found.real)?;
             Ok(Entry { path: found.path.clone(), contents, executable })
         })
-        .collect::<Result<Vec<_>, IoError>>()?;
+        .collect::<Result<Vec<_>, PackError>>()?;
     let archive = archive::pack(&entries)?;
     let files: Vec<String> = found.into_iter().map(|found| found.path).collect();
     let entry = IndexEntry::from_manifest(&package.manifest, &files, Sha256::of(&archive))?;
     Ok(Packed { archive, entry, files, notes })
+}
+
+/// The manifest as written, with what it takes from its workspace written
+/// out and without `[workspace]`, which means nothing outside the repository.
+fn standalone_manifest(root: &Path, text: &str) -> Result<String, PackError> {
+    let text = crate::workspace::inherited_text(root, text)?;
+    Ok(fracht_core::workspace::without_workspace(&text))
 }
 
 /// The files of a git work tree that git does not ignore, tracked or not,

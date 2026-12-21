@@ -44,3 +44,4 @@ pub mod template;
 pub mod toolchain;
 pub mod tools;
 pub mod version;
+pub mod workspace;

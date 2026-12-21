@@ -28,6 +28,8 @@ The command ends with 1 if clang-tidy reports an error in a file, and with 0 if 
 
 clang-tidy's findings go to standard output and its remarks to standard error, as without fracht. With `--message-format json`, standard output holds JSON lines instead: each finding becomes a `compiler-message` whose `option` is the check; see [JSON messages]({{< relref "reference/message-format.md" >}}).
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht tidy` at the top checks every member, and in a member's directory that member; `-p <name>` picks members.
+
 ## Options
 
 | Option | Description |
@@ -45,6 +47,8 @@ clang-tidy's findings go to standard output and its remarks to standard error, a
 | `--all-features` | Switch on every feature of the package. |
 | `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
+| `-p, --package <NAME>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), act on this member; may be given more than once. |
+| `--workspace` | In a workspace, act on every member. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

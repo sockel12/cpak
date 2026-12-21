@@ -23,6 +23,8 @@ If the dependency is already there, fracht says `Updated` and changes only the k
 
 `--features` and `--no-default-features` write [`features` and `default-features = false`]({{< relref "reference/manifest.md#features-of-dependencies" >}}); a feature the package does not declare fails the resolution, and the manifest is restored. `--optional` makes the dependency [optional]({{< relref "reference/manifest.md#optional-dependencies" >}}) and, unless a feature already lists `dep:<name>`, adds a feature named after it that switches it on. If a feature of that name already exists, `--optional` refuses and changes nothing: add `dep:<name>` to a feature of your choice by hand.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht add` edits the member it runs in, or the one `-p` names, and resolves the whole workspace. Without a version or source, a dependency that `[workspace.dependencies]` has is written as `name = { workspace = true }`.
+
 ## Options
 
 | Option | Description |
@@ -43,6 +45,7 @@ If the dependency is already there, fracht says `Updated` and changes only the k
 | `--no-default-features` | Leave the package's `default` feature off. |
 | `--optional` | Switch the package on only through a feature, which is added with its name. Not with `--dev`. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
+| `-p, --package <MEMBER>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), the member to add the dependency to; by default the member the command runs in. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

@@ -47,6 +47,8 @@ What `FILTER` becomes depends on the package's test framework:
 
 The filter and the arguments after `--` go to every test program that runs. A `FILTER` together with `--gtest_filter` after `--` is an error, because googletest would use only the last one; give the filter in one of the two forms.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht test` at the top tests every member, one after the other, under a `Testing member` line each, and in a member's directory that member; `-p <name>` picks members. A failure names its member. Members without tests are skipped.
+
 ## Options
 
 | Option | Description |
@@ -66,6 +68,8 @@ The filter and the arguments after `--` go to every test program that runs. A `F
 | `--all-features` | Switch on every feature of the package. |
 | `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
+| `-p, --package <NAME>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), act on this member; may be given more than once. |
+| `--workspace` | In a workspace, act on every member. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

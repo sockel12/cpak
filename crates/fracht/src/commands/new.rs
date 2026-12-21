@@ -7,12 +7,14 @@ use fracht_core::license::{self, License};
 use fracht_core::manifest::Manifest;
 use fracht_core::name::PackageName;
 use fracht_core::template::TemplateFile;
+use fracht_core::workspace::{self as workspace_core, Membership};
 use fracht_core::{brand, layout, manifest_edit, template};
 use fracht_ops::detect::{self, Env};
 use fracht_ops::fsx;
 use fracht_ops::home::Home;
 use fracht_ops::scaffold::{self, Mode};
 use fracht_ops::vcs::{self, Repository};
+use fracht_ops::workspace::{self, Standing};
 
 use crate::{Context, templates};
 
@@ -40,9 +42,9 @@ pub struct Options {
     /// C++ standard, such as 17; defaults to 17 or the newest the compiler knows
     #[arg(long, value_name = "STD")]
     cxx_std: Option<CxxStd>,
-    /// License of the package, as an SPDX expression such as "MIT OR Apache-2.0"
-    #[arg(long, value_name = "SPDX", default_value = license::DEFAULT)]
-    license: License,
+    /// License of the package, as an SPDX expression such as "MIT OR Apache-2.0"; defaults to MIT
+    #[arg(long, value_name = "SPDX")]
+    license: Option<License>,
     /// Use this template from the templates directory in fracht's home
     #[arg(long, value_name = "NAME")]
     template: Option<String>,
@@ -112,7 +114,11 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
     let home = Home::from_env().ok();
     let files = templates::load(home.as_ref(), options.template.as_deref(), !lib)?;
 
-    let values = template::Values { name: &name, cxx_std, license: &options.license };
+    let license = match &options.license {
+        Some(license) => license.clone(),
+        None => license::DEFAULT.parse()?,
+    };
+    let values = template::Values { name: &name, cxx_std, license: &license };
     let mut rendered = template::render(&files, &values)?;
     let c_std = code.has_c.then(init_c_standard);
     if let Some((c_std, _)) = c_std
@@ -122,6 +128,29 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         let edited =
             manifest_edit::set_package_value(&text, "c-std", &c_std.spelling(), "cxx-std")?;
         manifest.contents = edited.into_bytes();
+    }
+    let standing = workspace::standing(&dir).unwrap_or_else(|error| {
+        context.shell.warn(error.to_string());
+        None
+    });
+    // A value given on the command line is kept.
+    let taken: Vec<&str> = match &standing {
+        Some(Standing { membership: Membership::Member, table, .. }) => table
+            .package_keys()
+            .into_iter()
+            .filter(|key| match *key {
+                "cxx-std" => options.cxx_std.is_none(),
+                "license" => options.license.is_none(),
+                _ => true,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !taken.is_empty()
+        && let Some(manifest) = rendered.iter_mut().find(|file| file.path == brand::MANIFEST_FILE)
+    {
+        let text = String::from_utf8_lossy(&manifest.contents).into_owned();
+        manifest.contents = workspace_core::take_from_workspace(&text, &taken).into_bytes();
     }
     let gitignore = rendered
         .iter()
@@ -168,6 +197,7 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         context.shell.note(code.explain(&paths));
     }
     if let Some((c_std, lowered_for)) = c_std
+        && !taken.contains(&"c-std")
         && to_write.iter().any(|file| file.path == brand::MANIFEST_FILE)
     {
         let newest =
@@ -180,7 +210,26 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
             c_std.year.year()
         ));
     }
+    note_workspace(context, standing.as_ref(), name.as_str());
     Ok(())
+}
+
+fn note_workspace(context: &Context, standing: Option<&Standing>, name: &str) {
+    let Some(Standing { top, relative, membership, .. }) = standing else { return };
+    match membership {
+        Membership::Member => context.shell.note(format!(
+            "`{name}` is a member of the workspace in {}; it shares its {} and build/",
+            top.display(),
+            brand::LOCK_FILE
+        )),
+        Membership::Outside => context.shell.warn(format!(
+            "`{name}` is below the workspace in {} but not one of its members, so commands in it fail\n  \
+             add \"{relative}\" to `members` of [workspace] in {}, or to `exclude` to keep it apart",
+            top.display(),
+            top.join(brand::MANIFEST_FILE).display()
+        )),
+        Membership::Top | Membership::Excluded => {}
+    }
 }
 
 /// Appends what the template's `.gitignore` has and the user's lacks, such

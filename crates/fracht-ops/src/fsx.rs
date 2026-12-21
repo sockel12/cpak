@@ -208,6 +208,26 @@ pub fn copy_dir(from: &Path, to: &Path) -> Result<(), IoError> {
     })
 }
 
+/// The names of the directories directly in `dir`, hidden ones left out,
+/// sorted. A missing directory has none.
+pub fn subdirs(dir: &Path) -> Result<Vec<String>, IoError> {
+    let listing = match fs::read_dir(dir) {
+        Ok(listing) => listing,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(error("read", dir)(source)),
+    };
+    let mut names = Vec::new();
+    for entry in listing {
+        let entry = entry.map_err(error("read", dir))?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if !name.starts_with('.') && entry.path().is_dir() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// All files below `dir`, relative to it with `/` separators, sorted.
 /// Hidden entries are skipped. A missing directory has no files.
 pub fn files_below(dir: &Path) -> Result<Vec<String>, IoError> {

@@ -16,6 +16,7 @@ pub enum Page {
     Manifest,
     Dependencies,
     Configuration,
+    Workspaces,
 }
 
 impl Page {
@@ -24,6 +25,7 @@ impl Page {
             Self::Manifest => "manifest.html",
             Self::Dependencies => "specifying-dependencies.html",
             Self::Configuration => "configuration.html",
+            Self::Workspaces => "workspaces.html",
         }
     }
 }
@@ -179,6 +181,10 @@ const MANIFEST_TOP: &[KeyDoc] = &[
         "features",
         "Named options of the package: they switch on optional dependencies, features of dependencies and `cfg(feature = \"…\")` tables.",
     ),
+    key(
+        "workspace",
+        "Makes this manifest the top of a workspace: members that share one `Fracht.lock` and one `build/`.",
+    ),
 ];
 const PACKAGE: &[KeyDoc] = &[
     NAME,
@@ -241,6 +247,42 @@ const DEPENDENCY: &[KeyDoc] = &[
         "default-features",
         "`false` leaves the dependency's `default` feature off, unless another user switches it on.",
         Values::Bool,
+    ),
+    key(
+        "workspace",
+        "`true` takes the dependency from `[workspace.dependencies]` of the workspace's top; only `features` and `optional` may be added.",
+    ),
+];
+const WORKSPACE: &[KeyDoc] = &[
+    key(
+        "members",
+        "The directories of the member packages, relative to this manifest; `*` stands for any part of one name, as in `\"libs/*\"`.",
+    ),
+    key(
+        "exclude",
+        "Directories below the top whose packages are no members, even where `members` matches them.",
+    ),
+    key(
+        "package",
+        "Values that members take with `{ workspace = true }`, as `[workspace.package]`.",
+    ),
+    key(
+        "dependencies",
+        "Dependencies that members take with `name = { workspace = true }`, as `[workspace.dependencies]`.",
+    ),
+];
+const WORKSPACE_PACKAGE: &[KeyDoc] = &[
+    key("version", "The version members take with `version = { workspace = true }`."),
+    key("license", "The license members take with `license = { workspace = true }`."),
+    choice(
+        "cxx-std",
+        "The C++ standard members take with `cxx-std = { workspace = true }`.",
+        Values::CxxStd,
+    ),
+    choice(
+        "c-std",
+        "The C standard members take with `c-std = { workspace = true }`.",
+        Values::CStd,
     ),
 ];
 const CONAN: &[KeyDoc] = &[
@@ -536,7 +578,48 @@ const fn configuration(
 const PROFILE_ABOUT: &str =
     "Settings of a build profile: `dev` for `fracht build`, `release` for `--release`.";
 
+const fn workspace(
+    path: &'static [&'static str],
+    anchor: &'static str,
+    about: &'static str,
+    keys: Keys,
+) -> TableDoc {
+    TableDoc {
+        kind: FileKind::Manifest,
+        path,
+        array: false,
+        about,
+        page: Page::Workspaces,
+        anchor,
+        keys,
+    }
+}
+
 static TABLES: &[TableDoc] = &[
+    workspace(
+        &["workspace"],
+        "the-workspace-table",
+        "Makes this manifest the top of a workspace: its members share one `Fracht.lock` and one `build/`.",
+        Keys::Fixed(WORKSPACE),
+    ),
+    workspace(
+        &["workspace", "package"],
+        "the-workspacepackage-table",
+        "Values that members take with `{ workspace = true }`.",
+        Keys::Fixed(WORKSPACE_PACKAGE),
+    ),
+    workspace(
+        &["workspace", "dependencies"],
+        "the-workspacedependencies-table",
+        "Dependencies that members take with `name = { workspace = true }`; a `path` is relative to the top.",
+        Keys::Free("a package name"),
+    ),
+    workspace(
+        &["workspace", "dependencies", "*"],
+        "the-workspacedependencies-table",
+        "A dependency that members take with `{ workspace = true }`.",
+        Keys::Fixed(DEPENDENCY),
+    ),
     manifest(
         &[],
         "",
@@ -900,7 +983,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 32);
+        assert_eq!(probed, 35);
     }
 
     #[test]
@@ -908,7 +991,7 @@ mod tests {
         for table in TABLES {
             let Keys::Free(_) = table.keys else { continue };
             let value = match table.path {
-                ["dependencies" | "dev-dependencies"] => "\"1\"",
+                ["dependencies" | "dev-dependencies"] | ["workspace", "dependencies"] => "\"1\"",
                 ["system-dependencies"] | ["target", _, "system-dependencies"] => "\"1\"",
                 ["registries"] if table.kind == FileKind::Settings => "{ index = \"i\" }",
                 ["registries"] => "{ token = \"t\" }",
@@ -936,14 +1019,16 @@ mod tests {
                     ["registries", "*"] => ("", "index = \"i\"\n"),
                     // An optional dependency needs a feature that switches it on.
                     ["dependencies", "*"] => ("[features]\nf = [\"x/y\"]\n", "version = \"1\"\n"),
-                    ["dev-dependencies", "*"] => ("", "version = \"1\"\n"),
+                    ["dev-dependencies", "*"] | ["workspace", "dependencies", "*"] => {
+                        ("", "version = \"1\"\n")
+                    }
                     _ => ("", ""),
                 };
                 let text = |value: &str| {
                     format!("{before}{}{index}{} = {value}\n", header(table), key.name)
                 };
                 for value in key.values.literals() {
-                    if table.path[0] == "dev-dependencies"
+                    if (table.path[0] == "dev-dependencies" || table.path[0] == "workspace")
                         && key.name == "optional"
                         && value == "true"
                     {

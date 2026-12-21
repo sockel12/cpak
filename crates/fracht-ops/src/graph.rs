@@ -11,7 +11,7 @@ use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::commit::CommitId;
 use fracht_core::cycle;
-use fracht_core::feature::{FeatureName, FeatureSet};
+use fracht_core::feature::{FeatureName, FeatureSet, Features};
 use fracht_core::index::IndexEntry;
 use fracht_core::language;
 use fracht_core::lockfile::{
@@ -23,7 +23,7 @@ use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, Requirement, ResolveError};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::target::{CfgFacts, CompilerKind, Target};
-use fracht_core::version::Version;
+use fracht_core::version::{self, Version};
 
 use crate::builtin::{self, Builtin, BuiltinError};
 use crate::fsx::{self, IoError};
@@ -296,13 +296,52 @@ pub fn package_in(
     Ok(package)
 }
 
+/// The packages one resolution starts from.
+enum Roots {
+    Package(Box<Package>),
+    /// The members of a workspace whose top is in `dir`.
+    Workspace {
+        dir: PathBuf,
+        members: Vec<Package>,
+    },
+}
+
 pub fn load(
     root: Package,
     session: &Session,
     locking: &Locking,
     need: Need<'_>,
 ) -> Result<Graph, GraphError> {
-    let lock_path = root.root.join(brand::LOCK_FILE);
+    let graphs = load_all(Roots::Package(Box::new(root)), session, locking, &[(0, need)])?;
+    // One need gives one graph.
+    graphs.into_iter().next().ok_or(GraphError::LockOutOfDate)
+}
+
+/// The graphs of the members of a workspace that `needs` names by their
+/// place in `members`, each with that member as its root, from one
+/// resolution of all members into the one lockfile in `dir`.
+pub fn load_workspace(
+    dir: &Path,
+    members: Vec<Package>,
+    session: &Session,
+    locking: &Locking,
+    needs: &[(usize, Need<'_>)],
+) -> Result<Vec<Graph>, GraphError> {
+    let roots = Roots::Workspace { dir: dir.to_owned(), members };
+    load_all(roots, session, locking, needs)
+}
+
+fn load_all(
+    roots: Roots,
+    session: &Session,
+    locking: &Locking,
+    needs: &[(usize, Need<'_>)],
+) -> Result<Vec<Graph>, GraphError> {
+    let (dir, members, is_workspace) = match roots {
+        Roots::Package(root) => (root.root.clone(), vec![*root], false),
+        Roots::Workspace { dir, members } => (dir, members, true),
+    };
+    let lock_path = dir.join(brand::LOCK_FILE);
     let recorded = read_lockfile(&lock_path)?;
     let recorded_packages: BTreeMap<PackageName, LockedPackage> = recorded
         .iter()
@@ -318,7 +357,7 @@ pub fn load(
     let mut loader = Loader {
         session,
         locking,
-        vendor_dir: root.root.join(VENDOR_DIR),
+        vendor_dir: dir.join(VENDOR_DIR),
         recorded: recorded_packages,
         placed: BTreeMap::new(),
         deferred: BTreeMap::new(),
@@ -329,9 +368,28 @@ pub fn load(
         moved: BTreeMap::new(),
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
+        members: BTreeSet::new(),
     };
-    let root = loader.sourced(root, None)?;
-    loader.collect_placed(&root, true)?;
+    let members: Vec<Package> =
+        members.into_iter().map(|member| loader.sourced(member, None)).collect::<Result<_, _>>()?;
+    if is_workspace {
+        for member in &members {
+            let name = &member.manifest.package.name;
+            if let Some(known) = loader.placed.get(name) {
+                return Err(GraphError::TwoPlaces {
+                    name: name.clone(),
+                    first: known.package.root.clone(),
+                    second: member.root.clone(),
+                });
+            }
+            let placed = Placed { package: member.clone(), origin: Origin::Path, checksum: None };
+            loader.placed.insert(name.clone(), placed);
+            loader.members.insert(name.clone());
+        }
+    }
+    for member in &members {
+        loader.collect_placed(member, true)?;
+    }
 
     let locked: BTreeMap<PackageName, Version> = loader
         .recorded
@@ -339,14 +397,57 @@ pub fn load(
         .filter(|package| !locking.refreshes(&package.name))
         .map(|package| (package.name.clone(), package.version.clone()))
         .collect();
-    let manifest = &root.manifest;
-    let direct = requirements(manifest.dependencies.iter().chain(&manifest.dev_dependencies));
+    let workspace_root = PackageName::workspace_root();
+    let no_version = Version::new(0, 0, 0);
+    let no_features = Features::default();
+    let request = match (is_workspace, members.first()) {
+        (false, Some(root)) => {
+            let manifest = &root.manifest;
+            let direct =
+                requirements(manifest.dependencies.iter().chain(&manifest.dev_dependencies));
+            (
+                &manifest.package.name,
+                &manifest.package.version,
+                manifest.package.cxx_std.map(|std| std.level),
+                direct,
+                &manifest.features,
+            )
+        }
+        _ => {
+            // Every member with every feature, so that the lockfile does
+            // not depend on which members a command builds.
+            let mut direct: Vec<Requirement> = members
+                .iter()
+                .map(|member| {
+                    let manifest = &member.manifest;
+                    Requirement {
+                        features: manifest.features.names().cloned().collect(),
+                        ..Requirement::new(
+                            manifest.package.name.clone(),
+                            version::exactly(&manifest.package.version),
+                        )
+                    }
+                })
+                .collect();
+            for member in &members {
+                direct.extend(requirements(member.manifest.dev_dependencies.iter()));
+            }
+            // Versions are chosen for the oldest standard of the members,
+            // which are compiled with their own.
+            let oldest = members
+                .iter()
+                .filter_map(|member| member.manifest.package.cxx_std.map(|std| std.level))
+                .min();
+            (&workspace_root, &no_version, oldest, direct, &no_features)
+        }
+    };
+    let (root_name, root_version, cxx_std, direct, features) = request;
     let request = Request {
-        root: &manifest.package.name,
-        root_version: &manifest.package.version,
-        cxx_std: manifest.package.cxx_std.map(|std| std.level),
+        root: root_name,
+        root_version,
+        cxx_std,
         dependencies: &direct,
-        features: &manifest.features,
+        features,
         locked: &locked,
     };
     let resolution = loop {
@@ -360,7 +461,7 @@ pub fn load(
             continue;
         }
         let resolution = resolution?;
-        let moved = loader.settle(&root, &resolution)?;
+        let moved = loader.settle(&members, &resolution)?;
         if moved.is_empty() {
             break resolution;
         }
@@ -371,48 +472,74 @@ pub fn load(
         }
     };
 
-    let name = &manifest.package.name;
-    let candidate = candidate_of(&root);
-    let dev = requirements(manifest.dev_dependencies.iter());
-    let activate = |features: &FeatureSet, dev: Option<&[Requirement]>| {
-        let lookup = |name: &PackageName| resolution.candidates.get(name);
-        activate::activate(name, &candidate, features, dev, lookup)
+    let mut activations = Vec::new();
+    for (index, need) in needs {
+        let Some(member) = members.get(*index) else { continue };
+        let manifest = &member.manifest;
+        let name = &manifest.package.name;
+        let candidate = candidate_of(member);
+        let dev = requirements(manifest.dev_dependencies.iter());
+        let activate = |features: &FeatureSet, dev: Option<&[Requirement]>| {
+            let lookup = |name: &PackageName| resolution.candidates.get(name);
+            activate::activate(name, &candidate, features, dev, lookup)
+        };
+        let every_feature: FeatureSet = manifest.features.names().cloned().collect();
+        let full = activate(&every_feature, Some(&dev))?;
+        refuse_cycles(&full)?;
+        let build = activate(need.features, None)?;
+        let test = activate(need.features, Some(&dev))?;
+        activations.push((*index, need.everything, build, test));
+    }
+    let wanted = |name: &PackageName| {
+        activations
+            .iter()
+            .any(|(_, everything, _, test)| *everything || test.packages.contains_key(name))
     };
-    let every_feature: FeatureSet = manifest.features.names().cloned().collect();
-    let full = activate(&every_feature, Some(&dev))?;
-    refuse_cycles(&full)?;
-    let build = activate(need.features, None)?;
-    let test = activate(need.features, Some(&dev))?;
 
-    let mut nodes = vec![Node {
-        package: root,
-        origin: Origin::Root,
-        dependencies: Vec::new(),
-        dev_dependencies: Vec::new(),
-    }];
+    let mut fetched: BTreeMap<PackageName, Placed> = BTreeMap::new();
     let mut lock_entries = Vec::new();
     for (name, version) in &resolution.packages {
-        if !need.everything && !test.packages.contains_key(name) {
+        if !wanted(name) {
             lock_entries.push(loader.locked_unfetched(name, version)?);
             continue;
         }
-        let Placed { package, origin, checksum } = loader.fetch(name, version)?;
-        let (name, version, source) = (name.clone(), version.clone(), origin.source());
-        lock_entries.push(LockedPackage { name, version, source, checksum });
-        nodes.push(Node {
-            package,
-            origin,
-            dependencies: Vec::new(),
-            dev_dependencies: Vec::new(),
-        });
+        let placed = loader.fetch(name, version)?;
+        let (name, version, source) = (name.clone(), version.clone(), placed.origin.source());
+        let checksum = placed.checksum.clone();
+        lock_entries.push(LockedPackage { name: name.clone(), version, source, checksum });
+        fetched.insert(name, placed);
     }
 
-    let build = set_of(&nodes, &build);
-    let test = set_of(&nodes, &test);
-    for (node, member) in nodes.iter_mut().zip(&test.members) {
-        let member = member.clone().unwrap_or_default();
-        node.dependencies = member.dependencies;
-        node.dev_dependencies = member.dev_dependencies;
+    let mut graphs = Vec::new();
+    for (index, everything, build, test) in &activations {
+        let Some(root) = members.get(*index) else { continue };
+        let root_name = &root.manifest.package.name;
+        let mut nodes = vec![Node {
+            package: root.clone(),
+            origin: Origin::Root,
+            dependencies: Vec::new(),
+            dev_dependencies: Vec::new(),
+        }];
+        for name in resolution.packages.keys() {
+            if name == root_name || !(*everything || test.packages.contains_key(name)) {
+                continue;
+            }
+            let Some(placed) = fetched.get(name) else { continue };
+            nodes.push(Node {
+                package: placed.package.clone(),
+                origin: placed.origin.clone(),
+                dependencies: Vec::new(),
+                dev_dependencies: Vec::new(),
+            });
+        }
+        let build = set_of(&nodes, build);
+        let test = set_of(&nodes, test);
+        for (node, member) in nodes.iter_mut().zip(&test.members) {
+            let member = member.clone().unwrap_or_default();
+            node.dependencies = member.dependencies;
+            node.dev_dependencies = member.dev_dependencies;
+        }
+        graphs.push(Graph { nodes, build, test });
     }
 
     let lockfile = Lockfile::new(lock_entries);
@@ -422,7 +549,7 @@ pub fn load(
         }
         fsx::replace(&lock_path, lockfile.render())?;
     }
-    Ok(Graph { nodes, build, test })
+    Ok(graphs)
 }
 
 /// An activation in terms of the graph's nodes.
@@ -649,6 +776,7 @@ pub fn offered(
         moved: BTreeMap::new(),
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
+        members: BTreeSet::new(),
     };
     loader.list(name)
 }
@@ -720,6 +848,9 @@ struct Loader<'a> {
     moved: BTreeMap<PackageName, Want>,
     clients: RefCell<BTreeMap<RegistryName, Option<Rc<RegistryClient<'a>>>>>,
     listings: RefCell<BTreeMap<PackageName, Vec<(Version, Listed)>>>,
+    /// The members of a workspace, which are compiled with their own C++
+    /// standard and so ask for none in the resolution.
+    members: BTreeSet<PackageName>,
 }
 
 impl<'a> Loader<'a> {
@@ -905,7 +1036,7 @@ impl<'a> Loader<'a> {
     /// registry and was listed from it. Returns those listed from another.
     fn settle(
         &self,
-        root: &Package,
+        roots: &[Package],
         resolution: &resolve::Resolution,
     ) -> Result<Vec<(PackageName, Want)>, GraphError> {
         let mut wants: BTreeMap<PackageName, Vec<Want>> = BTreeMap::new();
@@ -916,9 +1047,12 @@ impl<'a> Loader<'a> {
                 }
             }
         };
-        note(&root.manifest.dependencies, root, true);
-        note(&root.manifest.dev_dependencies, root, true);
-        for placed in self.placed.values() {
+        for root in roots {
+            note(&root.manifest.dependencies, root, true);
+            note(&root.manifest.dev_dependencies, root, true);
+        }
+        let others = self.placed.iter().filter(|(name, _)| !self.members.contains(*name));
+        for (_, placed) in others {
             note(&placed.package.manifest.dependencies, &placed.package, false);
         }
         let listings = self.listings.borrow();
@@ -1198,7 +1332,11 @@ impl PackageSource for Loader<'_> {
         }
         // A package pinned to a place replaces every other source of its name.
         if let Some(placed) = self.placed.get(name) {
-            return Ok(vec![candidate_of(&placed.package)]);
+            let mut candidate = candidate_of(&placed.package);
+            if self.members.contains(name) {
+                candidate.cxx_std = None;
+            }
+            return Ok(vec![candidate]);
         }
         self.list(name).map_err(Box::new)
     }
