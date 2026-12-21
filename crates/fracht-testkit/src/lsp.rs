@@ -63,6 +63,32 @@ pub fn change(uri: &str, version: i64, text: &str) -> Value {
     )
 }
 
+/// Changes with ranges, `(start, end, text)` as `((line, character), (line, character), text)`,
+/// or without one where the range is `None`, in one notification.
+pub fn edit(uri: &str, version: i64, changes: &[(Option<[(u32, u32); 2]>, &str)]) -> Value {
+    let changes: Vec<Value> = changes
+        .iter()
+        .map(|(range, text)| match range {
+            Some([start, end]) => json!({
+                "range": {
+                    "start": { "line": start.0, "character": start.1 },
+                    "end": { "line": end.0, "character": end.1 },
+                },
+                "text": text,
+            }),
+            None => json!({ "text": text }),
+        })
+        .collect();
+    notification(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": uri, "version": version }, "contentChanges": changes }),
+    )
+}
+
+pub fn close(uri: &str) -> Value {
+    notification("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
+}
+
 pub fn save(uri: &str) -> Value {
     notification("textDocument/didSave", json!({ "textDocument": { "uri": uri } }))
 }
