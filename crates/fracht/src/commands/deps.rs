@@ -388,7 +388,8 @@ fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> boo
     changed
 }
 
-/// The packages that `fracht test` builds. A package's features are those
+/// The packages that `fracht test` builds, each with its dependencies where it
+/// is first shown. A package shown again has `(*)` instead. A package's features are those
 /// of `fracht build`, followed by those of `fracht test` where they differ;
 /// a dependency that only the tests switch on is marked `[tests]`.
 fn render(graph: &Graph) -> String {
@@ -398,7 +399,19 @@ fn render(graph: &Graph) -> String {
         }
         features.iter().map(FeatureName::as_str).collect::<Vec<_>>().join(", ")
     }
-    fn line(graph: &Graph, index: usize, note: &str, prefix: &str, branch: &str, out: &mut String) {
+    struct Printed {
+        text: String,
+        seen: Vec<bool>,
+        repeated: bool,
+    }
+    fn line(
+        graph: &Graph,
+        index: usize,
+        note: &str,
+        prefix: &str,
+        branch: &str,
+        out: &mut Printed,
+    ) {
         let node = &graph.nodes[index];
         let package = &node.package.manifest.package;
         let origin = match &node.origin {
@@ -425,12 +438,9 @@ fn render(graph: &Graph) -> String {
                 .map(|member| format!(" features: {}", names(&member.features))),
             (None, None) => None,
         };
-        out.push_str(&format!(
-            "{prefix}{branch}{} {}{origin}{note}{}\n",
-            package.name,
-            package.version,
-            on.unwrap_or_default()
-        ));
+        let on = on.unwrap_or_default();
+        let mut text =
+            format!("{prefix}{branch}{} {}{origin}{note}{on}", package.name, package.version);
 
         let in_build =
             |dependency: &usize| build.is_none_or(|b| b.dependencies.contains(dependency));
@@ -440,6 +450,16 @@ fn render(graph: &Graph) -> String {
             .map(|&dependency| (dependency, if in_build(&dependency) { "" } else { " [tests]" }));
         let dev = node.dev_dependencies.iter().map(|&dependency| (dependency, " [dev]"));
         let children: Vec<(usize, &str)> = dependencies.chain(dev).collect();
+        let shown = std::mem::replace(&mut out.seen[index], true);
+        if shown && !children.is_empty() {
+            out.repeated = true;
+            text.push_str(" (*)");
+        }
+        out.text.push_str(&text);
+        out.text.push('\n');
+        if shown {
+            return;
+        }
         let below = match branch {
             "" => String::new(),
             "└── " => format!("{prefix}    "),
@@ -450,9 +470,13 @@ fn render(graph: &Graph) -> String {
             line(graph, *child, note, &below, branch, out);
         }
     }
-    let mut out = String::new();
+    let mut out =
+        Printed { text: String::new(), seen: vec![false; graph.nodes.len()], repeated: false };
     line(graph, 0, "", "", "", &mut out);
-    out
+    if out.repeated {
+        out.text.push_str("\n(*) the dependencies of this package are listed above\n");
+    }
+    out.text
 }
 
 fn counted(packages: usize) -> String {
