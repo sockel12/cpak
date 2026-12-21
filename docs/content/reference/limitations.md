@@ -42,6 +42,8 @@ This page lists what fracht does not do.
 - **One real CMake library** (fmt 10.2.1) has been built through a recipe.
 - **A published package may depend only on registry packages.**
 
+- **Building a dependency runs its code.** A package that CMake builds runs its `CMakeLists.txt` with your permissions while fracht builds it, and the code of every dependency runs in your programs and tests. fracht does not sandbox or review it; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
+
 ## Registries
 
 - **No signing** of packages or index files. Integrity rests on the SHA-256 checksums in the index and in `Fracht.lock`.

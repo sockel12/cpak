@@ -281,6 +281,7 @@ CMake steps run one at a time. `-j N` sets `CMAKE_BUILD_PARALLEL_LEVEL`, which C
 
 ## Limits
 
+- A CMake build runs the upstream project's own code with your permissions; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
 - Only `.tar.gz` archives, and no patches.
 - Only static libraries are used.
 - The names in `exports.libs` must match the installed libraries. fracht does not discover them.
