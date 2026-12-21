@@ -655,3 +655,27 @@ fn only_two_uploads_are_taken_in_at_a_time() {
     assert_eq!(outcome.recv_timeout(Duration::from_secs(10)).unwrap(), 201);
     third.join().unwrap();
 }
+
+#[test]
+#[ignore = "needs the depth limit for `cfg(…)` in fracht-core; without it the parser \
+            overflows its stack and aborts the whole test program"]
+fn manifest_with_a_deeply_nested_condition_is_refused_and_the_server_lives_on() {
+    let server = TestServer::start();
+    let depth = 100_000;
+    let condition = format!("cfg({}unix{})", "not(".repeat(depth), ")".repeat(depth));
+    let manifest = format!(
+        "{}\n[target.'{condition}'.build]\ndefines = [\"DEEP\"]\n",
+        support::manifest("demo", "1.0.0", "")
+    );
+    let archive = archive::pack(&[archive::Entry {
+        path: "Fracht.toml".to_owned(),
+        contents: manifest.into_bytes(),
+        executable: false,
+    }])
+    .unwrap();
+
+    let reply = server.client.publish("demo", "1.0.0", &archive);
+    assert!((400..500).contains(&reply.status), "{}: {}", reply.status, reply.text());
+    assert_eq!(server.client.get("/index/config.json", None).status, 200);
+    assert_eq!(server.client.get("/index/de/mo/demo", None).status, 404);
+}
