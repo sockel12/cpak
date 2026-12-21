@@ -13,6 +13,7 @@ use crate::feature::{FeatureName, FeatureSet, Features};
 use crate::layout::{self, Linked, Sources};
 use crate::lockfile::Lockfile;
 use crate::manifest::{Dependency, DependencySource, Manifest, ProfileKind};
+use crate::pkg_config::{self, Found, ModuleName};
 use crate::target::TargetName;
 
 /// Raised when a key changes its meaning or disappears; new keys leave it alone.
@@ -29,6 +30,66 @@ pub struct Metadata {
     pub tests: Vec<Test>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dependencies: Option<Vec<LockedDependency>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub system_dependencies: Vec<SystemDependency>,
+}
+
+/// An entry of `[system-dependencies]` and what this machine has for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct SystemDependency {
+    pub name: String,
+    pub version: String,
+    /// The modules tried, in order.
+    pub pkg_config: Vec<String>,
+    /// The condition of its `[target.'cfg(…)'.system-dependencies]` table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<FoundModule>,
+    /// Why it cannot be used, if it cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct FoundModule {
+    pub module: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub file: String,
+}
+
+/// Every entry of `[system-dependencies]`, the unconditional ones first,
+/// each with what `check` finds for it.
+pub fn system_dependencies(
+    manifest: &Manifest,
+    mut check: impl FnMut(&ModuleName, &pkg_config::SystemDependency) -> Result<Found, String>,
+) -> Vec<SystemDependency> {
+    let unconditional = manifest.system_dependencies.iter().map(|entry| (None, entry));
+    let conditional = manifest.target.iter().flat_map(|table| {
+        table.system_dependencies.iter().map(|entry| (Some(table.cfg.to_string()), entry))
+    });
+    unconditional
+        .chain(conditional)
+        .map(|(target, (key, dependency))| {
+            let checked = check(key, dependency);
+            let found = checked.as_ref().ok().map(|found| FoundModule {
+                module: found.module.clone(),
+                version: found.version.clone(),
+                file: found.path.to_string_lossy().into_owned(),
+            });
+            SystemDependency {
+                name: key.to_string(),
+                version: dependency.version.to_string(),
+                pkg_config: dependency.candidates(key).iter().map(ToString::to_string).collect(),
+                target,
+                found,
+                problem: checked.err(),
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -105,10 +166,13 @@ pub struct Input<'a> {
     /// The features the command line switches on.
     pub features: &'a FeatureSet,
     pub lockfile: Option<&'a Lockfile>,
+    /// See [`system_dependencies`].
+    pub system_dependencies: &'a [SystemDependency],
 }
 
 pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
-    let Input { root, manifest, sources, profile, target, features, lockfile } = *input;
+    let Input { root, manifest, sources, profile, target, features, lockfile, system_dependencies } =
+        *input;
     let declared = (!manifest.features.is_empty()).then_some(&manifest.features);
     let name = manifest.package.name.as_str();
     let out_dir = layout::out_dir(root, target, profile);
@@ -157,6 +221,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         programs,
         tests,
         dependencies: dependencies(manifest, lockfile),
+        system_dependencies: system_dependencies.to_vec(),
     })
 }
 
@@ -226,6 +291,7 @@ mod tests {
             target: None,
             features: &NO_FEATURES,
             lockfile: None,
+            system_dependencies: &[],
         }
     }
 
@@ -367,6 +433,40 @@ mod tests {
         let names: Vec<&str> = metadata.programs.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["app", "b", "zip", "pe_pack"]);
         assert!(metadata.tests.is_empty());
+    }
+
+    #[test]
+    fn system_dependencies_are_listed_with_their_condition_and_what_was_found() {
+        let manifest = manifest(
+            "[system-dependencies]\nzlib = \">=1.2\"\n\
+             boost = { version = \"1\", pkg-config = [\"boost-filesystem\", \"boost_filesystem\"] }\n\
+             [target.'cfg(unix)'.system-dependencies]\nuuid = \"*\"\n",
+        );
+        let listed = system_dependencies(&manifest, |key, _| match key.as_str() {
+            "zlib" => Ok(Found {
+                key: key.clone(),
+                module: "zlib".to_owned(),
+                version: Some("1.3.1".to_owned()),
+                path: "/usr/lib/pkgconfig/zlib.pc".into(),
+            }),
+            _ => Err(format!("{key} is missing")),
+        });
+        let sources = Sources::default();
+        let metadata =
+            describe(&Input { system_dependencies: &listed, ..input(&manifest, &sources) })
+                .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&metadata.render()).unwrap();
+        assert_eq!(
+            json["system-dependencies"],
+            serde_json::json!([
+                {"name": "boost", "version": "^1", "pkg-config": ["boost-filesystem", "boost_filesystem"], "problem": "boost is missing"},
+                {"name": "zlib", "version": ">=1.2", "pkg-config": ["zlib"],
+                 "found": {"module": "zlib", "version": "1.3.1", "file": "/usr/lib/pkgconfig/zlib.pc"}},
+                {"name": "uuid", "version": "*", "pkg-config": ["uuid"], "target": "cfg(unix)", "problem": "uuid is missing"},
+            ])
+        );
+        let plain = describe(&input(&manifest, &sources)).unwrap().render();
+        assert!(!plain.contains("system-dependencies"), "left out when there are none");
     }
 
     #[test]
