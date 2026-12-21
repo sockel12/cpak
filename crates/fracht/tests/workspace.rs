@@ -932,3 +932,17 @@ fn a_shared_member_is_one_library_that_the_others_load_and_its_tests_keep_their_
     let file = if cfg!(target_os = "macos") { "libcore.0.4.dylib" } else { "libcore.so.0.4" };
     assert_eq!(core["package"]["library"]["path"], lib.join(file).display().to_string());
 }
+
+#[test]
+fn a_member_whose_tests_need_the_member_that_uses_it_is_built_for_that_member_apart() {
+    let p =
+        app_and_core("", "", CORE_BY_PATH, "[dev-dependencies]\napp = { path = \"../../app\" }\n");
+    let gcc = gcc(&p);
+    p.fracht("build -p app").toolchain(&gcc).assert().success();
+    assert!(other_configuration(&gcc).starts_with("dev/core/as-"));
+    p.fracht("build -p core")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("error: the dependencies form a cycle[..]");
+}

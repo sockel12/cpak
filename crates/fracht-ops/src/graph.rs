@@ -510,6 +510,7 @@ fn load_all(
     }
     let selected = activations.len();
     if with_homes {
+        let mut homes_tried = BTreeSet::new();
         let mut next = 0;
         while let Some((root, _, _, test)) = activations.get(next) {
             next += 1;
@@ -521,14 +522,17 @@ fn load_all(
                 .filter(|index| index != root)
                 .collect();
             for index in reached {
-                if activations[selected..].iter().any(|(known, ..)| *known == index) {
+                if !homes_tried.insert(index) {
                     continue;
                 }
                 let member = &members[index];
                 let defaults = member.manifest.features.defaults();
                 let build = activate_member(member, &defaults, false)?;
                 let test = activate_member(member, &defaults, true)?;
-                activations.push((index, false, build, test));
+                // Its own build refuses the cycle; this one is only compared with.
+                if refuse_cycles(&test).is_ok() {
+                    activations.push((index, false, build, test));
+                }
             }
         }
     }
