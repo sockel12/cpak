@@ -1,8 +1,21 @@
 //! Changes to the text of a manifest that keep its comments and layout.
 
-use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, Table, value};
+use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, Table, TableLike, value};
 
 use crate::name::PackageName;
+
+fn table_like<'a>(
+    item: &'a mut Item,
+    key: &'static str,
+) -> Result<&'a mut dyn TableLike, EditError> {
+    let found = item.type_name();
+    item.as_table_like_mut().ok_or_else(|| EditError::Unexpected {
+        key: key.to_owned(),
+        expected: "a table",
+        found,
+        example: format!("`[{key}]` with one `name = value` line below it"),
+    })
+}
 
 /// The document as text, with the line ending that `original` uses.
 fn written(original: &str, document: &DocumentMut) -> String {
@@ -74,8 +87,6 @@ impl NewDependency {
 pub enum EditError {
     #[error("{0}")]
     Syntax(#[from] toml_edit::TomlError),
-    #[error("`{0}` is not a table")]
-    NotATable(&'static str),
     #[error(
         "the feature `{feature}` already exists under [features]\n  \
          adding `{entry}` would change what it does; to switch the dependency on, add `{entry}` by hand to a feature of your choice"
@@ -107,12 +118,15 @@ pub fn add(
 ) -> Result<Addition, EditError> {
     let mut document: DocumentMut = manifest.parse()?;
     let item = document.entry(table).or_insert(Item::Table(Table::new()));
-    let entries = item.as_table_mut().ok_or(EditError::NotATable(table))?;
+    let entries = table_like(item, table)?;
     let existed = entries.contains_key(name.as_str());
     match entries.get_mut(name.as_str()) {
         Some(existing) => update(existing, dependency, &format!("{table}.{name}"))?,
-        None => entries[name.as_str()] = fresh(dependency),
+        None => {
+            entries.insert(name.as_str(), fresh(dependency));
+        }
     }
+    tidy(item);
     Ok(Addition { text: written(manifest, &document), existed })
 }
 
@@ -121,6 +135,15 @@ fn toml_value(entry: &Value) -> toml_edit::Value {
         Value::Text(text) => text.as_str().into(),
         Value::Bool(flag) => (*flag).into(),
         Value::List(items) => items.iter().map(String::as_str).collect::<Array>().into(),
+    }
+}
+
+/// Gives an inline table the spacing of one that was written afresh.
+fn tidy(item: &mut Item) {
+    if let Some(inline) = item.as_inline_table_mut() {
+        let decor = inline.decor().clone();
+        inline.fmt();
+        *inline.decor_mut() = decor;
     }
 }
 
@@ -187,37 +210,41 @@ fn update(existing: &mut Item, dependency: &NewDependency, key: &str) -> Result<
             }
         }
     }
-    if let Some(inline) = existing.as_inline_table_mut() {
-        let decor = inline.decor().clone();
-        inline.fmt();
-        *inline.decor_mut() = decor;
-    }
+    tidy(existing);
     Ok(())
 }
 
 pub const FEATURES: &str = "features";
+
+fn not_a_list(feature: &str, found: &'static str) -> EditError {
+    EditError::Unexpected {
+        key: format!("{FEATURES}.{feature}"),
+        expected: "a list of strings",
+        found,
+        example: format!("`{feature} = [\"dep:name\", \"other-feature\"]`"),
+    }
+}
 
 /// Creates the feature `feature` under [features] with `entry` as its only
 /// entry. A feature that is there is left alone, and an error if it lacks `entry`.
 pub fn add_feature_entry(manifest: &str, feature: &str, entry: &str) -> Result<String, EditError> {
     let mut document: DocumentMut = manifest.parse()?;
     let item = document.entry(FEATURES).or_insert(Item::Table(Table::new()));
-    let features = item.as_table_mut().ok_or(EditError::NotATable(FEATURES))?;
+    let features = table_like(item, FEATURES)?;
     match features.get(feature) {
         Some(list) => {
-            let listed = list
-                .as_array()
-                .ok_or(EditError::NotATable(FEATURES))?
-                .iter()
-                .any(|known| known.as_str() == Some(entry));
-            if !listed {
+            let found = list.type_name();
+            let list = list.as_array().ok_or_else(|| not_a_list(feature, found))?;
+            if !list.iter().any(|known| known.as_str() == Some(entry)) {
                 return Err(EditError::FeatureExists {
                     feature: feature.to_owned(),
                     entry: entry.to_owned(),
                 });
             }
         }
-        None => features[feature] = value(Array::from_iter([entry])),
+        None => {
+            features.insert(feature, value(Array::from_iter([entry])));
+        }
     }
     Ok(written(manifest, &document))
 }
@@ -234,7 +261,13 @@ pub fn set_package_value(
 ) -> Result<String, EditError> {
     let mut document: DocumentMut = manifest.parse()?;
     let item = document.entry(PACKAGE).or_insert(Item::Table(Table::new()));
-    let package = item.as_table_mut().ok_or(EditError::NotATable(PACKAGE))?;
+    let found = item.type_name();
+    let package = item.as_table_mut().ok_or_else(|| EditError::Unexpected {
+        key: PACKAGE.to_owned(),
+        expected: "a table",
+        found,
+        example: format!("`[{PACKAGE}]` with `name` and `version` below it"),
+    })?;
     let is_new = !package.contains_key(key);
     package[key] = value(text);
     if is_new && package.contains_key(after) {
@@ -263,19 +296,20 @@ pub fn remove(manifest: &str, name: &PackageName) -> Result<Removal, EditError> 
     let mut document: DocumentMut = manifest.parse()?;
     let mut removed = false;
     for table in [DEPENDENCIES, DEV_DEPENDENCIES] {
-        if let Some(entries) = document.get_mut(table).and_then(Item::as_table_mut) {
-            removed |= entries.remove(name.as_str()).is_some();
+        if let Some(item) = document.get_mut(table) {
+            removed |= table_like(item, table)?.remove(name.as_str()).is_some();
         }
     }
     if !removed {
         return Err(EditError::NotADependency(name.clone()));
     }
     let mut features = Vec::new();
-    if let Some(table) = document.get_mut(FEATURES).and_then(Item::as_table_mut) {
+    if let Some(item) = document.get_mut(FEATURES) {
         let prefix = format!("{name}/");
         let switch = format!("dep:{name}");
-        for (feature, item) in table.iter_mut() {
-            let Some(list) = item.as_array_mut() else { continue };
+        for (feature, item) in table_like(item, FEATURES)?.iter_mut() {
+            let found = item.type_name();
+            let list = item.as_array_mut().ok_or_else(|| not_a_list(feature.get(), found))?;
             let before = list.len();
             list.retain(|entry| {
                 entry.as_str().is_none_or(|entry| entry != switch && !entry.starts_with(&prefix))
@@ -480,5 +514,45 @@ mod tests {
         let without_zip = remove(&without_ssl.text, &name("zip")).unwrap();
         assert_eq!(without_zip.features, ["tls"]);
         assert!(without_zip.text.contains("tls = [\"zipper/x\"]"), "{}", without_zip.text);
+    }
+
+    #[test]
+    fn inline_tables_are_edited_like_tables() {
+        let manifest =
+            "dependencies = { zip = \"1\" }\nfeatures = { tls = [\"dep:zip\", \"ssl/x\"] }\n";
+        let added =
+            add(manifest, DEPENDENCIES, &name("fmt"), &NewDependency::Requirement("2".to_owned()))
+                .unwrap();
+        assert_eq!(
+            added.text,
+            "dependencies = { zip = \"1\", fmt = \"2\" }\nfeatures = { tls = [\"dep:zip\", \"ssl/x\"] }\n"
+        );
+        let removed = remove(&added.text, &name("zip")).unwrap();
+        assert_eq!(removed.features, ["tls"]);
+        assert!(removed.text.starts_with("dependencies = { fmt = \"2\" }\n"), "{}", removed.text);
+        assert!(removed.text.contains("features = { tls = [\"ssl/x\"] }"), "{}", removed.text);
+        let switched = add_feature_entry(&removed.text, "fmt", "dep:fmt").unwrap();
+        assert!(switched.contains("fmt = [\"dep:fmt\"]"), "{switched}");
+    }
+
+    #[test]
+    fn unexpected_forms_say_what_was_found_and_what_to_write() {
+        let dependency = NewDependency::Requirement("1".to_owned());
+        let error = add("dependencies = \"zip\"\n", DEPENDENCIES, &name("fmt"), &dependency);
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "`dependencies` must be a table, found string\n  write `[dependencies]` with one `name = value` line below it"
+        );
+        let error = add_feature_entry("[features]\ntls = \"dep:ssl\"\n", "tls", "dep:ssl");
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "`features.tls` must be a list of strings, found string\n  write `tls = [\"dep:name\", \"other-feature\"]`"
+        );
+        let error = remove("[features]\ntls = 3\n[dependencies]\nssl = \"1\"\n", &name("ssl"));
+        assert!(error.unwrap_err().to_string().starts_with("`features.tls` must be a list"));
+        let error = set_package_value("package = 3\n", "c-std", "11", "cxx-std");
+        assert!(
+            error.unwrap_err().to_string().starts_with("`package` must be a table, found integer")
+        );
     }
 }

@@ -95,3 +95,21 @@ fn editing_keeps_the_line_endings_of_the_file() {
     p.fracht("add ssl --path ../ssl").assert().success();
     assert!(!p.read("Fracht.toml").contains('\r'));
 }
+
+#[test]
+fn an_inline_dependencies_table_can_be_edited() {
+    let tables = "\n[features]\nzipped = [\"dep:zip\"]\n\n";
+    let manifest = format!(
+        "dependencies = {{ zip = {{ path = \"../zip\", optional = true }} }}\n{HEAD}{tables}"
+    );
+    let p = app("").file("Fracht.toml", &manifest).build();
+    p.fracht("add ssl --path ../ssl").assert().success().stderr_has("Added ssl to [dependencies]");
+    assert!(p.read("Fracht.toml").starts_with(
+        "dependencies = { zip = { path = \"../zip\", optional = true }, ssl = { path = \"../ssl\" } }\n"
+    ), "{}", p.read("Fracht.toml"));
+    p.fracht("remove zip")
+        .assert()
+        .success()
+        .stderr_has("note: removed the entries for `zip` from the feature `zipped`");
+    assert!(p.read("Fracht.toml").contains("dependencies = { ssl = { path = \"../ssl\" } }"));
+}
