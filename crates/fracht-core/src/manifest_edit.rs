@@ -70,6 +70,11 @@ pub enum EditError {
     Syntax(#[from] toml_edit::TomlError),
     #[error("`{0}` is not a table")]
     NotATable(&'static str),
+    #[error(
+        "the feature `{feature}` already exists under [features]\n  \
+         adding `{entry}` would change what it does; to switch the dependency on, add `{entry}` by hand to a feature of your choice"
+    )]
+    FeatureExists { feature: String, entry: String },
     #[error("`{key}` must be {expected}, found {found}\n  write {example}")]
     Unexpected { key: String, expected: &'static str, found: &'static str, example: String },
     #[error("`{0}` is not among the dependencies")]
@@ -186,16 +191,27 @@ fn update(existing: &mut Item, dependency: &NewDependency, key: &str) -> Result<
 
 pub const FEATURES: &str = "features";
 
-/// Adds `entry` to the list of the feature `feature` under [features],
-/// creating either if it is missing.
+/// Creates the feature `feature` under [features] with `entry` as its only
+/// entry. A feature that is there is left alone, and an error if it lacks `entry`.
 pub fn add_feature_entry(manifest: &str, feature: &str, entry: &str) -> Result<String, EditError> {
     let mut document: DocumentMut = manifest.parse()?;
     let item = document.entry(FEATURES).or_insert(Item::Table(Table::new()));
     let features = item.as_table_mut().ok_or(EditError::NotATable(FEATURES))?;
-    let list = features.entry(feature).or_insert(value(Array::new()));
-    let list = list.as_array_mut().ok_or(EditError::NotATable(FEATURES))?;
-    if !list.iter().any(|known| known.as_str() == Some(entry)) {
-        list.push(entry);
+    match features.get(feature) {
+        Some(list) => {
+            let listed = list
+                .as_array()
+                .ok_or(EditError::NotATable(FEATURES))?
+                .iter()
+                .any(|known| known.as_str() == Some(entry));
+            if !listed {
+                return Err(EditError::FeatureExists {
+                    feature: feature.to_owned(),
+                    entry: entry.to_owned(),
+                });
+            }
+        }
+        None => features[feature] = value(Array::from_iter([entry])),
     }
     Ok(document.to_string())
 }
@@ -325,8 +341,13 @@ mod tests {
         let switched = add_feature_entry(&added, "ssl", "dep:ssl").unwrap();
         assert!(switched.ends_with("\n[features]\nssl = [\"dep:ssl\"]\n"), "{switched}");
         assert_eq!(add_feature_entry(&switched, "ssl", "dep:ssl").unwrap(), switched);
-        let more = add_feature_entry(&switched, "ssl", "zip/fast").unwrap();
-        assert!(more.contains("ssl = [\"dep:ssl\", \"zip/fast\"]"), "{more}");
+        let error = add_feature_entry(&switched, "ssl", "other").unwrap_err();
+        assert!(matches!(error, EditError::FeatureExists { .. }), "{error}");
+        let error = add_feature_entry("[features]\nssl = []\n", "ssl", "dep:ssl").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the feature `ssl` already exists under [features]\n  adding `dep:ssl` would change what it does; to switch the dependency on, add `dep:ssl` by hand to a feature of your choice"
+        );
     }
 
     #[test]

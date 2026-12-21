@@ -66,3 +66,15 @@ fn add_changes_only_what_it_names_of_a_dependency_that_is_there() {
         "the sub-table stays a sub-table"
     );
 }
+
+#[test]
+fn add_optional_refuses_to_change_a_feature_of_the_same_name() {
+    let tables = "\n[features]\nssl = [\"zip\"]\nzip = []\n";
+    let p = app(tables).build();
+    p.fracht("add ssl --path ../ssl --optional")
+        .assert()
+        .failure()
+        .stderr_has("error: the feature `ssl` already exists under [features]")
+        .stderr_has("  adding `dep:ssl` would change what it does; to switch the dependency on, add `dep:ssl` by hand to a feature of your choice");
+    assert_eq!(p.read("Fracht.toml"), format!("{HEAD}{tables}"));
+}

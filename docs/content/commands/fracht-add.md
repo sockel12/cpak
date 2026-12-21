@@ -21,7 +21,7 @@ If the dependency is already there, fracht says `Updated` and changes only the k
 
 `--path`, `--git` and `--url` select another source. They exclude each other, and `--registry` combines with none of them. `--git` needs exactly one of `--tag`, `--rev` or `--branch`. `--url` needs `--sha256`.
 
-`--features` and `--no-default-features` write [`features` and `default-features = false`]({{< relref "reference/manifest.md#features-of-dependencies" >}}); a feature the package does not declare fails the resolution, and the manifest is restored. `--optional` makes the dependency [optional]({{< relref "reference/manifest.md#optional-dependencies" >}}) and, unless a feature already lists `dep:<name>`, adds a feature named after it that switches it on.
+`--features` and `--no-default-features` write [`features` and `default-features = false`]({{< relref "reference/manifest.md#features-of-dependencies" >}}); a feature the package does not declare fails the resolution, and the manifest is restored. `--optional` makes the dependency [optional]({{< relref "reference/manifest.md#optional-dependencies" >}}) and, unless a feature already lists `dep:<name>`, adds a feature named after it that switches it on. If a feature of that name already exists, `--optional` refuses and changes nothing: add `dep:<name>` to a feature of your choice by hand.
 
 ## Options
 
