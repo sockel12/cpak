@@ -17,6 +17,7 @@ use crate::detect::{self, DetectError, Env, Support};
 use crate::generate::{Asker, ToolSearch};
 use crate::home::Home;
 use crate::package::{self, Package};
+use crate::workspace::{self, Found};
 use crate::{conan, pkg_config, selftest, tools};
 
 const ENTROPY_FILE: &str = "/proc/sys/kernel/random/entropy_avail";
@@ -40,7 +41,8 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
         entropy_bits: entropy_bits(),
         compiler: compiler.as_ref().ok(),
     });
-    let package = package(inputs.start, &env, compiler.as_ref().ok());
+    let (workspace, package_dir) = workspace(inputs.start);
+    let package = package_dir.and_then(|dir| package(&dir, &env, compiler.as_ref().ok()));
     Report {
         tool_version: inputs.tool_version.to_owned(),
         platform: inputs.platform,
@@ -49,6 +51,7 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
             .map_err(|error| error.to_string()),
         compiler,
         tools: tool::ALL.iter().map(|tool| (*tool, lookup(tool, &env))).collect(),
+        workspace,
         package,
         hints,
         withheld: environment::withheld_build_settings(std::env::vars_os()),
@@ -85,6 +88,33 @@ fn found(path: PathBuf) -> Lookup {
     match tools::version(&path) {
         Ok(version) => Lookup::Found { path, version },
         Err(error) => Lookup::Unusable(error.to_string()),
+    }
+}
+
+/// The workspace around `start`, and the directory of the package to examine:
+/// none at the top of a workspace that is no package.
+fn workspace(start: &Path) -> (Option<Result<doctor::Workspace, String>>, Option<PathBuf>) {
+    match workspace::find(start) {
+        Ok(Found::Package(dir)) => (None, Some(dir)),
+        Ok(Found::Workspace { workspace, started_in }) => {
+            let package_dir =
+                started_in.or(workspace.top_is_package.then(|| workspace.root.clone()));
+            let members = workspace
+                .members
+                .iter()
+                .map(|member| match member.strip_prefix(&workspace.root) {
+                    Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
+                    Ok(relative) => relative.display().to_string(),
+                    Err(_) => member.display().to_string(),
+                })
+                .collect();
+            let facts = doctor::Workspace { manifest: workspace.manifest_path(), members };
+            (Some(Ok(facts)), package_dir)
+        }
+        Err(error) => match package::locate(start) {
+            Ok(dir) => (Some(Err(error.to_string())), Some(dir)),
+            Err(_) => (None, None),
+        },
     }
 }
 

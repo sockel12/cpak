@@ -20,7 +20,9 @@ pub struct Report {
     pub home: Result<PathBuf, String>,
     pub compiler: Result<Compiler, String>,
     pub tools: Vec<(Tool, Lookup)>,
-    /// `None` outside a package.
+    /// `None` outside a workspace.
+    pub workspace: Option<Result<Workspace, String>>,
+    /// `None` outside a package, and at the top of a workspace that is no package.
     pub package: Option<Result<Package, String>>,
     pub hints: Vec<String>,
     /// Build settings of the environment that build steps do not get, by name.
@@ -76,6 +78,14 @@ pub enum Lookup {
     NotFound,
     /// Chosen by the user but not usable; the message says why.
     Unusable(String),
+}
+
+/// The workspace the command runs in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    pub manifest: PathBuf,
+    /// The directories of the members, relative to the top, sorted.
+    pub members: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,6 +188,9 @@ impl Report {
         let mut problems = Vec::new();
         problems.extend(self.home.as_ref().err().cloned());
         problems.extend(self.compiler.as_ref().err().cloned());
+        if let Some(Err(reason)) = &self.workspace {
+            problems.push(reason.clone());
+        }
         match &self.package {
             None => {}
             Some(Err(reason)) => problems.push(reason.clone()),
@@ -324,6 +337,29 @@ pub fn render(report: &Report) -> String {
                  flags belong in the profile or the manifest; see {ENVIRONMENT_DOCS}"
             )],
         );
+    }
+
+    match &report.workspace {
+        None => {}
+        Some(Err(reason)) => {
+            out.push_str("\nWorkspace\n");
+            paragraphs(&mut out, std::slice::from_ref(reason));
+        }
+        Some(Ok(workspace)) => {
+            out.push_str("\nWorkspace\n");
+            let members = if workspace.members.is_empty() {
+                "none".to_owned()
+            } else {
+                workspace.members.join(", ")
+            };
+            table(
+                &mut out,
+                &[
+                    row(["manifest", &workspace.manifest.display().to_string()]),
+                    row(["members", &members]),
+                ],
+            );
+        }
     }
 
     match &report.package {
@@ -584,10 +620,28 @@ mod tests {
                 (tools::CLANG_TIDY, Lookup::NotFound),
                 (tools::GIT, Lookup::Found { path: "/usr/bin/git".into(), version: None }),
             ],
+            workspace: None,
             package: None,
             hints: Vec::new(),
             withheld: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_workspace_gets_a_section_with_its_members() {
+        let workspace = Workspace {
+            manifest: "/src/shop/Fracht.toml".into(),
+            members: vec![".".to_owned(), "libs/core".to_owned()],
+        };
+        let text = render(&Report { workspace: Some(Ok(workspace)), ..report() });
+        assert!(
+            text.contains(
+                "\n\nWorkspace\n  manifest  /src/shop/Fracht.toml\n  members   ., libs/core\n"
+            ),
+            "{text}"
+        );
+        let broken = Report { workspace: Some(Err("not a member".to_owned())), ..report() };
+        assert_eq!(broken.problems(), ["not a member"]);
     }
 
     #[test]
