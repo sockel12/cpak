@@ -62,6 +62,9 @@ pub(crate) fn install_fakecc(destination: &Path) {
         fs::copy(&built, destination).expect("copy fake program");
         return;
     }
+    // A second install replaces the first, as a copy does; a link does not,
+    // and the program cannot copy itself over a link to itself.
+    let _ = fs::remove_file(destination);
     if fs::hard_link(&built, destination).is_ok() {
         return;
     }
