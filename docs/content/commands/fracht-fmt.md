@@ -15,6 +15,13 @@ fracht fmt [OPTIONS]
 
 `fracht fmt` runs clang-format on every C and C++ source (`.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`, `.CPP`) and header (`.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.ipp`, `.inl`, `.tpp`) below `include/`, `src/` and `tests/`, and on those of them that a `[[bin]]` names elsewhere. The style comes from the package's `.clang-format`. Files left out of the build with `exclude` in `[build]` are formatted too.
 
+A symbolic link that stays inside the package is followed. One that leads out of it is not: clang-format never sees what it leads to, also when the build compiles it, and fracht warns:
+
+```text
+warning: src/shared leads out of the package, so fracht fmt left what it leads to alone
+  format that code where it lives
+```
+
 With `--check`, the command changes nothing, lists the files that need formatting and fails if there are any.
 
 ## Options

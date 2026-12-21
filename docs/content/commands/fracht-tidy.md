@@ -15,7 +15,14 @@ fracht tidy [OPTIONS] [FILES]...
 
 `fracht tidy` writes `build/compile_commands.json` and runs clang-tidy on every source file the package compiles, programs and test programs included, or on the files you name. Dependencies and files left out with `exclude` in `[build]` are not checked. The checks come from the package's `.clang-tidy`. Like `fracht test`, it first checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/`.
 
-With `--fix`, fracht applies the suggested fixes with `clang-apply-replacements`. The command needs the dependency graph, so it accepts `--release`, `--target`, `--locked` and `--offline` like `fracht build`.
+With `--fix`, fracht applies the suggested fixes with `clang-apply-replacements`. It changes only files of the package: if the fixes for a source would change a file outside it, such as one that a symbolic link leads to or a header of a dependency, it applies none of the fixes for that source and says so:
+
+```text
+warning: did not apply the fixes clang-tidy suggested for src/shared/shared.cpp, because they change /home/you/shared/shared.cpp, which is outside the package
+  fracht tidy --fix changes only the package's own files; fix the others where they live
+```
+
+The command needs the dependency graph, so it accepts `--release`, `--target`, `--locked` and `--offline` like `fracht build`.
 
 The command ends with 1 if clang-tidy reports an error in a file, and with 0 if it reports only warnings. clang-tidy's findings are warnings unless the package's `.clang-tidy` makes them errors: with `WarningsAsErrors: '*'` there, any finding makes the command fail, as a CI job needs.
 
