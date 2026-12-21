@@ -35,13 +35,12 @@ pub use cmake::{CMake, CMakeIdentity, cmake};
 pub const FAILING_PROGRAMS: &str = "FAKECC_FAILING_PROGRAMS";
 /// The environment variable that names the "linked" programs that abort, ending by a signal.
 pub const ABORTING_PROGRAMS: &str = "FAKECC_ABORTING_PROGRAMS";
-/// The environment variable that names a file to which every compilation
-/// appends a line after it has read its source, as an editor saving during
-/// the build would.
-pub const EDIT_WHILE_COMPILING: &str = "FAKECC_EDIT_WHILE_COMPILING";
 
 const IDENTITY_FILE: &str = "fakecc.json";
 const LOG_FILE: &str = "invocations.jsonl";
+/// Holds the path of the file that every compilation edits. A file and no
+/// environment variable, because fracht passes few of those to a compiler.
+const EDITED_FILE: &str = "edit-while-compiling";
 const ARCHIVER: &str = "ar";
 const STDERR: &str = "// fakecc stderr:";
 const LINK_ERROR: &str = "// fakecc link error:";
@@ -222,6 +221,17 @@ impl Toolchain {
         };
         let found = self.invocations().into_iter().find(links);
         found.unwrap_or_else(|| panic!("{output} was not linked"))
+    }
+
+    /// From now on every compilation appends a line to `file` after it has
+    /// read its source, as an editor saving during the build would.
+    pub fn edit_while_compiling(&self, file: &Path) {
+        fs::write(self.dir.join(EDITED_FILE), file.to_string_lossy().as_bytes())
+            .expect("name the file to edit");
+    }
+
+    pub fn stop_editing(&self) {
+        let _ = fs::remove_file(self.dir.join(EDITED_FILE));
     }
 
     /// Forgets the calls so far, to look only at what a later command does.
@@ -561,7 +571,9 @@ fn compile(args: &[String], output: &Path) -> Reply {
         }
         write_output(Path::new(depfile), rule + "\n");
     }
-    if let Some(edited) = std::env::var_os(EDIT_WHILE_COMPILING) {
+    let beside =
+        std::env::current_exe().ok().and_then(|myself| Some(myself.parent()?.join(EDITED_FILE)));
+    if let Some(edited) = beside.and_then(|named| fs::read_to_string(named).ok()) {
         OpenOptions::new()
             .append(true)
             .open(edited)
