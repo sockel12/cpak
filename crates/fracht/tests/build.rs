@@ -585,18 +585,29 @@ fn clean_and_compdb_wait_for_a_build_that_uses_the_directory() {
     for command in ["compdb", "clean"] {
         let lock = std::fs::File::open(p.root().join("build/.lock")).unwrap();
         lock.lock().unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            drop(lock);
-        });
-        p.fracht(command)
-            .toolchain(&gcc)
-            .assert()
-            .success()
-            .stderr_has("Blocking waiting for another build of this directory");
-        release.join().unwrap();
+        let mut waiting = p.fracht(command).toolchain(&gcc).spawn();
+        waiting.wait_for_stderr("Blocking waiting for another build of this directory");
+        drop(lock);
+        waiting.finish().success();
     }
     assert!(!p.root().join("build").exists());
+}
+
+#[test]
+fn a_build_that_waited_while_clean_removed_the_lock_file_locks_the_new_one() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let lock_path = p.root().join("build/.lock");
+    let lock = std::fs::File::open(&lock_path).unwrap();
+    lock.lock().unwrap();
+    let mut waiting = p.fracht("build").toolchain(&gcc).spawn();
+    waiting.wait_for_stderr("Blocking waiting for another build of this directory");
+    // What `fracht clean` does while it holds the lock.
+    std::fs::remove_file(&lock_path).unwrap();
+    drop(lock);
+    waiting.finish().success();
+    assert!(lock_path.is_file(), "the build locked a file that no other build can see");
 }
 
 #[test]

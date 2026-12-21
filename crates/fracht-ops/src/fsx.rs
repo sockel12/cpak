@@ -127,19 +127,43 @@ pub struct FileLock {
 /// created with its parent directories if needed and left in place.
 /// `on_wait` runs before waiting, if there is anything to wait for.
 pub fn lock(path: &Path, on_wait: impl FnOnce()) -> Result<FileLock, IoError> {
-    if let Some(parent) = path.parent() {
-        create_dir_all(parent)?;
-    }
-    let file = File::create(path).map_err(error("create", path))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            on_wait();
-            file.lock().map_err(error("lock", path))?;
+    let mut on_wait = Some(on_wait);
+    loop {
+        if let Some(parent) = path.parent() {
+            create_dir_all(parent)?;
         }
-        Err(TryLockError::Error(source)) => return Err(error("lock", path)(source)),
+        let file = File::create(path).map_err(error("create", path))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                if let Some(on_wait) = on_wait.take() {
+                    on_wait();
+                }
+                file.lock().map_err(error("lock", path))?;
+            }
+            Err(TryLockError::Error(source)) => return Err(error("lock", path)(source)),
+        }
+        // The holder may have removed the file, as `fracht clean` does, and
+        // the next taker would lock a new one at the same path.
+        if still_named(path, &file) {
+            return Ok(FileLock { _file: file });
+        }
     }
-    Ok(FileLock { _file: file })
+}
+
+#[cfg(unix)]
+fn still_named(path: &Path, file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(path), file.metadata()) {
+        (Ok(named), Ok(open)) => named.dev() == open.dev() && named.ino() == open.ino(),
+        _ => false,
+    }
+}
+
+/// Elsewhere a file that is open cannot be removed.
+#[cfg(not(unix))]
+fn still_named(_: &Path, _: &File) -> bool {
+    true
 }
 
 /// Copies a directory with everything in it, hidden files included. A
@@ -621,6 +645,27 @@ mod tests {
         assert!(replace(&directory, "new\n").is_err());
         let temporaries = crate::testdir::names(&root).into_iter().filter(|n| n.ends_with(".tmp"));
         assert_eq!(temporaries.count(), 20, "only the links put in the way");
+    }
+
+    #[test]
+    fn a_lock_whose_file_was_removed_while_waiting_is_taken_on_the_new_file() {
+        let root = TestDir::new("fsx-lock-removed");
+        let path = root.join("build/.lock");
+        let held = lock(&path, || {}).unwrap();
+        let (waiting, waited) = std::sync::mpsc::channel();
+        let taker = {
+            let path = path.clone();
+            std::thread::spawn(move || lock(&path, || waiting.send(()).unwrap()))
+        };
+        waited.recv().unwrap();
+        fs::remove_dir_all(root.join("build")).unwrap();
+        drop(held);
+        let taken = taker.join().unwrap().unwrap();
+
+        let third = File::open(&path).unwrap();
+        assert!(matches!(third.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(taken);
+        third.try_lock().unwrap();
     }
 
     #[test]
