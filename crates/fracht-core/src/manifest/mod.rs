@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::c_std::CStd;
 use crate::checksum::Sha256;
+use crate::conan::ConanTable;
 use crate::cxx_std::CxxStandard;
 use crate::feature::{FeatureEntry, Features, listed};
 use crate::layout;
@@ -43,6 +44,8 @@ pub struct Manifest {
     /// Libraries already on the machine, by pkg-config module.
     #[serde(default)]
     pub system_dependencies: BTreeMap<ModuleName, SystemDependency>,
+    /// Where the root package's system dependencies come from, if Conan installs them.
+    pub conan: Option<ConanTable>,
     #[serde(default)]
     pub build: Build,
     #[serde(default)]

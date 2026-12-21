@@ -100,7 +100,7 @@ fn unknown_key_in_tools_is_an_error_that_lists_the_known_tools() {
     p.fracht("build")
         .assert()
         .failure()
-        .stderr_has("unknown field `clang_format`, expected one of `clang-format`, `clang-tidy`, `clang-apply-replacements`, `cmake`, `git`");
+        .stderr_has("unknown field `clang_format`, expected one of `clang-format`, `clang-tidy`, `clang-apply-replacements`, `cmake`, `conan`, `git`");
 }
 
 #[cfg(unix)]

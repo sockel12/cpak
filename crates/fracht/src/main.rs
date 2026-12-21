@@ -81,6 +81,9 @@ enum Command {
     Lsp(lsp::Args),
     #[command(hide = true)]
     SelfTest(self_test::Args),
+    /// Prints the environment for the shell that sources a run environment
+    #[command(hide = true, name = fracht_core::script_env::DUMP_COMMAND)]
+    DumpEnvironment,
 }
 
 /// What every command needs.
@@ -149,6 +152,11 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
         Command::Cache(args) => cache::cache(&context, &args)?,
         Command::Lsp(_) => return lsp::lsp(),
         Command::SelfTest(args) => return Ok(self_test::run(&args)),
+        Command::DumpEnvironment => {
+            if !shell::stdout_bytes(&fracht_ops::script_env::dump_own()) {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

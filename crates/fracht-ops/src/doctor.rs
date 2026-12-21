@@ -1,20 +1,23 @@
 //! Gathers what `doctor` reports. Nothing here fails: what cannot be found
 //! or read is itself a finding.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fracht_core::conan::ConanTable;
 use fracht_core::cxx_std::CxxStd;
 use fracht_core::doctor::{
-    self, CStandard, Compiler, Facts, Lookup, Report, Requirement, Standard,
+    self, CStandard, Compiler, Facts, Installed, Lookup, Report, Requirement, Standard,
 };
 use fracht_core::target::{CfgFacts, CompilerKind, TargetName};
 use fracht_core::tools::{self as tool, Tool};
+use fracht_core::version::VersionReq;
 
 use crate::detect::{self, DetectError, Env, Support};
 use crate::home::Home;
 use crate::package::{self, Package};
-use crate::{pkg_config, selftest, tools};
+use crate::{conan, pkg_config, selftest, tools};
 
 const ENTROPY_FILE: &str = "/proc/sys/kernel/random/entropy_avail";
 
@@ -103,7 +106,12 @@ fn package(
             }
             None => (pkg_config::host(), package.manifest),
         };
-        let mut finder = pkg_config::finder(&target);
+        let conan = manifest.conan.as_ref().map(|table| {
+            let name = manifest.package.name.as_str();
+            (table.to_string(), installed(&package.root, name, table, env, &manifest.tools))
+        });
+        let generated: Vec<PathBuf> = conan::generators_dir(&package.root).into_iter().collect();
+        let mut finder = pkg_config::finder(&target, &generated);
         let name = manifest.package.name.clone();
         let system_dependencies = manifest
             .system_dependencies
@@ -124,8 +132,28 @@ fn package(
             c_std: manifest.package.c_std,
             requirements: manifest.tools.into_iter().filter_map(requirement).collect(),
             system_dependencies,
+            conan,
         }
     }))
+}
+
+/// Judged without starting Conan, as a build does.
+fn installed(
+    root: &Path,
+    name: &str,
+    table: &ConanTable,
+    env: &Env,
+    requirements: &BTreeMap<String, VersionReq>,
+) -> Result<Installed, String> {
+    let program = conan::locate(name, env, requirements).map_err(|error| error.to_string())?;
+    if conan::recorded(root).is_none() {
+        return Ok(Installed::Nothing);
+    }
+    match conan::is_current(root, table, &program) {
+        Ok(true) => Ok(Installed::Current(conan::output_dir(root))),
+        Ok(false) => Ok(Installed::OutOfDate),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn entropy_bits() -> Option<u32> {

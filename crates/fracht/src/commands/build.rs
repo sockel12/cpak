@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus};
 
@@ -102,7 +103,8 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
         }
     };
     workspace.build(context, &plan)?;
-    let status = execute(context, workspace.target(), &program.path, &args.args)?;
+    let environment = workspace.run_environment()?;
+    let status = execute(context, workspace.target(), &environment, &program.path, &args.args)?;
     Ok(exit_code(context, &program.path, status))
 }
 
@@ -134,13 +136,14 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         test_args.push(filter_arg(&package.manifest, filter));
     }
     test_args.extend(args.args.iter().cloned());
+    let environment = workspace.run_environment()?;
     if let [only] = selected {
-        let status = execute(context, workspace.target(), &only.path, &test_args)?;
+        let status = execute(context, workspace.target(), &environment, &only.path, &test_args)?;
         return Ok(exit_code(context, &only.path, status));
     }
     let mut failed = Vec::new();
     for test in selected {
-        let status = execute(context, workspace.target(), &test.path, &test_args)?;
+        let status = execute(context, workspace.target(), &environment, &test.path, &test_args)?;
         if !status.success() {
             failed.push(format!("{} ({status})", shown(context, &test.path).display()));
         }
@@ -218,6 +221,7 @@ fn shown<'a>(context: &Context, executable: &'a Path) -> &'a Path {
 fn execute(
     context: &Context,
     target: Option<&TargetName>,
+    environment: &[(OsString, OsString)],
     executable: &Path,
     args: &[String],
 ) -> crate::Result<ExitStatus> {
@@ -228,13 +232,14 @@ fn execute(
              copy it to a machine of that target and run it there"
         )
     };
-    let status = Command::new(executable).args(args).status().map_err(|error| {
-        let path = executable.display();
-        match target.filter(|_| is_foreign(&error, executable)) {
-            Some(target) => format!("cannot run {path}: {error}\n  {}", not_here(target)),
-            None => format!("cannot run {path}: {error}"),
-        }
-    })?;
+    let status =
+        Command::new(executable).args(args).envs(pairs(environment)).status().map_err(|error| {
+            let path = executable.display();
+            match target.filter(|_| is_foreign(&error, executable)) {
+                Some(target) => format!("cannot run {path}: {error}\n  {}", not_here(target)),
+                None => format!("cannot run {path}: {error}"),
+            }
+        })?;
     // Where the system's posix_spawnp hands a file it cannot execute to
     // /bin/sh, as on macOS, the shell refuses it with 126.
     if let Some(target) = target.filter(|_| status.code() == Some(SHELL_CANNOT_EXECUTE)) {
@@ -245,6 +250,10 @@ fn execute(
         ));
     }
     Ok(status)
+}
+
+fn pairs(environment: &[(OsString, OsString)]) -> impl Iterator<Item = (&OsString, &OsString)> {
+    environment.iter().map(|(name, value)| (name, value))
 }
 
 const SHELL_CANNOT_EXECUTE: i32 = 126;

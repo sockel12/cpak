@@ -152,6 +152,12 @@ pub fn stdout(text: &str) -> bool {
     out.write_all(text.as_bytes()).and_then(|()| out.flush()).is_ok()
 }
 
+/// [`stdout`] for output that need not be text.
+pub fn stdout_bytes(bytes: &[u8]) -> bool {
+    let mut out = io::stdout().lock();
+    out.write_all(bytes).and_then(|()| out.flush()).is_ok()
+}
+
 /// One line written at once, so that lines from parallel steps stay whole.
 fn emit(message: &Message<'_>) {
     stdout(&message.line());

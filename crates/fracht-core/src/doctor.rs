@@ -87,6 +87,17 @@ pub struct Package {
     /// `[system-dependencies]` as they apply to the compiler's target, with
     /// what was found for each, or the message that says why not.
     pub system_dependencies: Vec<(ModuleName, VersionReq, Result<Found, String>)>,
+    /// `[conan]` as written, with what Conan installed for it, if the package has the table.
+    pub conan: Option<(String, Result<Installed, String>)>,
+}
+
+/// What Conan installed for `[conan]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Installed {
+    Nothing,
+    /// It was installed from what is there now, into this directory.
+    Current(PathBuf),
+    OutOfDate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,6 +198,9 @@ impl Report {
                     ));
                 }
                 problems.extend(package.requirements.iter().filter_map(Requirement::problem));
+                if let Some((_, Err(problem))) = &package.conan {
+                    problems.push(problem.clone());
+                }
                 let system = package.system_dependencies.iter();
                 problems.extend(system.filter_map(|(_, _, found)| found.as_ref().err().cloned()));
             }
@@ -416,6 +430,19 @@ fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<Strin
     rows.extend(
         package.requirements.iter().map(|requirement| row(["requires", &requirement.summary()])),
     );
+    if let Some((table, installed)) = &package.conan {
+        let finding = match installed {
+            Ok(Installed::Current(dir)) => format!("installed and current in {}", dir.display()),
+            Ok(Installed::Nothing) => {
+                format!("not installed yet; `{} build` runs conan install", brand::TOOL_NAME)
+            }
+            Ok(Installed::OutOfDate) => {
+                format!("out of date; `{} build` runs conan install again", brand::TOOL_NAME)
+            }
+            Err(_) => "not usable; see Problems".to_owned(),
+        };
+        rows.push(row(["conan", &format!("{table}: {finding}")]));
+    }
     for (key, versions, found) in &package.system_dependencies {
         let finding = match found {
             Ok(Found { module, version, path, .. }) => {
@@ -513,6 +540,7 @@ mod tests {
             c_std: None,
             requirements,
             system_dependencies: Vec::new(),
+            conan: None,
         }
     }
 
@@ -640,6 +668,31 @@ Problems
         let text = render(&report);
         assert!(text.ends_with(expected), "{text}");
         assert_eq!(report.problems().len(), 1);
+    }
+
+    #[test]
+    fn conan_shows_whether_its_install_is_current() {
+        let with = |installed| {
+            let mut package = package(CxxStd::Cxx98, Vec::new());
+            package.conan = Some(("conanfile.txt with profile gcc11".to_owned(), installed));
+            Report { package: Some(Ok(package)), ..report() }
+        };
+        let current = render(&with(Ok(Installed::Current("/p/build/conan".into()))));
+        assert!(
+            current.ends_with(
+                "  conan     conanfile.txt with profile gcc11: installed and current in /p/build/conan\n"
+            ),
+            "{current}"
+        );
+        let nothing = render(&with(Ok(Installed::Nothing)));
+        assert!(nothing.contains(": not installed yet; `fracht build` runs conan install\n"));
+        let stale = render(&with(Ok(Installed::OutOfDate)));
+        assert!(stale.contains(": out of date; `fracht build` runs conan install again\n"));
+        let broken = with(Err("package `app` has [conan], but conan not found".to_owned()));
+        assert!(render(&broken).ends_with(
+            ": not usable; see Problems\n\nProblems\n  package `app` has [conan], but conan not found\n"
+        ));
+        assert_eq!(broken.problems().len(), 1);
     }
 
     #[test]

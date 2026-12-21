@@ -2,6 +2,7 @@
 //! programs and test programs, and the dependencies `Fracht.lock` records,
 //! as JSON for editors and other tools.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -32,6 +33,10 @@ pub struct Metadata {
     pub dependencies: Option<Vec<LockedDependency>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub system_dependencies: Vec<SystemDependency>,
+    /// The variables that `fracht run` and `fracht test` start programs and
+    /// test programs with besides their own.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub run_environment: BTreeMap<String, String>,
 }
 
 /// An entry of `[system-dependencies]` and what this machine has for it.
@@ -168,11 +173,21 @@ pub struct Input<'a> {
     pub lockfile: Option<&'a Lockfile>,
     /// See [`system_dependencies`].
     pub system_dependencies: &'a [SystemDependency],
+    pub run_environment: &'a [(String, String)],
 }
 
 pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
-    let Input { root, manifest, sources, profile, target, features, lockfile, system_dependencies } =
-        *input;
+    let Input {
+        root,
+        manifest,
+        sources,
+        profile,
+        target,
+        features,
+        lockfile,
+        system_dependencies,
+        run_environment,
+    } = *input;
     let declared = (!manifest.features.is_empty()).then_some(&manifest.features);
     let name = manifest.package.name.as_str();
     let out_dir = layout::out_dir(root, target, profile);
@@ -222,6 +237,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         tests,
         dependencies: dependencies(manifest, lockfile),
         system_dependencies: system_dependencies.to_vec(),
+        run_environment: run_environment.iter().cloned().collect(),
     })
 }
 
@@ -292,6 +308,7 @@ mod tests {
             features: &NO_FEATURES,
             lockfile: None,
             system_dependencies: &[],
+            run_environment: &[],
         }
     }
 
@@ -467,6 +484,28 @@ mod tests {
         );
         let plain = describe(&input(&manifest, &sources)).unwrap().render();
         assert!(!plain.contains("system-dependencies"), "left out when there are none");
+    }
+
+    #[test]
+    fn the_run_environment_is_listed_by_name_when_there_is_one() {
+        let manifest = manifest("");
+        let sources = Sources::default();
+        let variables = [
+            ("QT_PLUGIN_PATH".to_owned(), "/qt/plugins".to_owned()),
+            ("LD_LIBRARY_PATH".to_owned(), "/qt/lib".to_owned()),
+        ];
+        let metadata =
+            describe(&Input { run_environment: &variables, ..input(&manifest, &sources) }).unwrap();
+        let rendered = metadata.render();
+        assert!(
+            rendered.ends_with(
+                "  \"run-environment\": {\n    \"LD_LIBRARY_PATH\": \"/qt/lib\",\n    \
+                 \"QT_PLUGIN_PATH\": \"/qt/plugins\"\n  }\n}\n"
+            ),
+            "{rendered}"
+        );
+        let plain = describe(&input(&manifest, &sources)).unwrap().render();
+        assert!(!plain.contains("run-environment"), "left out when there is none");
     }
 
     #[test]

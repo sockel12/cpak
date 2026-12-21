@@ -57,17 +57,23 @@ pub const CMAKE: Tool = Tool {
     variable: Some("CMAKE"),
     needed_by: Dependent::Feature("packages built with CMake"),
 };
+pub const CONAN: Tool = Tool {
+    program: crate::conan::PROGRAM,
+    variable: Some("CONAN"),
+    needed_by: Dependent::Feature("packages with [conan]"),
+};
 pub const GIT: Tool =
     Tool { program: "git", variable: None, needed_by: Dependent::Feature("git dependencies") };
 
 /// Every tool, in the order `doctor` lists them.
-pub const ALL: [Tool; 5] = [CLANG_FORMAT, CLANG_TIDY, CLANG_APPLY_REPLACEMENTS, CMAKE, GIT];
+pub const ALL: [Tool; 6] = [CLANG_FORMAT, CLANG_TIDY, CLANG_APPLY_REPLACEMENTS, CMAKE, CONAN, GIT];
 
-const PROGRAMS: [&str; 5] = [
+const PROGRAMS: [&str; 6] = [
     CLANG_FORMAT.program,
     CLANG_TIDY.program,
     CLANG_APPLY_REPLACEMENTS.program,
     CMAKE.program,
+    CONAN.program,
     GIT.program,
 ];
 

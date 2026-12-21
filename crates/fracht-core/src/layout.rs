@@ -23,17 +23,20 @@ pub const TEST_VARIANT_DIR: &str = "test";
 pub const COMPILE_COMMANDS_FILE: &str = "compile_commands.json";
 pub const PACKAGE_OUTPUT_DIR: &str = "package";
 pub const BUILD_LOCK_FILE: &str = ".lock";
+/// Below `build/`: what Conan installs for `[conan]`.
+pub const CONAN_DIR: &str = "conan";
 /// Below `build/`: a directory per `--target`, each with its profiles.
 pub const TARGET_DIR: &str = "target";
 /// Everything fracht writes directly below `build/`. Anything else there
 /// belongs to the user, such as a CMake project, and is left alone.
-pub const BUILD_OUTPUTS: [&str; 6] = [
+pub const BUILD_OUTPUTS: [&str; 7] = [
     ProfileKind::Dev.dir_name(),
     ProfileKind::Release.dir_name(),
     TARGET_DIR,
     PACKAGE_OUTPUT_DIR,
     COMPILE_COMMANDS_FILE,
     BUILD_LOCK_FILE,
+    CONAN_DIR,
 ];
 pub const REQUIRED_DIRS: [&str; 3] = [INCLUDE_DIR, SOURCE_DIR, TEST_DIR];
 

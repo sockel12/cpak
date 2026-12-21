@@ -9,6 +9,7 @@ use fracht_core::manifest_edit::{
 use fracht_core::name::{PackageName, RegistryName, package_id};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
+use fracht_ops::detect::Env;
 use fracht_ops::fsx;
 use fracht_ops::graph::{self, Graph, Locking, Node, Origin};
 use fracht_ops::package::{UPSTREAM_DIR, VENDOR_DIR};
@@ -100,6 +101,8 @@ pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
 
 pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let (graph, _) = workspace::load_graph(context, &args.network, &Locking::Keep, None)?;
+    let env = Env::from_process();
+    workspace::install_conan(context, graph.root(), &env, args.network.offline)?;
     context.shell.status(
         "Fetched",
         format!("{}; the build now works with --offline", counted(graph.nodes.len() - 1)),
