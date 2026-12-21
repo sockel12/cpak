@@ -15,7 +15,7 @@ use fracht_ops::graph::{self, Graph, Locking, Node, Origin};
 use fracht_ops::package::{UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
-use crate::workspace::{self, FeatureOptions, NetworkOptions};
+use crate::build_session::{self, FeatureOptions, NetworkOptions};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -94,15 +94,15 @@ pub struct RemoveArgs {
 
 pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
     let (graph, _) =
-        workspace::load_graph(context, &args.network, &Locking::Keep, Some(&args.features))?;
+        build_session::load_graph(context, &args.network, &Locking::Keep, Some(&args.features))?;
     let _ = shell::stdout(&render(&graph));
     Ok(())
 }
 
 pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
-    let (graph, session) = workspace::load_graph(context, &args.network, &Locking::Keep, None)?;
+    let (graph, session) = build_session::load_graph(context, &args.network, &Locking::Keep, None)?;
     let env = Env::from_process();
-    workspace::install_conan(context, graph.root(), &env, session.http.offline())?;
+    build_session::install_conan(context, graph.root(), &env, session.http.offline())?;
     context.shell.status(
         "Fetched",
         format!("{}; the build now works with --offline", counted(graph.nodes.len() - 1)),
@@ -111,8 +111,12 @@ pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
 }
 
 pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
-    let (graph, _) =
-        workspace::load_graph_ignoring_vendor_state(context, &args.network, &Locking::Keep, None)?;
+    let (graph, _) = build_session::load_graph_ignoring_vendor_state(
+        context,
+        &args.network,
+        &Locking::Keep,
+        None,
+    )?;
     let vendor_dir = graph.root().root.join(VENDOR_DIR);
     let lock_file = graph.root().root.join(brand::LOCK_FILE);
     let locked = Lockfile::parse(&fsx::read_to_string(&lock_file)?)?;
@@ -175,13 +179,15 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
 pub fn update(context: &Context, args: &UpdateArgs) -> crate::Result<()> {
     // What the lockfile says, not a resolution with it: the manifest may have
     // moved on, and such a resolution may fail or already be the update.
-    let root = workspace::root_package(context)?;
+    let root = build_session::root_package(context)?;
     let before = match graph::read_lockfile(&root.root.join(brand::LOCK_FILE))? {
         Some(lockfile) => locked(&lockfile),
-        None => versions(&workspace::load_graph(context, &args.network, &Locking::Keep, None)?.0),
+        None => {
+            versions(&build_session::load_graph(context, &args.network, &Locking::Keep, None)?.0)
+        }
     };
     let locking = Locking::Update(args.packages.clone());
-    let (after, _) = workspace::load_graph(context, &args.network, &locking, None)?;
+    let (after, _) = build_session::load_graph(context, &args.network, &locking, None)?;
     if !report_changes(context, &before, &versions(&after)) {
         context
             .shell
@@ -191,7 +197,7 @@ pub fn update(context: &Context, args: &UpdateArgs) -> crate::Result<()> {
 }
 
 pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
-    let root = workspace::root_package(context)?;
+    let root = build_session::root_package(context)?;
     let (name, requirement) = match args.package.split_once('@') {
         Some((name, requirement)) => (name, Some(requirement.to_owned())),
         None => (args.package.as_str(), None),
@@ -221,8 +227,8 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
                 Some(requirement) => requirement,
                 None => {
                     let session =
-                        workspace::open_session(context, Some(&root.root), &args.network)?;
-                    workspace::warn_about_withheld_credentials(context, &session);
+                        build_session::open_session(context, Some(&root.root), &args.network)?;
+                    build_session::warn_about_withheld_credentials(context, &session);
                     let standard = root.manifest.package.cxx_std.map(|std| std.level);
                     let offered = graph::offered(&session, &name, args.registry.as_ref())?;
                     let usable = offered.iter().filter(|candidate| {
@@ -308,7 +314,7 @@ fn no_version(
 }
 
 pub fn remove(context: &Context, args: &RemoveArgs) -> crate::Result<()> {
-    let root = workspace::root_package(context)?;
+    let root = build_session::root_package(context)?;
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
     let removal = manifest_edit::remove(&original, &args.package)?;
@@ -337,9 +343,9 @@ fn rewrite_manifest(
     original: &str,
     edited: &str,
 ) -> crate::Result<()> {
-    let before = workspace::load_graph(context, network, &Locking::Keep, None).ok();
+    let before = build_session::load_graph(context, network, &Locking::Keep, None).ok();
     fsx::replace(path, edited)?;
-    match workspace::load_graph(context, network, &Locking::Keep, None) {
+    match build_session::load_graph(context, network, &Locking::Keep, None) {
         Ok((after, _)) => {
             if let Some((before, _)) = before {
                 report_changes(context, &versions(&before), &versions(&after));

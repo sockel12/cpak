@@ -9,7 +9,7 @@ use fracht_ops::package;
 use fracht_ops::publish::{self, Packed};
 use fracht_ops::registry::RegistryError;
 
-use crate::workspace::{self, NetworkOptions};
+use crate::build_session::{self, NetworkOptions};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -52,7 +52,7 @@ pub struct YankArgs {
 }
 
 pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
-    let root = workspace::root_package(context)?;
+    let root = build_session::root_package(context)?;
     root.check_tests()?;
     let packed = publish::pack(&root)?;
     packed.notes.iter().for_each(|note| context.shell.note(note));
@@ -86,12 +86,12 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
 }
 
 pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
-    let root = workspace::root_package(context)?;
+    let root = build_session::root_package(context)?;
     root.check_tests()?;
     let Packed { archive, entry, notes, .. } = publish::pack(&root)?;
     notes.iter().for_each(|note| context.shell.note(note));
     let entry = entry.published_to(&args.registry);
-    let session = workspace::open_session(context, Some(&root.root), &args.network)?;
+    let session = build_session::open_session(context, Some(&root.root), &args.network)?;
     let registry =
         session.registry(&args.registry).ok_or_else(|| RegistryError::NotConfigured {
             registry: args.registry.to_string(),
@@ -149,11 +149,11 @@ fn note_rewrites(context: &Context, name: &PackageName, rewrites: u32) {
 pub fn yank(context: &Context, args: &YankArgs) -> crate::Result<()> {
     let name = match &args.package {
         Some(name) => name.clone(),
-        None => workspace::root_package(context)?.manifest.package.name,
+        None => build_session::root_package(context)?.manifest.package.name,
     };
     // Naming the package makes the command usable outside of any package.
     let project = package::locate(&context.cwd).ok();
-    let session = workspace::open_session(context, project.as_deref(), &args.network)?;
+    let session = build_session::open_session(context, project.as_deref(), &args.network)?;
     let registry = session.registry(&args.registry).ok_or_else(|| {
         RegistryError::NotConfigured { registry: args.registry.to_string(), package: name.clone() }
     })?;

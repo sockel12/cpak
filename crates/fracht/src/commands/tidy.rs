@@ -8,8 +8,8 @@ use fracht_ops::detect::Env;
 use fracht_ops::package::Package;
 use fracht_ops::tools::{self, FixesDir, Outcome};
 
+use crate::build_session::{BuildOptions, BuildSession};
 use crate::shell::MessageFormat;
-use crate::workspace::{BuildOptions, Workspace};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -27,8 +27,8 @@ pub struct TidyArgs {
 }
 
 pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
-    let workspace = Workspace::open(context, &args.options)?;
-    let package = workspace.root();
+    let build = BuildSession::open(context, &args.options)?;
+    let package = build.root();
     package.check_tests()?;
     let env = Env::from_process();
     let required = &package.manifest.tools;
@@ -39,13 +39,13 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
         .transpose()?;
 
     let database = {
-        let _lock = workspace.lock(context)?;
-        let database = workspace.write_compile_commands()?;
-        workspace.generate(context, &workspace.plan(true))?;
+        let _lock = build.lock(context)?;
+        let database = build.write_compile_commands()?;
+        build.generate(context, &build.plan(true))?;
         database
     };
     let build_dir = database.parent().unwrap_or(&package.root);
-    let units = tool::translation_units(&workspace.plan(true), &package.root);
+    let units = tool::translation_units(&build.plan(true), &package.root);
     let sources = selected(context, package, units, &args.files)?;
     if sources.is_empty() {
         let name = &package.manifest.package.name;
@@ -60,7 +60,7 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
         clang_tidy: &clang_tidy,
         build_dir,
         cwd: &package.root,
-        compiler_is_gcc: workspace.toolchain.id.vendor == Vendor::Gcc,
+        compiler_is_gcc: build.toolchain.id.vendor == Vendor::Gcc,
     };
     let commands: Vec<CommandSpec> = sources
         .iter()
@@ -76,7 +76,7 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
 
     let mut failed = Vec::new();
     let mut not_run = None;
-    tools::run_all(&commands, workspace.jobs(), |index, result| match result {
+    tools::run_all(&commands, build.jobs(), |index, result| match result {
         Ok(outcome) => {
             let source = &sources[index];
             let name = source.strip_prefix(&package.root).unwrap_or(source).display().to_string();

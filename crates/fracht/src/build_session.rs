@@ -81,7 +81,7 @@ pub struct NetworkOptions {
     offline: bool,
 }
 
-pub struct Workspace {
+pub struct BuildSession {
     pub graph: Graph,
     pub toolchain: Toolchain,
     units: Vec<Unit>,
@@ -231,7 +231,7 @@ pub fn place_of(error: &(dyn std::error::Error + 'static)) -> Option<Place> {
     Some(Place { file: path.to_string_lossy().into_owned(), line, column: Some(column) })
 }
 
-impl Workspace {
+impl BuildSession {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
         let (graph, session) =

@@ -9,8 +9,8 @@ use fracht_core::{brand, layout};
 use fracht_ops::execute::{self, Cleaned};
 use fracht_ops::package::{self, Package};
 
+use crate::build_session::{self, BuildOptions, BuildSession};
 use crate::shell::MessageFormat;
-use crate::workspace::{self, BuildOptions, Workspace};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -68,8 +68,8 @@ pub struct TestArgs {
 }
 
 pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
-    let workspace = Workspace::open(context, &args.options)?;
-    let plan = workspace.plan(false);
+    let build = BuildSession::open(context, &args.options)?;
+    let plan = build.plan(false);
     if args.dry_run {
         for action in &plan.actions {
             if !shell::stdout(&format!("{}\n", shell::display(&action.command))) {
@@ -78,17 +78,17 @@ pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
         }
         return Ok(());
     }
-    workspace.build(context, &plan)
+    build.build(context, &plan)
 }
 
 pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
-    let workspace = Workspace::open(context, &args.options)?;
-    let plan = workspace.plan(false);
-    let package = workspace.root();
+    let build = BuildSession::open(context, &args.options)?;
+    let plan = build.plan(false);
+    let package = build.root();
     let program = match (&plan.programs[..], &args.bin) {
         ([], _) => {
             let missing = "src/main.cpp or src/bin/<name>.cpp";
-            return Err(workspace::missing_target(package, "program to run", missing).into());
+            return Err(build_session::missing_target(package, "program to run", missing).into());
         }
         (programs, Some(name)) => chosen(package, programs, name, "program")?,
         ([program], None) => program,
@@ -102,27 +102,29 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
             .into());
         }
     };
-    workspace.build(context, &plan)?;
-    let environment = workspace.run_environment(false)?;
-    hand_over(context, workspace.target(), &environment, &program.path, &args.args)
+    build.build(context, &plan)?;
+    let environment = build.run_environment(false)?;
+    hand_over(context, build.target(), &environment, &program.path, &args.args)
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     if let Some(filter) = &args.filter {
         check_one_filter(filter, &args.args)?;
     }
-    let workspace = Workspace::open(context, &args.options)?;
-    let package = workspace.root();
+    let build = BuildSession::open(context, &args.options)?;
+    let package = build.root();
     package.check_tests()?;
-    let plan = workspace.plan(true);
+    let plan = build.plan(true);
     if plan.tests.is_empty() {
-        return Err(workspace::missing_target(package, "tests", "a source file to tests/").into());
+        return Err(
+            build_session::missing_target(package, "tests", "a source file to tests/").into()
+        );
     }
     let selected = match &args.test {
         Some(name) => std::slice::from_ref(chosen(package, &plan.tests, name, "test program")?),
         None => &plan.tests[..],
     };
-    workspace.build(context, &plan)?;
+    build.build(context, &plan)?;
     if args.no_run {
         for test in selected {
             context.shell.status("Built", shown(context, &test.path).display());
@@ -135,13 +137,13 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         test_args.push(filter_arg(&package.manifest, filter));
     }
     test_args.extend(args.args.iter().cloned());
-    let environment = workspace.run_environment(true)?;
+    let environment = build.run_environment(true)?;
     if let [only] = selected {
-        return hand_over(context, workspace.target(), &environment, &only.path, &test_args);
+        return hand_over(context, build.target(), &environment, &only.path, &test_args);
     }
     let mut failed = Vec::new();
     for test in selected {
-        let status = execute(context, workspace.target(), &environment, &test.path, &test_args)?;
+        let status = execute(context, build.target(), &environment, &test.path, &test_args)?;
         if !status.success() {
             failed.push(format!("{} ({status})", shown(context, &test.path).display()));
         }
@@ -322,9 +324,9 @@ fn signal(_: ExitStatus) -> Option<i32> {
 pub fn clean(context: &Context) -> crate::Result<()> {
     let root = package::locate(&context.cwd)?;
     let build_dir = root.join(layout::BUILD_DIR);
-    workspace::check_build_dir(&build_dir)?;
+    build_session::check_build_dir(&build_dir)?;
     let shell = &context.shell;
-    match execute::clean_build_dir(&root, || workspace::waiting(context))? {
+    match execute::clean_build_dir(&root, || build_session::waiting(context))? {
         Cleaned::NoBuildDir => {}
         Cleaned::LeftAlone => shell.warn(format!(
             "{} leads out of the package, so {tool} did not write it; left it alone\n  \
@@ -350,12 +352,12 @@ pub fn clean(context: &Context) -> crate::Result<()> {
 }
 
 pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
-    let workspace = Workspace::open(context, &args.options)?;
-    let _lock = workspace.lock(context)?;
-    let path = workspace.write_compile_commands()?;
+    let build = BuildSession::open(context, &args.options)?;
+    let _lock = build.lock(context)?;
+    let path = build.write_compile_commands()?;
     context.shell.status("Wrote", path.display());
     // clangd cannot read a source whose generated header is not there yet.
-    workspace.generate(context, &workspace.plan(true))?;
+    build.generate(context, &build.plan(true))?;
     Ok(())
 }
 

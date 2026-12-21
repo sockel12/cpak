@@ -1,7 +1,7 @@
+mod build_session;
 mod commands;
 mod shell;
 mod templates;
-mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -115,7 +115,7 @@ fn main() -> ExitCode {
     let code = match outcome {
         Ok(code) => code,
         Err(error) => {
-            shell.error_at(&error, workspace::place_of(error.as_ref()).as_ref());
+            shell.error_at(&error, build_session::place_of(error.as_ref()).as_ref());
             ExitCode::FAILURE
         }
     };

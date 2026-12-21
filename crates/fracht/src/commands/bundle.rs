@@ -9,7 +9,7 @@ use fracht_core::run_env::{self, Origin};
 use fracht_ops::bundle::{BundleError, Contents, CopyRequest, MachineFiles, dynamic, source_of};
 
 use crate::Context;
-use crate::workspace::{self, BuildOptions, Workspace};
+use crate::build_session::{self, BuildOptions, BuildSession};
 
 #[derive(clap::Args)]
 pub struct BundleArgs {
@@ -19,17 +19,17 @@ pub struct BundleArgs {
 
 pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     let started = Instant::now();
-    let workspace = Workspace::open(context, &args.options)?;
-    let plan = workspace.plan(false);
+    let build = BuildSession::open(context, &args.options)?;
+    let plan = build.plan(false);
     if plan.programs.is_empty() {
         let missing = "src/main.cpp or src/bin/<name>.cpp";
         return Err(
-            workspace::missing_target(workspace.root(), "program to bundle", missing).into()
+            build_session::missing_target(build.root(), "program to bundle", missing).into()
         );
     }
-    let _lock = workspace.lock(context)?;
-    workspace.write_compile_commands()?;
-    workspace.execute(context, &plan)?;
+    let _lock = build.lock(context)?;
+    build.write_compile_commands()?;
+    build.execute(context, &plan)?;
 
     let mut starts = Vec::new();
     for program in &plan.programs {
@@ -44,10 +44,10 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
             None => {}
         }
     }
-    let defaults = Defaults::for_host(&workspace.toolchain.target.target());
+    let defaults = Defaults::for_host(&build.toolchain.target.target());
     let is_system_dir = |dir: &Path| defaults.is_lib_dir(dir);
-    let declared = workspace.declared_run_env(false)?;
-    let generated = workspace.generated_run_env()?;
+    let declared = build.declared_run_env(false)?;
+    let generated = build.generated_run_env()?;
     let mut variables: BTreeMap<String, String> = generated
         .iter()
         .map(|(name, value)| {
@@ -73,13 +73,13 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
                 (file_name(&start.path), reached.iter().map(|found| found.path.clone()).collect())
             })
             .collect();
-        let relinked = workspace.bundle_plan(&libraries);
-        workspace.execute(context, &relinked)?;
+        let relinked = build.bundle_plan(&libraries);
+        build.execute(context, &relinked)?;
         relinked.programs
     } else {
         plan.programs.clone()
     };
-    workspace.finished(context, started);
+    build.finished(context, started);
 
     let mut contents = Contents::default();
     for program in &programs {
@@ -92,7 +92,7 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
 
     let mut copied = 0;
     let mut copied_objects = Vec::new();
-    for package in workspace.packages(false) {
+    for package in build.packages(false) {
         let name = package.manifest.package.name.as_str();
         for entry in &package.manifest.bundle.copy {
             let (source, several) = source_of(name, &package.root, &entry.from, &variables)?;
@@ -128,7 +128,7 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
         contents.library(&library.file_name, &library.path)?;
     }
 
-    let bundle_env = workspace.bundle_env()?;
+    let bundle_env = build.bundle_env()?;
     let script_env: BTreeMap<_, _> =
         bundle_env.iter().map(|(name, merged)| (name.clone(), merged.value.clone())).collect();
     if !bundle_env.is_empty() {
@@ -137,7 +137,7 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
             contents.script(&name, bundle::start_script(&name, &script_env))?;
         }
     }
-    let dir = workspace.out_dir().join(BUNDLE_DIR);
+    let dir = build.out_dir().join(BUNDLE_DIR);
     contents.write(&dir)?;
 
     let count =

@@ -9,7 +9,7 @@ use fracht_ops::generate::{Asker, ToolSearch};
 use fracht_ops::package::{self, Package};
 use fracht_ops::{conan, graph, pkg_config, script_env};
 
-use crate::workspace::{self, FeatureOptions};
+use crate::build_session::{self, FeatureOptions};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -115,8 +115,8 @@ fn declared_run_env(
     } else if !locked {
         Some(format!("{} is missing", brand::LOCK_FILE))
     } else {
-        match workspace::load_graph_offline(context, features) {
-            Ok(graph) => return workspace::declared_run_env(&graph, false),
+        match build_session::load_graph_offline(context, features) {
+            Ok(graph) => return build_session::declared_run_env(&graph, false),
             Err(error) => Some(error.to_string()),
         }
     };
