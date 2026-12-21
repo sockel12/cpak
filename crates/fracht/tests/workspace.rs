@@ -528,7 +528,9 @@ fn libraries_of_a_member_and_names_of_no_member_are_warned_about_once() {
     );
     let stderr = built.stderr();
     assert_eq!(
-        stderr.matches("`nosuch` under [libraries] is no package of this build").count(),
+        stderr
+            .matches("`nosuch` under [libraries] is no package of any member of the workspace")
+            .count(),
         1,
         "{stderr}"
     );
@@ -554,4 +556,47 @@ fn a_static_package_in_two_images_names_the_member_and_the_top() {
          build `text` as a shared library too: add it to `shared` under [libraries] of {}: shared = [\"core\", \"text\"]",
         p.root().canonicalize().unwrap().join("Fracht.toml").display()
     ));
+}
+
+#[test]
+fn a_shared_member_is_no_unknown_name_for_a_member_that_does_not_use_it() {
+    let p = with_libraries("[libraries]\nshared = [\"core\", \"nosuch\"]\n", "");
+    let gcc = gcc(&p);
+    for (dir, command) in [(".", "build -p text"), ("libs/text", "build"), ("libs/text", "tree")] {
+        let done = p.fracht(command).dir(p.root().join(dir)).toolchain(&gcc).assert().success();
+        let stderr = done.stderr();
+        assert!(!stderr.contains("`core` under [libraries]"), "{command} in {dir}: {stderr}");
+        assert_eq!(
+            stderr.matches("`nosuch` under [libraries] is no package of any member").count(),
+            usize::from(!command.starts_with("tree")),
+            "{command} in {dir}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn conan_of_a_path_dependency_that_two_members_use_is_noted_once_naming_the_top() {
+    let p = with_libraries("", "[dependencies]\nlow = { path = \"../../../low\" }\n");
+    let app = p.read("app/Fracht.toml");
+    p.write("app/Fracht.toml", &format!("{app}low = {{ path = \"../../low\" }}\n"));
+    p.write(
+        "../low/Fracht.toml",
+        "[package]\nname = \"low\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+         [conan]\nconanfile = \"conanfile.txt\"\n",
+    );
+    p.write("../low/conanfile.txt", "[requires]\nzlib/1.3.1\n");
+    p.write("../low/include/low/low.hpp", "#pragma once\n");
+    p.write("../low/src/low.cpp", "\n");
+    let gcc = gcc(&p);
+    let built = p.fracht("build").toolchain(&gcc).assert().success();
+    let stderr = built.stderr();
+    assert_eq!(stderr.matches("[conan] of package `low` is not used").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "note: [conan] of package `low` is not used: only the [conan] at the top of the workspace installs anything\n  \
+             have the [conan] of {} install what `low` needs under [system-dependencies]",
+            p.root().canonicalize().unwrap().join("Fracht.toml").display()
+        )),
+        "{stderr}"
+    );
 }
