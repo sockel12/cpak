@@ -119,9 +119,8 @@ fn fake_compiler_records_what_it_was_asked() {
   A program it "links" prints its name and arguments when run, and exits with
   3 if its name is in `FAKECC_FAILING_PROGRAMS` (`fakecc::FAILING_PROGRAMS`), and aborts
   if it is in `FAKECC_ABORTING_PROGRAMS` (`fakecc::ABORTING_PROGRAMS`).
-  Each compilation appends a line to the file named by
-  `FAKECC_EDIT_WHILE_COMPILING` (`fakecc::EDIT_WHILE_COMPILING`), as an
-  edit saved during the build would.
+  After `gcc.edit_while_compiling(&file)` each compilation appends a line to
+  that file, as an edit saved during the build would, until `gcc.stop_editing()`.
   Installing a fake tool hard-links the built program on Linux, so that no test
   process holds it open for writing (`exec` would fail with "Text file busy");
   where that fails, the program is started with `FAKECC_COPY_TO=<path>`, copies

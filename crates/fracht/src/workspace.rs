@@ -498,7 +498,7 @@ fn find_cmake(graph: &Graph, env: &Env) -> crate::Result<PathBuf> {
     let required = &graph.root().manifest.tools;
     let program = tools::require(&CMAKE, env, required)
         .map_err(|error| format!("{}, but {error}", needing(first)))?;
-    let version = tools::version(&program)?.map(|version| version.to_string());
+    let version = tools::version(&program)?;
     let lists = |package: &Package| package.cmake_source_dir().join(cmake::LISTS_FILE);
     if let Some(package) = built_by_cmake.clone().find(|package| !lists(package).is_file()) {
         let advice = match package.manifest.build.cmake.source_dir.as_ref() {
@@ -516,18 +516,24 @@ fn find_cmake(graph: &Graph, env: &Env) -> crate::Result<PathBuf> {
         .into());
     }
     let too_old = |package: &&Package| {
-        let minimum = package.manifest.build.cmake.minimum.as_deref();
-        let found = version.as_deref().unwrap_or("0");
-        minimum.is_some_and(|minimum| !cmake::version_at_least(found, minimum))
+        let minimum = package.manifest.build.cmake.minimum.as_ref();
+        minimum.is_some_and(|minimum| !version.as_ref().is_some_and(|v| minimum.is_met_by(v)))
     };
     if let Some(package) = built_by_cmake.find(too_old) {
         return Err(format!(
             "{} and needs version {} or newer, but {} is {}\n  \
              put a newer cmake first in PATH",
             needing(package),
-            package.manifest.build.cmake.minimum.as_deref().unwrap_or_default(),
+            package
+                .manifest
+                .build
+                .cmake
+                .minimum
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
             program.display(),
-            version.as_deref().unwrap_or("of an unknown version"),
+            version.map_or_else(|| "of an unknown version".to_owned(), |v| v.to_string()),
         )
         .into());
     }

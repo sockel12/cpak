@@ -338,7 +338,7 @@ impl Package {
         let cmake_lists = lists.strip_prefix(&self.source_root).unwrap_or(&lists);
         let cmake = self.is_built_by_cmake().then(|| CMakeBuild {
             source_dir: self.cmake_source_dir(),
-            options: build.cmake.options.clone().into_iter().collect(),
+            options: build.cmake.options.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
             libs: exports.libs.iter().map(|lib| lib.as_str().to_owned()).collect(),
             include_dirs: exports
                 .include_dirs

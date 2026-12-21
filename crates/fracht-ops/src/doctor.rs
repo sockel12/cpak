@@ -8,6 +8,7 @@ use fracht_core::cxx_std::CxxStd;
 use fracht_core::doctor::{
     self, CStandard, Compiler, Facts, Lookup, Report, Requirement, Standard,
 };
+use fracht_core::environment;
 use fracht_core::target::TargetName;
 use fracht_core::tools::{self as tool, Tool};
 
@@ -47,6 +48,7 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
         tools: tool::ALL.iter().map(|tool| (*tool, lookup(tool, &env))).collect(),
         package: package(inputs.start, &env),
         hints,
+        withheld: environment::withheld_build_settings(std::env::vars_os()),
     }
 }
 

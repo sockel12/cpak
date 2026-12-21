@@ -42,3 +42,22 @@ fracht sets these for the programs it starts.
 | `CMAKE_BUILD_PARALLEL_LEVEL` | CMake steps | The number of jobs (`-j`). |
 | `GIT_TERMINAL_PROMPT` | `git` | `0`. git never asks for credentials during a build. |
 | `LC_MESSAGES` | Compilers, linkers, CMake, clang-tidy and the other clang tools | `C`, so that their messages are in English, which fracht reads and keeps. If `LC_ALL` is set to something other than `C` or `POSIX`, fracht removes it and gives its value to every other category (`LC_CTYPE`, `LC_COLLATE`, …), so only the language of messages changes; `LANGUAGE` is then ignored by GNU gettext. |
+
+## Passed to a build
+
+The compilers, the archiver, the linker and CMake run with only these variables of fracht's environment, also while fracht finds out what the compiler can do:
+
+| Variable | Why |
+|---|---|
+| `PATH`, `LD_LIBRARY_PATH` | Where the tools find the programs and libraries they need, and CMake finds `make`. |
+| `HOME`, `TMPDIR`, `TMP`, `TEMP` | Where the tools keep their files. |
+| `LANG`, `LC_*` | The language of messages, changed as above. |
+| `SOURCE_DATE_EPOCH` | The time GCC and Clang give `__DATE__` and `__TIME__`, for reproducible builds. It says what time it is, not how to build, so changing it rebuilds nothing. |
+| `LLVM_PROFILE_FILE` | Where a tool built with coverage instrumentation writes its profile. |
+| `CCACHE_*`, `SCCACHE_*`, `DISTCC_*` | The settings of a compiler launcher that `CC` or `CXX` names. |
+| `SDKROOT`, `DEVELOPER_DIR` | On macOS, the SDK and the Xcode that `/usr/bin/cc` and its kin use. |
+| `SYSTEMROOT`, `WINDIR`, `COMSPEC`, `PATHEXT` | What a program needs to start on Windows. |
+
+Everything else stays out, because it would change what a build produces without the build noticing: `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `CPATH`, `LIBRARY_PATH`, `MACOSX_DEPLOYMENT_TARGET`, `MAKEFLAGS`, `DESTDIR`, `PKG_CONFIG_PATH`, the `CMAKE_*` variables that CMake reads, and the rest. Flags belong in the [profile]({{< relref "reference/manifest.md#profiledev-and-profilerelease" >}}) or the manifest. `CC`, `CXX` and `AR` reach CMake through its toolchain file. [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) names the variables of this kind that are set.
+
+The programs of `fracht run` and `fracht test`, clang-format, clang-tidy and git get the whole environment.

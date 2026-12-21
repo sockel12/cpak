@@ -117,6 +117,16 @@ app 0.1.0
 
 The text in parentheses is the source: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies.
 
+## What a dependency can run
+
+Depending on a package means running its code on your machine, with your permissions, before you have run anything yourself:
+
+- A package that CMake builds, `system = "cmake"` in its manifest or its recipe, runs whatever its `CMakeLists.txt` says when fracht configures and builds it. CMake can run any program, read and write any file you can, and reach the network. fracht keeps CMake's search for packages inside the dependencies and tells it to download nothing, but it does not sandbox it.
+- Compiling a native package runs only the compiler, but its code becomes part of your library and programs: `fracht run`, `fracht test` and any program you start from `build/` run it.
+- `exports.flags` and `exports.link-flags` of a dependency reach the compiler and linker of every package that depends on it, yours included.
+
+fracht checks that what it builds is what the registry or the lock file says, by SHA-256 checksum, and nothing more: it does not review, sign or isolate code. Before you add a dependency, decide whether you trust its authors and its registry as you would trust a program you download and run, read the `CMakeLists.txt` of a CMake package, and keep `Fracht.lock` under version control so that the code you reviewed is the code that is built.
+
 ## See also
 
 - [Offline builds]({{< relref "guide/offline.md" >}})

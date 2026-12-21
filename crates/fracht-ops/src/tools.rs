@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -115,15 +116,55 @@ pub fn require(
     Ok(path)
 }
 
-/// The package's own C and C++ files, relative to its root, sorted.
-pub fn package_files(root: &Path) -> Result<Vec<String>, IoError> {
-    let mut files = Vec::new();
-    for dir in layout::REQUIRED_DIRS {
-        let below = fsx::files_below(&root.join(dir))?;
-        let in_package = below.into_iter().map(|file| format!("{dir}/{file}"));
-        files.extend(in_package.filter(|file| layout::is_code(file)));
+/// The files a tool that rewrites them may touch.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OwnFiles {
+    /// The package's own C and C++ files, relative to its root, sorted.
+    pub files: Vec<String>,
+    /// The links among them that lead out of the package, relative to its root, sorted.
+    pub leading_out: Vec<String>,
+}
+
+/// The C and C++ files in `include/`, `src/` and `tests/` and those of
+/// `others` that lie in the package, also through a link inside it.
+pub fn own_files(root: &Path, others: &[String]) -> Result<OwnFiles, IoError> {
+    const OWN: fsx::Walk = fsx::Walk {
+        hidden: fsx::Hidden::Skip,
+        links: fsx::Links::FollowInside,
+        bad_links: fsx::BadLinks::Report,
+        vanished: fsx::Vanished::Fail,
+    };
+    let in_layout = |path: &str| {
+        let top = path.split('/').next().unwrap_or_default();
+        layout::REQUIRED_DIRS.contains(&top)
+    };
+    let mut own = OwnFiles::default();
+    fsx::walk(root, OWN, |entry| {
+        if !in_layout(&entry.relative) {
+            return Ok::<_, IoError>(false);
+        }
+        match entry.kind {
+            fsx::Kind::Dir => return Ok(true),
+            fsx::Kind::NotDir(metadata)
+                if metadata.is_file() && layout::is_code(&entry.relative) =>
+            {
+                own.files.push(entry.relative);
+            }
+            fsx::Kind::BadLink(fsx::BadLink::LeadsOutside) => own.leading_out.push(entry.relative),
+            _ => {}
+        }
+        Ok(false)
+    })?;
+    let real_root = fs::canonicalize(root).map_err(fsx::error("inspect", root))?;
+    for file in others.iter().filter(|file| layout::is_code(file)) {
+        match fs::canonicalize(root.join(file)) {
+            Ok(real) if real.starts_with(&real_root) => own.files.push(file.clone()),
+            _ => own.leading_out.push(file.clone()),
+        }
     }
-    Ok(files)
+    own.files.sort();
+    own.leading_out.sort();
+    Ok(own)
 }
 
 #[derive(Debug)]
@@ -212,6 +253,30 @@ impl FixesDir {
 
     pub fn file(&self, number: usize) -> PathBuf {
         self.path.join(format!("{number}.yaml"))
+    }
+
+    /// Removes the fixes for the source of `number` if they change a file
+    /// outside `root`, and returns those files where they really are.
+    pub fn withdraw_outside(&self, number: usize, root: &Path) -> Result<Vec<PathBuf>, IoError> {
+        let file = self.file(number);
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(fsx::error("read", &file)(source)),
+        };
+        let real_root = fs::canonicalize(root).map_err(fsx::error("inspect", root))?;
+        let outside: Vec<PathBuf> = tools::files_in_fixes(&text)
+            .into_iter()
+            .map(|changed| {
+                let path = root.join(changed);
+                fs::canonicalize(&path).unwrap_or(path)
+            })
+            .filter(|real| !real.starts_with(&real_root))
+            .collect();
+        if !outside.is_empty() {
+            fsx::remove_file(&file)?;
+        }
+        Ok(outside)
     }
 
     pub fn is_empty(&self) -> Result<bool, IoError> {

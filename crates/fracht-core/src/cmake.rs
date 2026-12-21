@@ -2,11 +2,15 @@
 //! file carrying the compiler and the profile, and package files through
 //! which `find_package` finds what fracht built itself.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
 
 use crate::cxx_std::CxxStd;
 use crate::layout;
 use crate::toolchain::{Driver, StdFlag, Toolchain};
+use crate::version::Version;
 
 pub const PROGRAM: &str = "cmake";
 pub const LISTS_FILE: &str = "CMakeLists.txt";
@@ -56,16 +60,20 @@ pub struct ToolchainFile<'a> {
 impl ToolchainFile<'_> {
     pub fn render(&self) -> String {
         let Toolchain { cxx, cc, ar, .. } = self.toolchain;
-        let flags = quoted(&self.flags.join(" "));
+        let flags = quoted(&compile_flags(self.flags.iter()));
         let prefixes = quoted(&list(self.prefix_path.iter().map(|path| path.to_string_lossy())));
         let mut text = String::from(HEADER);
+        // What fracht sets is forced, so that no `-D` of the command line
+        // changes it; a default stays a cache entry an option can change.
         let mut set = |name: &str, value: &str, kind: &str| {
-            let cache = if kind.is_empty() { String::new() } else { format!(" CACHE {kind} \"\"") };
+            let force = if set_by_fracht(name).is_some() { " FORCE" } else { "" };
+            let cache =
+                if kind.is_empty() { String::new() } else { format!(" CACHE {kind} \"\"{force}") };
             text.push_str(&format!("set({name} {value}{cache})\n"));
         };
         // CMake takes arguments the compiler cannot do without as further list items.
         let compiler = |driver: &Driver| {
-            let args = driver.args.iter().map(|arg| format!(" {}", quoted(arg)));
+            let args = driver.args.iter().map(|arg| format!(" {}", quoted(&list([arg]))));
             std::iter::once(quoted_path(&driver.program)).chain(args).collect::<String>()
         };
         set("CMAKE_C_COMPILER", &compiler(cc), "");
@@ -79,10 +87,8 @@ impl ToolchainFile<'_> {
         // CMake before 3.1 ignores the three settings above; the flag reaches every version.
         // Exported flags go into these strings and not into target properties,
         // because CMake de-duplicates those and so breaks pairs such as `-include x.h`.
-        let exported = self.exported_flags.join(" ");
         let with_std = |std: Option<&StdFlag>| {
-            let flag = std.map_or("", |std| std.flag.as_str());
-            [flag, &exported].join(" ").trim().to_owned()
+            compile_flags(std.map(|std| &std.flag).into_iter().chain(self.exported_flags))
         };
         let cxx_std =
             if self.cxx_gnu { &self.toolchain.cxx_std_gnu } else { &self.toolchain.cxx_std };
@@ -96,7 +102,7 @@ impl ToolchainFile<'_> {
         }
         // Appended to every link line after the libraries, as for a native build.
         if !self.exported_link_flags.is_empty() {
-            let link_flags = quoted(&self.exported_link_flags.join(" "));
+            let link_flags = quoted(&shell_words(self.exported_link_flags.iter()));
             for language in ["C", "CXX"] {
                 set(&format!("CMAKE_{language}_STANDARD_LIBRARIES"), &link_flags, "STRING");
             }
@@ -108,7 +114,7 @@ impl ToolchainFile<'_> {
         // For what the project links itself, so that a sanitizer in the
         // profile's flags does not leave its programs unresolved.
         if !self.link_flags.is_empty() {
-            let link_flags = quoted(&self.link_flags.join(" "));
+            let link_flags = quoted(&shell_words(self.link_flags.iter()));
             for kind in ["EXE", "SHARED", "MODULE"] {
                 set(&format!("CMAKE_{kind}_LINKER_FLAGS_RELEASE"), &link_flags, "STRING");
             }
@@ -131,6 +137,112 @@ impl ToolchainFile<'_> {
         set("CMAKE_FIND_PACKAGE_NO_SYSTEM_PACKAGE_REGISTRY", "ON", "BOOL");
         set("CMAKE_EXPORT_NO_PACKAGE_REGISTRY", "ON", "BOOL");
         text
+    }
+}
+
+/// The arguments with which fracht configures every CMake project. They
+/// come after the options of the manifest, so that they win over them.
+pub fn configure_settings(toolchain_file: &str, install_prefix: &str) -> [String; 3] {
+    [
+        format!("-DCMAKE_TOOLCHAIN_FILE={toolchain_file}"),
+        format!("-DCMAKE_INSTALL_PREFIX={install_prefix}"),
+        "-DCMAKE_BUILD_TYPE=Release".to_owned(),
+    ]
+}
+
+const PROFILE_FLAGS: &str = "they hold the flags of the profile; use `defines` and `flags` under [profile.dev] or [profile.release]";
+const PROFILE_LINK_FLAGS: &str = "they hold the link flags of the profile; use `link-flags` under [profile.dev] or [profile.release]";
+const STANDARD: &str = "they follow `cxx-std` under [package] of the package being built";
+const FLAGS: &str = "they hold the flag of the standard and the exported flags; flags for the \
+                     package and its users go into `flags` under [exports]";
+const LIBRARIES: &str = "they hold the exported link flags; use `link-flags` under [exports]";
+const DEPENDENCIES: &str = "they name the install prefixes of the dependencies; make what the \
+                            project looks for a dependency of the package";
+
+/// What fracht sets in every CMake build, with what to use instead.
+const SET_BY_FRACHT: &[(&str, &str)] = &[
+    ("BUILD_SHARED_LIBS", "fracht links static libraries only"),
+    ("BUILD_TESTING", "fracht does not build or run the tests of a CMake project"),
+    ("CMAKE_AR", "set AR when running fracht to choose the archiver"),
+    (
+        "CMAKE_BUILD_TYPE",
+        "the build type is always Release, and the flags of the profile say how to compile; \
+         use [profile.dev] or [profile.release]",
+    ),
+    ("CMAKE_CXX_COMPILER", "set CC and CXX when running fracht to choose the compiler"),
+    ("CMAKE_CXX_EXTENSIONS", STANDARD),
+    ("CMAKE_CXX_FLAGS", FLAGS),
+    ("CMAKE_CXX_FLAGS_RELEASE", PROFILE_FLAGS),
+    ("CMAKE_CXX_STANDARD", STANDARD),
+    ("CMAKE_CXX_STANDARD_LIBRARIES", LIBRARIES),
+    ("CMAKE_CXX_STANDARD_REQUIRED", STANDARD),
+    ("CMAKE_C_COMPILER", "set CC and CXX when running fracht to choose the compiler"),
+    ("CMAKE_C_FLAGS", FLAGS),
+    ("CMAKE_C_FLAGS_RELEASE", PROFILE_FLAGS),
+    ("CMAKE_C_STANDARD_LIBRARIES", LIBRARIES),
+    ("CMAKE_EXE_LINKER_FLAGS_RELEASE", PROFILE_LINK_FLAGS),
+    ("CMAKE_FIND_ROOT_PATH", DEPENDENCIES),
+    (
+        "CMAKE_INSTALL_LIBDIR",
+        "fracht looks for the installed libraries in lib/ below the install prefix",
+    ),
+    (
+        "CMAKE_INSTALL_PREFIX",
+        "fracht installs the build into the build directory and links what it finds there",
+    ),
+    ("CMAKE_MODULE_LINKER_FLAGS_RELEASE", PROFILE_LINK_FLAGS),
+    ("CMAKE_PREFIX_PATH", DEPENDENCIES),
+    ("CMAKE_SHARED_LINKER_FLAGS_RELEASE", PROFILE_LINK_FLAGS),
+    (
+        "CMAKE_TOOLCHAIN_FILE",
+        "fracht's toolchain file carries the compiler and the profile; \
+         set CC and CXX when running fracht to choose another compiler",
+    ),
+    (
+        "FETCHCONTENT_FULLY_DISCONNECTED",
+        "a build downloads nothing; make what the project fetches a dependency of the package",
+    ),
+];
+
+/// What to use instead of an option named `name`, if fracht sets it itself.
+fn set_by_fracht(name: &str) -> Option<&'static str> {
+    SET_BY_FRACHT.iter().find(|(owned, _)| *owned == name).map(|(_, advice)| *advice)
+}
+
+/// The name of an entry of `options` under [build.cmake]: a CMake variable
+/// that fracht does not set itself.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "String")]
+pub struct OptionName(String);
+
+impl OptionName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for OptionName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let mut characters = name.chars();
+        let first = characters.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        if !first || !characters.all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c)) {
+            return Err(format!(
+                "`{name}` is not a CMake variable name for `options`; use letters, digits, `_`, \
+                 `.`, `+` and `-`, starting with a letter or `_`, and no type"
+            ));
+        }
+        if let Some(advice) = set_by_fracht(&name) {
+            return Err(format!("`{name}` is set by fracht and cannot be an option\n  {advice}"));
+        }
+        Ok(Self(name))
+    }
+}
+
+impl fmt::Display for OptionName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -179,8 +291,33 @@ impl ImportedPackage<'_> {
     }
 }
 
-fn list<T: AsRef<str>>(items: impl Iterator<Item = T>) -> String {
-    items.map(|item| item.as_ref().to_owned()).collect::<Vec<_>>().join(";")
+/// A CMake list: items separated by `;`, a `;` within an item escaped.
+fn list<T: AsRef<str>>(items: impl IntoIterator<Item = T>) -> String {
+    let items: Vec<String> =
+        items.into_iter().map(|item| item.as_ref().replace(';', "\\;")).collect();
+    items.join(";")
+}
+
+/// Arguments as CMake puts a string of flags into a command that a shell
+/// runs: each one a word of its own, quoted where needed.
+fn shell_words<T: AsRef<str>>(args: impl IntoIterator<Item = T>) -> String {
+    let words: Vec<String> = args.into_iter().map(|arg| shell_word(arg.as_ref())).collect();
+    words.join(" ")
+}
+
+fn shell_word(arg: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        return arg.to_owned();
+    }
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+/// [`shell_words`] for the flags of a compile command, which a Makefile or
+/// a Ninja file holds before the shell sees it; both read `$$` as `$`. The
+/// flags of a link command reach the shell without, in both.
+fn compile_flags<T: AsRef<str>>(args: impl IntoIterator<Item = T>) -> String {
+    shell_words(args).replace('$', "$$")
 }
 
 fn quoted_path(path: &Path) -> String {
@@ -199,16 +336,48 @@ fn quoted(text: &str) -> String {
     quoted
 }
 
-/// Compares dotted numbers, e.g. `3.28.1` against `3.8`.
-pub fn version_at_least(found: &str, minimum: &str) -> bool {
-    let numbers = |version: &str| {
-        version.split('.').map(|part| part.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>()
-    };
-    let (mut found, mut minimum) = (numbers(found), numbers(minimum));
-    let length = found.len().max(minimum.len());
-    found.resize(length, 0);
-    minimum.resize(length, 0);
-    found >= minimum
+/// A CMake version as a manifest names it: one to three numbers separated
+/// by dots, such as `3.10`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct CMakeVersion {
+    text: String,
+    numbers: [u64; 3],
+}
+
+impl CMakeVersion {
+    /// Whether `found`, the version of a cmake program, is this one or newer.
+    pub fn is_met_by(&self, found: &Version) -> bool {
+        [found.major, found.minor, found.patch] >= self.numbers
+    }
+}
+
+impl TryFrom<String> for CMakeVersion {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let parts: Vec<&str> = text.split('.').collect();
+        let number = |part: &&str| {
+            let digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+            digits.then(|| part.parse::<u64>().ok()).flatten()
+        };
+        let parsed: Vec<u64> = parts.iter().filter_map(number).collect();
+        if parts.len() > 3 || parsed.len() != parts.len() {
+            return Err(format!(
+                "`{text}` is not a CMake version; write one to three numbers separated by dots, \
+                 such as \"3.10\""
+            ));
+        }
+        let mut numbers = [0; 3];
+        numbers[..parsed.len()].copy_from_slice(&parsed);
+        Ok(Self { text, numbers })
+    }
+}
+
+impl fmt::Display for CMakeVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 #[cfg(test)]
@@ -253,12 +422,12 @@ mod tests {
         .render();
         for line in [
             "set(CMAKE_CXX_COMPILER \"/tc/g++\")",
-            "set(CMAKE_AR \"/tc/ar\" CACHE FILEPATH \"\")",
+            "set(CMAKE_AR \"/tc/ar\" CACHE FILEPATH \"\" FORCE)",
             "set(CMAKE_CXX_STANDARD 17)",
-            "set(CMAKE_CXX_FLAGS \"-std=c++17\" CACHE STRING \"\")",
-            "set(CMAKE_CXX_FLAGS_RELEASE \"-O2 -DNDEBUG\" CACHE STRING \"\")",
+            "set(CMAKE_CXX_FLAGS \"-std=c++17\" CACHE STRING \"\" FORCE)",
+            "set(CMAKE_CXX_FLAGS_RELEASE \"-O2 -DNDEBUG\" CACHE STRING \"\" FORCE)",
             "set(CMAKE_PREFIX_PATH \"/a/deps;/b/prefix\")",
-            "set(BUILD_SHARED_LIBS OFF CACHE BOOL \"\")",
+            "set(BUILD_SHARED_LIBS OFF CACHE BOOL \"\" FORCE)",
         ] {
             assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
         }
@@ -298,14 +467,14 @@ mod tests {
         }
         .render();
         for line in [
-            "set(CMAKE_CXX_FLAGS \"-std=c++17 -include /a/cfg.h -include /b/x.h\" CACHE STRING \"\")",
-            "set(CMAKE_C_FLAGS \"-include /a/cfg.h -include /b/x.h\" CACHE STRING \"\")",
-            "set(CMAKE_C_STANDARD_LIBRARIES \"-framework Cocoa\" CACHE STRING \"\")",
-            "set(CMAKE_CXX_STANDARD_LIBRARIES \"-framework Cocoa\" CACHE STRING \"\")",
-            "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -DCHECKED -fsanitize=address\" CACHE STRING \"\")",
-            "set(CMAKE_EXE_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\")",
-            "set(CMAKE_SHARED_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\")",
-            "set(CMAKE_MODULE_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\")",
+            "set(CMAKE_CXX_FLAGS \"-std=c++17 -include /a/cfg.h -include /b/x.h\" CACHE STRING \"\" FORCE)",
+            "set(CMAKE_C_FLAGS \"-include /a/cfg.h -include /b/x.h\" CACHE STRING \"\" FORCE)",
+            "set(CMAKE_C_STANDARD_LIBRARIES \"-framework Cocoa\" CACHE STRING \"\" FORCE)",
+            "set(CMAKE_CXX_STANDARD_LIBRARIES \"-framework Cocoa\" CACHE STRING \"\" FORCE)",
+            "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -DCHECKED -fsanitize=address\" CACHE STRING \"\" FORCE)",
+            "set(CMAKE_EXE_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\" FORCE)",
+            "set(CMAKE_SHARED_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\" FORCE)",
+            "set(CMAKE_MODULE_LINKER_FLAGS_RELEASE \"-fsanitize=address\" CACHE STRING \"\" FORCE)",
         ] {
             assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
         }
@@ -338,10 +507,10 @@ mod tests {
         }
         .render();
         assert!(
-            text.contains("set(CMAKE_C_FLAGS \"-std=gnu99 -DZ\" CACHE STRING \"\")\n"),
+            text.contains("set(CMAKE_C_FLAGS \"-std=gnu99 -DZ\" CACHE STRING \"\" FORCE)\n"),
             "{text}"
         );
-        assert!(text.contains("set(CMAKE_CXX_FLAGS \"-DZ\" CACHE STRING \"\")\n"), "{text}");
+        assert!(text.contains("set(CMAKE_CXX_FLAGS \"-DZ\" CACHE STRING \"\" FORCE)\n"), "{text}");
         assert!(!text.contains("CMAKE_CXX_STANDARD"), "{text}");
     }
 
@@ -373,10 +542,88 @@ mod tests {
         };
         let (strict, gnu) = (file(false), file(true));
         assert!(strict.contains("set(CMAKE_CXX_EXTENSIONS OFF)\n"), "{strict}");
-        assert!(strict.contains("set(CMAKE_CXX_FLAGS \"-std=c++20\" CACHE STRING \"\")\n"));
+        assert!(strict.contains("set(CMAKE_CXX_FLAGS \"-std=c++20\" CACHE STRING \"\" FORCE)\n"));
         assert!(gnu.contains("set(CMAKE_CXX_EXTENSIONS ON)\n"), "{gnu}");
-        assert!(gnu.contains("set(CMAKE_CXX_FLAGS \"-std=gnu++20\" CACHE STRING \"\")\n"));
+        assert!(gnu.contains("set(CMAKE_CXX_FLAGS \"-std=gnu++20\" CACHE STRING \"\" FORCE)\n"));
         assert!(gnu.contains("set(CMAKE_CXX_STANDARD 20)\n"));
+    }
+
+    /// What an option may change: the defaults that keep a build hermetic.
+    const DEFAULTS: [&str; 8] = [
+        "CMAKE_EXPORT_NO_PACKAGE_REGISTRY",
+        "CMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY",
+        "CMAKE_FIND_PACKAGE_NO_SYSTEM_PACKAGE_REGISTRY",
+        "CMAKE_FIND_PACKAGE_PREFER_CONFIG",
+        "CMAKE_FIND_ROOT_PATH_MODE_INCLUDE",
+        "CMAKE_FIND_ROOT_PATH_MODE_LIBRARY",
+        "CMAKE_FIND_ROOT_PATH_MODE_PACKAGE",
+        "CMAKE_FIND_USE_PACKAGE_REGISTRY",
+    ];
+
+    #[test]
+    fn everything_fracht_sets_is_forced_and_refused_as_an_option_but_the_defaults() {
+        let toolchain = Toolchain {
+            cxx: Driver::new("/tc/g++".into()),
+            cc: Driver::new("/tc/gcc".into()),
+            ar: "/tc/ar".into(),
+            id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
+            target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
+            cxx_std: Some(StdFlag { flag: "-std=c++17".to_owned(), complete: true }),
+            cxx_std_gnu: None,
+            c_stds: Default::default(),
+        };
+        let gnu99 = StdFlag { flag: "-std=gnu99".to_owned(), complete: true };
+        let some = ["-x".to_owned()];
+        let text = ToolchainFile {
+            toolchain: &toolchain,
+            cxx_std: Some(CxxStd::Cxx17),
+            cxx_gnu: false,
+            c_std_flag: Some(&gnu99),
+            flags: &some,
+            link_flags: &some,
+            exported_flags: &some,
+            exported_link_flags: &some,
+            prefix_path: &["/p".into()],
+        }
+        .render();
+        let mut names = Vec::new();
+        for line in text.lines().filter_map(|line| line.strip_prefix("set(")) {
+            let name = line.split(' ').next().unwrap();
+            let is_default = DEFAULTS.contains(&name);
+            assert!(is_default || set_by_fracht(name).is_some(), "`{name}` is not refused");
+            assert_eq!(
+                line.ends_with(" FORCE)"),
+                !is_default && line.contains(" CACHE "),
+                "{line}"
+            );
+            names.push(name.to_owned());
+        }
+        for setting in configure_settings("/t.cmake", "/prefix") {
+            let name = setting.strip_prefix("-D").unwrap().split('=').next().unwrap();
+            assert!(set_by_fracht(name).is_some(), "`{name}` is not refused");
+            names.push(name.to_owned());
+        }
+        for (name, _) in SET_BY_FRACHT {
+            assert!(names.iter().any(|set| set == name), "fracht does not set `{name}`");
+        }
+        for name in DEFAULTS {
+            assert!(OptionName::try_from(name.to_owned()).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn option_names_are_variable_names_that_fracht_does_not_set() {
+        let name = |text: &str| OptionName::try_from(text.to_owned());
+        for good in ["FMT_DOC", "_X", "a.b-c+d", "CMAKE_POSITION_INDEPENDENT_CODE"] {
+            assert_eq!(name(good).unwrap().as_str(), good);
+        }
+        for bad in ["", "A=B", "A:BOOL", "-DX", "1X", "A B", "A;B", "Ä"] {
+            let error = name(bad).unwrap_err();
+            assert!(error.starts_with(&format!("`{bad}` is not a CMake variable name")), "{error}");
+        }
+        let error = name("CMAKE_BUILD_TYPE").unwrap_err();
+        assert!(error.starts_with("`CMAKE_BUILD_TYPE` is set by fracht and cannot be an option\n  the build type is always Release"), "{error}");
+        assert!(name("cmake_build_type").is_ok());
     }
 
     #[test]
@@ -385,7 +632,7 @@ mod tests {
             name: "zlib",
             library: Some(Path::new("/out/lib/libzlib.a")),
             include_dirs: &["/src/zlib/include".into()],
-            defines: &["ZLIB_CONST".to_owned()],
+            defines: &["ZLIB_CONST".to_owned(), "M=\"a;b\"".to_owned()],
             links: &["/out/lib/libbase.a".to_owned(), "-pthread".to_owned()],
         };
         assert_eq!(
@@ -396,7 +643,7 @@ mod tests {
              set_target_properties(zlib::zlib PROPERTIES\n    \
              IMPORTED_LOCATION \"/out/lib/libzlib.a\"\n    \
              INTERFACE_INCLUDE_DIRECTORIES \"/src/zlib/include\"\n    \
-             INTERFACE_COMPILE_DEFINITIONS \"ZLIB_CONST\"\n    \
+             INTERFACE_COMPILE_DEFINITIONS \"ZLIB_CONST;M=\\\"a\\\\;b\\\"\"\n    \
              INTERFACE_LINK_LIBRARIES \"/out/lib/libbase.a;-pthread\")\n\
              endif()\n\
              set(zlib_INCLUDE_DIRS \"/src/zlib/include\")\n\
@@ -414,14 +661,69 @@ mod tests {
     }
 
     #[test]
+    fn flags_with_spaces_quotes_dollars_and_semicolons_stay_one_argument() {
+        let toolchain = Toolchain {
+            cxx: Driver { program: "/tc/g++".into(), args: vec!["--a;b".to_owned()] },
+            cc: Driver::new("/tc/gcc".into()),
+            ar: "/tc/ar".into(),
+            id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
+            target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
+            cxx_std: Some(StdFlag { flag: "-std=c++17".to_owned(), complete: true }),
+            cxx_std_gnu: None,
+            c_stds: Default::default(),
+        };
+        let text = ToolchainFile {
+            toolchain: &toolchain,
+            cxx_std: None,
+            cxx_gnu: false,
+            c_std_flag: None,
+            flags: &["-O2", "-DMSG=\"a b\"", "-DD=$x", ""].map(str::to_owned),
+            link_flags: &["-Wl,-rpath,/a b", "$x"].map(str::to_owned),
+            exported_flags: &["-DE='q;r'".to_owned()],
+            exported_link_flags: &["-L/x y".to_owned()],
+            prefix_path: &["/p;q".into(), "/r".into()],
+        }
+        .render();
+        for line in [
+            r#"set(CMAKE_CXX_COMPILER "/tc/g++" "--a\\;b")"#,
+            r#"set(CMAKE_CXX_FLAGS_RELEASE "-O2 '-DMSG=\"a b\"' '-DD=\$\$x' ''" CACHE STRING "" FORCE)"#,
+            r#"set(CMAKE_EXE_LINKER_FLAGS_RELEASE "'-Wl,-rpath,/a b' '\$x'" CACHE STRING "" FORCE)"#,
+            r#"set(CMAKE_CXX_FLAGS "-std=c++17 '-DE='\\''q;r'\\'''" CACHE STRING "" FORCE)"#,
+            r#"set(CMAKE_CXX_STANDARD_LIBRARIES "'-L/x y'" CACHE STRING "" FORCE)"#,
+            r#"set(CMAKE_PREFIX_PATH "/p\\;q;/r")"#,
+        ] {
+            assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
+        }
+    }
+
+    #[test]
+    fn shell_words_are_quoted_only_where_needed() {
+        let plain = ["-O2", "-std=c++17", "-I/a/b", "-Wl,--as-needed"];
+        assert_eq!(shell_words(plain), "-O2 -std=c++17 -I/a/b -Wl,--as-needed");
+        let quoted = ["a b", "it's", "", "x*", "a\\b"];
+        assert_eq!(shell_words(quoted), r#"'a b' 'it'\''s' '' 'x*' 'a\b'"#);
+        assert_eq!(compile_flags(["$x", "a$"]), "'$$x' 'a$$'");
+        assert_eq!(list(["a;b", "c"]), r"a\;b;c");
+    }
+
+    #[test]
     fn quoting_escapes_what_cmake_would_interpret() {
         assert_eq!(quoted(r#"C:\dir "x" ${y}"#), r#""C:\\dir \"x\" \${y}""#);
     }
 
     #[test]
-    fn versions_are_compared_by_number() {
-        assert!(version_at_least("3.28.1", "3.8"));
-        assert!(version_at_least("3.8", "3.8.0"));
-        assert!(!version_at_least("2.8.12", "3.0"));
+    fn versions_are_parsed_and_compared_by_number() {
+        let minimum = |text: &str| CMakeVersion::try_from(text.to_owned());
+        let found = |text: &str| Version::parse(text).unwrap();
+        assert!(minimum("3.8").unwrap().is_met_by(&found("3.28.1")));
+        assert!(minimum("3.8.0").unwrap().is_met_by(&found("3.8.0")));
+        assert!(minimum("3").unwrap().is_met_by(&found("3.0.0")));
+        assert!(!minimum("3.0").unwrap().is_met_by(&found("2.8.12")));
+        assert!(!minimum("3.28.2").unwrap().is_met_by(&found("3.28.1")));
+        assert_eq!(minimum("3.10").unwrap().to_string(), "3.10");
+        for wrong in ["", "3.x", "3..1", "v3.10", "3.10.1.2", "3.10-rc1", " 3.10", "+3"] {
+            let error = minimum(wrong).unwrap_err();
+            assert!(error.starts_with(&format!("`{wrong}` is not a CMake version")), "{error}");
+        }
     }
 }

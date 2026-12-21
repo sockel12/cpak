@@ -9,6 +9,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visi
 use super::keyed::{Key, Unknown, conditional_table, keyed_table};
 use super::tables::{DEFINES, FLAGS, LINK_FLAGS};
 use super::{Lists, Manifest, Table};
+use crate::cmake::OptionName;
 use crate::name::{LibName, SystemLib};
 use crate::path::RelativePath;
 use crate::placeholder::Expandable;
@@ -50,7 +51,7 @@ pub struct TargetBuildTest {
 /// Options here replace those of `[build.cmake]` with the same name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TargetCMake {
-    pub options: BTreeMap<String, String>,
+    pub options: BTreeMap<OptionName, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -38,9 +38,10 @@ This page lists what fracht does not do.
 - **Archives are unpacked in memory.** A package archive from a registry may unpack to 512 MiB and hold 100000 entries, directories and links included. The upstream archive of a recipe and the archive of a `url` dependency, both pinned by `sha256`, may unpack to 4 GiB and hold 1000000 entries, but fracht holds the download and its unpacked files in memory at once, so on a 32-bit system the real limit is lower.
 - **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
 - **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
-- **In a CMake build, an exported flag or a flag of the profile cannot contain a space.** fracht joins `exports.flags`, `exports.link-flags` and the profile's lists with spaces into the toolchain file, so `${package-dir}` of a package in a directory with a space breaks there. See [Recipes]({{< relref "reference/recipes.md" >}}).
 - **One real CMake library** (fmt 10.2.1) has been built through a recipe.
 - **A published package may depend only on registry packages.**
+
+- **Building a dependency runs its code.** A package that CMake builds runs its `CMakeLists.txt` with your permissions while fracht builds it, and the code of every dependency runs in your programs and tests. fracht does not sandbox or review it; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
 
 ## Registries
 
@@ -57,5 +58,6 @@ This page lists what fracht does not do.
 - **JSON from few commands.** [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) prints the package as JSON, and `build`, `test --no-run`, `tidy` and `compdb` print their messages as JSON with `--message-format json`; see [JSON messages]({{< relref "reference/message-format.md" >}}). The messages of other commands are for people. `build/compile_commands.json` and `fracht package --index-line` are the other machine-readable outputs.
 - **Compiler messages are read from text.** fracht reads GCC's and Clang's `file:line:column: severity: message` form; it does not ask compilers for JSON or SARIF, which the old compilers fracht supports do not offer. There are no machine-applicable fixes.
 - **The cache is cleaned all at once.** `~/.fracht` holds downloaded archives, index copies, unpacked sources and git clones, and it grows. It holds no build output. [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes all of them; no command removes only what is old or unused.
+- **Ctrl-C during `fracht test` with several test programs ends fracht at once.** The test program that is running gets the signal as well and may still be shutting down when the shell is back, and fracht reports nothing. With one test program, chosen with `--test <name>` or because the package has only one, and with `fracht run`, the program takes the place of fracht and this does not happen.
 - **No `search`, `login` or `install`.** Edit `config.toml` and `credentials.toml`, or set an environment variable.
 - **`description`, `license` and `upstream-version`** in `[package]` are read, and no command uses them yet.

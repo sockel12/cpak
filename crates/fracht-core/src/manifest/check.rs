@@ -66,9 +66,9 @@ impl Manifest {
     pub(super) fn check_effects(&self) -> Result<(), ManifestError> {
         const BY_CMAKE: &str = "CMake builds this package";
         const BY_FRACHT: &str = "fracht compiles this package itself, not CMake";
-        const TO_OPTIONS: &str = "set it in the CMake project, or through `options` under \
-                                  [build.cmake], such as CMAKE_CXX_FLAGS; what the users of \
-                                  the package need belongs in [exports]";
+        const TO_OPTIONS: &str = "set it in the CMake project, or through an option of the \
+                                  project under `options` in [build.cmake]; what the package \
+                                  and its users need belongs in [exports]";
         const TO_EXPORTS: &str = "what the users of the package need belongs in [exports]";
         const NEEDS_CMAKE: &str =
             "it needs `system = \"cmake\"` under [build]; remove it otherwise";

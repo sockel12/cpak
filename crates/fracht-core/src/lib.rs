@@ -11,6 +11,7 @@ pub mod cycle;
 pub mod depfile;
 pub mod diagnostic;
 pub mod doctor;
+pub mod environment;
 pub mod feature;
 pub mod index;
 pub mod language;
