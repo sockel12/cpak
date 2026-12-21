@@ -680,7 +680,7 @@ Problems
         let current = render(&with(Ok(Installed::Current("/p/build/conan".into()))));
         assert!(
             current.ends_with(
-                "  conan     conanfile.txt with profile gcc11: installed and current in /p/build/conan\n"
+                "  conan    conanfile.txt with profile gcc11: installed and current in /p/build/conan\n"
             ),
             "{current}"
         );
