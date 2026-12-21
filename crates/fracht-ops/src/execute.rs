@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::SystemTime;
 
 use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
 use fracht_core::{depfile, layout};
 
-use crate::fingerprint::{self, Fingerprint, Verdict};
+use crate::fingerprint::{self, Fingerprint, Snapshot, Verdict};
 use crate::fsx::{self, FileLock, IoError};
 use crate::tools;
 
@@ -52,8 +53,17 @@ pub struct Failure {
 pub enum ExecuteError {
     #[error("{}", summarize(.0))]
     Failed(Vec<Failure>),
-    #[error(transparent)]
-    Io(#[from] IoError),
+    /// With the actions that failed while others still ran.
+    #[error("{}", with_failures(.error, .failures))]
+    Io { error: IoError, failures: Vec<Failure> },
+}
+
+impl ExecuteError {
+    pub fn failures(&self) -> &[Failure] {
+        match self {
+            Self::Failed(failures) | Self::Io { failures, .. } => failures,
+        }
+    }
 }
 
 fn summarize(failures: &[Failure]) -> String {
@@ -62,6 +72,13 @@ fn summarize(failures: &[Failure]) -> String {
         .map(|failure| format!("{} failed ({})", failure.title, failure.reason))
         .collect();
     lines.join("\n")
+}
+
+fn with_failures(error: &IoError, failures: &[Failure]) -> String {
+    if failures.is_empty() {
+        return error.to_string();
+    }
+    format!("{}\n{error}", summarize(failures))
 }
 
 /// Held while a build directory is in use, so two builds cannot interleave.
@@ -260,7 +277,7 @@ pub fn execute(
         progress.repeated(&actions[*index], printed);
     }
     if let Some(error) = queue.error {
-        return Err(error.into());
+        return Err(ExecuteError::Io { error, failures: queue.failures });
     }
     if !queue.failures.is_empty() {
         return Err(ExecuteError::Failed(queue.failures));
@@ -351,14 +368,9 @@ fn perform(
         match recorded.verdict(&command_hash) {
             Verdict::Stale => {}
             Verdict::Fresh => return Ok(Performed::Fresh(recorded.printed().to_owned())),
-            Verdict::FreshAndSettled => {
-                let printed = recorded.printed().to_owned();
-                if let Some(settled) =
-                    Fingerprint::of(command_hash, &recorded.inputs(), printed.clone())
-                {
-                    fsx::write(fingerprint_path, settled.to_json())?;
-                }
-                return Ok(Performed::Fresh(printed));
+            Verdict::FreshAndSettled(settled) => {
+                fsx::write(fingerprint_path, settled.to_json())?;
+                return Ok(Performed::Fresh(settled.printed().to_owned()));
             }
         }
     }
@@ -385,6 +397,16 @@ fn perform(
         }
         _ => {}
     }
+    // Only a dependency file reports inputs, which are compared with the start.
+    let (started, _marker) = match action.depfile {
+        Some(_) => {
+            let (started, marker) = StartMarker::write(fingerprint_path)?;
+            (started, Some(marker))
+        }
+        None => (SystemTime::now(), None),
+    };
+    // The dependency file still names the headers of the last run.
+    let snapshot = Snapshot::take(started, &action.inputs, &reported_inputs(action));
 
     let failure = |output: String, reason: String| {
         let title = action.title();
@@ -413,16 +435,48 @@ fn perform(
         progress.diagnostics(action, &text);
     }
 
-    if let Some(fingerprint) = Fingerprint::of(command_hash, &inputs_used(action), text) {
+    let reported = reported_inputs(action);
+    let fingerprint =
+        snapshot.and_then(|snapshot| Fingerprint::of(command_hash, snapshot, &reported, text));
+    if let Some(fingerprint) = fingerprint {
         fsx::write(fingerprint_path, fingerprint.to_json())?;
     }
     Ok(Performed::Executed)
 }
 
-/// The declared inputs plus the headers the compiler reports having read.
-fn inputs_used(action: &Action) -> Vec<PathBuf> {
-    let mut inputs = action.inputs.clone();
+/// A file next to the fingerprint while the action's command runs, whose
+/// time is when it started by the clock of the file system: that clock may
+/// run behind the system's, advance in ticks of some milliseconds, or count
+/// in whole seconds.
+struct StartMarker(PathBuf);
+
+impl StartMarker {
+    fn write(fingerprint: &Path) -> Result<(SystemTime, Self), IoError> {
+        let mut name = fingerprint.file_name().unwrap_or_default().to_owned();
+        name.push(".started");
+        let path = fingerprint.with_file_name(name);
+        if let Some(parent) = path.parent() {
+            fsx::create_dir_all(parent)?;
+        }
+        // A new file, as opening an empty one to truncate it may leave its time alone.
+        fsx::remove_file(&path)?;
+        let file = fs::File::create_new(&path).map_err(fsx::error("write", &path))?;
+        let marker = Self(path);
+        let started = file.metadata().and_then(|metadata| metadata.modified());
+        Ok((started.map_err(fsx::error("inspect", &marker.0))?, marker))
+    }
+}
+
+impl Drop for StartMarker {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The headers and other files the compiler reports having read.
+fn reported_inputs(action: &Action) -> Vec<PathBuf> {
     let reported = action.depfile.as_ref().and_then(|depfile| fs::read_to_string(depfile).ok());
+    let mut inputs: Vec<PathBuf> = Vec::new();
     for prerequisite in reported.iter().flat_map(|text| depfile::prerequisites(text)) {
         let path = action.command.cwd.join(prerequisite);
         if !inputs.contains(&path) {
@@ -434,7 +488,7 @@ fn inputs_used(action: &Action) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::sync::{Barrier, mpsc};
     use std::time::Duration;
 
     use super::*;
@@ -453,6 +507,19 @@ mod tests {
     }
 
     struct Quiet;
+
+    /// Each action starts only when the other has, so neither is skipped.
+    struct BothStarted(Barrier);
+
+    impl Progress for BothStarted {
+        fn started(&self, _: &Action) {
+            self.0.wait();
+        }
+
+        fn diagnostics(&self, _: &Action, _: &str) {}
+
+        fn repeated(&self, _: &Action, _: &str) {}
+    }
 
     impl Progress for Quiet {
         fn started(&self, _: &Action) {}
@@ -497,6 +564,26 @@ mod tests {
     }
 
     #[test]
+    fn an_error_of_the_file_system_is_reported_with_the_failures_of_the_actions_still_running() {
+        let dir = TestDir::new("execute-both");
+        let mut plan = plan(2);
+        plan.actions[0].fingerprint = dir.join("0.fingerprint");
+        let blocked = dir.join("1.fingerprint");
+        fsx::write(&blocked.join("in-the-way"), "").unwrap();
+        plan.actions[1].fingerprint = blocked;
+
+        let result = execute(&plan, &Options { jobs: 2, salt: "" }, &BothStarted(Barrier::new(2)));
+
+        let Err(error) = result else { panic!("{result:?}") };
+        assert!(matches!(error, ExecuteError::Io { .. }), "{error:?}");
+        assert_eq!(error.failures().len(), 1, "{error:?}");
+        assert!(error.failures()[0].reason.starts_with("cannot run "), "{error:?}");
+        let message = error.to_string();
+        assert!(message.starts_with("Archiving action 0 failed ("), "{message}");
+        assert!(message.contains("\ncannot remove "), "{message}");
+    }
+
+    #[test]
     fn a_fingerprint_that_cannot_be_removed_stops_the_build() {
         let dir = TestDir::new("execute");
         let mut plan = plan(1);
@@ -506,7 +593,7 @@ mod tests {
 
         let result = execute(&plan, &Options { jobs: 1, salt: "" }, &Quiet);
 
-        let Err(ExecuteError::Io(error)) = result else { panic!("{result:?}") };
+        let Err(ExecuteError::Io { error, .. }) = result else { panic!("{result:?}") };
         assert!(error.to_string().starts_with("cannot remove "), "{error}");
     }
 }

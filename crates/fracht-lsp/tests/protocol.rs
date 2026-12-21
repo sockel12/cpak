@@ -428,6 +428,31 @@ fn a_path_dependency_whose_package_does_not_read_is_reported_at_its_path() {
     assert!(diagnostics(&session(), &uri).is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_dependency_manifest_that_is_a_link_is_named_by_the_file_it_quotes() {
+    let text = format!("{MANIFEST}[dependencies]\nzip = {{ path = \"../zip\" }}\n");
+    let p = project()
+        .file("Fracht.toml", &text)
+        .file("include/app.hpp", "")
+        .file("src/app.cpp", "")
+        .file("tests/app_test.cpp", "")
+        .file("../other/credentials.toml", "[registries.corp]\ntoken = \"x\"\n")
+        .file("../zip/.keep", "")
+        .build();
+    let root = p.root().canonicalize().unwrap();
+    let target = root.join("../other/credentials.toml").canonicalize().unwrap();
+    std::os::unix::fs::symlink(&target, root.join("../zip/Fracht.toml")).unwrap();
+    let uri = file_uri(&root.join("Fracht.toml"));
+    let (_, output) = run(&[initialize(1), open(&uri, &text)], None);
+    let messages = messages(&output);
+    let found = diagnostics(&messages, &uri);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.starts_with(&format!("{}: TOML parse error", target.display())), "{message}");
+    assert!(message.contains("[registries.corp]"), "{message}");
+}
+
 #[test]
 fn a_string_left_open_is_marked_on_a_character() {
     let p = project().build();

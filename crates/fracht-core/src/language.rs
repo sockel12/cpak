@@ -78,13 +78,13 @@ pub fn check(units: &[Unit], root: usize) -> Result<(), StandardError> {
     }
 }
 
-/// Whether the unit's C standard reaches a compiler: through its own C
-/// sources, or through CMake, which is handed the flag.
 /// Whether the unit compiles C++: its own sources, or anything through CMake.
 pub fn compiles_cxx(unit: &Unit, is_root: bool) -> bool {
     unit.cmake.is_some() || compiled(unit, is_root).any(|file| !layout::is_c_source(file))
 }
 
+/// Whether the unit's C standard reaches a compiler: through its own C
+/// sources, or through CMake, which is handed the flag.
 pub fn compiles_c(unit: &Unit, is_root: bool) -> bool {
     unit.cmake.is_some() || compiled(unit, is_root).any(|file| layout::is_c_source(file))
 }
@@ -107,7 +107,8 @@ fn compiled(unit: &Unit, is_root: bool) -> impl Iterator<Item = &String> + Clone
 
 /// The C++ standard a package asks of the packages that depend on it, which
 /// keeps it out of a graph with an older one. Its tests are not theirs to
-/// compile, so a C library whose only C++ is its tests asks for none. A
+/// compile, so a C library whose only C++ is its tests, its `main` or its
+/// programs, which are built for the root only, asks for none. A
 /// package that compiles no library may be headers for C++, and a recipe's
 /// or CMake's sources are not known here; these ask for what they name.
 pub fn offered_cxx_std(manifest: &Manifest, sources: &Sources) -> Option<CxxStandard> {
@@ -115,9 +116,7 @@ pub fn offered_cxx_std(manifest: &Manifest, sources: &Sources) -> Option<CxxStan
     if !manifest.uses_fixed_layout() || sources.library.is_empty() {
         return Some(declared);
     }
-    let programs = sources.programs.iter().flat_map(|program| &program.sources);
-    let mut offered = sources.main.iter().chain(&sources.library).chain(programs);
-    offered.any(|file| !layout::is_c_source(file)).then_some(declared)
+    sources.library.iter().any(|file| !layout::is_c_source(file)).then_some(declared)
 }
 
 #[cfg(test)]
@@ -234,11 +233,12 @@ mod tests {
         let offered = |sources: &Sources| offered_cxx_std(&manifest(""), sources);
         assert_eq!(offered(&sources(&["src/a.c"], None)), None);
         assert_eq!(offered(&sources(&["src/a.c"], Some("src/main.c"))), None);
+        assert_eq!(offered(&sources(&["src/a.c"], Some("src/main.cpp"))), None, "not compiled");
+        let tool =
+            Program { name: "tool".parse().unwrap(), sources: vec!["src/bin/tool.cpp".into()] };
+        let with_tool = Sources { programs: vec![tool], ..sources(&["src/a.c"], None) };
+        assert_eq!(offered(&with_tool), None, "programs are compiled for the root only");
         assert_eq!(offered(&sources(&["src/a.c", "src/b.cpp"], None)), Some(CxxStd::Cxx17.into()));
-        assert_eq!(
-            offered(&sources(&["src/a.c"], Some("src/main.cpp"))),
-            Some(CxxStd::Cxx17.into())
-        );
         assert_eq!(offered(&sources(&[], None)), Some(CxxStd::Cxx17.into()), "headers may be C++");
 
         let recipe = manifest("[build]\nsources = [\"a.c\"]\n");

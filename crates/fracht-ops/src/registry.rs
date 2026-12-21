@@ -388,12 +388,12 @@ impl<'a> RegistryClient<'a> {
             // A host that hides private files answers 404 for everything, which
             // would otherwise read as "no such package".
             self.config()?;
-            fsx::write(&cache_file, b"")?;
+            fsx::replace(&cache_file, b"")?;
             return Ok(Vec::new());
         };
         let text = String::from_utf8_lossy(&body);
         let entries = parse(&text)?;
-        fsx::write(&cache_file, text.as_bytes())?;
+        fsx::replace(&cache_file, text.as_bytes())?;
         Ok(entries)
     }
 
@@ -405,7 +405,7 @@ impl<'a> RegistryClient<'a> {
         let url = format!("{}{CONFIG_FILE}", self.index);
         let body = match self.session.http.get(&url, self.auth_for(&url)) {
             Ok(Some(body)) => {
-                fsx::write(&cache_file, &body)?;
+                fsx::replace(&cache_file, &body)?;
                 body
             }
             Ok(None) => {
@@ -471,7 +471,7 @@ impl<'a> RegistryClient<'a> {
                 actual,
             });
         }
-        fsx::write(&cache_file, &bytes)?;
+        fsx::replace(&cache_file, &bytes)?;
         Ok(bytes)
     }
 

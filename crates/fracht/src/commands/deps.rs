@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use fracht_core::brand;
-use fracht_core::feature::{FeatureEntry, FeatureName, FeatureSet, Selection};
+use fracht_core::feature::{self, FeatureEntry, FeatureName, FeatureSet, Selection};
 use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{
     self, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
@@ -113,8 +113,13 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let vendor_dir = graph.root().root.join(VENDOR_DIR);
     let lock_file = graph.root().root.join(brand::LOCK_FILE);
     let locked = Lockfile::parse(&fsx::read_to_string(&lock_file)?)?;
-    let mut copied = 0;
+    let (mut copied, mut already) = (0, 0);
     for node in &graph.nodes {
+        // A copy in vendor/ is used only while it matches what it was copied from.
+        if let Origin::Vendored(source) = &node.origin {
+            already += usize::from(!matches!(source, None | Some(LockedSource::Builtin)));
+            continue;
+        }
         // Built-in packages travel with the executable.
         let embedded = node.origin == Origin::Builtin;
         if !node.origin.is_immutable() || embedded {
@@ -133,7 +138,25 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
         context.shell.status("Vendored", format!("{} {}", package.name, package.version));
         copied += 1;
     }
-    if copied == 0 {
+    let pruned = vendor::prune(&vendor_dir, &locked)?;
+    for dir in &pruned.removed {
+        context.shell.status(
+            "Removed",
+            format!("{VENDOR_DIR}/{dir}, which {} no longer names", brand::LOCK_FILE),
+        );
+    }
+    for dir in &pruned.foreign {
+        context.shell.warn(format!(
+            "{VENDOR_DIR}/{dir} is not named by {}, but `{} vendor` did not copy it there, so it stays; remove it if nothing needs it",
+            brand::LOCK_FILE,
+            brand::TOOL_NAME
+        ));
+    }
+    if copied == 0 && already > 0 {
+        context.shell.note(format!(
+            "every dependency from a registry, a URL or git is already vendored in {VENDOR_DIR}/"
+        ));
+    } else if copied == 0 {
         context
             .shell
             .note("there is nothing to vendor: no dependency comes from a registry, a URL or git");
@@ -232,7 +255,8 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
     let table = if args.dev { DEV_DEPENDENCIES } else { DEPENDENCIES };
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
-    let mut edited = manifest_edit::add(&original, table, &name, &dependency)?;
+    let addition = manifest_edit::add(&original, table, &name, &dependency)?;
+    let mut edited = addition.text;
     let switched_on = args.optional
         && !root
             .manifest
@@ -243,7 +267,11 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         edited = manifest_edit::add_feature_entry(&edited, name.as_str(), &format!("dep:{name}"))?;
     }
     rewrite_manifest(context, &args.network, &manifest_path, &original, &edited)?;
-    context.shell.status("Added", format!("{name} to [{table}]"));
+    if addition.existed {
+        context.shell.status("Updated", format!("{name} in [{table}]"));
+    } else {
+        context.shell.status("Added", format!("{name} to [{table}]"));
+    }
     if switched_on {
         context.shell.note(format!(
             "the feature `{name}` under [features] switches it on: `{} build --features {name}`",
@@ -280,14 +308,25 @@ pub fn remove(context: &Context, args: &RemoveArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
-    let edited = manifest_edit::remove(&original, &args.package)?;
-    rewrite_manifest(context, &args.network, &manifest_path, &original, &edited)?;
+    let removal = manifest_edit::remove(&original, &args.package)?;
+    rewrite_manifest(context, &args.network, &manifest_path, &original, &removal.text)?;
     context.shell.status("Removed", format!("{} from the dependencies", args.package));
+    if !removal.features.is_empty() {
+        let (noun, listed) = match removal.features.as_slice() {
+            [one] => ("feature", format!("`{one}`")),
+            many => ("features", feature::listed(many.iter().map(String::as_str))),
+        };
+        context.shell.note(format!(
+            "removed the entries for `{}` from the {noun} {listed} under [features]",
+            args.package
+        ));
+    }
     Ok(())
 }
 
 /// Writes the edited manifest and resolves with it. If that fails, the
-/// manifest is put back, so a mistyped requirement leaves no damage.
+/// manifest is put back, so a mistyped requirement leaves no damage. Each
+/// write replaces the file as a whole: it is either as before or as edited.
 fn rewrite_manifest(
     context: &Context,
     network: &NetworkOptions,
@@ -296,7 +335,7 @@ fn rewrite_manifest(
     edited: &str,
 ) -> crate::Result<()> {
     let before = workspace::load_graph(context, network, &Locking::Keep, None).ok();
-    fsx::write(path, edited)?;
+    fsx::replace(path, edited)?;
     match workspace::load_graph(context, network, &Locking::Keep, None) {
         Ok((after, _)) => {
             if let Some((before, _)) = before {
@@ -304,10 +343,14 @@ fn rewrite_manifest(
             }
             Ok(())
         }
-        Err(error) => {
-            fsx::write(path, original)?;
-            Err(error)
-        }
+        Err(error) => match fsx::replace(path, original) {
+            Ok(()) => Err(error),
+            Err(restoring) => Err(format!(
+                "{error}\n{restoring}\n  {} keeps the change; undo it by hand",
+                path.display()
+            )
+            .into()),
+        },
     }
 }
 
@@ -374,7 +417,8 @@ fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> boo
     changed
 }
 
-/// The packages that `fracht test` builds. A package's features are those
+/// The packages that `fracht test` builds, each with its dependencies where it
+/// is first shown. A package shown again has `(*)` instead. A package's features are those
 /// of `fracht build`, followed by those of `fracht test` where they differ;
 /// a dependency that only the tests switch on is marked `[tests]`.
 fn render(graph: &Graph) -> String {
@@ -384,7 +428,19 @@ fn render(graph: &Graph) -> String {
         }
         features.iter().map(FeatureName::as_str).collect::<Vec<_>>().join(", ")
     }
-    fn line(graph: &Graph, index: usize, note: &str, prefix: &str, branch: &str, out: &mut String) {
+    struct Printed {
+        text: String,
+        seen: Vec<bool>,
+        repeated: bool,
+    }
+    fn line(
+        graph: &Graph,
+        index: usize,
+        note: &str,
+        prefix: &str,
+        branch: &str,
+        out: &mut Printed,
+    ) {
         let node = &graph.nodes[index];
         let package = &node.package.manifest.package;
         let origin = match &node.origin {
@@ -411,12 +467,9 @@ fn render(graph: &Graph) -> String {
                 .map(|member| format!(" features: {}", names(&member.features))),
             (None, None) => None,
         };
-        out.push_str(&format!(
-            "{prefix}{branch}{} {}{origin}{note}{}\n",
-            package.name,
-            package.version,
-            on.unwrap_or_default()
-        ));
+        let on = on.unwrap_or_default();
+        let mut text =
+            format!("{prefix}{branch}{} {}{origin}{note}{on}", package.name, package.version);
 
         let in_build =
             |dependency: &usize| build.is_none_or(|b| b.dependencies.contains(dependency));
@@ -426,6 +479,16 @@ fn render(graph: &Graph) -> String {
             .map(|&dependency| (dependency, if in_build(&dependency) { "" } else { " [tests]" }));
         let dev = node.dev_dependencies.iter().map(|&dependency| (dependency, " [dev]"));
         let children: Vec<(usize, &str)> = dependencies.chain(dev).collect();
+        let shown = std::mem::replace(&mut out.seen[index], true);
+        if shown && !children.is_empty() {
+            out.repeated = true;
+            text.push_str(" (*)");
+        }
+        out.text.push_str(&text);
+        out.text.push('\n');
+        if shown {
+            return;
+        }
         let below = match branch {
             "" => String::new(),
             "└── " => format!("{prefix}    "),
@@ -436,9 +499,13 @@ fn render(graph: &Graph) -> String {
             line(graph, *child, note, &below, branch, out);
         }
     }
-    let mut out = String::new();
+    let mut out =
+        Printed { text: String::new(), seen: vec![false; graph.nodes.len()], repeated: false };
     line(graph, 0, "", "", "", &mut out);
-    out
+    if out.repeated {
+        out.text.push_str("\n(*) the dependencies of this package are listed above\n");
+    }
+    out.text
 }
 
 fn counted(packages: usize) -> String {
