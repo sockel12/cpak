@@ -160,10 +160,13 @@ impl ConanIdentity {
             .iter()
             .map(|(name, _)| package_dir(name).join("lib").display().to_string())
             .collect();
-        let mut exports = vec![format!(
-            "export LD_LIBRARY_PATH=\"{}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"",
-            lib_dirs.join(":")
-        )];
+        // Conan 1 appends the old value unguarded and leaves an empty entry.
+        let old = if self.major() == 1 {
+            ":$LD_LIBRARY_PATH"
+        } else {
+            "${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        };
+        let mut exports = vec![format!("export LD_LIBRARY_PATH=\"{}{old}\"", lib_dirs.join(":"))];
         for (name, value) in assignments(conanfile, "runenv") {
             exports.push(format!("export {name}=\"{value}\""));
         }

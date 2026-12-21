@@ -268,6 +268,33 @@ fn programs_and_tests_get_the_run_environment_and_the_build_does_not_need_it() {
 }
 
 #[test]
+fn empty_entries_of_search_paths_are_dropped_and_an_empty_new_one_is_not_set() {
+    if !machine::shell() {
+        return;
+    }
+    let conanfile = "[requires]\nzlib/1.3.1\n\
+                     # runenv: DYLD_FRAMEWORK_PATH=:\n# runenv: PATH=:$PATH:\n";
+    let p = app(WITH_ZLIB, conanfile);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_1));
+    let lib = conan.package_dir("zlib").join("lib").display().to_string();
+    let unset = |cmd: Cmd| cmd.env_remove("LD_LIBRARY_PATH").env_remove("DYLD_FRAMEWORK_PATH");
+    unset(isolated(&p, "run", &gcc, &conan))
+        .env(SHOWN_VARIABLES, "LD_LIBRARY_PATH,DYLD_FRAMEWORK_PATH")
+        .assert()
+        .success()
+        .stdout_has(&format!("fake program sees LD_LIBRARY_PATH={lib}"))
+        .stdout_lacks(&format!("{lib}:"))
+        .stdout_has("fake program sees DYLD_FRAMEWORK_PATH=<unset>");
+
+    let json = unset(isolated(&p, "metadata", &gcc, &conan)).assert().success().stdout_json();
+    let environment = &json["run-environment"];
+    assert_eq!(environment["LD_LIBRARY_PATH"], lib.as_str());
+    assert!(environment.get("DYLD_FRAMEWORK_PATH").is_none(), "{environment}");
+    assert!(environment.get("PATH").is_none(), "{environment}");
+}
+
+#[test]
 fn offline_runs_no_conan_and_fetch_does() {
     let p = app(WITH_ZLIB, ZLIB);
     let gcc = p.install(fakecc::gcc("13.2.0"));

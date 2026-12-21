@@ -72,19 +72,47 @@ pub fn parse_reports(output: &[u8]) -> Option<(Vec<Variable>, Vec<Variable>)> {
     (rest == [&[] as &[u8]]).then_some(reports)
 }
 
+/// Lists of directories in which an empty entry means the current
+/// directory to the shell, `execvp` or the dynamic loader.
+pub const SEARCH_PATHS: [&str; 5] = [
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "DYLD_LIBRARY_PATH",
+    "LD_LIBRARY_PATH",
+    "PATH",
+];
+
 /// The variables that are new in `after` or have another value there,
 /// sorted by name. Variables that the scripts remove are not among them.
+/// Empty entries are dropped from the search paths in [`SEARCH_PATHS`];
+/// one that is left empty and was not set before is not among them.
 pub fn changes(before: &[Variable], after: &[Variable]) -> Vec<Variable> {
     let before: BTreeMap<&[u8], &[u8]> =
         before.iter().map(|(name, value)| (name.as_slice(), value.as_slice())).collect();
     let mut changed: Vec<Variable> = after
         .iter()
-        .filter(|(name, value)| before.get(name.as_slice()) != Some(&value.as_slice()))
-        .cloned()
+        .map(|(name, value)| (name.clone(), without_empty_entries(name, value)))
+        .filter(|(name, value)| match before.get(name.as_slice()) {
+            Some(old) => old != &value.as_slice(),
+            None => !(value.is_empty() && is_search_path(name)),
+        })
         .collect();
     changed.sort();
     changed.dedup_by(|a, b| a.0 == b.0);
     changed
+}
+
+fn is_search_path(name: &[u8]) -> bool {
+    SEARCH_PATHS.iter().any(|path| path.as_bytes() == name)
+}
+
+/// `value` without empty entries if `name` is one of [`SEARCH_PATHS`].
+fn without_empty_entries(name: &[u8], value: &[u8]) -> Vec<u8> {
+    if !is_search_path(name) {
+        return value.to_vec();
+    }
+    let entries: Vec<&[u8]> = value.split(|byte| *byte == b':').filter(|e| !e.is_empty()).collect();
+    entries.join(&b':')
 }
 
 #[cfg(test)]
@@ -141,5 +169,41 @@ mod tests {
             ]
         );
         assert!(changes(&after, &after).is_empty());
+    }
+
+    #[test]
+    fn search_paths_lose_their_empty_entries() {
+        assert_eq!(without_empty_entries(b"PATH", b":/a::/b:"), b"/a:/b");
+        assert_eq!(without_empty_entries(b"LD_LIBRARY_PATH", b"/lib:"), b"/lib");
+        assert_eq!(without_empty_entries(b"DYLD_FRAMEWORK_PATH", b"::"), b"");
+        assert_eq!(without_empty_entries(b"OUR_PATH", b"/a::"), b"/a::");
+        assert_eq!(without_empty_entries(b"PATH", b"/a/b"), b"/a/b");
+    }
+
+    #[test]
+    fn changes_drop_empty_entries_of_search_paths() {
+        let before = [
+            variable("PATH", "/bin"),
+            variable("DYLD_LIBRARY_PATH", "/old"),
+            variable("DYLD_FRAMEWORK_PATH", ""),
+        ];
+        let after = [
+            variable("PATH", "/bin:"),
+            variable("LD_LIBRARY_PATH", "/conan/lib:"),
+            variable("DYLD_LIBRARY_PATH", ":"),
+            variable("DYLD_FALLBACK_LIBRARY_PATH", ":"),
+            variable("DYLD_FRAMEWORK_PATH", ":"),
+            variable("OUR_PATH", "/x:"),
+            variable("OUR_EMPTY", ""),
+        ];
+        assert_eq!(
+            changes(&before, &after),
+            [
+                variable("DYLD_LIBRARY_PATH", ""),
+                variable("LD_LIBRARY_PATH", "/conan/lib"),
+                variable("OUR_EMPTY", ""),
+                variable("OUR_PATH", "/x:"),
+            ]
+        );
     }
 }
