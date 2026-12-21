@@ -34,7 +34,7 @@ note: `app` is a member of the workspace in /home/you/shop; it shares its Fracht
 
 ## Share values
 
-Each member can take its version and its C++ standard from `[workspace.package]`, so that one line changes them all. In `app/Fracht.toml`, and likewise in `libs/geometry/Fracht.toml`:
+Each member takes its version and its C++ standard from `[workspace.package]`, so that one line changes them all. `fracht new` wrote them that way, because the top sets them; `app/Fracht.toml` only needs its dependency on `geometry`:
 
 ```toml
 [package]
@@ -68,7 +68,7 @@ $ fracht run
 Hello from app!
 ```
 
-`geometry` is compiled twice here: once as the dependency of `app`, once as a member of its own. `Fracht.lock` and `build/` are at the top. The program is in `build/dev/app/bin/`, the dependencies of all members in `build/dev/deps/`.
+`geometry` is compiled twice here: once as the dependency of `app`, once as a member of its own. That is a [limitation]({{< relref "reference/limitations.md" >}}) for now. `Fracht.lock` and `build/` are at the top. The program is in `build/dev/app/bin/`, the dependencies of all members in `build/dev/deps/`.
 
 `fracht test` runs the tests of every member, one member after the other:
 

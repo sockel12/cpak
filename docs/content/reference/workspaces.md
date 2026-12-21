@@ -183,8 +183,8 @@ Features are not unified across members: a dependency that two members use with 
 
 ## Commands that know the workspace
 
-- [`fracht new`]({{< relref "commands/fracht-new.md" >}}) and [`fracht init`]({{< relref "commands/fracht-init.md" >}}) say whether the new package is a member of the workspace above it, and warn when it is below one without being a member.
+- [`fracht new`]({{< relref "commands/fracht-new.md" >}}) and [`fracht init`]({{< relref "commands/fracht-init.md" >}}) say whether the new package is a member of the workspace above it, and warn when it is below one without being a member. A new member writes `{ workspace = true }` for each of the four fields that `[workspace.package]` sets.
 - [`fracht add`]({{< relref "commands/fracht-add.md" >}}) writes `name = { workspace = true }` when `[workspace.dependencies]` has the dependency and no version or source is given.
-- [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) has a `workspace` object; at a virtual top, only that.
-- [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) shows the workspace and its members.
+- [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) has a `workspace` object; at a virtual top, only that. In a member, `dependencies` is what that member reaches.
+- [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) shows the workspace and its members, and checks the top's `[conan]`.
 - [`fracht lsp`]({{< relref "commands/fracht-lsp.md" >}}) knows the workspace tables and checks a member's manifest with what it takes from the top.

@@ -15,7 +15,7 @@ fracht metadata [OPTIONS]
 
 `fracht metadata` prints one JSON object on standard output, followed by a newline, for editors and other tools. It reads `Fracht.toml`, the package's files and `Fracht.lock`, and nothing else: it does not look for a compiler, does not use the network, and writes nothing, neither `build/` nor `Fracht.lock` nor the home directory.
 
-In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht metadata` describes the member it runs in, or the one `-p` names; `build.directory` is then `build/<profile>/<member>` below the top, and `compile-commands` the top's. At the top of a workspace that is no package, it describes the workspace only.
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht metadata` describes the member it runs in, or the one `-p` names; `build.directory` is then `build/<profile>/<member>` below the top, and `compile-commands` the top's. `dependencies` lists what the member's own graph reaches, other members it depends on included, not every package of the workspace's `Fracht.lock`; to know that, `fracht metadata` reads the dependencies' sources on the machine, as `fracht run --offline --locked` would, and leaves out `dependencies` with a warning when they are not there. At the top of a workspace that is no package, it describes the workspace only.
 
 A manifest that cannot be read, or files that the [layout rules]({{< relref "guide/package-layout.md" >}}) cannot arrange, such as two `src/main.*`, are an error, printed to standard error as by every command; standard output then stays empty. The include rule and the directories `include/`, `src/` and `tests/` are left to `fracht build`. An unreadable `Fracht.lock` is only a warning: the output leaves out `dependencies`.
 

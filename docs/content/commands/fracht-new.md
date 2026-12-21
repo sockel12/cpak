@@ -21,7 +21,7 @@ fracht then runs `git init` in the new directory, unless the directory lies in a
 
 `--template` selects a template from `~/.fracht/templates`. `--eject-template <DIR>` writes the built-in template to `DIR` instead of creating a package, and needs no path.
 
-Below the top of a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht new` notes that the new package is a member, or warns that it is not one and that commands in it fail until `members` or `exclude` names it.
+Below the top of a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht new` notes that the new package is a member, or warns that it is not one and that commands in it fail until `members` or `exclude` names it. In a member, each of `version`, `license`, `cxx-std` and `c-std` that the top's `[workspace.package]` sets is written as `{ workspace = true }` instead of a value, unless `--license` or `--cxx-std` gives it.
 
 ## Options
 
@@ -33,7 +33,7 @@ Below the top of a [workspace]({{< relref "reference/workspaces.md" >}}), `frach
 | `--name <NAME>` | Package name; defaults to the directory's name. |
 | `-v, --verbose` | Show the commands that are run. |
 | `--cxx-std <STD>` | C++ standard, such as 17; defaults to 17 or the newest the compiler knows. |
-| `--license <SPDX>` | License of the package, as an SPDX expression such as "MIT OR Apache-2.0" [default: MIT]. |
+| `--license <SPDX>` | License of the package, as an SPDX expression such as "MIT OR Apache-2.0"; defaults to MIT. |
 | `--template <NAME>` | Use this template from the templates directory in fracht's home. |
 | `--vcs <VCS>` | Version control: git creates a repository unless the package lies in one [default: git] [possible values: git, none]. |
 | `--eject-template <DIR>` | Instead of creating a package, write the built-in template to DIR. |
