@@ -490,10 +490,13 @@ impl Builds {
     pub fn write_compile_commands(&self) -> crate::Result<PathBuf> {
         let path = layout::compile_commands_file(&self.scope.dir);
         let plans: Vec<BuildPlan> = self.sessions.iter().map(|build| build.plan(true)).collect();
-        let plans: Vec<&BuildPlan> = plans.iter().collect();
+        let names = self.sessions.iter().map(|build| build.root().manifest.package.name.as_str());
+        let plans: Vec<(&BuildPlan, &str)> = plans.iter().zip(names).collect();
         let previous = fsx::read_to_string(&path).ok();
         let contents = match &self.scope.workspace {
-            None => compdb::database(plans.first().copied().unwrap_or(&BuildPlan::default()))?,
+            None => {
+                compdb::database(plans.first().map_or(&BuildPlan::default(), |(plan, _)| plan))?
+            }
             Some(workspace) => {
                 let built: Vec<&Path> =
                     self.sessions.iter().map(|build| build.root().root.as_path()).collect();
