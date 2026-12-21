@@ -840,3 +840,19 @@ proptest! {
         prop_assert_eq!(&project.resolve(&reversed), &outcome);
     }
 }
+
+#[test]
+fn a_chain_too_long_to_explain_is_cut_short_and_names_its_end() {
+    let names: Vec<String> = (0..=10_000).map(|i| format!("p{i}")).collect();
+    let mut registry = Registry::default().with(&names[10_000], "1.0.0", &[("nope", "^1")]);
+    for pair in names.windows(2) {
+        registry = registry.with(&pair[0], "1.0.0", &[(&pair[1], "^1")]);
+    }
+
+    assert_eq!(
+        project(&[("p0", "^1")]).explanation(&registry),
+        "Because p10000 1.0.0 depends on nope ^1 and nope was not found in any source, \
+         the dependencies of myapp cannot be satisfied through a chain of more than 256 \
+         requirements or 4096 steps, too long to explain here."
+    );
+}

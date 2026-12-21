@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::manifest::{ProfileKind, ProgramTable, Table};
 use crate::name::{InvalidName, PackageName};
 use crate::path::RelativePath;
+use crate::pattern::{fits, matches, parts};
 use crate::target::TargetName;
 
 pub const INCLUDE_DIR: &str = "include";
@@ -469,17 +470,6 @@ fn unmatched<'a, P: AsRef<str>>(patterns: &'a [P], files: &[&str]) -> Option<&'a
     patterns.iter().map(AsRef::as_ref).find(|pattern| !files.iter().any(|file| fits(pattern, file)))
 }
 
-/// Whether `file` is matched by `pattern`, which is a path or contains `*`
-/// and `**` as in [`select`].
-fn fits(pattern: &str, file: &str) -> bool {
-    matches(&parts(pattern), &file.split('/').collect::<Vec<_>>())
-}
-
-/// The names of a path or pattern, without `.`, which stands for the directory it is in.
-fn parts(pattern: &str) -> Vec<&str> {
-    pattern.split('/').filter(|part| *part != ".").collect()
-}
-
 pub fn is_c_source(path: &str) -> bool {
     extension(path) == Some(C_EXTENSION)
 }
@@ -563,27 +553,6 @@ pub fn select(entries: &[String], files: &[String]) -> Vec<String> {
     selected.sort();
     selected.dedup();
     selected
-}
-
-fn matches(pattern: &[&str], path: &[&str]) -> bool {
-    match (pattern.split_first(), path.split_first()) {
-        (None, None) => true,
-        (Some((&"**", rest)), _) => {
-            matches(rest, path) || (!path.is_empty() && matches(pattern, &path[1..]))
-        }
-        (Some((part, rest)), Some((name, names))) => {
-            name_matches(part, name) && matches(rest, names)
-        }
-        _ => false,
-    }
-}
-
-fn name_matches(pattern: &str, name: &str) -> bool {
-    let Some((before, after)) = pattern.split_once('*') else { return pattern == name };
-    let Some(rest) = name.strip_prefix(before) else { return false };
-    (0..=rest.len())
-        .filter(|&at| rest.is_char_boundary(at))
-        .any(|at| name_matches(after, &rest[at..]))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -357,3 +357,13 @@ fn edited_or_conflicted_lockfile_is_called_what_it_may_be() {
         .failure()
         .stderr_has("error: [..]Fracht.lock: line 4 is a merge conflict marker[..]");
 }
+
+#[test]
+fn lockfile_of_a_newer_format_asks_for_a_newer_fracht() {
+    let p = app("").build();
+    p.write("Fracht.lock", "version = 2\nresolver = \"new\"\n");
+    p.fracht("build").assert().failure().stderr_has(
+        "error: [..]Fracht.lock: it has format version 2, which this version of fracht does not \
+         know; upgrade fracht",
+    );
+}

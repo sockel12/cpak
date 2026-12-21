@@ -19,6 +19,13 @@ use crate::name::PackageName;
 use crate::version::{Version, VersionReq};
 
 const LISTED_AVAILABLE_VERSIONS: usize = 5;
+/// The wording and pubgrub's reporter recurse once per step of the proof,
+/// and a registry decides how long a chain of requirements is.
+const MAX_EXPLAINED_DEPTH: usize = 256;
+const MAX_EXPLAINED_STEPS: usize = 4096;
+const LISTED_DEAD_ENDS: usize = 5;
+/// How far a proof too long to word is searched for the facts it ends in.
+const MAX_SEARCHED_STEPS: usize = 1_000_000;
 
 /// The custom fact attached to a tree node is its finished wording.
 type Tree = DerivationTree<Node, Versions, String>;
@@ -27,12 +34,17 @@ type Terms = Map<Node, Term<Versions>>;
 type Mentions = RefCell<BTreeMap<PackageName, BTreeSet<Version>>>;
 
 pub(super) fn explain<E: std::error::Error + 'static>(
-    tree: &Tree,
+    tree: Tree,
     catalog: &Catalog<'_, E>,
 ) -> String {
     let wording =
         Wording { catalog, explained: Mentions::default(), passed_over: Mentions::default() };
-    let mut text = match wording.spell_out(tree) {
+    if let Some(dead_ends) = too_long(&tree) {
+        let text = wording.too_long(&dead_ends);
+        dismantle(tree);
+        return text;
+    }
+    let mut text = match wording.spell_out(&tree) {
         DerivationTree::External(fact) => {
             because("Because", &[wording.format_external(&fact)], &wording.dead_end())
         }
@@ -56,6 +68,55 @@ pub(super) fn explain<E: std::error::Error + 'static>(
         text.push_str(&format!("\nNot considered: {aside}."));
     }
     text
+}
+
+/// `None` if the proof is short enough to be worded, else the facts it
+/// ends in, as far as they were reached.
+fn too_long(tree: &Tree) -> Option<Vec<&Fact>> {
+    let mut dead_ends = Vec::new();
+    let mut steps = 0;
+    let mut too_long = false;
+    let mut stack = vec![(tree, 1)];
+    while let Some((tree, depth)) = stack.pop() {
+        steps += 1;
+        too_long |= depth > MAX_EXPLAINED_DEPTH || steps > MAX_EXPLAINED_STEPS;
+        if too_long && (dead_ends.len() == LISTED_DEAD_ENDS || steps > MAX_SEARCHED_STEPS) {
+            break;
+        }
+        match tree {
+            DerivationTree::Derived(derived) => {
+                stack.push((&derived.cause2, depth + 1));
+                stack.push((&derived.cause1, depth + 1));
+            }
+            DerivationTree::External(fact) if is_dead_end(fact) => {
+                if dead_ends.len() < LISTED_DEAD_ENDS {
+                    dead_ends.push(fact);
+                }
+            }
+            DerivationTree::External(_) => {}
+        }
+    }
+    too_long.then_some(dead_ends)
+}
+
+fn is_dead_end(fact: &Fact) -> bool {
+    match fact {
+        External::FromDependencyOf(_, _, _, allowed) => *allowed == Versions::empty(),
+        External::NoVersions(..) | External::Custom(..) => true,
+        External::NotRoot(..) => false,
+    }
+}
+
+/// Drops a tree without recursing once per step, which a deep tree would
+/// overflow the stack with.
+fn dismantle(tree: Tree) {
+    let mut stack = vec![tree];
+    while let Some(tree) = stack.pop() {
+        if let DerivationTree::Derived(derived) = tree {
+            stack.extend(Arc::into_inner(derived.cause1));
+            stack.extend(Arc::into_inner(derived.cause2));
+        }
+    }
 }
 
 struct Wording<'a, E> {
@@ -110,6 +171,32 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
 
     fn dead_end(&self) -> String {
         format!("the dependencies of {} cannot be satisfied", self.root())
+    }
+
+    fn too_long(&self, dead_ends: &[&Fact]) -> String {
+        let mut causes: Vec<String> = Vec::new();
+        let texts = dead_ends.iter().map(|fact| match fact {
+            External::FromDependencyOf(package, dependents, dependency, _) => format!(
+                "{} and {}",
+                self.format_external(fact),
+                self.unmet(package, dependents, dependency)
+            ),
+            _ => self.format_external(fact),
+        });
+        for text in texts {
+            if !causes.contains(&text) {
+                causes.push(text);
+            }
+        }
+        let consequence = format!(
+            "{} through a chain of more than {MAX_EXPLAINED_DEPTH} requirements \
+             or {MAX_EXPLAINED_STEPS} steps, too long to explain here",
+            self.dead_end()
+        );
+        if causes.is_empty() {
+            return format!("In short, {consequence}.");
+        }
+        because("Because", &causes, &consequence)
     }
 
     /// The search only reports that a requirement has no usable match, as a
