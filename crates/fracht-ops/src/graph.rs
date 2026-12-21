@@ -9,6 +9,7 @@ use std::rc::Rc;
 use fracht_core::activate::{self, Activation, ActivationError};
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
+use fracht_core::commit::CommitId;
 use fracht_core::cycle;
 use fracht_core::feature::{FeatureName, FeatureSet};
 use fracht_core::index::{self, IndexEntry};
@@ -17,7 +18,7 @@ use fracht_core::lockfile::{
     self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
 };
 use fracht_core::manifest::{Dependency, DependencySource, GitReference};
-use fracht_core::name::{PackageName, package_id};
+use fracht_core::name::{PackageName, RegistryName, package_id};
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, Requirement, ResolveError};
 use fracht_core::settings::DEFAULT_REGISTRY;
@@ -91,7 +92,7 @@ pub enum Origin {
     Path,
     /// Shipped inside the executable.
     Builtin,
-    Registry(String),
+    Registry(RegistryName),
     Url(String),
     Git(GitSource),
     /// Taken from the project's vendor directory; holds what the lockfile says it came from.
@@ -190,7 +191,7 @@ pub enum GraphError {
     ChecksumChanged {
         name: PackageName,
         version: Version,
-        registry: String,
+        registry: RegistryName,
         recorded: Sha256,
         found: Sha256,
     },
@@ -211,7 +212,7 @@ pub enum GraphError {
 /// One request for a package from a registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Want {
-    pub registry: String,
+    pub registry: RegistryName,
     /// The package that asks, with its version unless it is the root.
     pub by: String,
     pub root: bool,
@@ -226,7 +227,7 @@ impl Want {
         let DependencySource::Registry { registry, .. } = &dependency.source else { return None };
         let package = &dependent.manifest.package;
         Some(Self {
-            registry: registry.clone().unwrap_or_else(|| DEFAULT_REGISTRY.to_owned()),
+            registry: registry.clone().unwrap_or_else(RegistryName::default_registry),
             by: if root {
                 package.name.to_string()
             } else {
@@ -329,7 +330,7 @@ pub fn load(
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
     };
-    let root = loader.sourced(root)?;
+    let root = loader.sourced(root, None)?;
     loader.collect_placed(&root, true)?;
 
     let locked: BTreeMap<PackageName, Version> = loader
@@ -620,7 +621,7 @@ fn fixed_input(
 pub fn offered(
     session: &Session,
     name: &PackageName,
-    registry: Option<&str>,
+    registry: Option<&RegistryName>,
 ) -> Result<Vec<Candidate>, GraphError> {
     let loader = Loader {
         session,
@@ -633,7 +634,7 @@ pub fn offered(
         pinned: registry
             .map(|registry| {
                 let want = Want {
-                    registry: registry.to_owned(),
+                    registry: registry.clone(),
                     by: String::new(),
                     root: true,
                     named: true,
@@ -693,7 +694,7 @@ struct Deferred {
 
 /// One version a registry-like source offers.
 enum Listed {
-    Registry { registry: String, entry: IndexEntry },
+    Registry { registry: RegistryName, entry: IndexEntry },
     Builtin(&'static Builtin),
     Vendored { dir: PathBuf },
 }
@@ -714,20 +715,25 @@ struct Loader<'a> {
     pinned: BTreeMap<PackageName, Want>,
     /// The registry to list a package from, as the first request for it said.
     registry_of: RefCell<BTreeMap<PackageName, Want>>,
-    listed_from: RefCell<BTreeMap<PackageName, String>>,
+    listed_from: RefCell<BTreeMap<PackageName, RegistryName>>,
     /// Packages listed again from another registry after a resolution.
     moved: BTreeMap<PackageName, Want>,
-    clients: RefCell<BTreeMap<String, Option<Rc<RegistryClient<'a>>>>>,
+    clients: RefCell<BTreeMap<RegistryName, Option<Rc<RegistryClient<'a>>>>>,
     listings: RefCell<BTreeMap<PackageName, Vec<(Version, Listed)>>>,
 }
 
 impl<'a> Loader<'a> {
     fn package(&self, dir: &Path) -> Result<Package, GraphError> {
-        self.sourced(Package::load(dir)?)
+        self.sourced(Package::load(dir)?, None)
     }
 
-    /// Gives a recipe the code it describes.
-    fn sourced(&self, package: Package) -> Result<Package, GraphError> {
+    /// Gives a recipe the code it describes. `remote` is the registry on the
+    /// network that the package came from, if it came from one.
+    fn sourced(
+        &self,
+        package: Package,
+        remote: Option<&RegistryName>,
+    ) -> Result<Package, GraphError> {
         let Some(source) = &package.manifest.source else { return Ok(package) };
         let kept = package.root.join(UPSTREAM_DIR);
         let dir = if kept.is_dir() {
@@ -735,7 +741,7 @@ impl<'a> Loader<'a> {
         } else {
             let name = package.manifest.package.name.clone();
             self.session
-                .upstream_source(source)
+                .upstream_source(source, remote)
                 .map_err(|source| GraphError::Upstream { name, source })?
         };
         Ok(package.with_source(&dir)?)
@@ -822,9 +828,8 @@ impl<'a> Loader<'a> {
                 (dir, Origin::Url(url.clone()), Some(sha256.clone()))
             }
             (DependencySource::Git { url, reference, .. }, None) => {
-                let checkout =
-                    git::checkout(self.session, url, reference, locked_commit.as_deref())
-                        .map_err(|source| GraphError::Git { name: name.clone(), source })?;
+                let checkout = git::checkout(self.session, url, reference, locked_commit.as_ref())
+                    .map_err(|source| GraphError::Git { name: name.clone(), source })?;
                 let (url, reference) = (url.clone(), reference.clone());
                 let git = GitSource { url, reference, commit: checkout.commit };
                 (checkout.dir, Origin::Git(git), None)
@@ -840,7 +845,7 @@ impl<'a> Loader<'a> {
             }
             return Ok(());
         }
-        let package = self.sourced(package_in(dependent, name, dir)?)?;
+        let package = self.sourced(package_in(dependent, name, dir)?, None)?;
         self.placed.insert(name.clone(), Placed { package: package.clone(), origin, checksum });
         self.collect_placed(&package, false)
     }
@@ -852,7 +857,7 @@ impl<'a> Loader<'a> {
         name: &PackageName,
         url: &str,
         reference: &GitReference,
-    ) -> Result<Option<String>, GraphError> {
+    ) -> Result<Option<CommitId>, GraphError> {
         let recorded = self.recorded.get(name).filter(|_| !self.locking.refreshes(name));
         let Some(LockedSource::Git(source)) = recorded.and_then(|locked| locked.source.clone())
         else {
@@ -888,7 +893,7 @@ impl<'a> Loader<'a> {
     fn want(&self, name: &PackageName) -> Want {
         let asked = self.registry_of.borrow().get(name).cloned();
         self.pinned.get(name).cloned().or(asked).unwrap_or_else(|| Want {
-            registry: DEFAULT_REGISTRY.to_owned(),
+            registry: RegistryName::default_registry(),
             by: String::new(),
             root: false,
             named: false,
@@ -955,7 +960,10 @@ impl<'a> Loader<'a> {
         Ok(moved)
     }
 
-    fn client(&self, registry: &str) -> Result<Option<Rc<RegistryClient<'a>>>, RegistryError> {
+    fn client(
+        &self,
+        registry: &RegistryName,
+    ) -> Result<Option<Rc<RegistryClient<'a>>>, RegistryError> {
         if let Some(known) = self.clients.borrow().get(registry) {
             return Ok(known.clone());
         }
@@ -1025,7 +1033,7 @@ impl<'a> Loader<'a> {
                     ));
                 }
             }
-            None if want.in_index && (want.named || registry != DEFAULT_REGISTRY) => {
+            None if want.in_index && (want.named || registry.as_str() != DEFAULT_REGISTRY) => {
                 let unless_builtin = registry == DEFAULT_REGISTRY
                     && builtin::PACKAGES.iter().any(|package| package.name == name.as_str());
                 if !unless_builtin {
@@ -1033,7 +1041,11 @@ impl<'a> Loader<'a> {
                 }
             }
             None if registry != DEFAULT_REGISTRY => {
-                return Err(RegistryError::NotConfigured { registry, package: name.clone() }.into());
+                return Err(RegistryError::NotConfigured {
+                    registry: registry.to_string(),
+                    package: name.clone(),
+                }
+                .into());
             }
             None => {}
         }
@@ -1093,8 +1105,9 @@ impl<'a> Loader<'a> {
                 let Some(client) = self.client(&registry)? else {
                     return Err(GraphError::NotADependency(name.clone()));
                 };
+                let remote = client.is_remote().then_some(&registry);
                 Placed {
-                    package: self.package(&client.source(&entry)?)?,
+                    package: self.sourced(Package::load(&client.source(&entry)?)?, remote)?,
                     origin: Origin::Registry(registry),
                     checksum: Some(entry.sha256),
                 }
@@ -1108,21 +1121,20 @@ impl Loader<'_> {
         &self,
         name: &PackageName,
         version: &Version,
-        registry: &str,
+        registry: &RegistryName,
         entry: &IndexEntry,
     ) -> Result<(), GraphError> {
         let recorded = self.recorded_at(name, version);
         let unchanged = recorded
             .and_then(|locked| locked.checksum.as_ref())
             .is_none_or(|checksum| *checksum == entry.sha256);
-        let from_same = recorded.is_none_or(|locked| {
-            locked.source == Some(LockedSource::Registry(registry.to_owned()))
-        });
+        let from_same = recorded
+            .is_none_or(|locked| locked.source == Some(LockedSource::Registry(registry.clone())));
         if let (false, true, Some(locked)) = (unchanged, from_same, recorded) {
             return Err(GraphError::ChecksumChanged {
                 name: name.clone(),
                 version: version.clone(),
-                registry: registry.to_owned(),
+                registry: registry.clone(),
                 recorded: locked.checksum.clone().unwrap_or_else(|| entry.sha256.clone()),
                 found: entry.sha256.clone(),
             });
@@ -1198,7 +1210,7 @@ mod tests {
 
     fn want(registry: &str, by: &str, root: bool, named: bool) -> Want {
         let in_index = !root;
-        Want { registry: registry.to_owned(), by: by.to_owned(), root, named, in_index }
+        Want { registry: registry.parse().unwrap(), by: by.to_owned(), root, named, in_index }
     }
 
     #[test]
@@ -1207,12 +1219,15 @@ mod tests {
         let git = GitSource {
             url: "https://example.com/fmt.git".to_owned(),
             reference: GitReference::Tag("10.2.1".to_owned()),
-            commit: "abc".to_owned(),
+            commit: "ab".repeat(20).parse().unwrap(),
         };
         let input = |origin| fixed_input(&name, &version, &origin, None);
-        assert_eq!(input(Origin::Registry("default".to_owned())).unwrap(), "fmt 10.2.1 default\n");
+        assert_eq!(
+            input(Origin::Registry("default".parse().unwrap())).unwrap(),
+            "fmt 10.2.1 default\n"
+        );
         let features: FeatureSet = ["std".parse().unwrap(), "fast".parse().unwrap()].into();
-        let registry = Origin::Registry("default".to_owned());
+        let registry = Origin::Registry("default".parse().unwrap());
         assert_eq!(
             fixed_input(&name, &version, &registry, Some(&features)).unwrap(),
             "fmt 10.2.1 default features=fast,std\n"
@@ -1225,9 +1240,9 @@ mod tests {
         assert_eq!(input(Origin::Builtin).unwrap(), "fmt 10.2.1 builtin\n");
         assert_eq!(
             input(Origin::Git(git)).unwrap(),
-            "fmt 10.2.1 git+https://example.com/fmt.git?tag=10.2.1#abc\n"
+            format!("fmt 10.2.1 git+https://example.com/fmt.git?tag=10.2.1#{}\n", "ab".repeat(20))
         );
-        let vendored = Origin::Vendored(Some(LockedSource::Registry("default".to_owned())));
+        let vendored = Origin::Vendored(Some(LockedSource::Registry("default".parse().unwrap())));
         assert_eq!(input(vendored), None);
         assert_eq!(input(Origin::Path), None);
     }

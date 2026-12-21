@@ -237,7 +237,7 @@ mod tests {
         let locked = LockedPackage {
             name: "a".parse().unwrap(),
             version: "1.0.0".parse().unwrap(),
-            source: Some(LockedSource::Registry("default".to_owned())),
+            source: Some(LockedSource::Registry("default".parse().unwrap())),
             checksum: Some(Sha256::of(b"archive")),
         };
         assert_eq!(check(&dir, &locked).unwrap(), Status::Unrecorded);
@@ -246,7 +246,7 @@ mod tests {
 
         let other = LockedPackage { checksum: Some(Sha256::of(b"other")), ..locked.clone() };
         assert_eq!(check(&dir, &other).unwrap(), Status::OtherSource);
-        let company = Some(LockedSource::Registry("company".to_owned()));
+        let company = Some(LockedSource::Registry("company".parse().unwrap()));
         let elsewhere = LockedPackage { source: company, ..locked.clone() };
         assert_eq!(check(&dir, &elsewhere).unwrap(), Status::OtherSource);
 
@@ -268,7 +268,7 @@ mod tests {
         let locked = |name: &str, version: &str| LockedPackage {
             name: name.parse().unwrap(),
             version: version.parse().unwrap(),
-            source: Some(LockedSource::Registry("default".to_owned())),
+            source: Some(LockedSource::Registry("default".parse().unwrap())),
             checksum: Some(Sha256::of(b"archive")),
         };
         for (name, version) in [("a", "1.2.0"), ("a", "1.3.0"), ("b", "1.0.0")] {
@@ -294,7 +294,7 @@ mod tests {
         let locked = LockedPackage {
             name: "a".parse().unwrap(),
             version: "1.0.0".parse().unwrap(),
-            source: Some(LockedSource::Registry("default".to_owned())),
+            source: Some(LockedSource::Registry("default".parse().unwrap())),
             checksum: Some(Sha256::of(b"archive")),
         };
         let checks = Checks::default();

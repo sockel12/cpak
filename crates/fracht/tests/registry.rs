@@ -844,3 +844,91 @@ fn refusal_after_a_redirect_to_another_origin_names_where_it_came_from() {
             "  the credentials of registry `default` are sent only to {url}, where its index is"
         ));
 }
+
+/// What a registry on the network says in its `config.json` must stay on
+/// the network: a `dl` or `api` that names a file here would have
+/// `fracht publish` overwrite it, and a download read it.
+#[test]
+fn a_registry_on_the_network_cannot_name_files_on_this_machine() {
+    let lib = package("mylib").build();
+    let hosted = lib.root().with_file_name("host");
+    let rules = HostRules { writable: Some("/".to_owned()), ..HostRules::default() };
+    let host = FileHost::start(&hosted, rules);
+    let url = host.url();
+    lib.write_home("config.toml", &format!("[registries.default]\nindex = \"{url}/index/\"\n"));
+    let victim = lib.root().with_file_name("victim.txt");
+    fs::write(&victim, "important\n").unwrap();
+    let elsewhere = lib.root().with_file_name("elsewhere");
+    let victim_url = format!("file://{}", victim.display());
+
+    for (config, key, value) in [
+        (format!(r#"{{"dl": "{}"}}"#, victim.display()), "dl", victim.display().to_string()),
+        (format!(r#"{{"dl": "{victim_url}"}}"#), "dl", victim_url.clone()),
+        (
+            format!(r#"{{"dl": "{url}/a/{{name}}.fracht", "api": "{}"}}"#, elsewhere.display()),
+            "api",
+            elsewhere.display().to_string(),
+        ),
+    ] {
+        host.write("index/config.json", &config);
+        lib.fracht("publish")
+            .assert()
+            .failure()
+            .stderr_has(&format!(
+                "error: registry `default`: `{key}` in its config.json is `{value}`, which is neither \
+                 an http or https URL nor relative to the index; a registry on the network may not \
+                 name files on this machine"
+            ))
+            .stderr_has("  ask the registry's operators to correct config.json[..]");
+        assert!(host.requests().iter().all(|request| request.method == "GET"));
+    }
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "important\n");
+    assert!(!elsewhere.exists());
+
+    let line = lib.fracht("package --index-line").assert().success().stdout().to_owned();
+    host.write("index/my/li/mylib", &line);
+    host.write("index/config.json", &format!(r#"{{"dl": "{victim_url}"}}"#));
+    let user = app("mylib = \"0.1\"\n").build();
+    user.write_home("config.toml", &format!("[registries.default]\nindex = \"{url}/index/\"\n"));
+    user.fracht("fetch")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: registry `default`: `dl` in its config.json is `{victim_url}`[..]"
+        ))
+        .stderr_lacks("checksum");
+
+    host.write("index/config.json", r#"{"dl": "../archives/{name}-{version}.fracht"}"#);
+    lib.fracht("publish").assert().success();
+    assert!(hosted.join("archives/mylib-0.1.0.fracht").is_file());
+    user.fracht("fetch").assert().success().stderr_has("Fetched 1 package;");
+}
+
+/// A recipe from a registry on the network fetches its code from the
+/// network too, while one from a directory registry may name a file.
+#[test]
+fn a_recipe_from_a_registry_on_the_network_cannot_take_its_code_from_a_file() {
+    let p = app("tiny = \"1\"\n").build();
+    let code =
+        fracht_testkit::unchecked_archive(&[("tiny-1.0/tiny.c", "int tiny(void) { return 1; }\n")]);
+    let tarball = p.root().with_file_name("tiny-1.0.tar.gz");
+    fs::write(&tarball, &code).unwrap();
+    let source = format!("file://{}", tarball.display());
+    let recipe = format!(
+        "\n[source]\nurl = \"{source}\"\nsha256 = \"{}\"\n\n[build]\nsources = [\"*.c\"]\n",
+        Sha256::of(&code)
+    );
+    let reg = registry().package("tiny", "1.0.0").manifest_tables(&recipe).publish(&p);
+    p.fracht("fetch").assert().success();
+
+    let host = FileHost::start(reg.dir(), HostRules::default());
+    p.wipe_home();
+    p.write_home("config.toml", &format!("[registries.default]\nindex = \"{}/\"\n", host.url()));
+    p.fracht("fetch")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: the source of `tiny`: `{source}` is not an http or https URL; a package from \
+             registry `default`, which is on the network, may not take its code from a file on this machine"
+        ));
+}

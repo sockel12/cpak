@@ -167,7 +167,7 @@ fn require_complete(entries: &[Entry]) -> Result<()> {
     let sources = manifest.build.sources.unwrap_or_default();
     let missing = sources
         .iter()
-        .map(String::as_str)
+        .map(|source| source.as_str())
         .chain([LICENSE])
         .find(|required| !entries.iter().any(|entry| entry.path == *required));
     match missing {
