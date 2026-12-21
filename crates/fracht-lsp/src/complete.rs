@@ -1,5 +1,6 @@
 //! Completion of table names, keys and values from fixed sets.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::context::{self, Context};
@@ -205,10 +206,14 @@ fn unique_headers(text: &str, array: bool, items: Vec<Item>) -> Vec<Item> {
     let line_end = text[line_start..].find('\n').map_or(text.len(), |at| line_start + at);
     let headers = context::headers(text, line_start);
     let keys = context::keys_set(text, line_start);
+    let by_header: HashSet<&[String]> = headers
+        .iter()
+        .filter(|header| !array || !header.array)
+        .map(|header| header.path.as_slice())
+        .collect();
+    let by_key: HashSet<&[String]> = keys.iter().map(Vec::as_slice).collect();
     let taken = |path: &[String]| {
-        let by_header =
-            headers.iter().any(|header| header.path == path && (!array || !header.array));
-        by_header || keys.iter().any(|keys| path.starts_with(keys))
+        by_header.contains(path) || (0..=path.len()).any(|end| by_key.contains(&path[..end]))
     };
     items
         .into_iter()
@@ -362,6 +367,20 @@ mod tests {
             ["token", "username", "password", "index"]
         );
         assert_eq!(labels(FileKind::Settings, "[|"), ["registries", "mirrors", "http"]);
+    }
+
+    #[test]
+    fn many_features_are_offered_in_a_condition_in_linear_time() {
+        let mut text = String::from("[features]\n");
+        for at in 0..30_000 {
+            text.push_str(&format!("f{at} = []\n"));
+        }
+        text.push_str("[target.'cfg(unix)'.build]\n");
+        let offset = text.len() - "unix)'.build]\n".len();
+        let started = std::time::Instant::now();
+        let items = complete(FileKind::Manifest, &text, offset);
+        assert!(items.len() > 30_000, "{}", items.len());
+        assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
     }
 
     const FEATURES: &str = "[features]\ndefault = [\"tls\"]\ntls = []\nzip-std = []\n";
