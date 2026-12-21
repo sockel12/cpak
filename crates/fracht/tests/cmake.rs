@@ -46,11 +46,12 @@ fn cmake_package_is_configured_built_and_linked() {
 
     let configure = &cmake.configurations()[0];
     assert!(configure.args[0].ends_with("/greet"), "{:?}", configure.args);
-    assert!(configure.args[1].starts_with("-DCMAKE_TOOLCHAIN_FILE="));
-    assert!(configure.args[1].ends_with(&format!("{BASE}/toolchain.cmake")));
-    assert!(configure.args[2].starts_with("-DCMAKE_INSTALL_PREFIX="));
-    assert!(configure.args[2].ends_with(&format!("{BASE}/prefix")));
-    assert_eq!(configure.args[3..], ["-DCMAKE_BUILD_TYPE=Release", "-DGREET_SHOUT=ON"]);
+    assert_eq!(configure.args[1], "-DGREET_SHOUT=ON");
+    assert!(configure.args[2].starts_with("-DCMAKE_TOOLCHAIN_FILE="));
+    assert!(configure.args[2].ends_with(&format!("{BASE}/toolchain.cmake")));
+    assert!(configure.args[3].starts_with("-DCMAKE_INSTALL_PREFIX="));
+    assert!(configure.args[3].ends_with(&format!("{BASE}/prefix")));
+    assert_eq!(configure.args[4..], ["-DCMAKE_BUILD_TYPE=Release"]);
     assert!(configure.cwd.ends_with(format!("{BASE}/build")));
     let build = &cmake.builds()[0];
     assert_eq!(build.args[2..], ["--target", "install"]);
@@ -59,7 +60,7 @@ fn cmake_package_is_configured_built_and_linked() {
     for line in [
         format!("set(CMAKE_CXX_COMPILER \"{}\")", gcc.cxx().display()),
         "set(CMAKE_CXX_STANDARD 17)".to_owned(),
-        "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -g\" CACHE STRING \"\")".to_owned(),
+        "set(CMAKE_CXX_FLAGS_RELEASE \"-O0 -g\" CACHE STRING \"\" FORCE)".to_owned(),
     ] {
         assert!(toolchain.contains(&line), "`{line}` is missing in\n{toolchain}");
     }
@@ -103,6 +104,75 @@ fn cmake_runs_again_only_for_what_changed() {
     p.write("../greet/Fracht.toml", &GREET_MANIFEST.replace("\"ON\"", "\"OFF\""));
     build().stderr_has("Configuring greet").stderr_has("Building greet");
     assert!(cmake.configurations().last().unwrap().has("-DGREET_SHOUT=OFF"));
+}
+
+#[test]
+fn options_cannot_change_what_fracht_sets() {
+    let p = app_using_greet();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    let build = || p.fracht("build").toolchain(&gcc).cmake(&cmake).assert();
+    for (option, advice) in [
+        ("CMAKE_INSTALL_PREFIX = \"/tmp/elsewhere\"", "fracht installs the build into"),
+        ("CMAKE_BUILD_TYPE = \"Debug\"", "use [profile.dev] or [profile.release]"),
+        ("CMAKE_TOOLCHAIN_FILE = \"x.cmake\"", "set CC and CXX"),
+        ("\"CMAKE_INSTALL_PREFIX:PATH\" = \"/tmp/elsewhere\"", "is not a CMake variable name"),
+        ("\"A=B\" = \"C\"", "is not a CMake variable name"),
+    ] {
+        let conditional = format!(
+            "{GREET_MANIFEST}\n[target.'cfg(unix)'.build.cmake]\noptions = {{ {option} }}\n"
+        );
+        for manifest in [GREET_MANIFEST.replace("GREET_SHOUT = \"ON\"", option), conditional] {
+            p.write("../greet/Fracht.toml", &manifest);
+            build().failure().stderr_has(advice);
+        }
+    }
+    p.write("../greet/Fracht.toml", GREET_MANIFEST);
+    build().success();
+    let configure = &cmake.configurations()[0];
+    assert_eq!(configure.args[1], "-DGREET_SHOUT=ON", "{:?}", configure.args);
+    assert!(configure.args[2].starts_with("-DCMAKE_TOOLCHAIN_FILE="));
+    assert_eq!(configure.args.last().unwrap(), "-DCMAKE_BUILD_TYPE=Release");
+    let toolchain = p.read(format!("{BASE}/toolchain.cmake"));
+    assert!(
+        toolchain.contains("set(BUILD_SHARED_LIBS OFF CACHE BOOL \"\" FORCE)\n"),
+        "{toolchain}"
+    );
+}
+
+#[test]
+fn build_steps_get_none_of_the_settings_of_the_environment() {
+    let p = app_using_greet();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    let settings = [
+        ("LDFLAGS", "-L/elsewhere"),
+        ("CXXFLAGS", "-O3"),
+        ("CPATH", "/elsewhere/include"),
+        ("CMAKE_GENERATOR", "Ninja"),
+        ("CMAKE_PREFIX_PATH", "/elsewhere"),
+        ("MAKEFLAGS", "-n"),
+        ("DESTDIR", "/elsewhere"),
+    ];
+    let build = |value: &str| {
+        let mut command = p.fracht("build").toolchain(&gcc).cmake(&cmake);
+        for (name, _) in settings {
+            command = command.env(name, value);
+        }
+        command.env("TMPDIR", "/tmp").assert().success()
+    };
+    build("-x");
+    let calls = cmake.configurations().into_iter().chain(cmake.builds());
+    for call in calls.chain(gcc.invocations().into_iter().filter(|call| !call.has("--version"))) {
+        for (name, _) in settings {
+            assert!(!call.env.contains(name), "{name} reached {} {:?}", call.program, call.args);
+        }
+        assert!(call.env.contains("PATH") && call.env.contains("TMPDIR"), "{:?}", call.env);
+    }
+
+    cmake.clear_invocations();
+    build("-y").stderr_lacks("greet").stderr_lacks("Compiling");
+    assert!(cmake.configurations().is_empty());
 }
 
 #[test]
@@ -239,9 +309,9 @@ fn exports_of_a_cmake_package_reach_its_users_and_its_dependencies_reach_it() {
 
     let toolchain = p.read(format!("{BASE}/toolchain.cmake"));
     for line in [
-        "set(CMAKE_CXX_FLAGS \"-std=c++17 -include base/config.h -fgreet\" CACHE STRING \"\")",
-        "set(CMAKE_C_FLAGS \"-include base/config.h -fgreet\" CACHE STRING \"\")",
-        "set(CMAKE_CXX_STANDARD_LIBRARIES \"-framework Cocoa -Wl,-base\" CACHE STRING \"\")",
+        "set(CMAKE_CXX_FLAGS \"-std=c++17 -include base/config.h -fgreet\" CACHE STRING \"\" FORCE)",
+        "set(CMAKE_C_FLAGS \"-include base/config.h -fgreet\" CACHE STRING \"\" FORCE)",
+        "set(CMAKE_CXX_STANDARD_LIBRARIES \"-framework Cocoa -Wl,-base\" CACHE STRING \"\" FORCE)",
     ] {
         assert!(toolchain.contains(line), "`{line}` is missing in\n{toolchain}");
     }
@@ -268,6 +338,14 @@ fn problems_with_cmake_are_explained() {
     p.fracht("build").toolchain(&gcc).cmake(&old).assert().failure().stderr_has(
         "error: package `greet` is built with CMake and needs version 3.20 or newer, but [..]/cmake is 3.10.2",
     );
+    p.write("../greet/Fracht.toml", &with_minimum.replace("3.20", "3.x"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&old)
+        .assert()
+        .failure()
+        .stderr_has("`3.x` is not a CMake version[..]such as \"3.10\"");
+    p.write("../greet/Fracht.toml", &with_minimum);
 
     let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
     let pinned = format!("{}\n[tools]\ncmake = \">=3.30\"\n", p.read("Fracht.toml"));

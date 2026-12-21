@@ -45,6 +45,26 @@ fn fmt_rewrites_the_packages_own_sources_and_headers_and_nothing_else() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn fmt_leaves_alone_what_a_link_out_of_the_package_leads_to() {
+    let p = package("app").file("src/app.cpp", UNFORMATTED_SOURCE).build();
+    p.write("../outside/shared.cpp", "// UNFORMATTED\n");
+    std::os::unix::fs::symlink("../../outside", p.root().join("src/shared")).unwrap();
+    std::os::unix::fs::symlink("app.cpp", p.root().join("src/again.cpp")).unwrap();
+    let tools = p.install_tools(clang_tools("18.1.8"));
+    for command in ["fmt --check", "fmt"] {
+        p.fracht(command).clang_tools(&tools).assert().stderr_has(
+            "warning: src/shared leads out of the package, so fracht fmt left what it leads to alone",
+        );
+    }
+    assert_eq!(p.read("../outside/shared.cpp"), "// UNFORMATTED\n");
+    assert_eq!(p.read("src/app.cpp"), UNFORMATTED_SOURCE.replace("UNFORMATTED", "FORMATTED"));
+    let formatted = tools.runs().into_iter().flat_map(|run| run.args).collect::<Vec<_>>();
+    assert!(formatted.iter().all(|file| !file.contains("shared")), "{formatted:?}");
+    assert!(formatted.iter().any(|file| file == "src/again.cpp"), "{formatted:?}");
+}
+
 #[test]
 fn fmt_covers_every_extension_the_build_compiles() {
     let p = package("app")
@@ -283,6 +303,29 @@ fn tidy_fix_collects_the_fixes_and_applies_them_once_at_the_end() {
     assert!(!std::path::Path::new(&apply.args[0]).exists(), "the collected fixes are removed");
 }
 
+#[cfg(unix)]
+#[test]
+fn tidy_fix_applies_no_fix_to_a_file_outside_the_package() {
+    let p =
+        package("app").file("src/main.cpp", "int main() { return 0; } // TIDY_WARNING\n").build();
+    p.write("../outside/shared.cpp", "int shared() { return 1; } // TIDY_WARNING\n");
+    std::os::unix::fs::symlink("../../outside", p.root().join("src/shared")).unwrap();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let tools = p.install_tools(clang_tools("18.1.8"));
+    p.fracht("tidy --fix")
+        .toolchain(&gcc)
+        .clang_tools(&tools)
+        .assert()
+        .success()
+        .stderr_has(
+            "warning: did not apply the fixes clang-tidy suggested for src/shared/shared.cpp, \
+             because they change [..]/outside/shared.cpp, which is outside the package",
+        )
+        .stderr_has("Applying the fixes clang-tidy suggested");
+    assert_eq!(p.read("../outside/shared.cpp"), "int shared() { return 1; } // TIDY_WARNING\n");
+    assert_eq!(p.read("src/main.cpp"), "int main() { return 0; } // TIDY_FIXED\n");
+}
+
 #[test]
 fn tidy_fix_with_nothing_to_fix_applies_nothing() {
     let p = package("app").build();
@@ -432,6 +475,26 @@ fn doctor_works_outside_a_package() {
         .stdout_lacks("Package")
         .stdout_lacks("clangd")
         .stdout_lacks("Problems");
+}
+
+#[test]
+fn doctor_names_the_build_settings_of_the_environment_that_builds_do_not_get() {
+    let p = project().build();
+    let clang = p.install(fakecc::clang("18.1.0"));
+    p.fracht("doctor")
+        .toolchain(&clang)
+        .env("CPATH", "/secret/include")
+        .env("CFLAGS", "-O3")
+        .assert()
+        .success()
+        .stdout_has("Environment")
+        .stdout_has("  CFLAGS, CPATH: set, but builds do not get them")
+        .stdout_has(
+            "  flags belong in the profile or the manifest; see [..]environment-variables[..]",
+        )
+        .stdout_lacks("/secret/include")
+        .stdout_lacks("-O3");
+    p.fracht("doctor").toolchain(&clang).assert().success().stdout_lacks("Environment");
 }
 
 #[test]

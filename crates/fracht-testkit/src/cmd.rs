@@ -319,6 +319,12 @@ impl Assert {
         self.status.code()
     }
 
+    /// The signal that ended the command, if one did.
+    #[cfg(unix)]
+    pub fn signal(&self) -> Option<i32> {
+        std::os::unix::process::ExitStatusExt::signal(&self.status)
+    }
+
     fn report(&self) -> String {
         format!(
             "command: {}\nstatus: {}\n--- stdout\n{}--- stderr\n{}",

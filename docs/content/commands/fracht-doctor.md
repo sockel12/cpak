@@ -17,6 +17,14 @@ fracht doctor [OPTIONS]
 
 The compiler part names the compiler's target, such as `x86_64-pc-linux-gnu`, and in the line `cfg` the facts that the conditions of [`[target.'cfg(…)']` tables]({{< relref "reference/manifest.md#target" >}}) are evaluated against, such as `os = "linux", arch = "x86_64", compiler = "gcc", unix`. A target fracht does not recognize gets a hint. The line `standards` shows the C++ standards of the C++ compiler, and below them the C standards of the C compiler.
 
+If variables are set that a compiler, linker, CMake or make would read to decide how to build, such as `CFLAGS` or `CPATH`, a part `Environment` names them, without their values, because fracht does not pass them to a build (see [Passed to a build]({{< relref "reference/environment-variables.md#passed-to-a-build" >}})). They are not a problem. Without such variables the part is left out.
+
+```text
+Environment
+  CFLAGS, CPATH: set, but builds do not get them
+    flags belong in the profile or the manifest; see https://sockel12.github.io/fracht/reference/environment-variables.html#passed-to-a-build
+```
+
 With `--target <triple>`, the compiler part shows the cross compiler that `fracht build --target <triple>` would use, or why there is none.
 
 In the package part, each [system dependency]({{< relref "reference/manifest.md#system-dependencies" >}}) gets a row, as it applies to the compiler's target with the default features; without a compiler, only the unconditional ones:
@@ -73,4 +81,5 @@ Shows the cross compiler for `aarch64-linux-gnu`.
 ## See also
 
 - [Compiler and standard]({{< relref "reference/compiler-and-standard.md" >}})
+- [Environment variables]({{< relref "reference/environment-variables.md" >}})
 - [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}})

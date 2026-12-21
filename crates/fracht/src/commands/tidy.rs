@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use fracht_core::brand;
 use fracht_core::plan::CommandSpec;
 use fracht_core::toolchain::Vendor;
 use fracht_core::tools::{self as tool, Tidy};
@@ -90,8 +91,11 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
     }
 
     if let (Some(apply_replacements), Some(fixes)) = (&apply_replacements, &fixes) {
+        let withdrawn = withdraw_fixes_outside(context, package, &sources, fixes)?;
         if fixes.is_empty()? {
-            context.shell.note("clang-tidy suggested no fixes");
+            if !withdrawn {
+                context.shell.note("clang-tidy suggested no fixes");
+            }
         } else {
             let command =
                 tool::apply_fixes_command(apply_replacements, fixes.path(), &package.root);
@@ -117,6 +121,36 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
         message.push_str(&format!("\n  {name}"));
     }
     Err(message.into())
+}
+
+/// Leaves out the fixes for a source that would change a file outside the
+/// package, such as one that a link leads to. Whether it left out any.
+fn withdraw_fixes_outside(
+    context: &Context,
+    package: &Package,
+    sources: &[PathBuf],
+    fixes: &FixesDir,
+) -> crate::Result<bool> {
+    let mut withdrawn = false;
+    for (number, source) in sources.iter().enumerate() {
+        let outside = fixes.withdraw_outside(number, &package.root)?;
+        if let Some(first) = outside.first() {
+            withdrawn = true;
+            let name = source.strip_prefix(&package.root).unwrap_or(source).display();
+            let more = match outside.len() {
+                1 => String::new(),
+                count => format!(" and {} other files", count - 1),
+            };
+            context.shell.warn(format!(
+                "did not apply the fixes clang-tidy suggested for {name}, because they change \
+                 {}{more}, which is outside the package\n  \
+                 {} tidy --fix changes only the package's own files; fix the others where they live",
+                first.display(),
+                brand::TOOL_NAME
+            ));
+        }
+    }
+    Ok(withdrawn)
 }
 
 /// The translation units to check: all, or those named on the command line.

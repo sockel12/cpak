@@ -27,12 +27,14 @@ The test programs run one after the other, the default one first, then the `[[te
 
 The test programs start in the directory `fracht test` was started in, or in the one given with `-C`. A test that opens files by relative paths therefore depends on where `fracht test` is run; `fracht -C <package> test` runs it from the package's root wherever you are.
 
-When one test program runs, the exit code is that of the test program, or 128 plus the number of the signal that ended it (see [exit codes]({{< relref "commands/_index.md#exit-codes" >}})). When several run, all of them run even if one fails; then the command fails and names those that failed:
+When one test program runs, the exit code is that of the test program, or 128 plus the number of the signal that ended it (see [exit codes]({{< relref "commands/_index.md#exit-codes" >}})); on Linux and macOS it takes the place of fracht, as with `fracht run`. When several run, all of them run even if one fails; then the command fails and names those that failed:
 
 ```text
 error: 1 of 2 test programs failed
   build/dev/bin/app-tests (exit status: 1)
 ```
+
+Ctrl-C while several run ends fracht at once, while the test program that is running may still be shutting down; see [Limitations]({{< relref "reference/limitations.md#commands" >}}).
 
 In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), the test programs get the variables of the run environment Conan generated, as `fracht run` gives them to programs.
 

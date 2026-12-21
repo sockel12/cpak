@@ -297,13 +297,13 @@ const BUILD: &[KeyDoc] = &[
 ];
 const OPTIONS: KeyDoc = key(
     "options",
-    "CMake cache entries, passed as `-D<name>=<value>`. Needs `system = \"cmake\"`.",
+    "CMake cache entries, passed as `-D<name>=<value>`; not the settings fracht makes itself, such as `CMAKE_BUILD_TYPE`. Needs `system = \"cmake\"`.",
 );
 const BUILD_CMAKE: &[KeyDoc] = &[
     OPTIONS,
     key(
         "minimum",
-        "The oldest CMake that can build the package, such as `\"3.10\"`. Needs `system = \"cmake\"`.",
+        "The oldest CMake that can build the package: one to three numbers, such as `\"3.10\"`. Needs `system = \"cmake\"`.",
     ),
     key(
         "source-dir",

@@ -139,7 +139,9 @@ fn a_source_edited_while_it_is_compiled_is_compiled_again() {
     let p = edited_while_compiling();
     let gcc = p.install(fakecc::gcc("13.2.0"));
     let source = p.root().join("src/main.cpp");
-    p.fracht("build").toolchain(&gcc).env(fakecc::EDIT_WHILE_COMPILING, &source).assert().success();
+    gcc.edit_while_compiling(&source);
+    p.fracht("build").toolchain(&gcc).assert().success();
+    gcc.stop_editing();
 
     gcc.clear_invocations();
     p.fracht("build").toolchain(&gcc).assert().success().stderr_has("Compiling app");
@@ -156,21 +158,17 @@ fn a_header_edited_while_its_user_is_compiled_compiles_the_user_again() {
     // The first build learns of the header only from the compiler; the second knows it already.
     let p = edited_while_compiling();
     let gcc = p.install(fakecc::gcc("13.2.0"));
-    p.fracht("build")
-        .toolchain(&gcc)
-        .env(fakecc::EDIT_WHILE_COMPILING, header(&p))
-        .assert()
-        .success();
+    gcc.edit_while_compiling(&header(&p));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    gcc.stop_editing();
     gcc.clear_invocations();
     p.fracht("build").toolchain(&gcc).assert().success();
     assert_eq!(gcc.compiled_sources(), ["main.cpp"], "a header the build did not know");
 
     p.write("src/main.cpp", "#include \"app/app.hpp\"\nint main() { return 0; }\n");
-    p.fracht("build")
-        .toolchain(&gcc)
-        .env(fakecc::EDIT_WHILE_COMPILING, header(&p))
-        .assert()
-        .success();
+    gcc.edit_while_compiling(&header(&p));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    gcc.stop_editing();
     gcc.clear_invocations();
     p.fracht("build").toolchain(&gcc).assert().success();
     assert_eq!(gcc.compiled_sources(), ["main.cpp"], "a header the build knew");

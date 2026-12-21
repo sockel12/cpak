@@ -195,6 +195,42 @@ impl Tidy<'_> {
     }
 }
 
+/// The files that a file of fixes that clang-tidy exported names: its main
+/// source file and every file that a fix or a note changes.
+pub fn files_in_fixes(yaml: &str) -> Vec<String> {
+    let mut files: Vec<String> = yaml
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start().trim_start_matches("- ");
+            let value =
+                line.strip_prefix("MainSourceFile:").or_else(|| line.strip_prefix("FilePath:"))?;
+            Some(yaml_scalar(value.trim()))
+        })
+        .filter(|file| !file.is_empty())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+fn yaml_scalar(text: &str) -> String {
+    if let Some(inner) = text.strip_prefix('\'').and_then(|text| text.strip_suffix('\'')) {
+        return inner.replace("''", "'");
+    }
+    if let Some(inner) = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')) {
+        let mut unescaped = String::new();
+        let mut characters = inner.chars();
+        while let Some(character) = characters.next() {
+            match character {
+                '\\' => unescaped.extend(characters.next()),
+                _ => unescaped.push(character),
+            }
+        }
+        return unescaped;
+    }
+    text.to_owned()
+}
+
 pub fn apply_fixes_command(
     clang_apply_replacements: &Path,
     fixes_dir: &Path,
@@ -216,6 +252,21 @@ mod tests {
     use super::*;
     use crate::manifest::Manifest;
     use crate::plan::Action;
+
+    #[test]
+    fn fixes_name_the_files_they_change() {
+        let yaml = "---\nMainSourceFile:  '/p/src/a.cpp'\nDiagnostics:\n  \
+                    - DiagnosticName:  readability-x\n    DiagnosticMessage:\n      \
+                    Message: 'it''s'\n      FilePath:        '/p/src/a.cpp'\n      \
+                    Replacements:\n        - FilePath:        '/out/it''s.h'\n          \
+                    Offset:          1\n        - FilePath: \"/out/q\\\"x.h\"\n        \
+                    - FilePath: /plain/b.h\n...\n";
+        assert_eq!(
+            files_in_fixes(yaml),
+            ["/out/it's.h", "/out/q\"x.h", "/p/src/a.cpp", "/plain/b.h"]
+        );
+        assert!(files_in_fixes("---\n...\n").is_empty());
+    }
 
     #[test]
     fn tools_table_accepts_known_tools_and_lists_them_for_an_unknown_key() {

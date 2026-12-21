@@ -23,6 +23,8 @@ pub struct Report {
     /// `None` outside a package.
     pub package: Option<Result<Package, String>>,
     pub hints: Vec<String>,
+    /// Build settings of the environment that build steps do not get, by name.
+    pub withheld: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +286,8 @@ fn kernel_version(release: &str) -> Option<(u32, u32)> {
 }
 
 const INDENT: &str = "  ";
+const ENVIRONMENT_DOCS: &str =
+    "https://sockel12.github.io/fracht/reference/environment-variables.html#passed-to-a-build";
 const COLUMN_GAP: &str = "  ";
 
 pub fn render(report: &Report) -> String {
@@ -304,6 +308,18 @@ pub fn render(report: &Report) -> String {
     let tools: Vec<Vec<String>> =
         report.tools.iter().map(|(tool, lookup)| tool_row(tool, lookup)).collect();
     table(&mut out, &tools);
+
+    if !report.withheld.is_empty() {
+        out.push_str("\nEnvironment\n");
+        let names = report.withheld.join(", ");
+        paragraphs(
+            &mut out,
+            &[format!(
+                "{names}: set, but builds do not get them\n  \
+                 flags belong in the profile or the manifest; see {ENVIRONMENT_DOCS}"
+            )],
+        );
+    }
 
     match &report.package {
         None => {}
@@ -557,7 +573,21 @@ mod tests {
             ],
             package: None,
             hints: Vec::new(),
+            withheld: Vec::new(),
         }
+    }
+
+    #[test]
+    fn withheld_build_settings_get_a_section_of_their_own() {
+        let report = Report { withheld: vec!["CFLAGS".to_owned(), "CPATH".to_owned()], ..report() };
+        let text = render(&report);
+        let section = format!(
+            "\n\nEnvironment\n  CFLAGS, CPATH: set, but builds do not get them\n    \
+             flags belong in the profile or the manifest; see {ENVIRONMENT_DOCS}\n"
+        );
+        assert!(text.ends_with(&section), "{text}");
+        assert!(report.problems().is_empty());
+        assert!(!render(&Report { withheld: Vec::new(), ..report }).contains("Environment"));
     }
 
     #[test]

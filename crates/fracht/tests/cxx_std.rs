@@ -152,7 +152,7 @@ fn cmake_package_in_the_gnu_dialect_turns_on_the_extensions() {
     for line in [
         "set(CMAKE_CXX_STANDARD 17)",
         "set(CMAKE_CXX_EXTENSIONS ON)",
-        "set(CMAKE_CXX_FLAGS \"-std=gnu++17\" CACHE STRING \"\")",
+        "set(CMAKE_CXX_FLAGS \"-std=gnu++17\" CACHE STRING \"\" FORCE)",
     ] {
         assert!(toolchain.contains(line), "`{line}` is missing in\n{toolchain}");
     }

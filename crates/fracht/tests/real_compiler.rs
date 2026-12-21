@@ -397,6 +397,57 @@ fn library_built_by_cmake_links_into_the_program() {
 }
 
 #[test]
+fn defines_with_spaces_quotes_and_semicolons_reach_a_cmake_build_intact() {
+    let Some(cmake) = machine::tool("cmake") else { return };
+    if machine::cxx().is_none() {
+        return;
+    }
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+               [dependencies]\ngreet = { path = \"../greet\" }\n\n\
+               [profile.dev]\ndefines = ['GREETING=\"a \\\"b\\\" c\"']\n";
+    let p = package("app")
+        .file("Fracht.toml", app)
+        .file(
+            "src/main.cpp",
+            "#include <greet/greet.h>\n#include <iostream>\n\
+             int main() { std::cout << greet() << '\\n'; }\n",
+        )
+        .build();
+    p.write(
+        "../base/Fracht.toml",
+        "[package]\nname = \"base\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+         [exports]\nflags = ['-DFLAG_MARK=\"p q\"']\ndefines = [\"DEFINE_MARK=\\\"r;s it's\\\"\"]\n",
+    );
+    p.write("../base/include/base/base.h", "#pragma once\n");
+    p.write(
+        "../greet/Fracht.toml",
+        "[package]\nname = \"greet\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+         [dependencies]\nbase = { path = \"../base\" }\n\n\
+         [build]\nsystem = \"cmake\"\n\n[exports]\nlibs = [\"greet\"]\n",
+    );
+    p.write(
+        "../greet/CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.5)\nproject(greet CXX)\n\
+         find_package(base REQUIRED)\n\
+         add_library(greet src/greet.cpp)\n\
+         target_include_directories(greet PUBLIC include)\n\
+         target_link_libraries(greet PRIVATE base::base)\n\
+         install(TARGETS greet ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})\n\
+         install(DIRECTORY include/ DESTINATION include)\n",
+    );
+    p.write(
+        "../greet/include/greet/greet.h",
+        "#pragma once\n#include <string>\nstd::string greet();\n",
+    );
+    p.write(
+        "../greet/src/greet.cpp",
+        "#include \"greet/greet.h\"\n\
+         std::string greet() { return GREETING \"|\" FLAG_MARK \"|\" DEFINE_MARK; }\n",
+    );
+    p.fracht("run").env("CMAKE", &cmake).assert().success().stdout_has("a \"b\" c|p q|r;s it's");
+}
+
+#[test]
 fn building_dependencies_changes_nothing_in_the_home_directory() {
     let Some(cmake) = machine::tool("cmake") else { return };
     if machine::cxx().is_none() {

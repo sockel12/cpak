@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use fracht_core::brand;
-use fracht_core::layout;
 use fracht_core::plan::CommandSpec;
 use fracht_core::tools::{self as tool, FormatMode};
 use fracht_ops::detect::Env;
@@ -26,9 +25,15 @@ pub fn fmt(context: &Context, args: &FmtArgs) -> crate::Result<()> {
     let env = Env::from_process();
     let clang_format = tools::require(&tool::CLANG_FORMAT, &env, &package.manifest.tools)?;
 
-    let mut files = tools::package_files(&root)?;
-    let elsewhere = package.sources.elsewhere.iter().filter(|file| layout::is_code(file));
-    files.extend(elsewhere.cloned());
+    let tools::OwnFiles { files, leading_out } =
+        tools::own_files(&root, &package.sources.elsewhere)?;
+    for link in leading_out {
+        context.shell.warn(format!(
+            "{link} leads out of the package, so {tool} fmt left what it leads to alone\n  \
+             format that code where it lives",
+            tool = brand::TOOL_NAME
+        ));
+    }
     if files.is_empty() {
         context.shell.note(format!(
             "package `{}` has no C or C++ files in include/, src/ or tests/",

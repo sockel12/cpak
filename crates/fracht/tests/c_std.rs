@@ -211,7 +211,7 @@ fn cmake_gets_the_c_standard_of_its_package_in_the_c_flags() {
 
     let toolchain = p.read("build/dev/cmake/tiny/toolchain.cmake");
     assert!(
-        toolchain.contains("set(CMAKE_C_FLAGS \"-std=gnu99\" CACHE STRING \"\")"),
+        toolchain.contains("set(CMAKE_C_FLAGS \"-std=gnu99\" CACHE STRING \"\" FORCE)"),
         "{toolchain}"
     );
     assert!(!toolchain.contains("CMAKE_CXX_STANDARD"), "no C++ standard in the graph: {toolchain}");

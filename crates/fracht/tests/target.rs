@@ -290,14 +290,14 @@ fn recipe_sources_and_cmake_options_per_target() {
     p.fracht("build").toolchain(&linux).cmake(&cmake).assert().success();
     assert_eq!(linux.compiled_sources(), ["app.cpp", "core.c", "io.c", "main.cpp"]);
     assert!(linux.compilation_of("lib/unix/io.c").has("-w"));
-    assert_eq!(cmake.configurations()[0].args[4..], ["-DGREET_BACKEND=posix", "-DGREET_SHOUT=ON"]);
+    assert_eq!(cmake.configurations()[0].args[1..3], ["-DGREET_BACKEND=posix", "-DGREET_SHOUT=ON"]);
     let link = joined(&linux.link_of("bin/app"));
     assert!(link.contains("/libgreet.a -o "), "{link}");
 
     cmake.clear_invocations();
     p.fracht("build").toolchain(&mingw).cmake(&cmake).assert().success();
     assert!(mingw.compilation_of("lib/win/io.c").has("-w"));
-    assert_eq!(cmake.configurations()[0].args[4..], ["-DGREET_BACKEND=win32", "-DGREET_SHOUT=ON"]);
+    assert_eq!(cmake.configurations()[0].args[1..3], ["-DGREET_BACKEND=win32", "-DGREET_SHOUT=ON"]);
     let link = joined(&mingw.link_of("bin/app"));
     assert!(
         link.contains("/libgreet.a ") && link.contains("/libgreet_win32.a -lws2_32 -o "),

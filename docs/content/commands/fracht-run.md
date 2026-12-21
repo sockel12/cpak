@@ -13,7 +13,7 @@ fracht run [OPTIONS] [--bin <NAME>] [-- <ARGS>...]
 
 ## Description
 
-`fracht run` builds the package and all its programs, and runs `build/<profile>/bin/<name>`. Arguments after `--` go to the program. The exit code of the program is the exit code of `fracht run`; a program ended by a signal gives 128 plus its number (see [exit codes]({{< relref "commands/_index.md#exit-codes" >}})).
+`fracht run` builds the package and all its programs, and runs `build/<profile>/bin/<name>`. Arguments after `--` go to the program. The exit code of the program is the exit code of `fracht run`; a program ended by a signal gives 128 plus its number (see [exit codes]({{< relref "commands/_index.md#exit-codes" >}})). On Linux and macOS the program takes the place of fracht, so Ctrl-C reaches the program alone and the shell waits until it has ended.
 
 The program starts in the directory `fracht run` was started in, or in the one given with `-C`; not in the package's root unless that is where you are. A program that opens files by relative paths finds them there.
 
