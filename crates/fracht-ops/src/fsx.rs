@@ -219,8 +219,8 @@ pub enum BadLink {
     LeadsOutside,
     /// It leads to a directory the walk is inside, which would never end.
     LeadsBack,
-    /// It leads to a directory the walk has already been through by another
-    /// path. Following it again would let links multiply a tree without bound.
+    /// It leads to a directory that another link already led to. Following
+    /// it again would let links multiply a tree without bound.
     Repeated,
 }
 
@@ -240,7 +240,9 @@ struct Walker {
     /// The canonical paths of the directories being walked, outermost first,
     /// while links are followed.
     inside: Vec<PathBuf>,
-    /// The canonical paths of every directory entered, while links are followed.
+    /// The canonical paths of the directories entered through a link. A real
+    /// directory is walked whether or not a link led to it, so that what is
+    /// walked does not depend on how the names of links sort.
     seen: BTreeSet<PathBuf>,
 }
 
@@ -270,9 +272,7 @@ impl Walker {
         }
         entries.sort_by_key(fs::DirEntry::file_name);
         if below.is_none() && self.how.links != Links::Keep {
-            let canonical = fs::canonicalize(dir).map_err(error("inspect", dir))?;
-            self.seen.insert(canonical.clone());
-            self.inside.push(canonical);
+            self.inside.push(fs::canonicalize(dir).map_err(error("inspect", dir))?);
         }
         for entry in entries {
             let name = entry.file_name();
@@ -307,7 +307,9 @@ impl Walker {
                 && let Some(into) = into
             {
                 let following = canonical.is_some();
-                self.seen.extend(canonical.clone());
+                if is_link {
+                    self.seen.extend(canonical.clone());
+                }
                 self.inside.extend(canonical);
                 self.dir(&into, Some((&relative, &relative_path)), visit)?;
                 if following {
@@ -379,7 +381,7 @@ pub(crate) fn too_many_links() -> io::Error {
 }
 
 pub(crate) fn reached_already() -> io::Error {
-    io::Error::other("the directory it leads to is reached already through another path")
+    io::Error::other("another link already led to the directory it leads to")
 }
 
 /// "Too many levels of symbolic links", which `io::ErrorKind` names only on nightly.
@@ -535,10 +537,44 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "cannot copy {}: the directory it leads to is reached already through another path",
+                "cannot copy {}: another link already led to the directory it leads to",
                 second.display()
             )
         );
+    }
+
+    #[test]
+    fn a_real_directory_and_one_link_to_it_are_both_walked_whatever_the_order() {
+        let root = TestDir::new("fsx-order");
+        let make = |links: &[&str]| {
+            let from = root.join(links.join("-"));
+            write(&from.join("src/a.cpp"), "").unwrap();
+            for link in links {
+                symlink("src", from.join(link)).unwrap();
+            }
+            from
+        };
+
+        for link in ["aaa", "zzz"] {
+            let from = make(&[link]);
+            let to = root.join(format!("copy-{link}"));
+            copy_dir(&from, &to).unwrap();
+            assert!(to.join("src/a.cpp").is_file() && to.join(link).join("a.cpp").is_file());
+            let mut expected = [format!("{link}/a.cpp"), "src/a.cpp".to_owned()];
+            expected.sort();
+            assert_eq!(files_below(&from).unwrap(), expected);
+        }
+
+        let from = make(&["aaa", "zzz"]);
+        let error = copy_dir(&from, &root.join("copy-both")).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!(
+                "cannot copy {}: another link already led to the directory it leads to",
+                from.join("zzz").display()
+            )
+        );
+        assert_eq!(files_below(&from).unwrap(), ["aaa/a.cpp", "src/a.cpp"]);
     }
 
     #[test]
