@@ -54,21 +54,19 @@ At the top, `fracht build` builds every member:
 
 ```console
 $ fracht build
-   Compiling geometry src/geometry.cpp
    Compiling app src/app.cpp
-   Compiling app src/main.cpp
-   Archiving libapp.a
-   Archiving libgeometry.a
-     Linking app
    Compiling geometry src/geometry.cpp
+   Compiling app src/main.cpp
    Archiving libgeometry.a
-    Finished dev profile in 0.93s
+   Archiving libapp.a
+     Linking app
+    Finished dev profile in 0.71s
 $ fracht run
      Running build/dev/app/bin/app
 Hello from app!
 ```
 
-`geometry` is compiled twice here: once as the dependency of `app`, once as a member of its own. That is a [limitation]({{< relref "reference/limitations.md" >}}) for now. `Fracht.lock` and `build/` are at the top. The program is in `build/dev/app/bin/`, the dependencies of all members in `build/dev/deps/`.
+`geometry` is compiled once, in `build/dev/geometry/`, and `app` links that library; the build of `geometry` as a member then has nothing left to do. The same holds for `fracht build -p app` and then `fracht build -p geometry`. `geometry` is compiled with `-Wall -Wextra` also for `app`, so its warnings show up when you build `app`. `Fracht.lock` and `build/` are at the top. The program is in `build/dev/app/bin/`, the dependencies of all members in `build/dev/deps/`.
 
 `fracht test` runs the tests of every member, one member after the other:
 
@@ -97,6 +95,7 @@ Either way, the whole workspace is resolved into the one `Fracht.lock`, so it is
 ## Where things stay apart
 
 - Each member has its own `[features]`, `[tools]` and `[build]`; `--features` needs one member, chosen with `-p`.
+- A member that another member uses with other features, or with a higher `cxx-std`, is built for it apart, in `build/dev/<member>/as-<hash>/`; see [Members that use each other]({{< relref "reference/workspaces.md#members-that-use-each-other" >}}).
 - `[conan]` and `[profile]` belong at the top; in a member they are ignored with a warning.
 - `fracht package -p geometry` packs one member, with the values it takes from the workspace written out.
 - A package below the top that should stay on its own goes into `exclude`.

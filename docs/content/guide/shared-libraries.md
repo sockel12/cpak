@@ -85,7 +85,7 @@ This holds for fracht's own packages. A static library of the system that two im
 
 ### In a workspace
 
-In a workspace, the `[libraries]` of the top `Fracht.toml` decides for every member, as `[conan]` and `[profile]` do; a member's own `[libraries]` is ignored with a warning, and its `library = "shared"` still counts. A member that is shared in the build of another member is a shared library in its own build too, so its programs and tests load it. Until a member that another member uses is built once for both, each of them has its own copy: with `shared = ["core"]`, `build/dev/core/lib/libcore.so.1` is what the programs and tests of `core` load, and `build/dev/app/lib/libcore.so.1` is what `app` loads, through its run path.
+In a workspace, the `[libraries]` of the top `Fracht.toml` decides for every member, as `[conan]` and `[profile]` do; a member's own `[libraries]` is ignored with a warning, and its `library = "shared"` still counts. A member that is shared in the build of another member is a shared library in its own build too, so its programs and tests load it. It is one file: with `shared = ["core"]`, `build/dev/core/lib/libcore.so.1` is what the programs and tests of `core` load, and what the programs and tests of `app` load, through their run path `build/dev/core/lib`. `fracht bundle -p app` ships that file. Where `app` builds `core` otherwise, with other features or a higher `cxx-std`, `app` loads its own build of it from `build/dev/core/as-<hash>/lib/`; see [Members that use each other]({{< relref "reference/workspaces.md#members-that-use-each-other" >}}). Where the tests of `core` need it in another form, they load `build/dev/core/test/lib/libcore.so.1`, which no other member does.
 
 ## In a bundle
 
