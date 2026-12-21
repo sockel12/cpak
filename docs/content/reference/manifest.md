@@ -433,7 +433,7 @@ openssl = { version = "3", optional = true }
 
 - An optional dependency that no feature switches on is an error, and so is `optional` under `[dev-dependencies]`.
 - `Fracht.lock` holds an optional dependency of the package you build even while no feature switches it on: the lockfile is resolved as if every feature of that package were on, with the dev-dependencies, so that `--features` never changes it. Of a dependency's optional dependencies, it holds those that a feature somebody asks for switches on. Versions do not depend on features.
-- Only what a build needs is downloaded; `fracht fetch` and `fracht vendor` take everything in `Fracht.lock`.
+- Only what a build needs is downloaded; `fracht fetch` and `fracht vendor` take everything in `Fracht.lock`. A `git` or `url` dependency is the exception, as fracht needs its manifest to lock it: it is cloned or downloaded when it enters `Fracht.lock`, and later builds take it from the cache in `~/.fracht`, also with `--offline`. An optional `git` or `url` dependency of a dependency that no feature switches on is neither locked nor fetched.
 - A package built with CMake finds with `find_package` only the dependencies that are switched on.
 
 ## [target]
@@ -476,7 +476,7 @@ The key of a target table is `cfg(` followed by one condition and `)`, in quotes
 | `any(<condition>, …)` | at least one condition in the list holds; `any()` never holds |
 | `not(<condition>)` | the one condition does not hold |
 
-Conditions nest, the items of a list are separated by commas, and a comma after the last item is allowed.
+Conditions nest up to 64 levels of `all`, `any` and `not`, the items of a list are separated by commas, and a comma after the last item is allowed.
 
 | Key | Values |
 |---|---|

@@ -1,7 +1,9 @@
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::fakecc::{CMake, ClangTools, Toolchain};
@@ -126,6 +128,41 @@ impl Cmd {
         }
     }
 
+    /// Starts the command and returns while it runs, to wait for what it
+    /// prints with [`Running::wait_for_stderr`].
+    #[track_caller]
+    pub fn spawn(mut self) -> Running {
+        let mut child = self
+            .command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|error| panic!("cannot run {:?}: {error}", self.command));
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let stdout = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.read_to_string(&mut text);
+            text
+        });
+        let stderr = BufReader::new(child.stderr.take().expect("piped stderr"));
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in stderr.lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Running {
+            command: format!("{:?}", self.command),
+            child,
+            stdout,
+            lines,
+            stderr: String::new(),
+        }
+    }
+
     #[track_caller]
     pub fn assert(mut self) -> Assert {
         let output = self
@@ -138,6 +175,46 @@ impl Cmd {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         }
+    }
+}
+
+/// A command started by [`Cmd::spawn`].
+pub struct Running {
+    command: String,
+    child: Child,
+    stdout: JoinHandle<String>,
+    lines: Receiver<String>,
+    stderr: String,
+}
+
+impl Running {
+    /// Waits up to a minute for a line on stderr that has `text`.
+    #[track_caller]
+    pub fn wait_for_stderr(&mut self, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(line) = self.lines.recv_timeout(left) else {
+                panic!("{} printed no line with `{text}`; stderr:\n{}", self.command, self.stderr);
+            };
+            self.stderr.push_str(&line);
+            self.stderr.push('\n');
+            if line.contains(text) {
+                return;
+            }
+        }
+    }
+
+    /// Waits for the command to end.
+    #[track_caller]
+    pub fn finish(mut self) -> Assert {
+        let status = self.child.wait().unwrap_or_else(|error| panic!("{error}"));
+        for line in self.lines.iter() {
+            self.stderr.push_str(&line);
+            self.stderr.push('\n');
+        }
+        let stdout = self.stdout.join().unwrap_or_default();
+        Assert { command: self.command, status, stdout, stderr: self.stderr }
     }
 }
 

@@ -191,7 +191,7 @@ pub fn resolve<E: std::error::Error + 'static>(
             Ok(Resolution { packages, candidates })
         }
         Err(PubGrubError::NoSolution(tree)) => {
-            Err(ResolveError::NoSolution { explanation: explain::explain(&tree, &catalog) })
+            Err(ResolveError::NoSolution { explanation: explain::explain(tree, &catalog) })
         }
         Err(
             PubGrubError::ErrorRetrievingDependencies { source, .. }

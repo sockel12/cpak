@@ -167,7 +167,7 @@ fn a_root_without_cxx_std_cannot_build_cxx_dependencies() {
 }
 
 #[test]
-fn a_c_library_whose_only_cxx_is_its_tests_fits_an_older_cxx_project() {
+fn a_c_library_whose_only_cxx_is_its_tests_and_programs_fits_an_older_cxx_project() {
     let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
                     [dependencies]\nzlib = \"1\"\ncheck = { path = \"../check\" }\n";
     let p = package("app").file("Fracht.toml", manifest).build();
@@ -176,6 +176,7 @@ fn a_c_library_whose_only_cxx_is_its_tests_fits_an_older_cxx_project() {
         .written_in_c("99")
         .cxx_std("17")
         .file("tests/zlib_test.cpp", "#include <gtest/gtest.h>\n")
+        .file("src/main.cpp", "int main() {}\n")
         .publish(&p);
     p.write(
         "../check/Fracht.toml",
@@ -184,6 +185,7 @@ fn a_c_library_whose_only_cxx_is_its_tests_fits_an_older_cxx_project() {
     p.write("../check/include/check.h", "int check(void);\n");
     p.write("../check/src/check.c", "int check(void) { return 1; }\n");
     p.write("../check/tests/check_test.cpp", "#include <gtest/gtest.h>\n");
+    p.write("../check/src/bin/tool.cpp", "int main() {}\n");
 
     let gcc = p.install(fakecc::gcc("13.2.0"));
     p.fracht("build").toolchain(&gcc).assert().success();

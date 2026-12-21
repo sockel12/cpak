@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use fracht_core::c_std::{CStd, CYear};
@@ -128,7 +129,7 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         .map(|file| file.contents.clone());
     let (to_write, left_out): (Vec<TemplateFile>, Vec<TemplateFile>) = rendered
         .into_iter()
-        .filter(|file| !dir.join(&file.path).exists())
+        .filter(|file| fs::symlink_metadata(dir.join(&file.path)).is_err())
         .partition(|file| !code.keeps_out(&file.path));
     check_name(&name, &to_write)?;
     let written = scaffold::write(&dir, &to_write, mode)?;
@@ -201,7 +202,7 @@ fn extend_gitignore(dir: &Path, wanted: &[u8]) -> crate::Result<Option<String>> 
         extended.push_str(line);
         extended.push('\n');
     }
-    fsx::write(&path, extended)?;
+    fsx::replace(&path, extended)?;
     Ok(Some(missing.join(", ")))
 }
 
@@ -296,7 +297,7 @@ fn package_name(dir: &Path, explicit: Option<&str>) -> crate::Result<PackageName
 
 fn existing_manifest(dir: &Path) -> crate::Result<Option<Manifest>> {
     let path = dir.join(brand::MANIFEST_FILE);
-    if !path.exists() {
+    if fs::symlink_metadata(&path).is_err() {
         return Ok(None);
     }
     let manifest = Manifest::parse(&fsx::read_to_string(&path)?)

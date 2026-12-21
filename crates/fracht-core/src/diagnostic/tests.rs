@@ -377,3 +377,22 @@ fn source_lines_after_context_without_a_required_from_line_stay_text() {
     let text = "In file included from a.cpp:1:\n    1 | x\n";
     assert_eq!(read_sample(text), [Item::Text(text.into())]);
 }
+
+#[test]
+fn a_very_long_line_of_places_is_read_at_once() {
+    let line = "1:2:".repeat(50_000);
+    assert_eq!(line.len(), 200_000);
+    let started = std::time::Instant::now();
+    let items = read(&format!("{line}\n"), Path::new("/work"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    assert_eq!(joined(&items), format!("{line}\n"));
+    assert!(items.iter().all(|item| matches!(item, Item::Text(_))));
+}
+
+#[test]
+fn a_stray_escape_does_not_swallow_the_lines_after_it() {
+    let text = "a.cpp:1:2: warning: x\x1b]8;;broken\nnext line\nb.cpp:3:4: error: y\n";
+    assert_eq!(without_escapes(text), "a.cpp:1:2: warning: x\nnext line\nb.cpp:3:4: error: y\n");
+    assert_eq!(without_escapes("a\x1b[31\nb\n"), "a\nb\n");
+    assert_eq!(without_escapes("a\x1b]0;title"), "a");
+}

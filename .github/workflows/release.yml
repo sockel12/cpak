@@ -21,6 +21,15 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, to see whether main contains the tagged commit.
+          fetch-depth: 0
+      - name: Check that the tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the tag $GITHUB_REF_NAME is on commit $GITHUB_SHA, which is not on main; merge it into main and tag a commit of main"
+            exit 1
+          fi
       - run: rustup toolchain install
       - name: Check that the tag names the version in Cargo.toml
         id: version

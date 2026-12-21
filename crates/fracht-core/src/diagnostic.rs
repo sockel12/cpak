@@ -78,8 +78,13 @@ pub fn without_escapes(text: &str) -> String {
         }
         match chars.next() {
             // CSI: parameters, then one final byte from @ to ~.
+            // An escape never reaches over the end of its line.
             Some('[') => {
                 for c in chars.by_ref() {
+                    if c == '\n' {
+                        plain.push(c);
+                        break;
+                    }
                     if ('@'..='~').contains(&c) {
                         break;
                     }
@@ -89,6 +94,10 @@ pub fn without_escapes(text: &str) -> String {
             Some(']') => {
                 while let Some(c) = chars.next() {
                     if c == '\x07' {
+                        break;
+                    }
+                    if c == '\n' {
+                        plain.push(c);
                         break;
                     }
                     if c == '\x1b' && chars.peek() == Some(&'\\') {
@@ -287,17 +296,21 @@ fn located<'a>(line: &'a str, cwd: &Path) -> Option<Line<'a>> {
             Some((column, rest)) => (Some(column), rest),
             None => (None, rest),
         };
-        let file = cwd.join(&line[..at]).to_string_lossy().into_owned();
-        let place = Place { file, line: number, column };
+        // The path is built only for a place that counts: a long line of
+        // `1:2:3:…` would otherwise copy its whole prefix at every colon.
+        let place = || {
+            let file = cwd.join(&line[..at]).to_string_lossy().into_owned();
+            Place { file, line: number, column }
+        };
         if let Some(text) = rest.strip_prefix(' ') {
             for (word, severity) in SEVERITIES {
                 if let Some(text) = text.strip_prefix(word) {
-                    return Some(Line::Header { place, severity, text });
+                    return Some(Line::Header { place: place(), severity, text });
                 }
             }
         }
         if rest.starts_with("  ") && !rest.trim().is_empty() {
-            return Some(Line::Instantiation { place, text: rest });
+            return Some(Line::Instantiation { place: place(), text: rest });
         }
     }
     None

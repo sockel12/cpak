@@ -147,6 +147,18 @@ fn mistakes_in_target_tables_are_errors_on_every_target() {
 }
 
 #[test]
+fn a_condition_nested_too_deep_is_an_error_not_a_crash() {
+    let p = app();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let nested = format!("cfg({}unix{})", "not(".repeat(20_000), ")".repeat(20_000));
+    p.write("Fracht.toml", &format!("{APP}\n[target.'{nested}'.build]\ndefines = [\"X\"]\n"));
+    p.fracht("build").toolchain(&gcc).assert().failure().stderr_has(
+        "conditions are nested more than 64 deep; \
+         write the condition with fewer levels of `all`, `any` and `not`",
+    );
+}
+
+#[test]
 fn package_tree_and_doctor_need_no_compiler_for_target_tables() {
     let p = app();
     p.fracht("package --list")

@@ -18,7 +18,6 @@ This page lists what fracht does not do.
 ## Manifest
 
 - **Features only add, one set per package per build.** [Features]({{< relref "reference/manifest.md#features" >}}) cannot exclude each other, and a package cannot be built with two sets of features in one program. There are no weak dependency features (`dep?/feature`), no implicit features named after optional dependencies, no `required-features` for programs, and `--features` names features of the package you build only, not `<dependency>/<feature>`.
-- **Optional `git` and `url` dependencies of path dependencies are fetched anyway.** fracht reads the manifests of path, `git` and `url` dependencies before it knows which features are on, so it clones or downloads such a dependency even where no feature switches it on. It does not build it. Registry dependencies are downloaded only when needed.
 - **Dependencies cannot be conditional.** `[target.'cfg(…)']` tables change `[build]` and `[exports]`, not `[dependencies]` or `[dev-dependencies]`. A dependency is resolved, locked and built on every system.
 - **No workspaces.** One `Fracht.toml` is one package.
 - **No examples, benchmarks or build scripts.** A package has programs (`src/main.cpp`, `src/bin/`, `[[bin]]`) and test programs (`tests/`, `[[test]]`), nothing else.
@@ -36,7 +35,7 @@ This page lists what fracht does not do.
 - **One version per package.** Conflicts are errors.
 - **No shared builds.** Every package compiles its dependencies, including googletest, in its own `build/`. Only downloads and unpacked sources are shared.
 - **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`. A `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.zip` or plain `.tar` is reported by its format.
-- **Archives are unpacked in memory.** A package archive from a registry may unpack to 512 MiB. The upstream archive of a recipe and the archive of a `url` dependency, both pinned by `sha256`, may unpack to 4 GiB, but fracht holds the download and its unpacked files in memory at once, so on a 32-bit system the real limit is lower.
+- **Archives are unpacked in memory.** A package archive from a registry may unpack to 512 MiB and hold 100000 entries, directories and links included. The upstream archive of a recipe and the archive of a `url` dependency, both pinned by `sha256`, may unpack to 4 GiB and hold 1000000 entries, but fracht holds the download and its unpacked files in memory at once, so on a 32-bit system the real limit is lower.
 - **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
 - **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
 - **One real CMake library** (fmt 10.2.1) has been built through a recipe.
