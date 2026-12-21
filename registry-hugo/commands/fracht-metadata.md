@@ -1,0 +1,129 @@
+# fracht metadata
+
+> Print the package, its programs and its test programs as JSON.
+
+Print the package, its programs and its test programs as JSON.
+
+## Synopsis
+
+```text
+fracht metadata [OPTIONS]
+```
+
+## Description
+
+`fracht metadata` prints one JSON object on standard output, followed by a newline, for editors and other tools. It reads `Fracht.toml`, the package's files and `Fracht.lock`, and nothing else: it does not look for a compiler, does not use the network, and writes nothing, neither `build/` nor `Fracht.lock` nor the home directory.
+
+A manifest that cannot be read, or files that the [layout rules](https://sockel12.github.io/fracht/guide/package-layout.md) cannot arrange, such as two `src/main.*`, are an error, printed to standard error as by every command; standard output then stays empty. The include rule and the directories `include/`, `src/` and `tests/` are left to `fracht build`. An unreadable `Fracht.lock` is only a warning: the output leaves out `dependencies`.
+
+```json
+{
+  "format": 1,
+  "fracht": "0.4.0",
+  "package": {
+    "name": "hello",
+    "version": "0.1.0",
+    "directory": "/home/you/hello",
+    "manifest": "/home/you/hello/Fracht.toml",
+    "cxx-std": "17"
+  },
+  "build": {
+    "profile": "dev",
+    "directory": "/home/you/hello/build/dev",
+    "compile-commands": "/home/you/hello/build/compile_commands.json"
+  },
+  "programs": [
+    {
+      "name": "hello",
+      "path": "/home/you/hello/build/dev/bin/hello",
+      "sources": ["src/main.cpp"]
+    }
+  ],
+  "tests": [
+    {
+      "name": "hello",
+      "path": "/home/you/hello/build/dev/bin/hello-tests",
+      "sources": ["tests/hello_test.cpp"],
+      "googletest": true
+    }
+  ],
+  "dependencies": [
+    { "name": "googletest", "version": "1.18.0", "source": "builtin" }
+  ]
+}
+```
+
+Keys are in kebab-case. A key whose value is unknown or not set is left out; no value is `null`. Paths are absolute, except `sources`. Lists keep their order from one run to the next.
+
+## Format
+
+`format` is `1`. It is raised when a key changes its meaning or disappears. New keys do not raise it, so a reader should ignore keys it does not know.
+
+| Key | Value |
+|---|---|
+| `format` | The version of this format, a number. |
+| `fracht` | The version of fracht, such as `0.4.0`. |
+| `package.name` | The package's name. |
+| `package.version` | The package's version. |
+| `package.directory` | The directory of `Fracht.toml`. |
+| `package.manifest` | The path of `Fracht.toml`. |
+| `package.cxx-std` | `cxx-std` as the manifest spells it, such as `17` or `gnu17`. Left out if the manifest has none. |
+| `package.c-std` | `c-std` as the manifest spells it, such as `11` or `gnu11`. Left out if the manifest has none. |
+| `package.features` | The [`[features]`](https://sockel12.github.io/fracht/reference/manifest.md#features) table as the manifest writes it: each feature with the entries it lists, such as `"tls"`, `"dep:openssl"` or `"curl/ssl"`. Left out if the package declares none. |
+| `build.profile` | `dev`, or `release` with `--release`. |
+| `build.target` | The triple given with `--target`. Left out without `--target`: then the target is the compiler's, which this command does not ask. |
+| `build.directory` | The [output directory](https://sockel12.github.io/fracht/reference/build-output.md) of that profile and target: `build/<profile>`, or `build/target/<triple>/<profile>`. |
+| `build.compile-commands` | The path of `build/compile_commands.json`. It may not exist yet. |
+| `build.features` | The features that are on with the same `--features`, `--all-features` and `--no-default-features`, sorted, including those that others list. Left out if the package declares none. |
+| `programs` | The programs, in the order `fracht run` lists them: the one of `src/main.*` first, then those of `src/bin/` by name, then those of `[[bin]]` in the order of the manifest. Empty if there are none. |
+| `programs[].name` | What `fracht run --bin <name>` takes. The program of `src/main.*` has the package's name. |
+| `programs[].path` | Where a build with the same `--release` and `--target` puts the program. The file may not exist yet. |
+| `programs[].sources` | Its source files, relative to `package.directory`, with `/`. |
+| `tests` | The test programs, in the order `fracht test` runs them: the default one first, if `tests/` has sources that no `[[test]]` claims, then those of `[[test]]` in the order of the manifest. Empty if there are none. |
+| `tests[].name` | What `fracht test --test <name>` takes. The default test program has the package's name. |
+| `tests[].path` | Where `fracht test` with the same `--release` and `--target` puts the test program. The file may not exist yet. |
+| `tests[].sources` | Its source files, relative to `package.directory`, with `/`. |
+| `tests[].googletest` | `true` if `fracht test` passes its filter to this program as `--gtest_filter`: `googletest` is one of the package's `[dependencies]` or `[dev-dependencies]`. |
+| `dependencies` | The packages `Fracht.lock` records, by name, dependencies of dependencies included. Left out if there is no `Fracht.lock`, if it cannot be read, or if it lacks a dependency that the manifest names or records a version that the manifest's requirement does not accept; a build would then change it. An empty list if the manifest has no dependencies. |
+| `dependencies[].name` | The package's name. |
+| `dependencies[].version` | The version that `Fracht.lock` records. |
+| `dependencies[].source` | `source` as `Fracht.lock` spells it: `builtin`, the name of a registry, `url+<url>` or `git+<url>`. Left out for a path dependency. |
+
+`sources` are the files compiled on every system: `exclude` under `[build]` applies, `exclude` under a [`[target.'cfg(…)']`](https://sockel12.github.io/fracht/reference/manifest.md#target) table does not, since whether it applies depends on the compiler's target. A program whose files such a table leaves out entirely is still listed.
+
+`fracht metadata` does not resolve dependencies, so `dependencies` can be out of date in ways that only a resolution shows, such as a package that the manifest no longer needs and `Fracht.lock` still records. `fracht build` brings `Fracht.lock` up to date.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--release` | Give the paths of the release build, in build/release. |
+| `--target <TRIPLE>` | Give the paths of a build for this target, in `build/target/<TRIPLE>`. It must be a triple that `fracht build --target` accepts; its compiler is not looked for. |
+| `--features <FEATURES>` | Switch on these [features](https://sockel12.github.io/fracht/reference/manifest.md#features) of the package, separated by commas or spaces. May be given more than once. |
+| `--all-features` | Switch on every feature of the package. |
+| `--no-default-features` | Leave the package's `default` feature off. |
+| `-v, --verbose` | Show the commands that are run. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview](https://sockel12.github.io/fracht/commands/index.md).
+
+## Examples
+
+```console
+$ fracht metadata
+```
+
+Prints the package with the paths of the dev build.
+
+```console
+$ fracht metadata --release --target x86_64-linux-musl
+```
+
+Prints the paths of the release build for `x86_64-linux-musl`.
+
+## See also
+
+- [`fracht test`](https://sockel12.github.io/fracht/commands/fracht-test.md)
+- [`fracht compdb`](https://sockel12.github.io/fracht/commands/fracht-compdb.md)
+- [Build output and caches](https://sockel12.github.io/fracht/reference/build-output.md)

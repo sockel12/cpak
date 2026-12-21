@@ -1,0 +1,61 @@
+# Limitations
+
+> What fracht does not do.
+
+This page lists what fracht does not do.
+
+## Platforms and toolchains
+
+- **No Windows.** fracht looks for `c++`, `g++` or `clang++` and recognizes only GCC, Clang and Apple Clang. A Visual C++ compiler is rejected.
+- **No shared libraries.** Everything is built as static libraries. You cannot produce or consume a `.so` or `.dylib` as a package.
+- **Cross compilers are not provided.** [`--target`](https://sockel12.github.io/fracht/reference/compiler-and-standard.md#cross-compiling) uses a cross compiler found in `PATH` or named by `CXX`; fracht does not download one. `fracht run` and `fracht test` cannot run a program for another processor, unless the system has an emulator registered for it.
+- **The target is given on the command line only.** There is no setting for it in a configuration file or the environment, and no `cfg(…)` condition on the C library, such as musl or glibc.
+- **A target is compared by processor, operating system and C library.** The C library is compared only when the triple names one (`musl…` or `gnu…`), and only these two are known. A compiler whose triple claims another C library than it uses, such as the `musl-gcc` wrapper, which reports the GNU triple, is refused for a musl target; name it with `CC` and build without `--target`.
+- **macOS release binaries are not notarized.**
+- **The language server needs a 64-bit build and, on Linux, CentOS 7 or newer.** [`fracht lsp`](https://sockel12.github.io/fracht/commands/fracht-lsp.md#where-it-is-available) is left out of the i686 binary. On x86_64 it is tested on the CentOS 7 kernel, 3.10; on older 64-bit systems it is not supported, and arm64 is not tested on an old kernel.
+
+## Manifest
+
+- **Features only add, one set per package per build.** [Features](https://sockel12.github.io/fracht/reference/manifest.md#features) cannot exclude each other, and a package cannot be built with two sets of features in one program. There are no weak dependency features (`dep?/feature`), no implicit features named after optional dependencies, no `required-features` for programs, and `--features` names features of the package you build only, not `<dependency>/<feature>`.
+- **Optional `git` and `url` dependencies of path dependencies are fetched anyway.** fracht reads the manifests of path, `git` and `url` dependencies before it knows which features are on, so it clones or downloads such a dependency even where no feature switches it on. It does not build it. Registry dependencies are downloaded only when needed.
+- **Dependencies cannot be conditional.** `[target.'cfg(…)']` tables change `[build]` and `[exports]`, not `[dependencies]` or `[dev-dependencies]`. A dependency is resolved, locked and built on every system.
+- **No workspaces.** One `Fracht.toml` is one package.
+- **No examples, benchmarks or build scripts.** A package has programs (`src/main.cpp`, `src/bin/`, `[[bin]]`) and test programs (`tests/`, `[[test]]`), nothing else.
+- **No dependencies per program.** Every program links the whole library and all `[dependencies]`; every test program also all `[dev-dependencies]`.
+- **No generated headers.** There is no `configure_file`: a package learns its name, version and directory only through the [placeholders](https://sockel12.github.io/fracht/reference/manifest.md#placeholders) in its defines and flags.
+- **The tests of a test program share one process.** fracht runs each test program once; googletest runs its tests one after the other in that process.
+- **Tests cannot find a built program.** fracht tells a test program nothing about where the package's programs are. A test that runs one has to know the path `build/<profile>/bin/<name>` itself.
+- **No C++20 modules.** Only `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` and `.CPP` files are compiled.
+- **Conditions know four systems and four processors.** `os` is Linux, macOS, Windows or FreeBSD, `arch` is x86, x86_64, ARM or AArch64. On any other target only negations such as `not(windows)` hold.
+- **Flags are not translated.** `flags` and `link-flags` reach the compiler as written. fracht does not check whether the compiler accepts them.
+- **No `[patch]` or override** for the requirements of a dependency. If a dependency asks for a version that does not fit, use another version of it, a path dependency of your own, or a recipe.
+
+## Dependencies and recipes
+
+- **One version per package.** Conflicts are errors.
+- **No shared builds.** Every package compiles its dependencies, including googletest, in its own `build/`. Only downloads and unpacked sources are shared.
+- **Recipes take `.tar.gz` sources only** and have no patches. The same holds for `url` dependencies: only `.tar.gz`. A `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.zip` or plain `.tar` is reported by its format.
+- **Archives are unpacked in memory.** A package archive from a registry may unpack to 512 MiB. The upstream archive of a recipe and the archive of a `url` dependency, both pinned by `sha256`, may unpack to 4 GiB, but fracht holds the download and its unpacked files in memory at once, so on a 32-bit system the real limit is lower.
+- **No git submodules.** fracht exports the tree with `git archive`, which leaves them out.
+- **CMake recipes name their libraries.** `exports.libs` must match what the project installs. fracht does not discover them. CMake builds run one at a time.
+- **In a CMake build, an exported flag or a flag of the profile cannot contain a space.** fracht joins `exports.flags`, `exports.link-flags` and the profile's lists with spaces into the toolchain file, so `${package-dir}` of a package in a directory with a space breaks there. See [Recipes](https://sockel12.github.io/fracht/reference/recipes.md).
+- **One real CMake library** (fmt 10.2.1) has been built through a recipe.
+- **A published package may depend only on registry packages.**
+
+## Registries
+
+- **No signing** of packages or index files. Integrity rests on the SHA-256 checksums in the index and in `Fracht.lock`.
+- **`fracht publish` does not build or test** the package. It packs it and checks the manifest.
+- **Direct-storage publishing narrows, but does not close,** the window in which two simultaneous publishes or yanks of one package lose an index line, on hosts that ignore conditional writes. See [several publishers](https://sockel12.github.io/fracht/reference/registry-hosting.md#several-publishers).
+- **The registry server speaks plain HTTP with bearer tokens only.** It has no accounts and no per-package permissions: every token can publish and yank everything.
+- **GitHub hosting is not tested** against a real installation; Artifactory OSS and Gitea are, in one version each. See [Registry hosting](https://sockel12.github.io/fracht/reference/registry-hosting.md).
+- **`ca-bundle` replaces** the built-in root certificates. It does not add to them.
+- **Credentials go only to the origin of the registry's `index`,** and only if you named that origin in `credentials.toml`, `FRACHT_REGISTRY_<NAME>_INDEX` or your own `config.toml`. Archives that need credentials must be on that origin, and a mirror of a private registry must be configured as its `index`.
+
+## Commands
+
+- **JSON from few commands.** [`fracht metadata`](https://sockel12.github.io/fracht/commands/fracht-metadata.md) prints the package as JSON, and `build`, `test --no-run`, `tidy` and `compdb` print their messages as JSON with `--message-format json`; see [JSON messages](https://sockel12.github.io/fracht/reference/message-format.md). The messages of other commands are for people. `build/compile_commands.json` and `fracht package --index-line` are the other machine-readable outputs.
+- **Compiler messages are read from text.** fracht reads GCC's and Clang's `file:line:column: severity: message` form; it does not ask compilers for JSON or SARIF, which the old compilers fracht supports do not offer. There are no machine-applicable fixes.
+- **The cache is cleaned all at once.** `~/.fracht` holds downloaded archives, index copies, unpacked sources and git clones, and it grows. It holds no build output. [`fracht cache clean`](https://sockel12.github.io/fracht/commands/fracht-cache.md) removes all of them; no command removes only what is old or unused.
+- **No `search`, `login` or `install`.** Edit `config.toml` and `credentials.toml`, or set an environment variable.
+- **`description`, `license` and `upstream-version`** in `[package]` are read, and no command uses them yet.

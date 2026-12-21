@@ -1,0 +1,125 @@
+# Build output and caches
+
+> What is in build/ and in the fracht home, and what you can delete.
+
+This page lists the files fracht writes in a package and in its home directory.
+
+## In the package
+
+Everything fracht writes into a package is in `build/`, except `Fracht.lock` and `vendor/`. Everything fracht compiles is in `build/`, including the dependencies. fracht writes only the entries shown here, and `fracht clean` removes only these; other files in `build/`, such as a CMake project in `build/cmake/`, are yours.
+
+```text
+build/
+├── .lock            # held while a command uses build/
+├── compile_commands.json
+├── dev/             # or release/
+│   ├── bin/         # programs and test programs
+│   ├── lib/         # lib<name>.a
+│   ├── obj/         # <package>/<path>.o and .d files
+│   ├── cmake/       # <package>/: build tree and install prefix of a CMake package
+│   ├── fingerprint/
+│   ├── deps/        # <name>-<version>-<hash>/, one per dependency and set of features
+│   └── test/        # lib/, obj/, cmake/, fingerprint/ of what the tests need in another form
+├── target/
+│   └── <triple>/    # one per --target, as written
+│       └── dev/     # or release/, laid out as build/dev/
+└── package/         # archives made by `fracht package`
+```
+
+| Path below `build/<profile>/` | Contents |
+|---|---|
+| `bin/` | The programs: `<name>` of `src/main.cpp`, and one named after each program of `src/bin/` and each `[[bin]]`. The test programs: `<name>-tests` of the tests that no `[[test]]` claims, and `<name>-<test>-tests` for each `[[test]]`. |
+| `lib/`, `obj/`, `cmake/`, `fingerprint/` | The output of the package itself, of path dependencies and of vendored packages. An object file is named after its source, `obj/<package>/<path>.o`, so two programs with a `util.cpp` each in their own directory get two objects. |
+| `deps/<name>-<version>-<hash>/` | The output of one dependency whose source cannot change, with its own `lib/`, `obj/`, `cmake/` and `fingerprint/`. |
+| `test/` | The package itself and path dependencies as the tests need them where that differs from the build; see [Features](https://sockel12.github.io/fracht/reference/build-output.md#features). Laid out like `lib/`, `obj/`, `cmake/` and `fingerprint/` above. |
+
+With `--target <triple>`, everything the compiler makes goes to `build/target/<triple>/<profile>/` instead of `build/<profile>/`, dependencies included, so builds for different targets share nothing and do not invalidate each other. `compile_commands.json` stays in `build/` and describes the most recent build, with or without `--target`. One `.lock` serves all of them.
+
+The `dev` profile uses `-O0 -g`. `--release` uses `-O2 -DNDEBUG` and no `-g`. Change either, or add defines, flags and link flags such as a sanitizer, in [the manifest](https://sockel12.github.io/fracht/reference/manifest.md#profiledev-and-profilerelease).
+
+`fracht build --dry-run` prints the commands of a full build, whether or not it is up to date:
+
+```console
+$ fracht build --dry-run
+/usr/bin/c++ -std=c++17 -O0 -g -Wall -Wextra -iquote /home/you/hello/include -iquote /home/you/hello/src -MD -MF ... -c /home/you/hello/src/hello.cpp -o ...
+/usr/bin/ar rcs /home/you/hello/build/dev/lib/libhello.a ...
+/usr/bin/c++ -std=c++17 -O0 -g -Wall -Wextra ... -c /home/you/hello/src/main.cpp -o ...
+/usr/bin/c++ ... /home/you/hello/build/dev/lib/libhello.a -o /home/you/hello/build/dev/bin/hello
+```
+
+It still resolves dependencies, so it may read the index and download sources.
+
+## Incremental builds
+
+Every step records a fingerprint: a hash of the command line and the compiler, and the size and modification time of every input, including the headers the compiler reports. A step runs again when its output is missing, its command changed or an input changed. A step whose input steps ran again always runs again. An input that changed in the last two seconds is compared by content.
+
+A package that CMake builds is built again when any of its files outside `build/` changes, or when a file is added or removed. CMake then decides itself what to do. The packages that use it are linked again, but their sources are compiled again only if a header they include changed: the compiler reports the installed headers each source reads.
+
+Steps run in parallel, `-j N` at a time. Warnings of a successful compile are printed under the step. When a step fails, fracht prints its output and the list of failed steps.
+
+The fingerprint also keeps what the step printed, and lives as long as the step's output is valid: a step that runs again replaces it, and `fracht clean` removes it. A step that is up to date prints it again after the steps that ran, under a `Fresh` line, in the order of the build plan, so a warning stays in sight on every build until the source that causes it changes:
+
+```console
+$ fracht build
+       Fresh hello src/main.cpp
+/home/you/hello/src/main.cpp:2:9: warning: unused variable 'x' [-Wunused-variable]
+    2 |     int x;
+      |         ^
+1 warning generated.
+    Finished dev profile in 0.01s
+```
+
+With `--message-format json`, the same output comes as JSON lines; see [JSON messages](https://sockel12.github.io/fracht/reference/message-format.md). A package that CMake builds shows its output only when a step fails or with `-v`, also when repeated.
+
+Two fracht processes never build in the same `build/` at once. The second prints `Blocking waiting for another build of this directory` and waits. `fracht clean`, and `fracht compdb` and `fracht tidy` while they write `compile_commands.json`, wait the same way.
+
+## Dependencies
+
+Every package compiles its dependencies itself, once per profile. Nothing that is compiled is shared between packages, so the built-in googletest is compiled in every package that has tests. Only the downloads and the unpacked sources are shared, in [the home directory](https://sockel12.github.io/fracht/reference/build-output.md#the-home-directory).
+
+A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings, including the profile's `defines`, `flags` and `link-flags`, and the exact dependencies with the place each comes from and the features that are on for each. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
+
+Path dependencies and vendored packages are built directly in `build/<profile>/`, because their source can change. No two packages of a build have the same name, so `obj/<package>/` and `cmake/<package>/` are unambiguous.
+
+## Features
+
+Every package is built with one set of [features](https://sockel12.github.io/fracht/reference/manifest.md#features) per build. `fracht build` and `fracht run` use the set that the package's `[dependencies]` reach; `fracht test` uses the set that its `[dependencies]` and `[dev-dependencies]` reach, with the same features of the package itself. The two differ where a dev-dependency asks for more features of a package that the program uses too.
+
+A package that gets the same features in both sets, and whose dependencies are the same in both, is built once and serves both. Every other package that both sets reach is built twice:
+
+- A dependency whose source cannot change gets a second `deps/<name>-<version>-<hash>/`, because the hash covers the features.
+- The package itself and path dependencies get their second form in `build/<profile>/test/`. A package that the build needs in another form because one of its dependencies differs counts too: the package itself, whenever any of its dependencies differs.
+
+The programs link the first form, the test programs the second. Neither overwrites the other, so `fracht build` after `fracht test` compiles nothing that `fracht build` compiled before, and the other way round. A package that only the tests reach is built in its usual place.
+
+`build/compile_commands.json` lists each source once: the sources of the library and the programs as `fracht build` compiles them, the test sources as `fracht test` does.
+
+## The home directory
+
+`~/.fracht`, or the directory named by `FRACHT_HOME`.
+
+| Path | Contents |
+|---|---|
+| `config.toml` | User settings. See [Configuration](https://sockel12.github.io/fracht/reference/configuration.md). |
+| `credentials.toml` | Tokens and passwords. |
+| `templates/` | User [templates](https://sockel12.github.io/fracht/reference/templates.md). |
+| `registry/<name>/` | Per registry: `config.json`, `index/` (copies of index files) and `archives/` (downloaded archives). |
+| `src/<registry>/<name>-<version>-<checksum>/` | Unpacked packages of a registry, named with the first 32 hexadecimal digits of the archive's SHA-256. The built-in googletest is in `src/builtin/`. |
+| `src/url/<sha256>/` | Unpacked `url` dependencies. |
+| `src/upstream/` | Downloaded sources of recipes. |
+| `src/git/<key>-<commit>/` | Exported trees of git dependencies. |
+| `git/<key>/` | Bare clones of git repositories. |
+
+Each of `registry/`, `src/` and `git/` holds a file `.fracht-cache`, written when fracht created the directory. [`fracht cache clean`](https://sockel12.github.io/fracht/commands/fracht-cache.md) removes only directories that have it or that are empty.
+
+An archive is unpacked into a directory `<name>.partial-<process id>` next to its place and then renamed, one process at a time; the file `<name>.lock` next to it is the lock. A failed unpack removes its partial directory, and one that a killed process left behind is removed the next time the same archive is unpacked. A git repository is cloned the same way into `git/<key>.partial-<process id>`, under the lock `git/<key>.lock`, which a fetch into the clone holds too. A clone that is not a usable repository is removed and cloned again. Several fracht processes can therefore share one home directory.
+
+Every unpacked directory is named after the archive, checksum or commit it came from, so a registry that serves a different archive under a version it served before gets unpacked anew, and the build uses what `Fracht.lock` records.
+
+The home directory holds no build output. A build reads the unpacked sources and never changes them: objects, libraries and the build trees of CMake are written to the package's `build/`.
+
+## Cleaning up
+
+`fracht clean` removes the build output of the package: `build/dev/`, `build/release/`, `build/target/`, `build/package/`, `build/compile_commands.json` and `build/.lock`. It removes `build/` itself only if nothing else is left in it, so a CMake project or any other file of yours below `build/` stays. If a build is running, `clean` waits until it has finished. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and says so; if it is a file, `clean` stops with an error, as a build does. The next build compiles the package and its dependencies again.
+
+[`fracht cache clean`](https://sockel12.github.io/fracht/commands/fracht-cache.md) removes `registry/`, `src/` and `git/` from the home directory and keeps `config.toml`, `credentials.toml` and `templates/`. You can also delete any of the three directories by hand. fracht downloads and unpacks again what it needs. After that, a build usually compiles the dependencies again, because the unpacked sources are new files.

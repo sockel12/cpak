@@ -1,0 +1,108 @@
+# Specifying dependencies
+
+> Dependency forms, requirement syntax and how versions are chosen.
+
+This page describes the forms of a dependency in `Fracht.toml`, the syntax of version requirements, and how fracht chooses versions.
+
+## Forms
+
+| Source | Example |
+|---|---|
+| Default registry | `fmt = "10.2"` |
+| Named registry | `fmt = { version = "10.2", registry = "company" }` |
+| Directory | `mylib = { path = "../mylib" }` |
+| Directory with a requirement | `mylib = { path = "../mylib", version = "1" }` |
+| Git tag | `mylib = { git = "https://example.com/mylib.git", tag = "v1.2.0" }` |
+| Git commit | `mylib = { git = "https://example.com/mylib.git", rev = "9f2c1ab" }` |
+| Git branch | `mylib = { git = "https://example.com/mylib.git", branch = "main" }` |
+| Git with a requirement | `mylib = { git = "...", tag = "v1.2.0", version = "1" }` |
+| Archive | `mylib = { url = "https://example.com/mylib-1.0.tar.gz", sha256 = "<64 hex digits>" }` |
+| With features | `curl = { version = "8", features = ["http2"], default-features = false }` |
+| Optional | `openssl = { version = "3", optional = true }` |
+
+`fracht add` writes these forms for you.
+
+Rules:
+
+- A table needs `version`, `path`, `git` or `url`. `path`, `git` and `url` exclude each other.
+- `optional`, `features` and `default-features` combine with every form; see [Features of dependencies](https://sockel12.github.io/fracht/reference/manifest.md#features-of-dependencies) and [Optional dependencies](https://sockel12.github.io/fracht/reference/manifest.md#optional-dependencies). `optional` is for `[dependencies]` only. The rules below leave them out.
+- `registry` combines only with `version`.
+- `path` combines only with `version`. A relative path starts at the directory of the manifest that names it.
+- `git` needs exactly one of `tag`, `rev` or `branch`, and combines only with `version`. `Fracht.lock` records the commit together with the reference, as in `git+https://example.com/mylib.git?tag=v1.2.0#<commit>`. A branch moves only on `fracht update`. A changed `tag`, `rev` or `branch` takes effect on the next build, and `--locked` refuses it and names both references. fracht runs the `git` program and does not fetch submodules.
+- `url` needs `sha256` and nothing else. The archive is a `.tar.gz` that contains a fracht package: a `Fracht.toml` at its top level or in a single top-level directory. It may unpack to at most 4 GiB. Upstream source archives belong in a [recipe](https://sockel12.github.io/fracht/reference/recipes.md).
+- A `version` next to `path` or `git` is checked against the package found there. Without one, any version is accepted.
+- A published package may depend only on registry packages.
+- No package may depend on itself, directly or through others. fracht names the cycle, such as `cy1 → cy2 → cy1`. Unlike Cargo, this includes a development dependency that depends on your package: the libraries of a test program are linked in one order, so such a library would come before the one it needs.
+
+## Requirements
+
+Requirements use Cargo's syntax.
+
+| Requirement | Matches |
+|---|---|
+| `"1.2"`, `"^1.2"` | At least 1.2.0, below 2.0.0 |
+| `"~1.2.3"` | At least 1.2.3, below 1.3.0 |
+| `"~1.8"` | At least 1.8.0, below 1.9.0 |
+| `">=1.12, <2"` | Both comparisons hold |
+| `"=1.4.0"` | Exactly 1.4.0 |
+| `"*"` | Any version |
+
+A pre-release such as `2.0.0-rc.1` matches only a requirement that itself names a pre-release.
+
+## How versions are chosen
+
+The whole dependency graph uses one version of each package. fracht picks the newest versions that satisfy every requirement in the graph. It passes over:
+
+- yanked versions, unless `Fracht.lock` already names them;
+- versions whose `cxx-std` is newer than the standard of your package.
+
+A locked version is kept as long as it satisfies every requirement, until `fracht update`.
+
+Features do not choose versions. The graph is resolved as if every feature of your package were on, with the dev-dependencies, so `--features` never changes `Fracht.lock`. An optional dependency of a dependency takes part only if a feature that somebody asks for switches it on. A feature asked of a version that does not declare it is an error once the versions are chosen, not a reason to choose another version.
+
+A dependency needs the same or an older standard than your package. A package set to C++17 never uses a version that needs C++20, and falls back to an older version if the requirement allows it.
+
+## Conflicts
+
+If no combination works, `fracht` explains why. Here `b` depends on `a ^1`, `c` depends on `a ^2`, and the package depends on both:
+
+```text
+error: no combination of versions satisfies every requirement
+Because c 1.0.0 depends on a ^2 and b 1.0.0 depends on a ^1, b 1.0.0 is incompatible with c 1.0.0.
+And because app depends on b ^1.0.0 and c ^1.0.0, the dependencies of app cannot be satisfied.
+```
+
+Other causes:
+
+```text
+Because app depends on a ^3 and a has no matching version (available: 1.0.0, 2.0.0), the dependencies of app cannot be satisfied.
+
+Because b 1.0.0 depends on a ^1 and a 1.0.0 was yanked, b 1.0.0 cannot be used.
+
+Because app depends on nn ^0.1 and nn 0.1.0 requires C++20, but the project is set to C++17, the dependencies of app cannot be satisfied.
+```
+
+```text
+error: `zzz` was not found in any source
+```
+
+To resolve a conflict, change a requirement, use another version of a dependency, or point to your own copy with `path`. fracht has no `[patch]` table.
+
+## Which registry
+
+1. A dependency with `registry = "name"` uses that registry.
+2. A dependency without it uses `default`.
+3. A dependency listed by a package in a registry, with no `registry` of its own, comes from the registry of that package.
+4. A package pinned to `path`, `git` or `url` never asks a registry.
+
+A build takes each package name from one registry. If two packages want a name from different registries, fracht stops and names both:
+
+```text
+error: `secretlib` is wanted from two registries: from `company` by internal 1.0.0, and from `default` by aaa-pub 1.0.0
+  a build takes each name from one registry only, and fracht does not guess which one is meant
+  to choose, give `secretlib` a registry in Fracht.toml: secretlib = { version = "...", registry = "company" }
+```
+
+A `registry` on the dependency in your own `Fracht.toml` decides for every package that only implies a registry. A registry that another package names explicitly, in its manifest or its index line, is never overridden; if it disagrees with yours, the build stops.
+
+Naming a registry that `config.toml` does not define is an error. The built-in googletest is offered under `default` only.

@@ -1,0 +1,79 @@
+# fracht run
+
+> Build and run one of the package's programs.
+
+Build and run one of the package's programs.
+
+## Synopsis
+
+```text
+fracht run [OPTIONS] [--bin <NAME>] [-- <ARGS>...]
+```
+
+## Description
+
+`fracht run` builds the package and all its programs, and runs `build/<profile>/bin/<name>`. Arguments after `--` go to the program. The exit code of the program is the exit code of `fracht run`; a program ended by a signal gives 128 plus its number (see [exit codes](https://sockel12.github.io/fracht/commands/index.md#exit-codes)).
+
+The program starts in the directory `fracht run` was started in, or in the one given with `-C`; not in the package's root unless that is where you are. A program that opens files by relative paths finds them there.
+
+With one program, whether it comes from `src/main.cpp`, `src/bin/` or a `[[bin]]`, `fracht run` runs it. With several, `--bin <name>` chooses one; the program of `src/main.cpp` has the package's name. Without `--bin`, the command fails and lists the names:
+
+```text
+error: package `app` has several programs: app, pack, zip, pe_pack
+  choose one with `fracht run --bin <name>`
+```
+
+A package without any program has nothing to run, and the command fails.
+
+With `--target`, the program is `build/target/<triple>/<profile>/bin/<name>`. If this machine cannot execute it, the error says that it was built for that target and where it is; see [Cross compiling](https://sockel12.github.io/fracht/reference/compiler-and-standard.md#cross-compiling).
+
+## Options
+
+| Option | Description |
+|---|---|
+| `[ARGS]...` | Arguments for the program |
+| `--bin <NAME>` | The program to run, if the package has several. |
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--release` | Build with optimizations, into build/release. |
+| `-j, --jobs <N>` | Number of parallel jobs; defaults to the number of CPUs. |
+| `-v, --verbose` | Show the commands that are run. |
+| `--locked` | Fail if Fracht.lock would have to change. |
+| `--target <TRIPLE>` | Build for this target with its cross compiler `<TRIPLE>-g++`, into `build/target/<TRIPLE>`. |
+| `--features <FEATURES>` | Switch on these [features](https://sockel12.github.io/fracht/reference/manifest.md#features) of the package, separated by commas or spaces. May be given more than once. |
+| `--all-features` | Switch on every feature of the package. |
+| `--no-default-features` | Leave the package's `default` feature off. |
+| `--offline` | Use only what is already on this machine; never touch the network. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview](https://sockel12.github.io/fracht/commands/index.md).
+
+## Examples
+
+```console
+$ fracht run
+```
+
+Builds and runs the program.
+
+```console
+$ fracht run --bin zip -- archive.zip
+```
+
+Runs the program `zip`, from `src/bin/zip.cpp`.
+
+```console
+$ fracht run --release -- --input data.txt
+```
+
+Runs the release build with arguments.
+
+```console
+$ fracht run -C ../tool
+```
+
+Runs the package in `../tool`.
+
+## See also
+
+- [`fracht build`](https://sockel12.github.io/fracht/commands/fracht-build.md)
+- [Building and running](https://sockel12.github.io/fracht/guide/building.md)

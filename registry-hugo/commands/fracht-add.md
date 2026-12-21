@@ -1,0 +1,92 @@
+# fracht add
+
+> Add a dependency to Fracht.toml.
+
+Add a dependency to Fracht.toml.
+
+## Synopsis
+
+```text
+fracht add [OPTIONS] <PACKAGE>
+```
+
+## Description
+
+`fracht add` adds a dependency to `[dependencies]`, or to `[dev-dependencies]` with `--dev`, resolves the dependencies and writes `Fracht.lock`. If resolution fails, the manifest is restored.
+
+`PACKAGE` is a name or `name@requirement`. Without a requirement, fracht writes the newest version that is not yanked, not a pre-release and does not need a newer C++ standard than your package.
+
+`--path`, `--git` and `--url` select another source. They exclude each other, and `--registry` combines with none of them. `--git` needs exactly one of `--tag`, `--rev` or `--branch`. `--url` needs `--sha256`.
+
+`--features` and `--no-default-features` write [`features` and `default-features = false`](https://sockel12.github.io/fracht/reference/manifest.md#features-of-dependencies); a feature the package does not declare fails the resolution, and the manifest is restored. `--optional` makes the dependency [optional](https://sockel12.github.io/fracht/reference/manifest.md#optional-dependencies) and, unless a feature already lists `dep:<name>`, adds a feature named after it that switches it on.
+
+## Options
+
+| Option | Description |
+|---|---|
+| `<PACKAGE>` | Package to add, optionally with a requirement: fmt or fmt@10.2 |
+| `-C, --directory <DIR>` | Run as if started in this directory. |
+| `--dev` | Add to [dev-dependencies]: needed for the tests only. |
+| `--registry <NAME>` | Take the package from this registry instead of the default one. |
+| `-v, --verbose` | Show the commands that are run. |
+| `--path <DIR>` | Take the package from a directory. |
+| `--git <URL>` | Take the package from a git repository; needs --tag, --rev or --branch. |
+| `--tag <TAG>` | Git tag to use with `--git`. |
+| `--rev <REV>` | Git commit to use with `--git`. |
+| `--branch <BRANCH>` | Git branch to use with `--git`; the commit it points to now is locked. |
+| `--url <URL>` | Take the package from an archive; needs --sha256. |
+| `--sha256 <HEX>` | SHA-256 of the archive, as 64 hexadecimal digits. Required with `--url`. |
+| `--features <FEATURES>` | Features of the package to switch on, separated by commas or spaces. May be given more than once. |
+| `--no-default-features` | Leave the package's `default` feature off. |
+| `--optional` | Switch the package on only through a feature, which is added with its name. Not with `--dev`. |
+| `--offline` | Use only what is already on this machine; never touch the network. |
+| `-h, --help` | Print help. |
+
+The options `-C`, `-v` and `-h` are described on the [command overview](https://sockel12.github.io/fracht/commands/index.md).
+
+## Examples
+
+```console
+$ fracht add fmt@10.2
+```
+
+Adds `fmt` with the requirement `10.2`.
+
+```console
+$ fracht add googletest-extras --dev
+```
+
+Adds a development dependency.
+
+```console
+$ fracht add mylib --path ../mylib
+```
+
+Adds a directory dependency.
+
+```console
+$ fracht add mylib --git https://example.com/mylib.git --tag v1.2.0
+```
+
+Adds a git dependency at a tag.
+
+```console
+$ fracht add openssl@3 --optional
+       Added openssl to [dependencies]
+note: the feature `openssl` under [features] switches it on: `fracht build --features openssl`
+```
+
+Adds `openssl = { version = "3", optional = true }` and the feature `openssl = ["dep:openssl"]`.
+
+```console
+$ fracht add curl --features http2 --no-default-features
+```
+
+Adds `curl = { version = "…", features = ["http2"], default-features = false }`.
+
+## See also
+
+- [`fracht remove`](https://sockel12.github.io/fracht/commands/fracht-remove.md)
+- [`fracht update`](https://sockel12.github.io/fracht/commands/fracht-update.md)
+- [Dependencies](https://sockel12.github.io/fracht/guide/dependencies.md)
+- [Specifying dependencies](https://sockel12.github.io/fracht/reference/specifying-dependencies.md)

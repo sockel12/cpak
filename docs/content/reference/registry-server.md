@@ -90,7 +90,7 @@ The server refuses to start if other users can write to the data directory or to
 error: other users can write to `/var/lib/fracht-registry` (mode 775), so they could change what the registry serves; take that away with `chmod go-w /var/lib/fracht-registry`
 ```
 
-The directories the server creates itself are never writable by group or others, whatever the umask.
+The directories the server creates itself, the data directory included, are never writable by group or others, whatever the umask. A directory you make yourself with a umask of 002, the default for users on RHEL, CentOS and Fedora, is writable by its group and needs `chmod go-w` once.
 
 While it runs, the server holds a lock on `fracht-registry.lock` in the data directory, which also holds its process id. A second server on the same directory would lose index lines, so it refuses to start:
 
