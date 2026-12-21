@@ -84,12 +84,13 @@ The server checks that the archive is valid, by the same rules as clients, that 
 | Status | Meaning |
 |---|---|
 | 201 | Published. |
-| 400 | The archive or its manifest is invalid; the name or version in the URL is invalid or longer than 64 characters; the upload ended early. The body says why. |
+| 400 | The archive or its manifest is invalid; the archive unpacks to more than four times the upload limit; the name or version in the URL is invalid or longer than 64 characters; the upload ended early. The body says why. |
 | 401 | Missing or wrong token, with `WWW-Authenticate: Bearer`. Also the answer to every API request if the server has no token. |
 | 405 | Wrong method. `Allow` names the right ones. |
 | 409 | The version exists; versions are immutable. Or the package is new and its name differs from an existing package only by `-` and `_`. |
 | 411 | No `Content-Length`. Chunked uploads are not supported. |
 | 413 | The archive is larger than 64 MiB. |
+| 503 | The server is taking in as many uploads as it can and none finished within 30 seconds. `Retry-After` says when to try again. |
 | 500 | The server failed. Its log has the reason. |
 
 ```text
@@ -119,7 +120,7 @@ The host decides what is guaranteed. If it honors `If-Match` and `If-None-Match:
 
 The registry URL in `config.toml` is therefore `{base-url}/index/`. `HEAD` works like `GET`. Paths are matched exactly: a wrong layout, `..`, an encoded `/` or a file name that does not agree with the name and version is a 404. Reads need no token unless the server runs with `--require-token-for-reads`, which makes them answer 401 too. The token check comes before the path is looked at, so a client without a token learns nothing about what exists.
 
-Other answers: 431 for a request line and headers larger than 16 KiB, 400 for a malformed request, 501 for `Transfer-Encoding`, 505 for anything but HTTP/1.0 and 1.1.
+Other answers: 431 for a request line and headers larger than 16 KiB, 400 for a malformed request, 501 for `Transfer-Encoding`, 505 for anything but HTTP/1.0 and 1.1, and 503 with `Retry-After` when the server has too many connections open (see its [limits]({{< relref "reference/registry-server.md#limits" >}})). A request line and headers that take longer than 5 seconds to arrive get no answer; the connection is closed.
 
 ## Authentication
 

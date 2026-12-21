@@ -12,6 +12,9 @@ impl TestDir {
         let dir = std::env::temp_dir().join("fracht-registry-unit").join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        // The storage refuses a directory that others can write to, which a umask of 002 would give.
+        #[cfg(unix)]
+        fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         Self(dir)
     }
 
