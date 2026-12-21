@@ -534,7 +534,7 @@ One compiler builds the package and all its dependencies, so the target tables o
 The keys mean what they mean in `[build]`, `[build.cmake]`, `[build.test]` and `[exports]`, and are checked the same way. [Placeholders](#placeholders) are replaced after the tables that hold have been added. Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]` and the dependencies:
 
 ```text
-`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build` and `exports`
+`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports` and `system-dependencies`
   dependencies are the same on every system; declare them under [dependencies]
 ```
 

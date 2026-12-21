@@ -11,6 +11,7 @@ use super::tables::{DEFINES, FLAGS, LINK_FLAGS};
 use super::{Lists, Manifest, Table};
 use crate::name::{LibName, SystemLib};
 use crate::path::RelativePath;
+use crate::pkg_config::{ModuleName, SystemDependency};
 use crate::placeholder::Expandable;
 use crate::target::{Cfg, CfgFacts};
 
@@ -30,6 +31,8 @@ pub struct TargetTable {
     pub cfg: Cfg,
     pub build: TargetBuild,
     pub exports: TargetExports,
+    /// Added to `[system-dependencies]`, replacing an entry of the same name.
+    pub system_dependencies: BTreeMap<ModuleName, SystemDependency>,
 }
 
 /// The keys of `[build]` that can be conditional; all of them add to it.
@@ -64,6 +67,7 @@ pub struct TargetExports {
 struct TargetSettings {
     build: TargetBuild,
     exports: TargetExports,
+    system_dependencies: BTreeMap<ModuleName, SystemDependency>,
 }
 
 conditional_table!(
@@ -72,7 +76,7 @@ conditional_table!(
         "package", "dependencies", "dev-dependencies", "profile", "tools", "source", "target",
         "features"
     ],
-    { "build" => build, "exports" => exports }
+    { "build" => build, "exports" => exports, "system-dependencies" => system_dependencies }
 );
 conditional_table!(
     TargetBuild, ".build",
@@ -134,8 +138,9 @@ impl<'de> Deserialize<'de> for Targets {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Targets, A::Error> {
                 let mut tables = Vec::new();
                 while let Some(cfg) = map.next_key_seed(Condition)? {
-                    let TargetSettings { build, exports } = map.next_value()?;
-                    tables.push(TargetTable { cfg, build, exports });
+                    let TargetSettings { build, exports, system_dependencies } =
+                        map.next_value()?;
+                    tables.push(TargetTable { cfg, build, exports, system_dependencies });
                 }
                 Ok(Targets(tables))
             }
@@ -173,6 +178,7 @@ impl Manifest {
             exports.lists.extend(&more_exports.lists);
             exports.system_libs.extend(more_exports.system_libs.iter().cloned());
             exports.libs.extend(more_exports.libs.iter().cloned());
+            manifest.system_dependencies.extend(table.system_dependencies.clone());
         }
         manifest
     }
@@ -300,6 +306,30 @@ defines = [\"WIN\"]
     }
 
     #[test]
+    fn conditional_system_dependencies_add_to_and_replace_the_unconditional_ones() {
+        let manifest = parse_with(
+            "[features]\ngui = []\n[system-dependencies]\nzlib = \"1\"\nssl = \"1\"\n\
+             [target.'cfg(os = \"linux\")'.system-dependencies]\nuuid = \"*\"\nssl = \"3\"\n\
+             [target.'cfg(feature = \"gui\")'.system-dependencies]\nQt6Widgets = \"6\"\n",
+        )
+        .unwrap();
+        let entries = |manifest: &Manifest| {
+            let entries = manifest.system_dependencies.iter();
+            entries
+                .map(|(name, dependency)| format!("{name} {}", dependency.version))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(entries(&on(&manifest, LINUX_GCC)), ["ssl ^3", "uuid *", "zlib ^1"]);
+        assert_eq!(entries(&on(&manifest, MAC_CLANG)), ["ssl ^1", "zlib ^1"]);
+        assert_eq!(
+            entries(&with(&manifest, MAC_CLANG, &["gui"])),
+            ["Qt6Widgets ^6", "ssl ^1", "zlib ^1"]
+        );
+        let error = parse_with("[target.'cfg(unix)'.system-dependencies]\nz = 1\n").unwrap_err();
+        assert!(error.to_string().contains("a version requirement such as"), "{error}");
+    }
+
+    #[test]
     fn conditional_sources_add_to_the_sources_of_a_recipe() {
         let manifest = parse_with(
             "[build]\nsources = [\"src/*.c\"]\n\
@@ -339,14 +369,14 @@ defines = [\"WIN\"]
             (
                 "[target.'cfg(unix)'.dependencies]\nfmt = \"10\"\n",
                 5,
-                "`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build` and `exports`\n  \
+                "`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports` and `system-dependencies`\n  \
                  dependencies are the same on every system; declare them under [dependencies]",
             ),
             ("[target.'cfg(unix)'.dev-dependencies]\n", 5, "declare them under [dev-dependencies]"),
             (
                 "[target.'cfg(unix)'.profile.release]\nopt-level = 3\n",
                 5,
-                "`profile` cannot be made conditional; [target.'cfg(…)'] takes `build` and `exports`",
+                "`profile` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports` and `system-dependencies`",
             ),
             (
                 "[target.'cfg(unix)'.build]\nsystem = \"cmake\"\n",
@@ -383,7 +413,7 @@ defines = [\"WIN\"]
             (
                 "[target.'cfg(unix)'.export]\n",
                 5,
-                "unknown key `export` under [target.'cfg(…)']; it takes `build` and `exports`",
+                "unknown key `export` under [target.'cfg(…)']; it takes `build`, `exports` and `system-dependencies`",
             ),
             (
                 "[target.'cfg(os = \"mac\")'.build]\n",
