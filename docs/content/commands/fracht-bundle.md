@@ -141,6 +141,8 @@ error: `bin/app` in the bundle would be a file, the program `app`, and a directo
   give one of them another `to` under [[bundle.copy]]
 ```
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht bundle` bundles one member: the one it runs in, or the one `-p` names. Its bundle is `build/<profile>/<member>/bundle/`.
+
 ## Options
 
 | Option | Description |
@@ -155,6 +157,8 @@ error: `bin/app` in the bundle would be a file, the program `app`, and a directo
 | `--all-features` | Switch on every feature of the package. |
 | `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
+| `-p, --package <NAME>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), act on this member; may be given more than once. |
+| `--workspace` | In a workspace, act on every member. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

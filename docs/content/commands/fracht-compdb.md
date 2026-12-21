@@ -19,6 +19,8 @@ fracht compdb [OPTIONS]
 
 A package with [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) steps has their sources in the file, below `build/<profile>/generated/`. `fracht compdb` runs the steps, of the package and its dependencies, so that those files and the generated headers exist when clangd reads them; it compiles nothing. A tool that is not found is an error, and the file is not written.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), there is one `build/compile_commands.json` at the top. It describes the members selected, and keeps the entries of the other members from before.
+
 ## Options
 
 | Option | Description |
@@ -34,6 +36,8 @@ A package with [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}})
 | `--all-features` | Switch on every feature of the package. |
 | `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
+| `-p, --package <NAME>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), act on this member; may be given more than once. |
+| `--workspace` | In a workspace, act on every member. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

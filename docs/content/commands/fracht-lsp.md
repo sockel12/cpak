@@ -23,7 +23,7 @@ fracht lsp [--stdio]
 | `config.toml` | In a directory named `.fracht`, such as a package's `.fracht/config.toml`, and in the [home directory]({{< relref "reference/build-output.md#the-home-directory" >}}) (`FRACHT_HOME`, or `~/.fracht`). |
 | `credentials.toml` | In a directory named `.fracht` and in the home directory. fracht itself reads only the home's. |
 
-Files are recognized by their path; the language the editor gives them does not matter. Any other file gets no diagnostics and empty answers. Answers come from the text in the editor, saved or not, and each file stands for itself: workspace folders play no part.
+Files are recognized by their path; the language the editor gives them does not matter. Any other file gets no diagnostics and empty answers. Answers come from the text in the editor, saved or not, and each file stands for itself: the editor's workspace folders play no part. The manifest of a member of a fracht [workspace]({{< relref "reference/workspaces.md" >}}) is checked with the values it takes from the top manifest on disk, and a top manifest without `[package]` is checked as one.
 
 ### What it offers
 

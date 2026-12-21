@@ -1,0 +1,190 @@
+---
+title: Workspaces
+weight: 15
+summary: Several packages under one top manifest, with one Fracht.lock and one build/.
+---
+A workspace is a set of packages, its members, that share one `Fracht.lock` and one `build/` directory. A dependency that several members use is resolved once, to one version, and compiled once. The `Fracht.toml` at the top of the workspace has a `[workspace]` table that lists the members.
+
+```text
+shop/
+├── Fracht.toml        # [workspace]
+├── Fracht.lock        # one for every member
+├── build/             # one for every member
+├── app/
+│   └── Fracht.toml    # [package] name = "app"
+└── libs/
+    ├── geometry/
+    │   └── Fracht.toml
+    └── text/
+        └── Fracht.toml
+```
+
+```toml
+# shop/Fracht.toml
+[workspace]
+members = ["app", "libs/*"]
+
+[workspace.package]
+version = "0.4.0"
+cxx-std = "17"
+
+[workspace.dependencies]
+fmt = "10"
+```
+
+```toml
+# shop/app/Fracht.toml
+[package]
+name = "app"
+version = { workspace = true }
+cxx-std = { workspace = true }
+
+[dependencies]
+geometry = { path = "../libs/geometry" }
+fmt = { workspace = true }
+```
+
+The [guide]({{< relref "guide/workspaces.md" >}}) walks through one.
+
+## The [workspace] table
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `members` | array of strings | `[]` | The directories of the members, relative to the top, with `/` between names. `*` matches any part of one name, as in `"libs/*"`. |
+| `exclude` | array of strings | `[]` | Directories below the top that are not members. Everything below an excluded directory is excluded too. |
+
+A pattern in `members` that matches a directory without a `Fracht.toml` skips it. A directory named without a pattern must have one:
+
+```text
+error: `members` under [workspace] in /src/shop/Fracht.toml names "tools/gen", but /src/shop/tools/gen has no Fracht.toml
+  create the package there with `fracht new tools/gen`, or remove the entry
+```
+
+A pattern never matches `build/`, `vendor/` or `upstream/`, which fracht writes. A member that `members` names without a pattern is a member even if `exclude` covers it. Two members cannot have the same name, since the lockfile holds one package of each name.
+
+### The top
+
+The top manifest may be a package as well, with `[package]` and its sources beside `[workspace]`; then it is a member itself. Without `[package]` it is a *virtual* top, which may only have `[workspace]`, `[conan]` and `[profile.dev]` and `[profile.release]`:
+
+```text
+error: /src/shop/Fracht.toml: TOML parse error at line 8, column 2
+  |
+8 | [build]
+  |  ^^^^^
+unknown field `build`, expected one of `workspace`, `conan`, `profile`
+
+  a Fracht.toml with [workspace] and no [package] may only have [workspace], [conan] and [profile]
+```
+
+### Finding the workspace
+
+A command looks for `Fracht.toml` in the directory it starts in and above, as in a single package. Then it looks further up for a `Fracht.toml` with `[workspace]`. If there is one, the package must be a member or excluded:
+
+```text
+error: /src/shop/tools/gen is below the workspace in /src/shop, but is neither a member nor excluded
+  add "tools/gen" to `members` under [workspace] in /src/shop/Fracht.toml, or to `exclude` there to keep it a package of its own
+```
+
+An excluded package is a package of its own, with its own `Fracht.lock` and `build/`. A workspace cannot hold another workspace:
+
+```text
+error: the workspace in /src/shop/libs/text is a member of the workspace in /src/shop
+  a workspace cannot hold another: remove [workspace] from /src/shop/libs/text/Fracht.toml, or add "libs/text" to `exclude` under [workspace] in /src/shop/Fracht.toml
+```
+
+A package that no `[workspace]` covers works as before.
+
+## The [workspace.package] table
+
+The values that members take with `key = { workspace = true }`, or `key.workspace = true`, under `[package]`:
+
+| Key | Meaning |
+|---|---|
+| `version` | As `version` under [`[package]`]({{< relref "reference/manifest.md#package" >}}). |
+| `license` | As `license`. |
+| `cxx-std` | As `cxx-std`. |
+| `c-std` | As `c-std`. |
+
+Other keys are errors. A member that takes a key the top does not set gets an error with the file and line of the member:
+
+```text
+error: /src/shop/app/Fracht.toml:4: `license` under [package] is taken from the workspace, but [workspace.package] of /src/shop/Fracht.toml has no `license`
+  add `license` under [workspace.package] there, or write the value here
+```
+
+`name` cannot be taken; each member has its own.
+
+## The [workspace.dependencies] table
+
+Dependencies written as under [`[dependencies]`]({{< relref "reference/specifying-dependencies.md" >}}), which members take with `name = { workspace = true }` under `[dependencies]` or `[dev-dependencies]`:
+
+```toml
+[workspace.dependencies]
+fmt = { version = "10", features = ["os"] }
+geometry = { path = "libs/geometry" }
+```
+
+A member may add `features`, which are added to those of the top, and `optional = true`. Any other key beside `workspace = true` is an error, and so is `optional` under `[workspace.dependencies]`, since whether a dependency is optional is each member's choice. A `path` is relative to the top; fracht rewrites it for the member.
+
+A dependency taken from the workspace is the same as if the member had written it out: `fracht package` and `fracht publish` write it out in the packaged `Fracht.toml`, with the values of `[workspace.package]`, and leave `[workspace]` out.
+
+## What the members share
+
+| What | In a workspace |
+|---|---|
+| `Fracht.lock` | One, at the top. The members are resolved together: one version of each package for all of them, whichever member a command runs in. A `Fracht.lock` in a member is not read. |
+| `build/` | One, at the top. Each member's own output is in `build/<profile>/<member>/`; the dependencies are in `build/<profile>/deps/`, shared by the members. See [Build output]({{< relref "reference/build-output.md#in-a-workspace" >}}). |
+| `compile_commands.json` | One, `build/compile_commands.json`, for the sources of every member. A build of some members keeps the entries of the others. |
+| `vendor/` | One, at the top, made by [`fracht vendor`]({{< relref "commands/fracht-vendor.md" >}}). |
+| `.fracht/config.toml` | Read from the top, next to its `Fracht.toml`. A member's own is not read. |
+| `[conan]` | Read from the top manifest only. `conan install` runs at the top, into `build/conan/`, and what it installs reaches every member. |
+| `[profile.dev]`, `[profile.release]` | Read from the top manifest only. |
+| `[tools]`, `[features]`, `[build]` and the rest | Each member's own. |
+
+A member's `[conan]` or `[profile]` table is ignored, with a warning:
+
+```text
+warning: [profile] of member `text` is ignored: in a workspace only the Fracht.toml at its top sets [profile]
+  move it to /src/shop/Fracht.toml, where it applies to every member
+```
+
+When the members need versions of a package that do not fit together, the resolution fails and names the members:
+
+```text
+error: no combination of versions satisfies every requirement
+Because text 1.0.0 depends on fmt ^9 and app 0.4.0 depends on fmt ^10, app 0.4.0 is incompatible with text 1.0.0.
+And because the workspace depends on app =0.4.0 and text =1.0.0, the dependencies of the workspace cannot be satisfied.
+```
+
+The C++ standard of a resolution is the oldest `cxx-std` among the members: a dependency version is chosen only if every member could build it. Each member is then built with its own `cxx-std`.
+
+## Which members a command acts on
+
+| Where | Without options | `-p <name>` | `--workspace` |
+|---|---|---|---|
+| At the top | Every member, also when the top is a package. | That member; `-p` may be given more than once. | Every member. |
+| In a member's directory | That member. | That member. | Every member. |
+
+`build`, `test`, `fmt`, `tidy`, `compdb` and `tree` act on the members selected. `run` needs exactly one program among them, and `bundle` exactly one member:
+
+```text
+error: the selected members of the workspace have several programs: app (member `app`), gen (member `gen`)
+  choose one with `fracht run -p <member>` or `fracht run --bin <name>`
+```
+
+`add`, `remove`, `package` and `publish` act on one member, chosen with `-p <name>` or by the directory. `fetch`, `update` and `vendor` act on the whole workspace. `clean` removes the one `build/`. `--features`, `--all-features` and `--no-default-features` need a single member, since they name features of one package:
+
+```text
+error: `--features` names features of one package, but 3 members of the workspace are selected
+  choose the member with `-p <name>`
+```
+
+Features are not unified across members: a dependency that two members use with different features is built once for each set of features. A member that depends on another member, by `path`, builds that member as a path dependency, inside its own `build/<profile>/<member>/`.
+
+## Commands that know the workspace
+
+- [`fracht new`]({{< relref "commands/fracht-new.md" >}}) and [`fracht init`]({{< relref "commands/fracht-init.md" >}}) say whether the new package is a member of the workspace above it, and warn when it is below one without being a member.
+- [`fracht add`]({{< relref "commands/fracht-add.md" >}}) writes `name = { workspace = true }` when `[workspace.dependencies]` has the dependency and no version or source is given.
+- [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) has a `workspace` object; at a virtual top, only that.
+- [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) shows the workspace and its members.
+- [`fracht lsp`]({{< relref "commands/fracht-lsp.md" >}}) knows the workspace tables and checks a member's manifest with what it takes from the top.

@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
+Tables: `[package]`, `[workspace]`, `[workspace.package]`, `[workspace.dependencies]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
 
 ## [package]
 
@@ -55,7 +55,11 @@ fmt = "10.2"
 mylib = { path = "../mylib" }
 ```
 
-The forms of a dependency, the rules for combining keys and the choice of versions are in [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}}).
+The forms of a dependency, the rules for combining keys and the choice of versions are in [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}}). In a member of a workspace, `fmt = { workspace = true }` takes the dependency from `[workspace.dependencies]`; see [Workspaces]({{< relref "reference/workspaces.md#the-workspacedependencies-table" >}}).
+
+## [workspace]
+
+`[workspace]`, `[workspace.package]` and `[workspace.dependencies]` make the manifest the top of a workspace. They are described in [Workspaces]({{< relref "reference/workspaces.md" >}}). In a member, `version`, `license`, `cxx-std` and `c-std` under `[package]` may be `{ workspace = true }`.
 
 ## [system-dependencies]
 

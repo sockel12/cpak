@@ -19,6 +19,8 @@ fracht init [OPTIONS] [PATH]
 
 The options are those of `fracht new`, except `--eject-template`.
 
+Below the top of a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht init` notes whether the package is a member, as `fracht new` does.
+
 ## Options
 
 | Option | Description |

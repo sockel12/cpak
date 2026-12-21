@@ -30,6 +30,8 @@ The program gets fracht's environment. In a package with [`[conan]`]({{< relref 
 
 With `--target`, the program is `build/target/<triple>/<profile>/bin/<name>`. If this machine cannot execute it, the error says that it was built for that target and where it is; see [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}).
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht run` builds the members selected, as `fracht build` does, and runs the one program among them; if they have several, choose with `-p <member>` or `--bin <name>`.
+
 ## Options
 
 | Option | Description |
@@ -46,6 +48,8 @@ With `--target`, the program is `build/target/<triple>/<profile>/bin/<name>`. If
 | `--all-features` | Switch on every feature of the package. |
 | `--no-default-features` | Leave the package's `default` feature off. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
+| `-p, --package <NAME>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), act on this member; may be given more than once. |
+| `--workspace` | In a workspace, act on every member. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

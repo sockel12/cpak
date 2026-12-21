@@ -55,6 +55,22 @@ $ fracht build --dry-run
 
 It still resolves dependencies, so it may read the index and download sources.
 
+## In a workspace
+
+In a [workspace]({{< relref "reference/workspaces.md" >}}) there is one `build/`, at the top, for every member. The output of each member goes to a directory of its own below the profile's, and the dependencies whose source cannot change are shared:
+
+```text
+build/
+├── compile_commands.json   # for the sources of every member
+├── conan/                  # of [conan] in the top manifest
+└── dev/                    # or release/, or target/<triple>/dev/
+    ├── app/                # bin/, lib/, obj/, fingerprint/, … of member `app`
+    ├── geometry/
+    └── deps/               # one entry per dependency and set of features, for all members
+```
+
+A member's path dependencies, other members among them, are built in its own directory. A package that is no member of any workspace keeps the layout above, without the directory of the member.
+
 ## Incremental builds
 
 Every step records a fingerprint: a hash of the command line and the compiler, and the size and modification time of every input, including the headers the compiler reports. A step runs again when its output is missing, its command changed or an input changed. A step whose input steps ran again always runs again. An input that changed in the last two seconds is compared by content. The fingerprint records the inputs as they were when the step started, so a file saved while the step runs makes it run again on the next build. For a header the step did not read last time, fracht learns of it only afterwards: if its time is after the step's start, the step runs again on the next build. An edit of such a header in the same tick of the file system's clock as the start, on some file systems the same second, goes unseen, as in Cargo.
@@ -81,7 +97,7 @@ Two fracht processes never build in the same `build/` at once. The second prints
 
 ## Dependencies
 
-Every package compiles its dependencies itself, once per profile. Nothing that is compiled is shared between packages, so the built-in googletest is compiled in every package that has tests. Only the downloads and the unpacked sources are shared, in [the home directory](#the-home-directory).
+Every package compiles its dependencies itself, once per profile. Nothing that is compiled is shared between packages, so the built-in googletest is compiled in every package that has tests. Only the downloads and the unpacked sources are shared, in [the home directory](#the-home-directory). The members of a [workspace](#in-a-workspace) share one `build/` and with it what they compile.
 
 A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings, including the profile's `defines`, `flags` and `link-flags`, and the exact dependencies with the place each comes from and the features that are on for each. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
 
@@ -126,6 +142,6 @@ The home directory holds no build output. A build reads the unpacked sources and
 
 ## Cleaning up
 
-`fracht clean` removes the build output of the package: `build/dev/`, `build/release/`, `build/target/`, `build/package/`, `build/conan/`, `build/compile_commands.json` and `build/.lock`. It removes `build/` itself only if nothing else is left in it, so a CMake project or any other file of yours below `build/` stays. If a build is running, `clean` waits until it has finished. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and says so; if it is a file, `clean` stops with an error, as a build does. The next build compiles the package and its dependencies again.
+`fracht clean` removes the build output of the package, in a workspace that of every member, wherever it runs: `build/dev/`, `build/release/`, `build/target/`, `build/package/`, `build/conan/`, `build/compile_commands.json` and `build/.lock`. It removes `build/` itself only if nothing else is left in it, so a CMake project or any other file of yours below `build/` stays. If a build is running, `clean` waits until it has finished. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and says so; if it is a file, `clean` stops with an error, as a build does. The next build compiles the package and its dependencies again.
 
 [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes `registry/`, `src/` and `git/` from the home directory and keeps `config.toml`, `credentials.toml` and `templates/`. You can also delete any of the three directories by hand. fracht downloads and unpacks again what it needs. After that, a build usually compiles the dependencies again, because the unpacked sources are new files.

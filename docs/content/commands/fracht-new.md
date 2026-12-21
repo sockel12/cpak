@@ -21,6 +21,8 @@ fracht then runs `git init` in the new directory, unless the directory lies in a
 
 `--template` selects a template from `~/.fracht/templates`. `--eject-template <DIR>` writes the built-in template to `DIR` instead of creating a package, and needs no path.
 
+Below the top of a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht new` notes that the new package is a member, or warns that it is not one and that commands in it fail until `members` or `exclude` names it.
+
 ## Options
 
 | Option | Description |

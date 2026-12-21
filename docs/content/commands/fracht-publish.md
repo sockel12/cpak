@@ -17,6 +17,8 @@ fracht publish [OPTIONS]
 
 The registry needs a token. A registry with a publish API receives the archive through it. Otherwise fracht writes the archive and the index file itself. Versions are immutable; publishing an existing version fails.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht publish` publishes the member it runs in, or the one `-p` names, packed as by `fracht package`.
+
 ## Options
 
 | Option | Description |
@@ -26,6 +28,7 @@ The registry needs a token. A registry with a publish API receives the archive t
 | `--dry-run` | Do everything except the upload. |
 | `-v, --verbose` | Show the commands that are run. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
+| `-p, --package <MEMBER>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), the member to publish; by default the member the command runs in. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).

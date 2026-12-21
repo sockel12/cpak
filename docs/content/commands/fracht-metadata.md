@@ -15,6 +15,8 @@ fracht metadata [OPTIONS]
 
 `fracht metadata` prints one JSON object on standard output, followed by a newline, for editors and other tools. It reads `Fracht.toml`, the package's files and `Fracht.lock`, and nothing else: it does not look for a compiler, does not use the network, and writes nothing, neither `build/` nor `Fracht.lock` nor the home directory.
 
+In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht metadata` describes the member it runs in, or the one `-p` names; `build.directory` is then `build/<profile>/<member>` below the top, and `compile-commands` the top's. At the top of a workspace that is no package, it describes the workspace only.
+
 A manifest that cannot be read, or files that the [layout rules]({{< relref "guide/package-layout.md" >}}) cannot arrange, such as two `src/main.*`, are an error, printed to standard error as by every command; standard output then stays empty. The include rule and the directories `include/`, `src/` and `tests/` are left to `fracht build`. An unreadable `Fracht.lock` is only a warning: the output leaves out `dependencies`.
 
 ```json
@@ -103,6 +105,12 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `generate[].problem` | Present when it was not: the message, as `fracht build` prints it. |
 | `generate[].directory` | The step's directory, `build/<profile>/generated/<package>/<name>`. |
 | `generate[].outputs` | The files the step writes in the next build, sorted. They may not exist yet. |
+| `workspace` | Present in a [workspace]({{< relref "reference/workspaces.md" >}}): the workspace the package is a member of. At a top without `[package]`, the output has only `format`, `fracht` and `workspace`. |
+| `workspace.directory` | The directory of the top `Fracht.toml`. |
+| `workspace.manifest` | The path of the top `Fracht.toml`. |
+| `workspace.build-directory` | The one `build/` of the workspace. |
+| `workspace.compile-commands` | The path of the one `build/compile_commands.json`. |
+| `workspace.members` | The members, sorted by directory: `name` and `directory` of each. |
 | `dependencies[].source` | `source` as `Fracht.lock` spells it: `builtin`, the name of a registry, `url+<url>` or `git+<url>`. Left out for a path dependency. |
 
 `sources` are the files compiled on every system: `exclude` under `[build]` applies, `exclude` under a [`[target.'cfg(…)']`]({{< relref "reference/manifest.md#target" >}}) table does not, since whether it applies depends on the compiler's target. A program whose files such a table leaves out entirely is still listed.
@@ -142,6 +150,7 @@ Apart from that, `fracht metadata` does not resolve dependencies, so `dependenci
 | `--all-features` | Switch on every feature of the package. |
 | `--no-default-features` | Leave the package's `default` feature off. |
 | `-v, --verbose` | Show the commands that are run. |
+| `-p, --package <MEMBER>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), the member to describe; by default the member the command runs in. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).
