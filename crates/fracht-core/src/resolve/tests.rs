@@ -853,6 +853,38 @@ fn a_chain_too_long_to_explain_is_cut_short_and_names_its_end() {
         project(&[("p0", "^1")]).explanation(&registry),
         "Because p10000 1.0.0 depends on nope ^1 and nope was not found in any source, \
          the dependencies of myapp cannot be satisfied through a chain of more than 256 \
-         requirements or 4096 steps, too long to explain here."
+         requirements, too long to explain here."
     );
+}
+
+/// `packages` packages of `versions` versions each, every version of one
+/// needing at least the same version of the next, and the last needing a
+/// package nobody published: every version of every package fails for the
+/// same reasons, which the proof shares.
+fn chain_to_nowhere(packages: usize, versions: usize) -> (Registry, Project) {
+    let names: Vec<String> = (0..packages).map(|i| format!("p{i}")).collect();
+    let mut registry = Registry::default();
+    for (at, name) in names.iter().enumerate() {
+        for version in 0..versions {
+            let (next, req) = match names.get(at + 1) {
+                Some(next) => (next.as_str(), format!(">={version}.0.0")),
+                None => ("nowhere", "*".to_owned()),
+            };
+            registry = registry.with(name, &format!("{version}.0.0"), &[(next, &req)]);
+        }
+    }
+    (registry, project(&[(&names[0], "*")]))
+}
+
+#[test]
+fn a_step_shared_by_several_conclusions_is_explained_once() {
+    let (registry, project) = chain_to_nowhere(8, 5);
+
+    let explanation = project.explanation(&registry);
+
+    let mut seen = BTreeSet::new();
+    for line in explanation.lines().filter(|line| !line.is_empty()) {
+        let line = line.trim_end_matches(|c: char| c.is_ascii_digit() || " ()".contains(c));
+        assert!(seen.insert(line), "explained twice: {line}\n\n{explanation}");
+    }
 }

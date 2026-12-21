@@ -87,10 +87,10 @@ Because app depends on nn ^0.1 and nn 0.1.0 requires C++20, but the project is s
 error: `zzz` was not found in any source
 ```
 
-An explanation of more than 256 requirements in a row or 4096 steps is not written out. fracht names where it ends instead:
+An explanation of more than 256 requirements in a row is not written out. fracht names where it ends instead:
 
 ```text
-Because p10000 1.0.0 depends on nope ^1 and nope was not found in any source, the dependencies of app cannot be satisfied through a chain of more than 256 requirements or 4096 steps, too long to explain here.
+Because p10000 1.0.0 depends on nope ^1 and nope was not found in any source, the dependencies of app cannot be satisfied through a chain of more than 256 requirements, too long to explain here.
 ```
 
 To resolve a conflict, change a requirement, use another version of a dependency, or point to your own copy with `path`. fracht has no `[patch]` table.
