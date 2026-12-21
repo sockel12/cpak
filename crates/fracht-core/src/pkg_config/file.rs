@@ -318,9 +318,9 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> PcFile {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pkg-config").join(name);
-        let text = std::fs::read_to_string(&path).unwrap();
-        PcFile::parse(Path::new("/pc").join(name).as_path(), &text).unwrap()
+        let text = super::super::fixture(name);
+        assert!(!text.is_empty(), "{name}");
+        PcFile::parse(Path::new("/pc").join(name).as_path(), text).unwrap()
     }
 
     #[test]

@@ -144,6 +144,34 @@ impl<'de> Deserialize<'de> for SystemDependency {
     }
 }
 
+/// Files that Conan 1 and Conan 2 generated, built in so that the tests
+/// also run where the sources are not, as on the old systems of CI.
+#[cfg(test)]
+pub(crate) fn fixture(path: &str) -> &'static str {
+    const FIXTURES: &[(&str, &str)] = &[
+        ("conan1/_fmt.pc", include_str!("../../tests/pkg-config/conan1/_fmt.pc")),
+        ("conan1/_libboost.pc", include_str!("../../tests/pkg-config/conan1/_libboost.pc")),
+        ("conan1/boost_atomic.pc", include_str!("../../tests/pkg-config/conan1/boost_atomic.pc")),
+        (
+            "conan1/boost_filesystem.pc",
+            include_str!("../../tests/pkg-config/conan1/boost_filesystem.pc"),
+        ),
+        ("conan1/boost_system.pc", include_str!("../../tests/pkg-config/conan1/boost_system.pc")),
+        ("conan1/fmt.pc", include_str!("../../tests/pkg-config/conan1/fmt.pc")),
+        ("conan1/zlib.pc", include_str!("../../tests/pkg-config/conan1/zlib.pc")),
+        ("conan2/Qt6Core.pc", include_str!("../../tests/pkg-config/conan2/Qt6Core.pc")),
+        ("conan2/Qt6Widgets.pc", include_str!("../../tests/pkg-config/conan2/Qt6Widgets.pc")),
+        (
+            "conan2/boost-filesystem.pc",
+            include_str!("../../tests/pkg-config/conan2/boost-filesystem.pc"),
+        ),
+        ("conan2/fmt-_fmt.pc", include_str!("../../tests/pkg-config/conan2/fmt-_fmt.pc")),
+        ("conan2/fmt.pc", include_str!("../../tests/pkg-config/conan2/fmt.pc")),
+        ("conan2/zlib.pc", include_str!("../../tests/pkg-config/conan2/zlib.pc")),
+    ];
+    FIXTURES.iter().find(|(name, _)| *name == path).map(|(_, text)| *text).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

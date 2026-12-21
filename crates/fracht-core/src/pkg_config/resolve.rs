@@ -583,11 +583,11 @@ mod tests {
     }
 
     fn conan(dir: &str, names: &[&str]) -> Files {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pkg-config").join(dir);
         let mut files = Files::default();
         for name in names {
-            let text = std::fs::read_to_string(fixtures.join(format!("{name}.pc"))).unwrap();
-            files = files.with(&format!("/gen/{name}.pc"), &text);
+            let text = super::super::fixture(&format!("{dir}/{name}.pc"));
+            assert!(!text.is_empty(), "{dir}/{name}.pc");
+            files = files.with(&format!("/gen/{name}.pc"), text);
         }
         files
     }
