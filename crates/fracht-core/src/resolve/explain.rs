@@ -14,7 +14,8 @@ use std::sync::Arc;
 use pubgrub::{DerivationTree, Derived, External, Map, ReportFormatter, Term, VersionSet};
 
 use super::versions::Versions;
-use super::{Catalog, Constraint, Node, Rejection};
+use super::{Catalog, Constraint, Node, Rejection, declares};
+use crate::feature::FeatureName;
 use crate::name::PackageName;
 use crate::version::{Version, VersionReq};
 
@@ -450,11 +451,19 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
             return "that requirement excludes the version it comes from".to_owned();
         }
         let declarations = self.declarations(package, dependents, dependency);
+        let lacking = self.lacking(dependency, &declarations);
+        let feature = dependency.feature.as_ref();
         let dependency = &dependency.name;
         let rejected = self.rejected(dependency, &declarations);
-        if let Some(reason) = self.rejections(dependency, &rejected) {
+        let rejections = self.rejections(dependency, &rejected);
+        if rejections.is_some() {
             self.explained.borrow_mut().entry(dependency.clone()).or_default().extend(rejected);
-            return reason;
+        }
+        let lacks =
+            feature.and_then(|feature| self.lacks(dependency, feature, &lacking, &declarations));
+        let reasons: Vec<String> = rejections.into_iter().chain(lacks).collect();
+        if !reasons.is_empty() {
+            return reasons.join(" and ");
         }
 
         let known = self.known(dependency);
@@ -481,6 +490,61 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
             ""
         };
         format!("{dependency} has no matching version ({available}{hint})")
+    }
+
+    /// The usable versions that a requirement for a feature passed over
+    /// because they do not declare it, oldest first.
+    fn lacking(&self, dependency: &Node, declarations: &[Declaration]) -> Vec<Version> {
+        let Some(listing) = self.catalog.fetched(&dependency.name) else { return Vec::new() };
+        let Some(feature) = &dependency.feature else { return Vec::new() };
+        let asks = |declaration: &Declaration, version: &Version| {
+            declaration.allows(version)
+                && declaration.requirements.iter().any(|r| matches!(r, Constraint::Declaring(_)))
+        };
+        listing
+            .usable
+            .iter()
+            .rev()
+            .filter(|candidate| !declares(candidate, feature))
+            .filter(|candidate| declarations.iter().any(|d| asks(d, &candidate.version)))
+            .map(|candidate| candidate.version.clone())
+            .collect()
+    }
+
+    fn lacks(
+        &self,
+        package: &PackageName,
+        feature: &FeatureName,
+        lacking: &[Version],
+        declarations: &[Declaration],
+    ) -> Option<String> {
+        if let [version] = lacking
+            && let Some(candidate) = self.catalog.fetched(package)?.candidate(version)
+        {
+            let declared = if candidate.features.is_empty() {
+                "it declares no features".to_owned()
+            } else {
+                format!("its features are {}", candidate.features.listed())
+            };
+            return Some(format!(
+                "{package} {version} does not declare the feature `{feature}` ({declared})"
+            ));
+        }
+        let versions = self.named_package(package, lacking, "and");
+        let mut asked = declarations.iter().flat_map(|declaration| &declaration.requirements);
+        let matching = match (asked.next(), asked.next()) {
+            (Some(Constraint::Declaring(req)), None) if *req != VersionReq::STAR => {
+                format!(" matching {req}")
+            }
+            _ => String::new(),
+        };
+        (!lacking.is_empty()).then(|| {
+            format!(
+                "no version of {package}{matching} declares the feature `{feature}` ({} {} not)",
+                versions.text,
+                versions.verb("does", "do")
+            )
+        })
     }
 
     fn declarations(
@@ -699,8 +763,12 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
                     .requirements
                     .iter()
                     .filter_map(|requirement| match requirement {
-                        Constraint::Req(req) if *req == VersionReq::STAR => None,
-                        Constraint::Req(req) => Some(req.to_string()),
+                        Constraint::Req(req) | Constraint::Declaring(req)
+                            if *req == VersionReq::STAR =>
+                        {
+                            None
+                        }
+                        Constraint::Req(req) | Constraint::Declaring(req) => Some(req.to_string()),
                         Constraint::Exactly(version) => Some(format!("={version}")),
                         Constraint::Nothing => Some("no version".to_owned()),
                     })

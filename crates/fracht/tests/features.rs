@@ -266,13 +266,11 @@ fn mistakes_in_what_is_asked_of_dependencies_are_named() {
     };
     fails(manifest.replace("net = \"1\"", "net = { version = \"1\", features = [\"tsl\"] }"))
         .stderr_has(
-            "error: `app` asks for the feature `tsl` of `net`, which `net` does not declare",
-        )
-        .stderr_has("  its features are `tls`; correct the name");
-    fails(manifest.replace("net/tls", "net/tsl")).stderr_has(
-        "error: the feature `secure` of `app` asks for the feature `tsl` of `net`, which `net` \
-         does not declare",
-    );
+            "Because app depends on net ^1 with feature `tsl` and net 1.0.0 does not declare the \
+             feature `tsl` (its features are `tls`), the dependencies of app cannot be satisfied.",
+        );
+    fails(manifest.replace("net/tls", "net/tsl"))
+        .stderr_has("net 1.0.0 does not declare the feature `tsl` (its features are `tls`)");
     fails(manifest.replace("net = \"1\"", "net = { version = \"1\", default-features = false }"))
         .stderr_has("error: `app` switches off the default features of `net`, which has none")
         .stderr_has("  `net` declares no feature `default`; remove `default-features = false` from the dependency");
@@ -367,7 +365,7 @@ fn add_writes_features_and_makes_an_optional_dependency_switchable() {
     p.fracht("add ssl --optional --features x")
         .assert()
         .failure()
-        .stderr_has("error: `app` asks for the feature `x` of `ssl`, which `ssl` does not declare");
+        .stderr_has("ssl 3.0.0 does not declare the feature `x` (it declares no features)");
     p.fracht("add ssl --optional --no-default-features")
         .assert()
         .failure()
@@ -423,4 +421,30 @@ fn a_cmake_option_follows_a_feature() {
     assert!(cmake.configurations().last().unwrap().has("-DGREET_SHOUT=ON"));
     p.fracht("build --no-default-features").toolchain(&gcc).cmake(&cmake).assert().success();
     assert!(cmake.configurations().last().unwrap().has("-DGREET_SHOUT=OFF"));
+}
+
+#[test]
+fn an_older_version_that_declares_a_requested_feature_is_chosen() {
+    let p = package("app")
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+             [dependencies]\nnet = { version = \"1\", features = [\"tls\"] }\n",
+        )
+        .build();
+    registry()
+        .package("net", "1.0.0")
+        .manifest_tables("[features]\ntls = []\n")
+        .package("net", "1.1.0")
+        .package("net", "1.2.0")
+        .publish(&p);
+
+    p.fracht("tree").assert().success().stdout_has("└── net 1.0.0 (default) features: tls");
+
+    p.write("Fracht.toml", &p.read("Fracht.toml").replace("\"1\"", "\"^1.1\""));
+    p.fracht("tree").assert().failure().stderr_has(
+        "Because app depends on net ^1.1 with feature `tls` and no version of net matching ^1.1 \
+         declares the feature `tls` (net 1.1.0 and 1.2.0 do not), the dependencies of app \
+         cannot be satisfied.",
+    );
 }

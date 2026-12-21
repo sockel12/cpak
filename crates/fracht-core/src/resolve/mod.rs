@@ -8,9 +8,10 @@
 //! Features take part as packages of their own: `a` with the feature `tls`
 //! is a node that exists in the version of `a` that is chosen and depends on
 //! what `tls` switches on, so that an optional dependency is chosen only if
-//! a feature that somebody asks for switches it on. A feature that a version
-//! does not declare switches on nothing; asking for it is reported once the
-//! versions are chosen.
+//! a feature that somebody asks for switches it on. A version that does not
+//! declare a feature that a dependent asks for cannot be chosen for that
+//! dependent. Every version counts as declaring `default`, as in Cargo: one
+//! without it switches nothing on by default.
 
 mod explain;
 #[cfg(test)]
@@ -166,10 +167,18 @@ impl fmt::Display for Node {
     }
 }
 
+/// Whether `candidate` has `feature`, which every version has of `default`.
+fn declares(candidate: &Candidate, feature: &FeatureName) -> bool {
+    feature.as_str() == feature::DEFAULT || candidate.features.contains(feature.as_str())
+}
+
 /// The versions one node allows of another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Constraint {
     Req(VersionReq),
+    /// The versions that match and declare the feature of the node it
+    /// constrains.
+    Declaring(VersionReq),
     /// A feature exists only in the version of its package.
     Exactly(Version),
     /// A version that excludes itself.
@@ -179,7 +188,7 @@ enum Constraint {
 impl Constraint {
     fn allows(&self, version: &Version) -> bool {
         match self {
-            Self::Req(req) => req.matches(version),
+            Self::Req(req) | Self::Declaring(req) => req.matches(version),
             Self::Exactly(exact) => exact == version,
             Self::Nothing => false,
         }
@@ -376,7 +385,7 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         let name = &requirement.name;
         let default = requirement.default_features.then(|| self.default_of(name)).transpose()?;
         let default = default.flatten();
-        let features = requirement.features.iter().chain(wanted).chain(&default);
+        let asked = requirement.features.iter().chain(wanted);
         if *name == node.name {
             // A version either satisfies a requirement on its own package or
             // can never be used. Deciding that here keeps self-references out
@@ -385,8 +394,12 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
                 requirements.push((Node::package(name.clone()), Constraint::Nothing));
                 return Ok(());
             }
+            if asked.clone().any(|feature| !declares(candidate, feature)) {
+                requirements.push((Node::package(name.clone()), Constraint::Nothing));
+                return Ok(());
+            }
             let itself = Constraint::Exactly(candidate.version.clone());
-            for feature in features {
+            for feature in asked.chain(&default) {
                 let feature = Node::feature(name.clone(), feature.clone());
                 if feature != *node {
                     requirements.push((feature, itself.clone()));
@@ -394,10 +407,14 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
             }
             return Ok(());
         }
-        let constraint = Constraint::Req(requirement.req.clone());
-        requirements.push((Node::package(name.clone()), constraint.clone()));
-        for feature in features {
-            requirements.push((Node::feature(name.clone(), feature.clone()), constraint.clone()));
+        let req = &requirement.req;
+        requirements.push((Node::package(name.clone()), Constraint::Req(req.clone())));
+        for feature in asked {
+            let feature = Node::feature(name.clone(), feature.clone());
+            requirements.push((feature, Constraint::Declaring(req.clone())));
+        }
+        if let Some(default) = default {
+            requirements.push((Node::feature(name.clone(), default), Constraint::Req(req.clone())));
         }
         Ok(())
     }
@@ -409,15 +426,15 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         Ok(declares.then(|| feature::DEFAULT.parse().ok()).flatten())
     }
 
-    fn matching(
-        &self,
-        name: &PackageName,
-        constraint: &Constraint,
-    ) -> Result<Versions, ResolveError<E>> {
-        let listing = self.listing(name)?;
+    fn matching(&self, node: &Node, constraint: &Constraint) -> Result<Versions, ResolveError<E>> {
+        let listing = self.listing(&node.name)?;
         let mut member = vec![false; listing.published.versions().len()];
         for (candidate, at) in listing.usable.iter().zip(&listing.usable_at) {
-            member[*at] = constraint.allows(&candidate.version);
+            member[*at] = constraint.allows(&candidate.version)
+                && match (constraint, &node.feature) {
+                    (Constraint::Declaring(_), Some(feature)) => declares(candidate, feature),
+                    _ => true,
+                };
         }
         Ok(Versions::of(&listing.published, |at| member[at]))
     }
@@ -495,7 +512,7 @@ impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
         for (node, constraint) in self.requirements_of(package, candidate)? {
             let matching = match constraint {
                 Constraint::Nothing => Versions::empty(),
-                _ => self.matching(&node.name, &constraint)?,
+                _ => self.matching(&node, &constraint)?,
             };
             constraints
                 .entry(node)

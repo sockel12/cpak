@@ -59,7 +59,13 @@ The whole dependency graph uses one version of each package. fracht picks the ne
 
 A locked version is kept as long as it satisfies every requirement, until `fracht update`.
 
-Features do not choose versions. The graph is resolved as if every feature of your package were on, with the dev-dependencies, so `--features` never changes `Fracht.lock`. An optional dependency of a dependency takes part only if a feature that somebody asks for switches it on. A feature asked of a version that does not declare it is an error once the versions are chosen, not a reason to choose another version.
+Features do not choose versions. The graph is resolved as if every feature of your package were on, with the dev-dependencies, so `--features` never changes `Fracht.lock`. An optional dependency of a dependency takes part only if a feature that somebody asks for switches it on. A version that does not declare a feature its dependent asks for is passed over like a version that does not match. If no version that matches declares the feature, resolution fails and says so:
+
+```text
+Because app depends on net ^1 with feature `tls` and no version of net matching ^1 declares the feature `tls` (net 1.1.0 and 1.2.0 do not), the dependencies of app cannot be satisfied.
+```
+
+Every version counts as declaring `default`: asking for it of a version without it switches nothing on.
 
 A dependency needs the same or an older standard than your package. A package set to C++17 never uses a version that needs C++20, and falls back to an older version if the requirement allows it.
 

@@ -410,11 +410,11 @@ curl = { version = "8", features = ["http2"], default-features = false }
 
 A program cannot link one library built in two ways, so every package is built with one set of features per build: the union of what everything that uses it asks for, plus `default` unless every user says `default-features = false`. Write features so that they only add: switching one on must never take away what code that does not ask for it relies on.
 
-Asking for a feature that the package does not declare is an error, as is `default-features = false` for a package without `default`:
+A version that does not declare a feature asked of it is not chosen. If no version that matches declares it, that is an error, as is `default-features = false` for a package without `default`:
 
 ```text
-`app` asks for the feature `http3` of `curl`, which `curl` does not declare
-  its features are `default`, `http2` and `ssl`; correct the name
+error: no combination of versions satisfies every requirement
+Because app depends on curl ^8 with feature `http3` and curl 8.4.0 does not declare the feature `http3` (its features are `default`, `http2` and `ssl`), the dependencies of app cannot be satisfied.
 ```
 
 `fracht build` and `fracht run` build what the package's `[dependencies]` reach; `fracht test` adds what its `[dev-dependencies]` reach and ask for. A package that the tests need with more features, or on top of a dependency that differs, is built a second time for the tests, so that the program and the test programs each get what they ask for and neither build undoes the other; see [Build output]({{< relref "reference/build-output.md#features" >}}).
