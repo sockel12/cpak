@@ -64,16 +64,16 @@ A pattern never matches `build/`, `vendor/` or `upstream/`, which fracht writes.
 
 ### The top
 
-The top manifest may be a package as well, with `[package]` and its sources beside `[workspace]`; then it is a member itself. Without `[package]` it is a *virtual* top, which may only have `[workspace]`, `[conan]` and `[profile.dev]` and `[profile.release]`:
+The top manifest may be a package as well, with `[package]` and its sources beside `[workspace]`; then it is a member itself. Without `[package]` it is a *virtual* top, which may only have `[workspace]`, `[conan]`, `[libraries]`, `[profile.dev]` and `[profile.release]`:
 
 ```text
 error: /src/shop/Fracht.toml: TOML parse error at line 8, column 2
   |
 8 | [build]
   |  ^^^^^
-unknown field `build`, expected one of `workspace`, `conan`, `profile`
+unknown field `build`, expected one of `workspace`, `conan`, `libraries`, `profile`
 
-  a Fracht.toml with [workspace] and no [package] may only have [workspace], [conan] and [profile]
+  a Fracht.toml with [workspace] and no [package] may only have [workspace], [conan], [libraries] and [profile]
 ```
 
 ### Finding the workspace
@@ -139,9 +139,10 @@ A dependency taken from the workspace is the same as if the member had written i
 | `.fracht/config.toml` | Read from the top, next to its `Fracht.toml`. A member's own is not read. |
 | `[conan]` | Read from the top manifest only. `conan install` runs at the top, into `build/conan/`, and what it installs reaches every member. |
 | `[profile.dev]`, `[profile.release]` | Read from the top manifest only. |
+| [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) | Read from the top manifest only; it decides which packages are shared libraries in the build of every member. A member's own `library = "shared"` under `[package]` still counts. |
 | `[tools]`, `[features]`, `[build]` and the rest | Each member's own. |
 
-A member's `[conan]` or `[profile]` table is ignored, with a warning:
+A member's `[conan]`, `[libraries]` or `[profile]` table is ignored, with a warning:
 
 ```text
 warning: [profile] of member `text` is ignored: in a workspace only the Fracht.toml at its top sets [profile]

@@ -15,7 +15,7 @@ Static libraries are simpler: one file to ship, no run paths, no question of whi
 
 ## Choosing
 
-The package you build, the root, decides in `[libraries]`:
+The package you build, the root, or in a [workspace]({{< relref "reference/workspaces.md" >}}) its top, decides in `[libraries]`:
 
 ```toml
 [libraries]
@@ -82,6 +82,10 @@ On macOS the linker says `Undefined symbols for architecture arm64: "util::unuse
 This differs from a static package with a shared dependency: there the program links the static libraries of its package and their dependencies itself, so a static library that a shared dependency also holds would be in both images, and fracht refuses it.
 
 This holds for fracht's own packages. A static library of the system that two images link, through `[system-dependencies]`, is not detected; use the shared form of such a library.
+
+### In a workspace
+
+In a workspace, the `[libraries]` of the top `Fracht.toml` decides for every member, as `[conan]` and `[profile]` do; a member's own `[libraries]` is ignored with a warning, and its `library = "shared"` still counts. A member that is shared in the build of another member is a shared library in its own build too, so its programs and tests load it. Until a member that another member uses is built once for both, each of them has its own copy: with `shared = ["core"]`, `build/dev/core/lib/libcore.so.1` is what the programs and tests of `core` load, and `build/dev/app/lib/libcore.so.1` is what `app` loads, through its run path.
 
 ## In a bundle
 

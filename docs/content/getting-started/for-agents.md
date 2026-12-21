@@ -60,7 +60,7 @@ Programs go to `build/dev/bin/<name>`, the test program to `build/dev/bin/<name>
 
 `fracht bundle --release` writes `build/release/bundle/` with the programs in `bin/` and the shared libraries they load in `lib/`, which is what one copies to another machine. `[run.env]` in `Fracht.toml` sets variables for the programs `fracht run` and `fracht test` start, with `${package-dir}`; `[[bundle.copy]]` and `[bundle.env]` say what else goes into the bundle and which variables its start scripts set. See [Shipping a program]({{< relref "guide/shipping.md" >}}) and [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}).
 
-Every package is a static library unless the root package's `[libraries]` names it in `shared`, or the package itself has `library = "shared"` under `[package]`; then it is built as `lib<name>.so.<soversion>` and programs load it through a run path, with no change to the sources. A static package that both a program and a shared package would link in is refused, with a message that says what to add to `shared`. See [Shared libraries]({{< relref "guide/shared-libraries.md" >}}).
+Every package is a static library unless the root package's `[libraries]`, in a workspace the top's, names it in `shared`, or the package itself has `library = "shared"` under `[package]`; then it is built as `lib<name>.so.<soversion>` and programs load it through a run path, with no change to the sources. A static package that both a program and a shared package would link in is refused, with a message that says what to add to `shared`. See [Shared libraries]({{< relref "guide/shared-libraries.md" >}}).
 
 ## Machine-readable output
 
