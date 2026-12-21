@@ -64,7 +64,7 @@ The file holds one JSON object per line, one line per version, in any order. Bla
 {"name":"http","vers":"1.0.0","cxx-std":"17","deps":[{"name":"openssl","req":"^3","optional":true}],"features":{"tls":["dep:openssl"]},"sha256":"…","yanked":false,"v":2}
 ```
 
-Clients ignore unknown keys. A dependency without `registry` is looked up in the registry where the entry was found. A `registry` is a name, not an address: a client looks it up in its own `config.toml`, so publisher and users must use the same name for the same registry. A client that does not know the name stops and says which index line asks for it. `fracht publish` writes `registry` for every dependency that does not come from the registry it publishes to.
+Clients ignore unknown keys. A dependency without `registry` is looked up in the registry where the entry was found. A `registry` is a name, not an address, with the rules of package names; a line with any other `registry` is invalid. A client looks it up in its own `config.toml`, so publisher and users must use the same name for the same registry. A client that does not know the name stops and says which index line asks for it. `fracht publish` writes `registry` for every dependency that does not come from the registry it publishes to.
 
 ## Archives
 

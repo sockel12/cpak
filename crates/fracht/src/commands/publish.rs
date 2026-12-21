@@ -1,6 +1,6 @@
 use fracht_core::layout;
 use fracht_core::manifest::DependencySource;
-use fracht_core::name::PackageName;
+use fracht_core::name::{PackageName, RegistryName};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
 use fracht_core::{archive, brand};
@@ -26,7 +26,7 @@ pub struct PackageArgs {
 pub struct PublishArgs {
     /// The registry to publish to, as named in config.toml
     #[arg(long, value_name = "NAME", default_value = DEFAULT_REGISTRY)]
-    registry: String,
+    registry: RegistryName,
     /// Do everything except the upload
     #[arg(long)]
     dry_run: bool,
@@ -46,7 +46,7 @@ pub struct YankArgs {
     undo: bool,
     /// The registry the version is in, as named in config.toml
     #[arg(long, value_name = "NAME", default_value = DEFAULT_REGISTRY)]
-    registry: String,
+    registry: RegistryName,
     #[command(flatten)]
     network: NetworkOptions,
 }
@@ -94,7 +94,7 @@ pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
     let session = workspace::open_session(context, Some(&root.root), &args.network)?;
     let registry =
         session.registry(&args.registry).ok_or_else(|| RegistryError::NotConfigured {
-            registry: args.registry.clone(),
+            registry: args.registry.to_string(),
             package: entry.name.clone(),
         })?;
 
@@ -155,7 +155,7 @@ pub fn yank(context: &Context, args: &YankArgs) -> crate::Result<()> {
     let project = package::locate(&context.cwd).ok();
     let session = workspace::open_session(context, project.as_deref(), &args.network)?;
     let registry = session.registry(&args.registry).ok_or_else(|| {
-        RegistryError::NotConfigured { registry: args.registry.clone(), package: name.clone() }
+        RegistryError::NotConfigured { registry: args.registry.to_string(), package: name.clone() }
     })?;
     let written = registry.set_yanked(&name, &args.version, !args.undo)?;
     note_rewrites(context, &name, written.rewrites);

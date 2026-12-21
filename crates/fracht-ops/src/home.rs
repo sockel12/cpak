@@ -2,6 +2,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use fracht_core::brand;
+use fracht_core::name::RegistryName;
 
 use crate::fsx::{self, IoError};
 
@@ -117,8 +118,8 @@ impl Home {
     }
 
     /// Per registry: copies of index files and downloaded archives.
-    pub fn registry_cache(&self, registry: &str) -> Result<PathBuf, IoError> {
-        Ok(self.open_cache(Cache::Registry)?.join(registry))
+    pub fn registry_cache(&self, registry: &RegistryName) -> Result<PathBuf, IoError> {
+        Ok(self.open_cache(Cache::Registry)?.join(registry.as_str()))
     }
 
     /// Bare clones of git dependencies.

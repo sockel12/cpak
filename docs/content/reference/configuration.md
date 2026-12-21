@@ -41,7 +41,7 @@ timeout-seconds = 120
 | `index` | string | required | URL of the index root, or a directory. `file://` URLs work. A relative directory is relative to the directory that holds the `config.toml`. |
 | `auth` | string | `"none"` | How to send credentials: `none`, `bearer`, `basic` or `header:<Name>`. |
 
-The registry `default` serves every dependency that names no registry. A dependency with `registry = "company"` needs `[registries.company]`; otherwise fracht stops and tells you to add it.
+`NAME` follows the rules of package names: lowercase ASCII letters, digits, `-` and `_`, starting with a letter, at most 64 characters. fracht names directories in `~/.fracht` after it, so any other name is an error that names the file and the line. The registry `default` serves every dependency that names no registry. A dependency with `registry = "company"` needs `[registries.company]`; otherwise fracht stops and tells you to add it.
 
 ## Credentials
 

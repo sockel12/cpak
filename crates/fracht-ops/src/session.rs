@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use fracht_core::archive::Entry;
 use fracht_core::checksum::Sha256;
 use fracht_core::manifest::Source;
+use fracht_core::name::RegistryName;
 use fracht_core::settings::{
     self, AuthScheme, Binding, Credential, CredentialError, Credentials, IgnoredSetting, Settings,
 };
@@ -138,12 +139,12 @@ impl Session {
     }
 
     /// The client for a configured registry, or `None` if no such registry is configured.
-    pub fn registry(&self, name: &str) -> Option<RegistryClient<'_>> {
+    pub fn registry(&self, name: &RegistryName) -> Option<RegistryClient<'_>> {
         let registry = self.settings.registries.get(name)?;
-        let credential = self.credential(name);
-        let auth = match self.withheld(name) {
+        let credential = self.credential(name.as_str());
+        let auth = match self.withheld(name.as_str()) {
             Some(withheld) => Err(withheld),
-            None => settings::auth_header(name, &registry.auth, credential.as_ref()),
+            None => settings::auth_header(name.as_str(), &registry.auth, credential.as_ref()),
         };
         Some(RegistryClient::new(name, &registry.index, auth, self))
     }
@@ -154,7 +155,7 @@ impl Session {
 
     /// Registries whose credentials stay home because a project points them elsewhere.
     pub fn withheld_credentials(&self) -> Vec<CredentialError> {
-        self.settings.registries.keys().filter_map(|name| self.withheld(name)).collect()
+        self.settings.registries.keys().filter_map(|name| self.withheld(name.as_str())).collect()
     }
 
     fn credential(&self, name: &str) -> Option<Credential> {
@@ -226,11 +227,11 @@ impl Session {
     pub fn upstream_source(
         &self,
         source: &Source,
-        remote: Option<&str>,
+        remote: Option<&RegistryName>,
     ) -> Result<PathBuf, UrlSourceError> {
         let Source { url, sha256, strip_prefix } = source;
         if let Some(registry) = remote.filter(|_| http::local_path(url).is_some()) {
-            let (url, registry) = (url.clone(), registry.to_owned());
+            let (url, registry) = (url.clone(), registry.to_string());
             return Err(UrlSourceError::Local { url, registry });
         }
         let variant = strip_prefix.as_deref().map(|prefix| format!("-{}", store::key(prefix)));

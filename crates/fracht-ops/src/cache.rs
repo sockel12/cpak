@@ -130,7 +130,7 @@ mod tests {
         let home = Home::at(root.to_path_buf());
         let sources = home.sources().unwrap();
         fsx::write(&sources.join("default/fmt-1.0.0/fmt.cpp"), "12345").unwrap();
-        let registry = home.registry_cache("default").unwrap();
+        let registry = home.registry_cache(&"default".parse().unwrap()).unwrap();
         fsx::write(&registry.join("archives/fmt-1.0.0.fracht"), "123").unwrap();
         fsx::write(&root.join("config.toml"), "").unwrap();
         fsx::write(&root.join("unknown/file"), "").unwrap();
@@ -182,7 +182,7 @@ mod tests {
         home.git().unwrap();
         assert!(root.join("src").join(CACHE_MARKER).is_file());
         assert!(!root.join("git").join(CACHE_MARKER).exists());
-        home.registry_cache("default").unwrap();
+        home.registry_cache(&"default".parse().unwrap()).unwrap();
         assert!(root.join("registry").join(CACHE_MARKER).is_file());
     }
 
