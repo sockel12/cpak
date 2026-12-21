@@ -51,9 +51,9 @@ The workflows in `.github/workflows/` call the same commands as above.
 | `windows.yml` | push to a branch `windows/**`, by hand | Builds on Windows and runs the `fracht-core` tests, which may fail, and a lab of experiments; nothing in it blocks a merge |
 | `release.yml` | a tag `v<version>` | All checks, then archives for Linux (i686, x86_64, arm64) and macOS (Apple silicon, Intel) with checksums and a build attestation, as a draft release |
 
-To release: set the version in `Cargo.toml`, merge, then tag that commit
-`v<version>` and push the tag. The workflow refuses a tag that does not match
-the version. Publish the draft by hand once it looks right.
+To release: set the version in `Cargo.toml`, merge, then tag that commit on
+`main` `v<version>` and push the tag. The workflow refuses a tag on a commit
+that is not on `main`, and a tag that does not match the version. Publish the draft by hand once it looks right.
 
 Dependabot proposes updates of crates and actions every week. After a crate
 update, run `cargo xtask third-party` on its branch.

@@ -36,7 +36,7 @@ Dependabot proposes updates of crates and actions every week. After a crate upda
 ## Releases
 
 1. Set the version in `Cargo.toml` and merge.
-2. Tag the commit `v<version>` and push the tag. The workflow refuses a tag that does not match the version.
+2. Tag the merged commit on `main` `v<version>` and push the tag. The workflow refuses a tag on a commit that is not on `main`, and a tag that does not match the version.
 3. Check the draft release and publish it.
 
 The release holds one archive per target, named `fracht-<version>-<target>.tar.gz`, and a `SHA256SUMS` file.
