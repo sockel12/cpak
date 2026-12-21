@@ -59,8 +59,48 @@ pub struct IndexEntry {
 
 /// The newest format of an index line that this fracht understands. A line
 /// that needs a reader to know features says `"v": 2`; lines of a newer
-/// format are left out, as if the version were not published.
+/// format are left out, as if the version were not published, before
+/// anything else of them is read.
 pub const FORMAT: u32 = 2;
+
+/// What is read of every line before its format is known.
+#[derive(Deserialize)]
+struct Format {
+    #[serde(default = "first_format_wide")]
+    v: u64,
+}
+
+fn first_format_wide() -> u64 {
+    first_format().into()
+}
+
+/// What a line of a newer format is assumed to keep, to tell its version
+/// from another; a line without it is kept but tells nothing.
+#[derive(Deserialize)]
+struct Release {
+    vers: Version,
+    sha256: Sha256,
+}
+
+/// A line of the index file, read as far as its format allows.
+enum Line {
+    Known(IndexEntry),
+    Newer(Option<Release>),
+}
+
+fn read_line(index: usize, line: &str) -> Result<Line, IndexError> {
+    let invalid = |source| IndexError::InvalidLine { line: index + 1, source };
+    let format: Format = serde_json::from_str(line).map_err(invalid)?;
+    if format.v > u64::from(FORMAT) {
+        return Ok(Line::Newer(serde_json::from_str(line).ok()));
+    }
+    serde_json::from_str(line).map(Line::Known).map_err(invalid)
+}
+
+/// The non-blank lines of an index file with their numbers, counted from 0.
+fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty())
+}
 
 fn first_format() -> u32 {
     1
@@ -182,40 +222,76 @@ fn offered_cxx_std(manifest: &Manifest, files: &[String]) -> Option<CxxStandard>
     language::offered_cxx_std(manifest, &sources)
 }
 
+/// The versions of an index file in a format this fracht knows. A line of
+/// a known format that does not parse fails the whole file: leaving it out
+/// would hide a published version without anybody noticing.
 pub fn parse_index(text: &str) -> Result<Vec<IndexEntry>, IndexError> {
-    text.lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .map(|(index, line)| {
-            serde_json::from_str(line)
-                .map_err(|source| IndexError::InvalidLine { line: index + 1, source })
-        })
-        .collect()
+    let mut entries = Vec::new();
+    for (index, line) in lines(text) {
+        if let Line::Known(entry) = read_line(index, line)? {
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
 }
 
 /// An index file as it was written. A change rewrites only the lines it
-/// changes, so the others keep keys that this version of fracht does not know.
+/// changes, so the others keep keys that this version of fracht does not know,
+/// and lines of a newer format stay as and where they are.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IndexFile {
     entries: Vec<IndexEntry>,
     /// The line of each entry. Blank lines are dropped.
     lines: Vec<String>,
+    newer: Vec<NewerLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewerLine {
+    /// Its place among the lines that are not blank.
+    at: usize,
+    line: String,
+    release: Option<(Version, Sha256)>,
 }
 
 impl IndexFile {
     pub fn parse(text: &str) -> Result<Self, IndexError> {
-        let entries = parse_index(text)?;
-        let lines =
-            text.lines().filter(|line| !line.trim().is_empty()).map(str::to_owned).collect();
-        Ok(Self { entries, lines })
+        let mut file = Self::default();
+        for (at, (index, line)) in lines(text).enumerate() {
+            match read_line(index, line)? {
+                Line::Known(entry) => {
+                    file.entries.push(entry);
+                    file.lines.push(line.to_owned());
+                }
+                Line::Newer(release) => file.newer.push(NewerLine {
+                    at,
+                    line: line.to_owned(),
+                    release: release.map(|release| (release.vers, release.sha256)),
+                }),
+            }
+        }
+        Ok(file)
     }
 
+    /// The versions in a format this fracht knows.
     pub fn entries(&self) -> &[IndexEntry] {
         &self.entries
     }
 
     pub fn to_text(&self) -> String {
-        self.lines.iter().map(|line| format!("{line}\n")).collect()
+        let mut lines: Vec<&str> = self.lines.iter().map(String::as_str).collect();
+        for newer in &self.newer {
+            lines.insert(newer.at.min(lines.len()), &newer.line);
+        }
+        lines.iter().map(|line| format!("{line}\n")).collect()
+    }
+
+    /// The archive of `version` if a line of a newer format has it.
+    fn newer_release(&self, version: &Version) -> Option<&Sha256> {
+        self.newer
+            .iter()
+            .filter_map(|newer| newer.release.as_ref())
+            .find_map(|(known, sha256)| is_same_release(known, version).then_some(sha256))
     }
 
     fn set(&mut self, entries: Vec<IndexEntry>) {
@@ -322,8 +398,14 @@ impl IndexChange<'_> {
         }
     }
 
-    /// Changes `file` like [`IndexChange::apply`] changes its entries.
+    /// Changes `file` like [`IndexChange::apply`] changes its entries. A
+    /// version that a line of a newer format has is taken.
     pub fn apply_to_file(&self, file: &mut IndexFile) -> ChangeState {
+        if let Self::Claim(mine) | Self::Complete(mine) = self
+            && let Some(theirs) = file.newer_release(&mine.vers)
+        {
+            return ChangeState::Taken { sha256: theirs.clone() };
+        }
         let mut entries = file.entries.clone();
         let state = self.apply(&mut entries);
         if state == ChangeState::Holds {
@@ -617,6 +699,49 @@ mod tests {
         )
         .unwrap();
         assert!(IndexEntry::from_manifest(&manifest, &[], Sha256::of(b"x")).is_err());
+    }
+
+    /// A line as a format after this one might write it: `deps` changed shape.
+    fn newer_line(version: &str) -> String {
+        format!(
+            r#"{{"name":"demo","vers":"{version}","deps":{{"zlib":"^1"}},"sha256":"{}","v":3}}"#,
+            "c".repeat(64)
+        )
+    }
+
+    #[test]
+    fn a_line_of_a_newer_format_is_left_out_unread() {
+        let old = line("0.9.0", 'a');
+        let text = format!("{}\n{}\n", newer_line("1.0.0"), old.to_line());
+        assert_eq!(parse_index(&text).unwrap(), std::slice::from_ref(&old));
+        assert_eq!(IndexFile::parse(&text).unwrap().entries(), [old]);
+        let unreadable = format!("{}\n", newer_line("1.0.0").replace("\"v\":3", "\"v\":\"3\""));
+        assert!(parse_index(&unreadable).is_err());
+    }
+
+    #[test]
+    fn a_line_of_a_newer_format_stays_as_it_is_and_keeps_its_version() {
+        let (first, last) = (line("0.8.0", 'a'), line("0.9.0", 'b'));
+        let newer = newer_line("1.0.0");
+        let text = format!("{}\n{newer}\n{}\n", first.to_line(), last.to_line());
+        let mut file = IndexFile::parse(&text).unwrap();
+
+        let version = first.vers.clone();
+        let yank = IndexChange::Yank { version: &version, yanked: true };
+        assert_eq!(yank.apply_to_file(&mut file), ChangeState::Holds);
+        let yanked = IndexEntry { yanked: true, ..first };
+        assert_eq!(file.to_text(), format!("{}\n{newer}\n{}\n", yanked.to_line(), last.to_line()));
+
+        let mine = line("1.0.0", 'd');
+        let taken = ChangeState::Taken { sha256: "c".repeat(64).parse().unwrap() };
+        assert_eq!(IndexChange::Claim(&mine).apply_to_file(&mut file), taken);
+        assert_eq!(IndexChange::Complete(&mine).apply_to_file(&mut file), taken);
+        let added = line("1.1.0", 'e');
+        assert_eq!(IndexChange::Complete(&added).apply_to_file(&mut file), ChangeState::Holds);
+        assert_eq!(
+            file.to_text(),
+            format!("{}\n{newer}\n{}\n{}\n", yanked.to_line(), last.to_line(), added.to_line())
+        );
     }
 
     #[test]

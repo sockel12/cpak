@@ -11,7 +11,7 @@ use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::cycle;
 use fracht_core::feature::{FeatureName, FeatureSet};
-use fracht_core::index::{self, IndexEntry};
+use fracht_core::index::IndexEntry;
 use fracht_core::language;
 use fracht_core::lockfile::{
     self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
@@ -932,7 +932,7 @@ impl<'a> Loader<'a> {
                     })
                 };
                 let entries = client.entries(name, cache_suffices)?;
-                for entry in entries.into_iter().filter(|entry| entry.v <= index::FORMAT) {
+                for entry in entries {
                     for dependency in &entry.deps {
                         // Without a registry of its own, a dependency comes from where its dependent does.
                         let want = Want {

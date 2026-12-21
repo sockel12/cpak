@@ -51,7 +51,7 @@ The file holds one JSON object per line, one line per version, in any order. Bla
 | `features` | Optional. The package's [`[features]`]({{< relref "reference/manifest.md#features" >}}) table as written, such as `{"default":["tls"],"tls":["dep:openssl","curl/ssl"]}`. |
 | `sha256` | SHA-256 of the archive, 64 lowercase hexadecimal digits. |
 | `yanked` | Optional, default `false`. `true` hides the version from new resolutions. Lockfiles that name it keep working. |
-| `v` | Optional, default `1`. The format of the line. A line that uses `features`, `optional`, `features` of a dependency or `default-features` says `2`. A client passes over lines of a format newer than it knows, as if the version were not published, rather than read them wrong. |
+| `v` | Optional, default `1`. The format of the line. A line that uses `features`, `optional`, `features` of a dependency or `default-features` says `2`. A client reads `v` before anything else of the line and passes over lines of a format newer than it knows, as if the version were not published, rather than read them wrong; the rest of such a line may have any shape. `fracht publish` and `fracht yank` keep these lines as they are and do not publish a version that one of them has. A line of a format the client knows that it cannot read fails the whole file, so that no version goes missing unnoticed. |
 
 ```json
 {"name":"http","vers":"1.0.0","cxx-std":"17","deps":[{"name":"openssl","req":"^3","optional":true}],"features":{"tls":["dep:openssl"]},"sha256":"…","yanked":false,"v":2}

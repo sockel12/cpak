@@ -866,3 +866,22 @@ fn a_search_that_would_take_too_long_is_given_up() {
         .stderr_has("error: gave up looking for a combination of versions after [..] steps")
         .stderr_has("update one package at a time with `fracht update <package>`");
 }
+
+#[test]
+fn a_version_in_a_newer_index_format_is_passed_over_and_kept_by_a_yank() {
+    let p = app("zlib = \"*\"\n").build();
+    let registry = registry().package("zlib", "1.3.1").package("zlib", "1.3.0").publish(&p);
+    let path = registry.dir().join(index_file("zlib"));
+    let newer = format!(
+        r#"{{"name":"zlib","vers":"2.0.0","deps":{{"simd":"^1"}},"sha256":"{}","v":3}}"#,
+        "c".repeat(64)
+    );
+    let index = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{newer}\n{index}")).unwrap();
+
+    p.fracht("tree").assert().success().stdout_has("└── zlib 1.3.1");
+    p.fracht("yank 1.3.0 --package zlib").assert().success();
+    let index = fs::read_to_string(&path).unwrap();
+    assert!(index.starts_with(&format!("{newer}\n")), "{index}");
+    assert!(index.contains(r#""vers":"1.3.0""#) && index.contains(r#""yanked":true"#), "{index}");
+}
