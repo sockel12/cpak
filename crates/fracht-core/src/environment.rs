@@ -33,6 +33,96 @@ pub fn for_build_steps(
     environment.into_iter().filter(|(name, _)| is_passed(&name.to_string_lossy())).collect()
 }
 
+/// What tells a build step how to build and is not passed: what the
+/// manuals of GCC, Clang (`clang(1)`), GNU ld, CMake (`cmake-env-variables(7)`),
+/// GNU make and pkg-config say the tools read, and the flags of Nix's compiler
+/// wrapper. `CC`, `CXX` and `AR` are not among them: fracht reads them itself.
+const BUILD_SETTINGS: [&str; 66] = [
+    "ASM",
+    "ASMFLAGS",
+    "CFLAGS",
+    "CMAKE_APPBUNDLE_PATH",
+    "CMAKE_APPLE_SILICON_PROCESSOR",
+    "CMAKE_BUILD_TYPE",
+    "CMAKE_CONFIGURATION_TYPES",
+    "CMAKE_CROSSCOMPILING_EMULATOR",
+    "CMAKE_CXX_COMPILER_LAUNCHER",
+    "CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES_EXCLUDE",
+    "CMAKE_CXX_IMPLICIT_LINK_LIBRARIES_EXCLUDE",
+    "CMAKE_CXX_LINKER_LAUNCHER",
+    "CMAKE_C_COMPILER_LAUNCHER",
+    "CMAKE_C_IMPLICIT_LINK_DIRECTORIES_EXCLUDE",
+    "CMAKE_C_IMPLICIT_LINK_LIBRARIES_EXCLUDE",
+    "CMAKE_C_LINKER_LAUNCHER",
+    "CMAKE_DISABLE_PRECOMPILE_HEADERS",
+    "CMAKE_FRAMEWORK_PATH",
+    "CMAKE_GENERATOR",
+    "CMAKE_GENERATOR_INSTANCE",
+    "CMAKE_GENERATOR_PLATFORM",
+    "CMAKE_GENERATOR_TOOLSET",
+    "CMAKE_INCLUDE_PATH",
+    "CMAKE_INSTALL_MODE",
+    "CMAKE_INSTALL_PREFIX",
+    "CMAKE_LIBRARY_PATH",
+    "CMAKE_MAXIMUM_RECURSION_DEPTH",
+    "CMAKE_OSX_ARCHITECTURES",
+    "CMAKE_POLICY_VERSION_MINIMUM",
+    "CMAKE_PREFIX_PATH",
+    "CMAKE_PROGRAM_PATH",
+    "CMAKE_TOOLCHAIN_FILE",
+    "COMPILER_PATH",
+    "CPATH",
+    "CPLUS_INCLUDE_PATH",
+    "CPPFLAGS",
+    "CXXFLAGS",
+    "C_INCLUDE_PATH",
+    "DEPENDENCIES_OUTPUT",
+    "DESTDIR",
+    "GCC_COMPARE_DEBUG",
+    "GCC_EXEC_PREFIX",
+    "GNUMAKEFLAGS",
+    "GNUTARGET",
+    "LDEMULATION",
+    "LDFLAGS",
+    "LD_RUN_PATH",
+    "LIBRARY_PATH",
+    "MACOSX_DEPLOYMENT_TARGET",
+    "MAKEFILES",
+    "MAKEFLAGS",
+    "MFLAGS",
+    "NIX_CFLAGS_COMPILE",
+    "NIX_CFLAGS_LINK",
+    "NIX_LDFLAGS",
+    "OBJC",
+    "OBJCFLAGS",
+    "OBJCPLUS_INCLUDE_PATH",
+    "OBJCXX",
+    "OBJCXXFLAGS",
+    "OBJC_INCLUDE_PATH",
+    "PKG_CONFIG",
+    "PKG_CONFIG_LIBDIR",
+    "PKG_CONFIG_PATH",
+    "PKG_CONFIG_SYSROOT_DIR",
+    "SUNPRO_DEPENDENCIES",
+];
+
+/// The names of the variables of `environment` that a compiler, linker,
+/// CMake or make would read to decide how to build, but that a build step
+/// does not get, sorted. An empty one counts as not set.
+pub fn withheld_build_settings(
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<String> {
+    let mut withheld: Vec<String> = environment
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .filter(|name| BUILD_SETTINGS.contains(&name.as_str()) && !is_passed(name))
+        .collect();
+    withheld.sort();
+    withheld.dedup();
+    withheld
+}
+
 fn is_passed(name: &str) -> bool {
     // Windows spells its variables in any case.
     let name = name.to_ascii_uppercase();
@@ -93,5 +183,44 @@ mod tests {
             ]
         );
         assert_eq!(passed[0].1, "/usr/bin");
+    }
+
+    #[test]
+    fn withheld_build_settings_are_named_sorted_without_their_values() {
+        let environment = [
+            ("PATH", "/usr/bin"),
+            ("CXXFLAGS", "-O3"),
+            ("CPATH", "/secret/include"),
+            ("CMAKE_GENERATOR", "Ninja"),
+            ("CMAKE_CXX_COMPILER_LAUNCHER", "ccache"),
+            ("CMAKE_SOMETHING_ELSE", "x"),
+            ("NIX_CFLAGS_COMPILE", "-isystem /nix"),
+            ("CFLAGS", ""),
+            ("SOURCE_DATE_EPOCH", "1"),
+            ("CC", "gcc"),
+            ("cflags", "-g"),
+            ("EDITOR", "vi"),
+        ];
+        let withheld = withheld_build_settings(
+            environment.iter().map(|(name, value)| (OsString::from(name), OsString::from(value))),
+        );
+        assert_eq!(
+            withheld,
+            [
+                "CMAKE_CXX_COMPILER_LAUNCHER",
+                "CMAKE_GENERATOR",
+                "CPATH",
+                "CXXFLAGS",
+                "NIX_CFLAGS_COMPILE"
+            ]
+        );
+        let none = withheld_build_settings([(OsString::from("PATH"), OsString::from("/bin"))]);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn build_settings_are_sorted_and_none_of_them_is_passed() {
+        assert!(BUILD_SETTINGS.windows(2).all(|pair| pair[0] < pair[1]), "{BUILD_SETTINGS:?}");
+        assert!(BUILD_SETTINGS.iter().all(|name| !is_passed(name)));
     }
 }

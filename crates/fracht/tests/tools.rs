@@ -478,6 +478,26 @@ fn doctor_works_outside_a_package() {
 }
 
 #[test]
+fn doctor_names_the_build_settings_of_the_environment_that_builds_do_not_get() {
+    let p = project().build();
+    let clang = p.install(fakecc::clang("18.1.0"));
+    p.fracht("doctor")
+        .toolchain(&clang)
+        .env("CPATH", "/secret/include")
+        .env("CFLAGS", "-O3")
+        .assert()
+        .success()
+        .stdout_has("Environment")
+        .stdout_has("  CFLAGS, CPATH: set, but builds do not get them")
+        .stdout_has(
+            "  flags belong in the profile or the manifest; see [..]environment-variables[..]",
+        )
+        .stdout_lacks("/secret/include")
+        .stdout_lacks("-O3");
+    p.fracht("doctor").toolchain(&clang).assert().success().stdout_lacks("Environment");
+}
+
+#[test]
 fn doctor_reports_a_broken_manifest_instead_of_stopping_at_it() {
     let p = project().file("Fracht.toml", "[package]\nname = \"app\"\n").build();
     let gcc = p.install(fakecc::gcc("13.2.0"));

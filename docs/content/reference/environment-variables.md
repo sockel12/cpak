@@ -58,6 +58,6 @@ The compilers, the archiver, the linker and CMake run with only these variables 
 | `SDKROOT`, `DEVELOPER_DIR` | On macOS, the SDK and the Xcode that `/usr/bin/cc` and its kin use. |
 | `SYSTEMROOT`, `WINDIR`, `COMSPEC`, `PATHEXT` | What a program needs to start on Windows. |
 
-Everything else stays out, because it would change what a build produces without the build noticing: `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `CPATH`, `LIBRARY_PATH`, `MACOSX_DEPLOYMENT_TARGET`, `MAKEFLAGS`, `DESTDIR`, `PKG_CONFIG_PATH`, the `CMAKE_*` variables that CMake reads, and the rest. Flags belong in the [profile]({{< relref "reference/manifest.md#profiledev-and-profilerelease" >}}) or the manifest. `CC`, `CXX` and `AR` reach CMake through its toolchain file.
+Everything else stays out, because it would change what a build produces without the build noticing: `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `CPATH`, `LIBRARY_PATH`, `MACOSX_DEPLOYMENT_TARGET`, `MAKEFLAGS`, `DESTDIR`, `PKG_CONFIG_PATH`, the `CMAKE_*` variables that CMake reads, and the rest. Flags belong in the [profile]({{< relref "reference/manifest.md#profiledev-and-profilerelease" >}}) or the manifest. `CC`, `CXX` and `AR` reach CMake through its toolchain file. [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) names the variables of this kind that are set.
 
 The programs of `fracht run` and `fracht test`, clang-format, clang-tidy and git get the whole environment.
