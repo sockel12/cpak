@@ -103,9 +103,24 @@ fn unknown_key_in_tools_is_an_error_that_lists_the_known_tools() {
         .stderr_has("unknown field `clang_format`, expected one of `clang-format`, `clang-tidy`, `clang-apply-replacements`, `cmake`, `git`");
 }
 
+/// Ctrl-C then reaches the program alone, and the shell waits for it.
 #[cfg(unix)]
 #[test]
-fn program_ended_by_a_signal_gives_128_plus_its_number_and_names_it() {
+fn run_and_a_single_test_program_take_the_place_of_fracht() {
+    let p = package("app").file("tests/more/more.cpp", "\n").build();
+    let more = "\n[[test]]\nname = \"more\"\nsources = [\"tests/more/**\"]\n";
+    p.write("Fracht.toml", &(p.read("Fracht.toml") + more));
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let started_by_this_test = format!("fake program was started by {}", std::process::id());
+    for command in ["run", "test --test app"] {
+        p.fracht(command).toolchain(&gcc).assert().success().stdout_has(&started_by_this_test);
+    }
+    p.fracht("test").toolchain(&gcc).assert().success().stdout_lacks(&started_by_this_test);
+}
+
+#[cfg(unix)]
+#[test]
+fn program_ended_by_a_signal_ends_fracht_by_that_signal() {
     let p = package("app").build();
     let gcc = p.install(fakecc::gcc("13.2.0"));
     for (command, program) in [("run", "app"), ("test", "app-tests")] {
@@ -115,10 +130,8 @@ fn program_ended_by_a_signal_gives_128_plus_its_number_and_names_it() {
             .env(fakecc::ABORTING_PROGRAMS, program)
             .assert()
             .failure()
-            .stderr_has(&format!(
-                "error: build/dev/bin/{program} was stopped: signal: 6 (SIGABRT)"
-            ));
-        assert_eq!(aborted.code(), Some(128 + 6));
+            .stderr_lacks("was stopped");
+        assert_eq!(aborted.signal(), Some(6));
     }
 }
 

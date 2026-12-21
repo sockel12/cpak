@@ -102,8 +102,7 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
         }
     };
     workspace.build(context, &plan)?;
-    let status = execute(context, workspace.target(), &program.path, &args.args)?;
-    Ok(exit_code(context, &program.path, status))
+    hand_over(context, workspace.target(), &program.path, &args.args)
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
@@ -135,8 +134,7 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     }
     test_args.extend(args.args.iter().cloned());
     if let [only] = selected {
-        let status = execute(context, workspace.target(), &only.path, &test_args)?;
-        return Ok(exit_code(context, &only.path, status));
+        return hand_over(context, workspace.target(), &only.path, &test_args);
     }
     let mut failed = Vec::new();
     for test in selected {
@@ -222,19 +220,10 @@ fn execute(
     args: &[String],
 ) -> crate::Result<ExitStatus> {
     context.shell.status("Running", shown(context, executable).display());
-    let not_here = |target| {
-        format!(
-            "it was built for {target} and cannot run on this machine; \
-             copy it to a machine of that target and run it there"
-        )
-    };
-    let status = Command::new(executable).args(args).status().map_err(|error| {
-        let path = executable.display();
-        match target.filter(|_| is_foreign(&error, executable)) {
-            Some(target) => format!("cannot run {path}: {error}\n  {}", not_here(target)),
-            None => format!("cannot run {path}: {error}"),
-        }
-    })?;
+    let status = Command::new(executable)
+        .args(args)
+        .status()
+        .map_err(|error| cannot_run(target, executable, &error))?;
     // Where the system's posix_spawnp hands a file it cannot execute to
     // /bin/sh, as on macOS, the shell refuses it with 126.
     if let Some(target) = target.filter(|_| status.code() == Some(SHELL_CANNOT_EXECUTE)) {
@@ -245,6 +234,44 @@ fn execute(
         ));
     }
     Ok(status)
+}
+
+/// Runs the program in place of fracht, once fracht has nothing left to do:
+/// on Unix, Ctrl-C then reaches the program alone, the shell waits for it,
+/// and it ends with the program's own status. A program for another target
+/// is run as a child, so that fracht can say why it does not start.
+fn hand_over(
+    context: &Context,
+    target: Option<&TargetName>,
+    executable: &Path,
+    args: &[String],
+) -> crate::Result<ExitCode> {
+    #[cfg(unix)]
+    if target.is_none() {
+        use std::io::Write;
+        use std::os::unix::process::CommandExt;
+        context.shell.status("Running", shown(context, executable).display());
+        let _ = std::io::stdout().flush();
+        let error = Command::new(executable).args(args).exec();
+        return Err(cannot_run(None, executable, &error).into());
+    }
+    let status = execute(context, target, executable, args)?;
+    Ok(exit_code(context, executable, status))
+}
+
+fn cannot_run(target: Option<&TargetName>, executable: &Path, error: &std::io::Error) -> String {
+    let path = executable.display();
+    match target.filter(|_| is_foreign(error, executable)) {
+        Some(target) => format!("cannot run {path}: {error}\n  {}", not_here(target)),
+        None => format!("cannot run {path}: {error}"),
+    }
+}
+
+fn not_here(target: &TargetName) -> String {
+    format!(
+        "it was built for {target} and cannot run on this machine; \
+         copy it to a machine of that target and run it there"
+    )
 }
 
 const SHELL_CANNOT_EXECUTE: i32 = 126;

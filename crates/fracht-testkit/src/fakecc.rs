@@ -605,6 +605,8 @@ pub fn main() -> ExitCode {
         println!("fake program {program} {}", args.join(" "));
         let cwd = std::env::current_dir().unwrap_or_default();
         println!("fake program runs in {}", cwd.display());
+        #[cfg(unix)]
+        println!("fake program was started by {}", std::os::unix::process::parent_id());
         let listed = |variable| {
             let names = std::env::var(variable).unwrap_or_default();
             names.split(',').any(|name| name == program)
