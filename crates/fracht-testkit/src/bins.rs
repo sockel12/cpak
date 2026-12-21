@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::process::Command;
 
 use fracht_core::brand;
 
@@ -48,7 +48,9 @@ const LINKS_ARE_SAFE: bool = cfg!(target_os = "linux");
 /// fails with "Text file busy" until such a child has run `exec` itself. A hard
 /// link has no such window. It also keeps the path the program is started by as
 /// its own path, which the program reads its identity from; a symbolic link
-/// would not, since the system resolves it.
+/// would not, since the system resolves it. If the sandbox is on another file
+/// system, `cp` makes the copy: the write descriptor exists only in that child,
+/// which no thread of this process forked from.
 pub(crate) fn install_fakecc(destination: &Path) {
     let built = fakecc();
     if !LINKS_ARE_SAFE {
@@ -58,27 +60,16 @@ pub(crate) fn install_fakecc(destination: &Path) {
     if fs::hard_link(&built, destination).is_ok() {
         return;
     }
-    // The sandbox is on another file system than the build. Copy once per
-    // process, long before any test runs the copy, and link to that.
-    if let Some(shared) = shared_copy()
-        && fs::hard_link(shared, destination).is_ok()
-    {
-        return;
+    let status = Command::new("cp").arg("--").arg(&built).arg(destination).status();
+    match status {
+        Ok(status) if status.success() => {}
+        Ok(status) => panic!(
+            "cannot copy {} to {}: cp exited with {status}",
+            built.display(),
+            destination.display()
+        ),
+        Err(error) => panic!("cannot run cp to copy the fake program: {error}"),
     }
-    fs::copy(&built, destination).expect("copy fake program");
-}
-
-fn shared_copy() -> Option<&'static Path> {
-    static COPY: OnceLock<Option<PathBuf>> = OnceLock::new();
-    COPY.get_or_init(|| {
-        let dir = std::env::temp_dir().join("fracht-testkit");
-        fs::create_dir_all(&dir).ok()?;
-        let path = dir.join(format!("fakecc-{}", std::process::id()));
-        let _ = fs::remove_file(&path);
-        fs::copy(fakecc(), &path).ok()?;
-        Some(path)
-    })
-    .as_deref()
 }
 
 /// Links the fake program to the program it "linked". This runs in the fake
