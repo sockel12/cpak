@@ -41,7 +41,7 @@ pub struct CMake {
 impl CMake {
     pub(crate) fn install(dir: PathBuf, identity: &CMakeIdentity) -> Self {
         fs::create_dir_all(&dir).expect("create cmake directory");
-        fs::copy(bins::fakecc(), dir.join(PROGRAM)).expect("copy fake cmake");
+        bins::install_fakecc(&dir.join(PROGRAM));
         let identity_json = serde_json::to_string(identity).expect("serialize identity");
         fs::write(dir.join(IDENTITY_FILE), identity_json).expect("write identity file");
         Self { dir }
