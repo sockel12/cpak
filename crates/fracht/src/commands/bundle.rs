@@ -9,7 +9,7 @@ use fracht_core::run_env::{self, Origin};
 use fracht_ops::bundle::{BundleError, Contents, CopyRequest, MachineFiles, dynamic, source_of};
 
 use crate::Context;
-use crate::build_session::{self, BuildOptions, BuildSession};
+use crate::build_session::{self, BuildOptions, Builds};
 
 #[derive(clap::Args)]
 pub struct BundleArgs {
@@ -19,7 +19,8 @@ pub struct BundleArgs {
 
 pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     let started = Instant::now();
-    let build = BuildSession::open(context, &args.options)?;
+    let builds = Builds::open(context, &args.options)?;
+    let build = builds.one("bundle")?;
     let plan = build.plan(false);
     if plan.programs.is_empty() {
         let missing = "src/main.cpp or src/bin/<name>.cpp";
@@ -27,8 +28,8 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
             build_session::missing_target(build.root(), "program to bundle", missing).into()
         );
     }
-    let _lock = build.lock(context)?;
-    build.write_compile_commands()?;
+    let _lock = builds.lock(context)?;
+    builds.write_compile_commands()?;
     build.execute(context, &plan)?;
 
     let mut starts = Vec::new();

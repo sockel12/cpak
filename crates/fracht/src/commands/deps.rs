@@ -12,10 +12,10 @@ use fracht_core::version::Version;
 use fracht_ops::detect::Env;
 use fracht_ops::fsx;
 use fracht_ops::graph::{self, Graph, Locking, Node, Origin};
-use fracht_ops::package::{UPSTREAM_DIR, VENDOR_DIR};
+use fracht_ops::package::{Package, UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
-use crate::build_session::{self, FeatureOptions, NetworkOptions};
+use crate::build_session::{self, FeatureOptions, NetworkOptions, PackageSelection, Scope};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -30,6 +30,8 @@ pub struct TreeArgs {
     features: FeatureOptions,
     #[command(flatten)]
     network: NetworkOptions,
+    #[command(flatten)]
+    selection: PackageSelection,
 }
 
 #[derive(clap::Args)]
@@ -80,6 +82,9 @@ pub struct AddArgs {
     /// Switch the package on only through a feature, which is added with its name
     #[arg(long, conflicts_with = "dev")]
     optional: bool,
+    /// The member of the workspace to add the dependency to
+    #[arg(short = 'p', long = "package", value_name = "MEMBER")]
+    member: Option<PackageName>,
     #[command(flatten)]
     network: NetworkOptions,
 }
@@ -88,40 +93,69 @@ pub struct AddArgs {
 pub struct RemoveArgs {
     /// Name of the dependency to remove
     package: PackageName,
+    /// The member of the workspace to remove the dependency from
+    #[arg(short = 'p', long = "package", value_name = "MEMBER")]
+    member: Option<PackageName>,
     #[command(flatten)]
     network: NetworkOptions,
 }
 
 pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
-    let (graph, _) =
-        build_session::load_graph(context, &args.network, &Locking::Keep, Some(&args.features))?;
-    let _ = shell::stdout(&render(&graph));
+    let scope = Scope::find(context, &args.selection)?;
+    let locking = Locking::Keep;
+    let (graphs, _) =
+        build_session::load_graphs(context, &scope, &args.network, &locking, Some(&args.features))?;
+    let trees: Vec<String> = graphs.iter().map(render).collect();
+    let _ = shell::stdout(&trees.join("\n"));
     Ok(())
 }
 
+/// Every member of the workspace, or the package, with every package the
+/// lockfile names.
+fn load_everything(
+    context: &Context,
+    network: &NetworkOptions,
+    locking: &Locking,
+    vendor_state: bool,
+) -> crate::Result<(Scope, Vec<Graph>, fracht_ops::session::Session)> {
+    let scope = Scope::find(context, &PackageSelection { workspace: true, ..Default::default() })?;
+    let (graphs, session) = if vendor_state {
+        build_session::load_graphs(context, &scope, network, locking, None)?
+    } else {
+        build_session::load_graphs_ignoring_vendor_state(context, &scope, network, locking, None)?
+    };
+    Ok((scope, graphs, session))
+}
+
+/// The nodes of all graphs, each package once; the members of a workspace,
+/// which its lockfile lists, among them.
+fn all_nodes<'a>(scope: &Scope, graphs: &'a [Graph]) -> Vec<&'a Node> {
+    let skip = usize::from(scope.workspace.is_none());
+    let mut seen = std::collections::BTreeSet::new();
+    let nodes = graphs.iter().flat_map(|graph| graph.nodes.iter().skip(skip));
+    nodes.filter(|node| seen.insert(node.package.manifest.package.name.clone())).collect()
+}
+
 pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
-    let (graph, session) = build_session::load_graph(context, &args.network, &Locking::Keep, None)?;
+    let (scope, graphs, session) = load_everything(context, &args.network, &Locking::Keep, true)?;
     let env = Env::from_process();
-    build_session::install_conan(context, graph.root(), &env, session.http.offline())?;
-    context.shell.status(
-        "Fetched",
-        format!("{}; the build now works with --offline", counted(graph.nodes.len() - 1)),
-    );
+    build_session::install_conan(context, &scope, &env, session.http.offline())?;
+    let is_member =
+        |node: &&Node| scope.members.iter().any(|member| member.root == node.package.root);
+    let fetched = all_nodes(&scope, &graphs).into_iter().filter(|node| !is_member(node)).count();
+    context
+        .shell
+        .status("Fetched", format!("{}; the build now works with --offline", counted(fetched)));
     Ok(())
 }
 
 pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
-    let (graph, _) = build_session::load_graph_ignoring_vendor_state(
-        context,
-        &args.network,
-        &Locking::Keep,
-        None,
-    )?;
-    let vendor_dir = graph.root().root.join(VENDOR_DIR);
-    let lock_file = graph.root().root.join(brand::LOCK_FILE);
+    let (scope, graphs, _) = load_everything(context, &args.network, &Locking::Keep, false)?;
+    let vendor_dir = scope.dir.join(VENDOR_DIR);
+    let lock_file = scope.dir.join(brand::LOCK_FILE);
     let locked = Lockfile::parse(&fsx::read_to_string(&lock_file)?)?;
     let (mut copied, mut already) = (0, 0);
-    for node in &graph.nodes {
+    for node in all_nodes(&scope, &graphs) {
         // A copy in vendor/ is used only while it matches what it was copied from.
         if let Origin::Vendored(source) = &node.origin {
             already += usize::from(!matches!(source, None | Some(LockedSource::Builtin)));
@@ -179,16 +213,17 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
 pub fn update(context: &Context, args: &UpdateArgs) -> crate::Result<()> {
     // What the lockfile says, not a resolution with it: the manifest may have
     // moved on, and such a resolution may fail or already be the update.
-    let root = build_session::root_package(context)?;
-    let before = match graph::read_lockfile(&root.root.join(brand::LOCK_FILE))? {
+    let scope = Scope::find(context, &PackageSelection::default())?;
+    let before = match graph::read_lockfile(&scope.dir.join(brand::LOCK_FILE))? {
         Some(lockfile) => locked(&lockfile),
         None => {
-            versions(&build_session::load_graph(context, &args.network, &Locking::Keep, None)?.0)
+            let (scope, graphs, _) = load_everything(context, &args.network, &Locking::Keep, true)?;
+            versions(&scope, &graphs)
         }
     };
     let locking = Locking::Update(args.packages.clone());
-    let (after, _) = build_session::load_graph(context, &args.network, &locking, None)?;
-    if !report_changes(context, &before, &versions(&after)) {
+    let (scope, after, _) = load_everything(context, &args.network, &locking, true)?;
+    if !report_changes(context, &before, &versions(&scope, &after)) {
         context
             .shell
             .note("every dependency is already at the newest version the requirements allow");
@@ -196,8 +231,22 @@ pub fn update(context: &Context, args: &UpdateArgs) -> crate::Result<()> {
     Ok(())
 }
 
+/// The package whose manifest `add` or `remove` edits: the one a command
+/// runs in, or the member of the workspace that `-p` or the directory names.
+fn edited_package(
+    context: &Context,
+    member: Option<&PackageName>,
+    command: &str,
+) -> crate::Result<(Scope, Package)> {
+    let selection =
+        PackageSelection { packages: member.into_iter().cloned().collect(), workspace: false };
+    let scope = Scope::find(context, &selection)?;
+    let package = scope.one(command)?.clone();
+    Ok((scope, package))
+}
+
 pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
-    let root = build_session::root_package(context)?;
+    let (scope, root) = edited_package(context, args.member.as_ref(), "add")?;
     let (name, requirement) = match args.package.split_once('@') {
         Some((name, requirement)) => (name, Some(requirement.to_owned())),
         None => (args.package.as_str(), None),
@@ -211,7 +260,19 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         .into_iter()
         .find_map(|(key, value)| Some((key, value.clone()?)));
 
+    let inherited = scope
+        .workspace
+        .as_ref()
+        .is_some_and(|workspace| workspace.table.dependency_names().any(|known| *known == name));
+    let plain = requirement.is_none()
+        && args.path.is_none()
+        && args.git.is_none()
+        && args.url.is_none()
+        && args.registry.is_none();
     let dependency = match (&args.path, &args.git, &args.url, &args.sha256) {
+        _ if inherited && plain => {
+            NewDependency::Table(vec![("workspace", manifest_edit::Value::Bool(true))])
+        }
         (Some(path), ..) => with_version(vec![("path", path.clone().into())]),
         (_, Some(git), ..) => {
             let (key, reference) =
@@ -276,6 +337,16 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         edited = manifest_edit::add_feature_entry(&edited, name.as_str(), &format!("dep:{name}"))?;
     }
     rewrite_manifest(context, &args.network, &manifest_path, &original, &edited)?;
+    if inherited && plain {
+        context.shell.note(format!(
+            "`{name}` is taken from [workspace.dependencies] of {}",
+            scope
+                .workspace
+                .as_ref()
+                .map(|workspace| workspace.manifest_path().display().to_string())
+                .unwrap_or_default()
+        ));
+    }
     if addition.existed {
         context.shell.status("Updated", format!("{name} in [{table}]"));
     } else {
@@ -314,7 +385,7 @@ fn no_version(
 }
 
 pub fn remove(context: &Context, args: &RemoveArgs) -> crate::Result<()> {
-    let root = build_session::root_package(context)?;
+    let (_, root) = edited_package(context, args.member.as_ref(), "remove")?;
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
     let removal = manifest_edit::remove(&original, &args.package)?;
@@ -343,12 +414,13 @@ fn rewrite_manifest(
     original: &str,
     edited: &str,
 ) -> crate::Result<()> {
-    let before = build_session::load_graph(context, network, &Locking::Keep, None).ok();
+    let before = load_everything(context, network, &Locking::Keep, true).ok();
     fsx::replace(path, edited)?;
-    match build_session::load_graph(context, network, &Locking::Keep, None) {
-        Ok((after, _)) => {
-            if let Some((before, _)) = before {
-                report_changes(context, &versions(&before), &versions(&after));
+    match load_everything(context, network, &Locking::Keep, true) {
+        Ok((scope, after, _)) => {
+            if let Some((scope_before, before, _)) = before {
+                let after = versions(&scope, &after);
+                report_changes(context, &versions(&scope_before, &before), &after);
             }
             Ok(())
         }
@@ -382,12 +454,12 @@ impl Locked {
     }
 }
 
-fn versions(graph: &Graph) -> Vec<Locked> {
+fn versions(scope: &Scope, graphs: &[Graph]) -> Vec<Locked> {
     let package = |node: &Node| {
         let package = &node.package.manifest.package;
         Locked::new(&package.name, &package.version, node.origin.source().as_ref())
     };
-    graph.nodes.iter().skip(1).map(package).collect()
+    all_nodes(scope, graphs).into_iter().map(package).collect()
 }
 
 fn locked(lockfile: &Lockfile) -> Vec<Locked> {

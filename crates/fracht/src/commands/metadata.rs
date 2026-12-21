@@ -2,14 +2,16 @@ use std::collections::BTreeMap;
 
 use fracht_core::brand;
 use fracht_core::manifest::ProfileKind;
-use fracht_core::metadata::{self, Input};
+use fracht_core::metadata::{self, Input, WorkspaceInput, WorkspaceMetadata};
+use fracht_core::name::PackageName;
 use fracht_core::run_env::{self, Merged, VariableName};
 use fracht_core::target::{Target, TargetName};
 use fracht_ops::generate::{Asker, ToolSearch};
-use fracht_ops::package::{self, Package};
+use fracht_ops::package::Package;
+use fracht_ops::workspace::{self, Found, Workspace};
 use fracht_ops::{conan, graph, pkg_config, script_env};
 
-use crate::build_session::{self, FeatureOptions};
+use crate::build_session::{self, FeatureOptions, PackageSelection, Scope};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -22,15 +24,50 @@ pub struct MetadataArgs {
     target: Option<TargetName>,
     #[command(flatten)]
     features: FeatureOptions,
+    /// The member of the workspace to describe
+    #[arg(short = 'p', long = "package", value_name = "MEMBER")]
+    member: Option<PackageName>,
 }
 
 pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
-    let package = Package::load(&package::locate(&context.cwd)?)?;
-    let lockfile =
-        graph::read_lockfile(&package.root.join(brand::LOCK_FILE)).unwrap_or_else(|error| {
-            context.shell.warn(format!("{error}\n  the output leaves out `dependencies`"));
-            None
-        });
+    let (package, workspace) = match workspace::find(&context.cwd)? {
+        Found::Package(dir) => (Package::load(&dir)?, None),
+        Found::Workspace { workspace, started_in } => {
+            let dir = match (&args.member, started_in) {
+                (Some(name), _) => {
+                    let scope = Scope::find(
+                        context,
+                        &PackageSelection { packages: vec![name.clone()], workspace: false },
+                    )?;
+                    scope.one("metadata")?.root.clone()
+                }
+                (None, Some(dir)) => dir,
+                (None, None) if workspace.top_is_package => workspace.root.clone(),
+                (None, None) => {
+                    let members = members_of(&workspace)?;
+                    let input = WorkspaceInput { root: &workspace.root, members: &members };
+                    let described = metadata::describe_workspace(&input)?;
+                    shell::stdout(&WorkspaceMetadata::new(described).render());
+                    return Ok(());
+                }
+            };
+            (Package::load(&dir)?, Some(workspace))
+        }
+    };
+    let top = workspace.as_ref().map_or(&package.root, |workspace| &workspace.root).clone();
+    let conan = match &workspace {
+        Some(workspace) => workspace.root_tables.conan.clone(),
+        None => package.manifest.conan.clone(),
+    };
+    let members = workspace.as_deref().map(members_of).transpose()?;
+    let workspace_input = workspace
+        .as_ref()
+        .zip(members.as_ref())
+        .map(|(workspace, members)| WorkspaceInput { root: &workspace.root, members });
+    let lockfile = graph::read_lockfile(&top.join(brand::LOCK_FILE)).unwrap_or_else(|error| {
+        context.shell.warn(format!("{error}\n  the output leaves out `dependencies`"));
+        None
+    });
     let manifest = &package.manifest;
     let features = manifest.features.select(&manifest.package.name, &args.features.selection())?;
     let profile = if args.release { ProfileKind::Release } else { ProfileKind::Dev };
@@ -38,23 +75,19 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         .target
         .as_ref()
         .map_or_else(pkg_config::host, |name| Target::from_triple(name.as_str()));
-    let generated = match manifest.conan {
-        Some(_) => conan::generators_dir(&package.root).into_iter().collect(),
+    let generated = match conan {
+        Some(_) => conan::generators_dir(&top).into_iter().collect(),
         None => Vec::new(),
     };
-    let conan_environment = match manifest.conan {
-        Some(_) => conan::run_environment(&package.root).unwrap_or_else(|error| {
+    let conan_environment = match conan {
+        Some(_) => conan::run_environment(&top).unwrap_or_else(|error| {
             context.shell.warn(format!("{error}\n  the output leaves out `run-environment`"));
             Vec::new()
         }),
         None => Vec::new(),
     };
-    let declared = declared_run_env(
-        context,
-        &package,
-        package.root.join(brand::LOCK_FILE).is_file(),
-        &args.features,
-    )?;
+    let declared =
+        declared_run_env(context, &package, top.join(brand::LOCK_FILE).is_file(), &args.features)?;
     let is_set = |name: &str| std::env::var_os(name).is_some();
     let run_environment = run_env::program_environment(&declared, &conan_environment, is_set);
     let run_environment: Vec<(String, String)> =
@@ -96,6 +129,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         system_dependencies: &system_dependencies,
         run_environment: &run_environment,
         generate: &generate,
+        workspace: workspace_input.as_ref(),
     })?;
     shell::stdout(&metadata.render());
     Ok(())
@@ -115,8 +149,13 @@ fn declared_run_env(
     } else if !locked {
         Some(format!("{} is missing", brand::LOCK_FILE))
     } else {
-        match build_session::load_graph_offline(context, features) {
-            Ok(graph) => return build_session::declared_run_env(&graph, false),
+        let name = manifest.package.name.clone();
+        let selection = PackageSelection { packages: vec![name], workspace: false };
+        let graphs = Scope::find(context, &selection)
+            .and_then(|scope| build_session::load_graphs_offline(context, &scope, features));
+        match graphs.map(|graphs| graphs.into_iter().next()) {
+            Ok(Some(graph)) => return build_session::declared_run_env(&graph, false),
+            Ok(None) => None,
             Err(error) => Some(error.to_string()),
         }
     };
@@ -139,4 +178,14 @@ fn declared_run_env(
             (name.clone(), merged)
         })
         .collect())
+}
+
+/// The members of a workspace by name and directory, as their manifests name them.
+fn members_of(workspace: &Workspace) -> crate::Result<Vec<(String, std::path::PathBuf)>> {
+    let mut members = Vec::new();
+    for dir in &workspace.members {
+        let package = Package::load(dir)?;
+        members.push((package.manifest.package.name.to_string(), dir.clone()));
+    }
+    Ok(members)
 }

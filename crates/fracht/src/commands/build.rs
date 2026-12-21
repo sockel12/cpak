@@ -3,13 +3,14 @@ use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus};
 
 use fracht_core::manifest::Manifest;
-use fracht_core::plan::Executable;
+use fracht_core::plan::{BuildPlan, Executable};
 use fracht_core::target::TargetName;
 use fracht_core::{brand, layout};
 use fracht_ops::execute::{self, Cleaned};
-use fracht_ops::package::{self, Package};
+use fracht_ops::package::Package;
+use fracht_ops::workspace::{self, Found};
 
-use crate::build_session::{self, BuildOptions, BuildSession};
+use crate::build_session::{self, BuildOptions, BuildSession, Builds};
 use crate::shell::MessageFormat;
 use crate::{Context, shell};
 
@@ -68,84 +69,204 @@ pub struct TestArgs {
 }
 
 pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
-    let build = BuildSession::open(context, &args.options)?;
-    let plan = build.plan(false);
+    let builds = Builds::open(context, &args.options)?;
+    let plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(false)).collect();
     if args.dry_run {
-        for action in &plan.actions {
+        for action in plans.iter().flat_map(|plan| &plan.actions) {
             if !shell::stdout(&format!("{}\n", shell::display(&action.command))) {
                 break;
             }
         }
         return Ok(());
     }
-    build.build(context, &plan)
+    builds.build(context, &plans)
 }
 
 pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
-    let build = BuildSession::open(context, &args.options)?;
-    let plan = build.plan(false);
-    let package = build.root();
-    let program = match (&plan.programs[..], &args.bin) {
-        ([], _) => {
-            let missing = "src/main.cpp or src/bin/<name>.cpp";
-            return Err(build_session::missing_target(package, "program to run", missing).into());
-        }
-        (programs, Some(name)) => chosen(package, programs, name, "program")?,
-        ([program], None) => program,
-        (programs, None) => {
-            return Err(format!(
-                "package `{}` has several programs: {}\n  choose one with `{} run --bin <name>`",
-                package.manifest.package.name,
-                names(programs),
-                brand::TOOL_NAME
-            )
-            .into());
-        }
+    let mut builds = Builds::open(context, &args.options)?;
+    let plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(false)).collect();
+    let (at, program) = match builds.sessions.as_slice() {
+        [build] => (0, one_program(build.root(), &plans[0], args.bin.as_deref())?.clone()),
+        _ => program_of_workspace(&builds, &plans, args.bin.as_deref())?,
     };
-    build.build(context, &plan)?;
+    let plan = plans.into_iter().nth(at).ok_or("no plan")?;
+    let build = builds.sessions.swap_remove(at);
+    builds.sessions = vec![build];
+    builds.build(context, std::slice::from_ref(&plan))?;
+    let build = &builds.sessions[0];
     let environment = build.run_environment(false)?;
     hand_over(context, build.target(), &environment, &program.path, &args.args)
+}
+
+/// The program of a package that `fracht run` runs.
+fn one_program<'a>(
+    package: &Package,
+    plan: &'a BuildPlan,
+    bin: Option<&str>,
+) -> crate::Result<&'a Executable> {
+    match (&plan.programs[..], bin) {
+        ([], _) => {
+            let missing = "src/main.cpp or src/bin/<name>.cpp";
+            Err(build_session::missing_target(package, "program to run", missing).into())
+        }
+        (programs, Some(name)) => chosen(package, programs, name, "program"),
+        ([program], None) => Ok(program),
+        (programs, None) => Err(format!(
+            "package `{}` has several programs: {}\n  choose one with `{} run --bin <name>`",
+            package.manifest.package.name,
+            names(programs),
+            brand::TOOL_NAME
+        )
+        .into()),
+    }
+}
+
+/// The one program among the selected members of a workspace, with the
+/// place of its member.
+fn program_of_workspace(
+    builds: &Builds,
+    plans: &[BuildPlan],
+    bin: Option<&str>,
+) -> crate::Result<(usize, Executable)> {
+    let candidates: Vec<(usize, &Executable)> = plans
+        .iter()
+        .enumerate()
+        .flat_map(|(at, plan)| plan.programs.iter().map(move |program| (at, program)))
+        .filter(|(_, program)| bin.is_none_or(|name| program.name == name))
+        .collect();
+    let member = |at: usize| builds.sessions[at].root().manifest.package.name.to_string();
+    let listed = |all: &[(usize, &Executable)]| {
+        let shown: Vec<String> = all
+            .iter()
+            .map(|(at, program)| format!("{} (member `{}`)", program.name, member(*at)))
+            .collect();
+        shown.join(", ")
+    };
+    match (candidates.as_slice(), bin) {
+        ([(at, program)], _) => Ok((*at, (*program).clone())),
+        ([], Some(name)) => {
+            let all: Vec<(usize, &Executable)> = plans
+                .iter()
+                .enumerate()
+                .flat_map(|(at, plan)| plan.programs.iter().map(move |program| (at, program)))
+                .collect();
+            Err(format!(
+                "no selected member of the workspace has a program `{name}`\n  their programs: {}",
+                listed(&all)
+            )
+            .into())
+        }
+        ([], None) => Err(format!(
+            "no selected member of the workspace has a program to run\n  \
+             add src/main.cpp or src/bin/<name>.cpp to a member; {} needs no change",
+            brand::MANIFEST_FILE
+        )
+        .into()),
+        (several, _) => Err(format!(
+            "the selected members of the workspace have several programs: {}\n  \
+             choose one with `{tool} run -p <member>` or `{tool} run --bin <name>`",
+            listed(several),
+            tool = brand::TOOL_NAME
+        )
+        .into()),
+    }
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     if let Some(filter) = &args.filter {
         check_one_filter(filter, &args.args)?;
     }
-    let build = BuildSession::open(context, &args.options)?;
-    let package = build.root();
-    package.check_tests()?;
-    let plan = build.plan(true);
-    if plan.tests.is_empty() {
-        return Err(
-            build_session::missing_target(package, "tests", "a source file to tests/").into()
-        );
+    let mut builds = Builds::open(context, &args.options)?;
+    for build in &builds.sessions {
+        build.root().check_tests()?;
     }
-    let selected = match &args.test {
-        Some(name) => std::slice::from_ref(chosen(package, &plan.tests, name, "test program")?),
-        None => &plan.tests[..],
-    };
-    build.build(context, &plan)?;
+    let plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(true)).collect();
+    let several = builds.sessions.len() > 1;
+    let mut selected: Vec<(usize, Executable)> = Vec::new();
+    let mut tested = Vec::new();
+    for (at, (build, plan)) in builds.sessions.iter().zip(&plans).enumerate() {
+        let package = build.root();
+        let tests: Vec<&Executable> = match &args.test {
+            _ if plan.tests.is_empty() && !several => {
+                let missing = "a source file to tests/";
+                return Err(build_session::missing_target(package, "tests", missing).into());
+            }
+            Some(name) if several => plan.tests.iter().filter(|test| test.name == *name).collect(),
+            Some(name) => vec![chosen(package, &plan.tests, name, "test program")?],
+            None => plan.tests.iter().collect(),
+        };
+        if !tests.is_empty() {
+            tested.push(at);
+        }
+        selected.extend(tests.into_iter().map(|test| (at, test.clone())));
+    }
+    if selected.is_empty() {
+        return Err(match &args.test {
+            Some(name) => format!("no selected member of the workspace has a test program `{name}`"),
+            None => format!(
+                "no selected member of the workspace has tests\n  add a source file to tests/ of a member; {} needs no change",
+                brand::MANIFEST_FILE
+            ),
+        }
+        .into());
+    }
+    // Members without tests are not built.
+    let mut kept_plans = Vec::new();
+    let mut kept = Vec::new();
+    for (at, (build, plan)) in builds.sessions.drain(..).zip(plans).enumerate() {
+        if tested.contains(&at) {
+            kept.push(build);
+            kept_plans.push(plan);
+        }
+    }
+    let renumber = |at: usize| tested.iter().position(|known| *known == at).unwrap_or(0);
+    let selected: Vec<(usize, Executable)> =
+        selected.into_iter().map(|(at, test)| (renumber(at), test)).collect();
+    builds.sessions = kept;
+    builds.build(context, &kept_plans)?;
     if args.no_run {
-        for test in selected {
+        for (_, test) in &selected {
             context.shell.status("Built", shown(context, &test.path).display());
         }
         return Ok(ExitCode::SUCCESS);
     }
 
-    let mut test_args = Vec::new();
-    if let Some(filter) = &args.filter {
-        test_args.push(filter_arg(&package.manifest, filter));
+    let mut environments = Vec::new();
+    for build in &builds.sessions {
+        environments.push(build.run_environment(true)?);
     }
-    test_args.extend(args.args.iter().cloned());
-    let environment = build.run_environment(true)?;
-    if let [only] = selected {
-        return hand_over(context, build.target(), &environment, &only.path, &test_args);
+    let test_args = |build: &BuildSession| {
+        let mut test_args = Vec::new();
+        if let Some(filter) = &args.filter {
+            test_args.push(filter_arg(&build.root().manifest, filter));
+        }
+        test_args.extend(args.args.iter().cloned());
+        test_args
+    };
+    if let [(at, only)] = selected.as_slice() {
+        let build = &builds.sessions[*at];
+        let environment = &environments[*at];
+        return hand_over(context, build.target(), environment, &only.path, &test_args(build));
     }
     let mut failed = Vec::new();
-    for test in selected {
-        let status = execute(context, build.target(), &environment, &test.path, &test_args)?;
+    let mut current = None;
+    for (at, test) in &selected {
+        let build = &builds.sessions[*at];
+        if builds.sessions.len() > 1 && current != Some(*at) {
+            context
+                .shell
+                .status("Testing", format!("member `{}`", build.root().manifest.package.name));
+            current = Some(*at);
+        }
+        let environment = &environments[*at];
+        let status = execute(context, build.target(), environment, &test.path, &test_args(build))?;
         if !status.success() {
-            failed.push(format!("{} ({status})", shown(context, &test.path).display()));
+            let member = if builds.sessions.len() > 1 {
+                format!("member `{}`: ", build.root().manifest.package.name)
+            } else {
+                String::new()
+            };
+            failed.push(format!("{member}{} ({status})", shown(context, &test.path).display()));
         }
     }
     if failed.is_empty() {
@@ -322,7 +443,10 @@ fn signal(_: ExitStatus) -> Option<i32> {
 }
 
 pub fn clean(context: &Context) -> crate::Result<()> {
-    let root = package::locate(&context.cwd)?;
+    let root = match workspace::find(&context.cwd)? {
+        Found::Package(dir) => dir,
+        Found::Workspace { workspace, .. } => workspace.root,
+    };
     let build_dir = root.join(layout::BUILD_DIR);
     build_session::check_build_dir(&build_dir)?;
     let shell = &context.shell;
@@ -352,12 +476,14 @@ pub fn clean(context: &Context) -> crate::Result<()> {
 }
 
 pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
-    let build = BuildSession::open(context, &args.options)?;
-    let _lock = build.lock(context)?;
-    let path = build.write_compile_commands()?;
+    let builds = Builds::open(context, &args.options)?;
+    let _lock = builds.lock(context)?;
+    let path = builds.write_compile_commands()?;
     context.shell.status("Wrote", path.display());
     // clangd cannot read a source whose generated header is not there yet.
-    build.generate(context, &build.plan(true))?;
+    for build in &builds.sessions {
+        build.generate(context, &build.plan(true))?;
+    }
     Ok(())
 }
 

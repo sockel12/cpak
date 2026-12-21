@@ -128,13 +128,14 @@ pub fn enclosing(dir: &Path) -> Result<Option<(PathBuf, WorkspaceTable)>, Worksp
 
 /// Finds the package or workspace that a command started in `start` acts on.
 pub fn find(start: &Path) -> Result<Found, WorkspaceError> {
-    let dir = canonical(&package::locate(start)?);
-    let Some((top, table)) = enclosing(&dir)? else { return Ok(Found::Package(dir)) };
+    let located = package::locate(start)?;
+    let dir = canonical(&located);
+    let Some((top, table)) = enclosing(&dir)? else { return Ok(Found::Package(located)) };
     let relative_dir = relative(&dir, &top).unwrap_or_default();
     let started_in = match table.membership(&relative_dir) {
         Membership::Top => None,
         Membership::Member => Some(dir.clone()),
-        Membership::Excluded => return Ok(Found::Package(dir)),
+        Membership::Excluded => return Ok(Found::Package(located)),
         Membership::Outside => {
             return Err(WorkspaceError::NotAMember { package: dir, top, relative: relative_dir });
         }
@@ -350,7 +351,7 @@ mod tests {
         assert_eq!(started_in, Some(canonical(&dir.join("libs/core"))));
 
         let Found::Package(old) = find(&dir.join("libs/old")).unwrap() else { panic!() };
-        assert_eq!(old, canonical(&dir.join("libs/old")));
+        assert_eq!(old, dir.join("libs/old"));
     }
 
     #[test]

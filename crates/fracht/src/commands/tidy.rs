@@ -8,7 +8,7 @@ use fracht_ops::detect::Env;
 use fracht_ops::package::Package;
 use fracht_ops::tools::{self, FixesDir, Outcome};
 
-use crate::build_session::{BuildOptions, BuildSession};
+use crate::build_session::{BuildOptions, BuildSession, Builds};
 use crate::shell::MessageFormat;
 use crate::{Context, shell};
 
@@ -27,9 +27,84 @@ pub struct TidyArgs {
 }
 
 pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
-    let build = BuildSession::open(context, &args.options)?;
+    let builds = Builds::open(context, &args.options)?;
+    for build in &builds.sessions {
+        build.root().check_tests()?;
+    }
+    let database = {
+        let _lock = builds.lock(context)?;
+        let database = builds.write_compile_commands()?;
+        for build in &builds.sessions {
+            build.generate(context, &build.plan(true))?;
+        }
+        database
+    };
+    let mut work = Vec::new();
+    if let [build] = builds.sessions.as_slice() {
+        let package = build.root();
+        let units = tool::translation_units(&build.plan(true), &package.root);
+        work.push((build, selected(context, package, units, &args.files)?));
+    } else {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let wanted: Vec<PathBuf> =
+            args.files.iter().map(|file| real(&context.cwd.join(file))).collect();
+        let mut matched = vec![false; wanted.len()];
+        for build in &builds.sessions {
+            let units = tool::translation_units(&build.plan(true), &build.root().root);
+            let sources: Vec<PathBuf> = units
+                .into_iter()
+                .filter(|unit| {
+                    let at = wanted.iter().position(|file| *file == real(unit));
+                    if let Some(at) = at {
+                        matched[at] = true;
+                    }
+                    args.files.is_empty() || at.is_some()
+                })
+                .collect();
+            work.push((build, sources));
+        }
+        if let Some(at) = matched.iter().position(|matched| !matched) {
+            return Err(format!(
+                "{} is not a source file of a selected member of the workspace\n  \
+                 clang-tidy checks the files that are compiled; \
+                 headers are checked through the sources that include them",
+                args.files[at].display()
+            )
+            .into());
+        }
+    }
+    let total: usize = work.iter().map(|(_, sources)| sources.len()).sum();
+    let mut failed = Vec::new();
+    for (build, sources) in work {
+        if sources.is_empty() {
+            let name = &build.root().manifest.package.name;
+            context.shell.note(format!("package `{name}` has no source files to check"));
+            continue;
+        }
+        failed.extend(tidy_package(context, args, build, &database, &sources)?);
+    }
+    if failed.is_empty() {
+        return Ok(());
+    }
+    failed.sort();
+    let files = if total == 1 { "file" } else { "files" };
+    let mut message =
+        format!("clang-tidy reported errors in {} of {} {files}", failed.len(), total);
+    for name in failed {
+        message.push_str(&format!("\n  {name}"));
+    }
+    Err(message.into())
+}
+
+/// Checks `sources` of the package of `build`; the names of those with errors.
+fn tidy_package(
+    context: &Context,
+    args: &TidyArgs,
+    build: &BuildSession,
+    database: &Path,
+    sources: &[PathBuf],
+) -> crate::Result<Vec<String>> {
     let package = build.root();
-    package.check_tests()?;
     let env = Env::from_process();
     let required = &package.manifest.tools;
     let clang_tidy = tools::require(&tool::CLANG_TIDY, &env, required)?;
@@ -37,22 +112,7 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
         .fix
         .then(|| tools::require(&tool::CLANG_APPLY_REPLACEMENTS, &env, required))
         .transpose()?;
-
-    let database = {
-        let _lock = build.lock(context)?;
-        let database = build.write_compile_commands()?;
-        build.generate(context, &build.plan(true))?;
-        database
-    };
     let build_dir = database.parent().unwrap_or(&package.root);
-    let units = tool::translation_units(&build.plan(true), &package.root);
-    let sources = selected(context, package, units, &args.files)?;
-    if sources.is_empty() {
-        let name = &package.manifest.package.name;
-        context.shell.note(format!("package `{name}` has no source files to check"));
-        return Ok(());
-    }
-
     // Fixes are collected and applied once at the end: clang-tidy processes
     // editing in parallel would each rewrite the headers they share.
     let fixes = args.fix.then(|| FixesDir::create(build_dir)).transpose()?;
@@ -93,7 +153,7 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
     }
 
     if let (Some(apply_replacements), Some(fixes)) = (&apply_replacements, &fixes) {
-        let withdrawn = withdraw_fixes_outside(context, package, &sources, fixes)?;
+        let withdrawn = withdraw_fixes_outside(context, package, sources, fixes)?;
         if fixes.is_empty()? {
             if !withdrawn {
                 context.shell.note("clang-tidy suggested no fixes");
@@ -112,17 +172,7 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
         }
     }
 
-    if failed.is_empty() {
-        return Ok(());
-    }
-    failed.sort();
-    let files = if sources.len() == 1 { "file" } else { "files" };
-    let mut message =
-        format!("clang-tidy reported errors in {} of {} {files}", failed.len(), sources.len());
-    for name in failed {
-        message.push_str(&format!("\n  {name}"));
-    }
-    Err(message.into())
+    Ok(failed)
 }
 
 /// Leaves out the fixes for a source that would change a file outside the

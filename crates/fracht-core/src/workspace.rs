@@ -456,6 +456,15 @@ pub fn virtual_root_tables(text: &str) -> Result<RootTables, toml::de::Error> {
     Ok(RootTables { conan, profile })
 }
 
+/// The manifest without its `[workspace]` table, if it has one.
+pub fn without_workspace(text: &str) -> String {
+    let Ok(mut document) = text.parse::<DocumentMut>() else { return text.to_owned() };
+    if document.remove(KEY).is_none() {
+        return text.to_owned();
+    }
+    document.to_string()
+}
+
 /// Whether a manifest's text has a `[package]` table.
 pub fn has_package(text: &str) -> bool {
     text.parse::<DocumentMut>().is_ok_and(|document| document.contains_key("package"))
@@ -637,6 +646,12 @@ mod tests {
         let error = virtual_root_tables("[workspace]\n[dependencies]\nfmt = \"1\"\n").unwrap_err();
         assert!(error.to_string().contains("unknown field `dependencies`"), "{error}");
         assert!(!has_package("[workspace]\n"));
+        let top = "[package]\nname = \"a\"\n\n[workspace]\nmembers = [\"b\"]\n\n[dependencies]\nb = \"1\"\n";
+        assert_eq!(
+            without_workspace(top),
+            "[package]\nname = \"a\"\n\n[dependencies]\nb = \"1\"\n"
+        );
+        assert_eq!(without_workspace("[package]\n"), "[package]\n");
         assert!(has_package("[package]\nname = \"a\"\n[workspace]\n"));
     }
 }
