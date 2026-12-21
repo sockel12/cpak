@@ -60,7 +60,7 @@ pub struct ToolchainFile<'a> {
 impl ToolchainFile<'_> {
     pub fn render(&self) -> String {
         let Toolchain { cxx, cc, ar, .. } = self.toolchain;
-        let flags = quoted(&self.flags.join(" "));
+        let flags = quoted(&compile_flags(self.flags.iter()));
         let prefixes = quoted(&list(self.prefix_path.iter().map(|path| path.to_string_lossy())));
         let mut text = String::from(HEADER);
         // What fracht sets is forced, so that no `-D` of the command line
@@ -73,7 +73,7 @@ impl ToolchainFile<'_> {
         };
         // CMake takes arguments the compiler cannot do without as further list items.
         let compiler = |driver: &Driver| {
-            let args = driver.args.iter().map(|arg| format!(" {}", quoted(arg)));
+            let args = driver.args.iter().map(|arg| format!(" {}", quoted(&list([arg]))));
             std::iter::once(quoted_path(&driver.program)).chain(args).collect::<String>()
         };
         set("CMAKE_C_COMPILER", &compiler(cc), "");
@@ -87,10 +87,8 @@ impl ToolchainFile<'_> {
         // CMake before 3.1 ignores the three settings above; the flag reaches every version.
         // Exported flags go into these strings and not into target properties,
         // because CMake de-duplicates those and so breaks pairs such as `-include x.h`.
-        let exported = self.exported_flags.join(" ");
         let with_std = |std: Option<&StdFlag>| {
-            let flag = std.map_or("", |std| std.flag.as_str());
-            [flag, &exported].join(" ").trim().to_owned()
+            compile_flags(std.map(|std| &std.flag).into_iter().chain(self.exported_flags))
         };
         let cxx_std =
             if self.cxx_gnu { &self.toolchain.cxx_std_gnu } else { &self.toolchain.cxx_std };
@@ -104,7 +102,7 @@ impl ToolchainFile<'_> {
         }
         // Appended to every link line after the libraries, as for a native build.
         if !self.exported_link_flags.is_empty() {
-            let link_flags = quoted(&self.exported_link_flags.join(" "));
+            let link_flags = quoted(&shell_words(self.exported_link_flags.iter()));
             for language in ["C", "CXX"] {
                 set(&format!("CMAKE_{language}_STANDARD_LIBRARIES"), &link_flags, "STRING");
             }
@@ -116,7 +114,7 @@ impl ToolchainFile<'_> {
         // For what the project links itself, so that a sanitizer in the
         // profile's flags does not leave its programs unresolved.
         if !self.link_flags.is_empty() {
-            let link_flags = quoted(&self.link_flags.join(" "));
+            let link_flags = quoted(&shell_words(self.link_flags.iter()));
             for kind in ["EXE", "SHARED", "MODULE"] {
                 set(&format!("CMAKE_{kind}_LINKER_FLAGS_RELEASE"), &link_flags, "STRING");
             }
@@ -293,8 +291,33 @@ impl ImportedPackage<'_> {
     }
 }
 
-fn list<T: AsRef<str>>(items: impl Iterator<Item = T>) -> String {
-    items.map(|item| item.as_ref().to_owned()).collect::<Vec<_>>().join(";")
+/// A CMake list: items separated by `;`, a `;` within an item escaped.
+fn list<T: AsRef<str>>(items: impl IntoIterator<Item = T>) -> String {
+    let items: Vec<String> =
+        items.into_iter().map(|item| item.as_ref().replace(';', "\\;")).collect();
+    items.join(";")
+}
+
+/// Arguments as CMake puts a string of flags into a command that a shell
+/// runs: each one a word of its own, quoted where needed.
+fn shell_words<T: AsRef<str>>(args: impl IntoIterator<Item = T>) -> String {
+    let words: Vec<String> = args.into_iter().map(|arg| shell_word(arg.as_ref())).collect();
+    words.join(" ")
+}
+
+fn shell_word(arg: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        return arg.to_owned();
+    }
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+/// [`shell_words`] for the flags of a compile command, which a Makefile or
+/// a Ninja file holds before the shell sees it; both read `$$` as `$`. The
+/// flags of a link command reach the shell without, in both.
+fn compile_flags<T: AsRef<str>>(args: impl IntoIterator<Item = T>) -> String {
+    shell_words(args).replace('$', "$$")
 }
 
 fn quoted_path(path: &Path) -> String {
@@ -609,7 +632,7 @@ mod tests {
             name: "zlib",
             library: Some(Path::new("/out/lib/libzlib.a")),
             include_dirs: &["/src/zlib/include".into()],
-            defines: &["ZLIB_CONST".to_owned()],
+            defines: &["ZLIB_CONST".to_owned(), "M=\"a;b\"".to_owned()],
             links: &["/out/lib/libbase.a".to_owned(), "-pthread".to_owned()],
         };
         assert_eq!(
@@ -620,7 +643,7 @@ mod tests {
              set_target_properties(zlib::zlib PROPERTIES\n    \
              IMPORTED_LOCATION \"/out/lib/libzlib.a\"\n    \
              INTERFACE_INCLUDE_DIRECTORIES \"/src/zlib/include\"\n    \
-             INTERFACE_COMPILE_DEFINITIONS \"ZLIB_CONST\"\n    \
+             INTERFACE_COMPILE_DEFINITIONS \"ZLIB_CONST;M=\\\"a\\\\;b\\\"\"\n    \
              INTERFACE_LINK_LIBRARIES \"/out/lib/libbase.a;-pthread\")\n\
              endif()\n\
              set(zlib_INCLUDE_DIRS \"/src/zlib/include\")\n\
@@ -635,6 +658,52 @@ mod tests {
             ImportedPackage::path_below(Path::new("/p"), "zlib"),
             Path::new("/p/lib/cmake/zlib/zlib-config.cmake")
         );
+    }
+
+    #[test]
+    fn flags_with_spaces_quotes_dollars_and_semicolons_stay_one_argument() {
+        let toolchain = Toolchain {
+            cxx: Driver { program: "/tc/g++".into(), args: vec!["--a;b".to_owned()] },
+            cc: Driver::new("/tc/gcc".into()),
+            ar: "/tc/ar".into(),
+            id: CompilerId { vendor: Vendor::Gcc, version: [13, 2, 0] },
+            target: Triple::new("x86_64-pc-linux-gnu".to_owned()),
+            cxx_std: Some(StdFlag { flag: "-std=c++17".to_owned(), complete: true }),
+            cxx_std_gnu: None,
+            c_stds: Default::default(),
+        };
+        let text = ToolchainFile {
+            toolchain: &toolchain,
+            cxx_std: None,
+            cxx_gnu: false,
+            c_std_flag: None,
+            flags: &["-O2", "-DMSG=\"a b\"", "-DD=$x", ""].map(str::to_owned),
+            link_flags: &["-Wl,-rpath,/a b", "$x"].map(str::to_owned),
+            exported_flags: &["-DE='q;r'".to_owned()],
+            exported_link_flags: &["-L/x y".to_owned()],
+            prefix_path: &["/p;q".into(), "/r".into()],
+        }
+        .render();
+        for line in [
+            r#"set(CMAKE_CXX_COMPILER "/tc/g++" "--a\\;b")"#,
+            r#"set(CMAKE_CXX_FLAGS_RELEASE "-O2 '-DMSG=\"a b\"' '-DD=\$\$x' ''" CACHE STRING "" FORCE)"#,
+            r#"set(CMAKE_EXE_LINKER_FLAGS_RELEASE "'-Wl,-rpath,/a b' '\$x'" CACHE STRING "" FORCE)"#,
+            r#"set(CMAKE_CXX_FLAGS "-std=c++17 '-DE='\\''q;r'\\'''" CACHE STRING "" FORCE)"#,
+            r#"set(CMAKE_CXX_STANDARD_LIBRARIES "'-L/x y'" CACHE STRING "" FORCE)"#,
+            r#"set(CMAKE_PREFIX_PATH "/p\\;q;/r")"#,
+        ] {
+            assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
+        }
+    }
+
+    #[test]
+    fn shell_words_are_quoted_only_where_needed() {
+        let plain = ["-O2", "-std=c++17", "-I/a/b", "-Wl,--as-needed"];
+        assert_eq!(shell_words(plain), "-O2 -std=c++17 -I/a/b -Wl,--as-needed");
+        let quoted = ["a b", "it's", "", "x*", "a\\b"];
+        assert_eq!(shell_words(quoted), r#"'a b' 'it'\''s' '' 'x*' 'a\b'"#);
+        assert_eq!(compile_flags(["$x", "a$"]), "'$$x' 'a$$'");
+        assert_eq!(list(["a;b", "c"]), r"a\;b;c");
     }
 
     #[test]
