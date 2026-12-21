@@ -22,12 +22,13 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pubgrub::{
     Dependencies, DependencyProvider, PackageResolutionStatistics, PubGrubError, VersionSet,
 };
 
-use self::versions::Versions;
+use self::versions::{Pick, Versions};
 use crate::cxx_std::CxxStd;
 use crate::feature::{self, FeatureEntry, FeatureName, FeatureSet, Features};
 use crate::manifest::Dependency;
@@ -176,12 +177,14 @@ pub fn resolve<E: std::error::Error + 'static>(
 ) -> Result<Resolution, ResolveError<E>> {
     let catalog = Catalog { request, source, listings: RefCell::new(BTreeMap::new()) };
     let root = Node::package(request.root.clone());
-    match pubgrub::resolve(&catalog, root, request.root_version.clone()) {
+    let root_version = catalog.listing(request.root)?.pick(request.root_version);
+    let Some(root_version) = root_version else { return Ok(Resolution::default()) };
+    match pubgrub::resolve(&catalog, root, root_version) {
         Ok(selected) => {
             let packages: BTreeMap<PackageName, Version> = selected
                 .into_iter()
                 .filter(|(node, _)| node.feature.is_none() && node.name != *request.root)
-                .map(|(node, version)| (node.name, version))
+                .map(|(node, pick)| (node.name, pick.version))
                 .collect();
             let chosen = |(name, version): (&PackageName, &Version)| {
                 let listing = catalog.fetched(name)?;
@@ -214,6 +217,10 @@ struct Listing {
     usable: Vec<Candidate>,
     /// Newest first.
     rejected: Vec<(Version, Rejection)>,
+    /// Every version, oldest first.
+    published: Arc<[Version]>,
+    /// The place in `published` of each of `usable`.
+    usable_at: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -245,7 +252,12 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         candidates.dedup_by(|later, earlier| later.version == earlier.version);
 
         let locked = self.request.locked.get(name);
-        let mut listing = Listing { usable: Vec::new(), rejected: Vec::new() };
+        let mut listing = Listing {
+            usable: Vec::new(),
+            rejected: Vec::new(),
+            published: Arc::from([]),
+            usable_at: Vec::new(),
+        };
         for candidate in candidates {
             if candidate.yanked && locked != Some(&candidate.version) {
                 listing.rejected.push((candidate.version, Rejection::Yanked));
@@ -257,6 +269,13 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
                 listing.usable.push(candidate);
             }
         }
+        let mut published: Vec<Version> =
+            listing.usable.iter().map(|c| c.version.clone()).collect();
+        published.extend(listing.rejected.iter().map(|(version, _)| version.clone()));
+        published.sort();
+        let at = |version: &Version| published.binary_search(version).unwrap_or_default();
+        listing.usable_at = listing.usable.iter().map(|candidate| at(&candidate.version)).collect();
+        listing.published = published.into();
 
         let listing = Rc::new(listing);
         self.listings.borrow_mut().insert(name.clone(), Rc::clone(&listing));
@@ -359,12 +378,11 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         constraint: &Constraint,
     ) -> Result<Versions, ResolveError<E>> {
         let listing = self.listing(name)?;
-        Ok(listing
-            .usable
-            .iter()
-            .filter(|candidate| constraint.allows(&candidate.version))
-            .map(|candidate| candidate.version.clone())
-            .collect())
+        let mut member = vec![false; listing.published.len()];
+        for (candidate, at) in listing.usable.iter().zip(&listing.usable_at) {
+            member[*at] = constraint.allows(&candidate.version);
+        }
+        Ok(Versions::of(&listing.published, |at| member[at]))
     }
 }
 
@@ -374,11 +392,15 @@ impl Listing {
     fn candidate(&self, version: &Version) -> Option<&Candidate> {
         self.usable.iter().find(|candidate| candidate.version == *version)
     }
+
+    fn pick(&self, version: &Version) -> Option<Pick> {
+        Pick::new(&self.published, self.published.binary_search(version).ok()?)
+    }
 }
 
 impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
     type P = Node;
-    type V = Version;
+    type V = Pick;
     type VS = Versions;
     /// No version is ever reported as unavailable to pubgrub. The type is the
     /// wording `explain` attaches to the proof afterwards.
@@ -394,9 +416,9 @@ impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
         range: &Versions,
         statistics: &PackageResolutionStatistics,
     ) -> Self::Priority {
-        let choices = self.fetched(&package.name).map_or(0, |listing| {
-            listing.usable.iter().filter(|candidate| range.contains(&candidate.version)).count()
-        });
+        let choices = self
+            .fetched(&package.name)
+            .map_or(0, |listing| listing.usable_at.iter().filter(|at| range.has(**at)).count());
         (statistics.conflict_count(), Reverse(choices))
     }
 
@@ -404,22 +426,23 @@ impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
         &self,
         package: &Node,
         range: &Versions,
-    ) -> Result<Option<Version>, ResolveError<E>> {
+    ) -> Result<Option<Pick>, ResolveError<E>> {
         let listing = self.listing(&package.name)?;
         let mut allowed =
-            listing.usable.iter().map(|candidate| &candidate.version).filter(|v| range.contains(v));
+            listing.usable.iter().zip(&listing.usable_at).filter(|(_, at)| range.has(**at));
         let locked = self.request.locked.get(&package.name);
-        let kept = allowed.clone().find(|version| Some(*version) == locked);
-        Ok(kept.or_else(|| allowed.next()).cloned())
+        let kept = allowed.clone().find(|(candidate, _)| Some(&candidate.version) == locked);
+        let chosen = kept.or_else(|| allowed.next());
+        Ok(chosen.and_then(|(_, at)| Pick::new(&listing.published, *at)))
     }
 
     fn get_dependencies(
         &self,
         package: &Node,
-        version: &Version,
+        pick: &Pick,
     ) -> Result<Dependencies<Node, Versions, String>, ResolveError<E>> {
         let listing = self.listing(&package.name)?;
-        let Some(candidate) = listing.candidate(version) else {
+        let Some(candidate) = listing.candidate(&pick.version) else {
             return Ok(Dependencies::Available(Default::default()));
         };
         let mut constraints: BTreeMap<Node, Versions> = BTreeMap::new();

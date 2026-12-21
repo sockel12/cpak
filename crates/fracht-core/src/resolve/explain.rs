@@ -131,7 +131,7 @@ fn conclusion_key(terms: &Terms) -> String {
 
 fn is_dead_end(fact: &Fact) -> bool {
     match fact {
-        External::FromDependencyOf(_, _, _, allowed) => *allowed == Versions::empty(),
+        External::FromDependencyOf(_, _, _, allowed) => allowed.is_empty(),
         External::NoVersions(..) | External::Custom(..) => true,
         External::NotRoot(..) => false,
     }
@@ -414,7 +414,7 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
                 dependents,
                 dependency,
                 allowed,
-            )) if *allowed == Versions::empty() => {
+            )) if allowed.is_empty() => {
                 let reason = self.unmet(package, dependents, dependency);
                 return Arc::new(DerivationTree::Derived(Derived {
                     terms: Map::from_iter([(package.clone(), Term::Positive(dependents.clone()))]),
@@ -491,9 +491,7 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
     ) -> Vec<Declaration> {
         let mut declarations: Vec<Declaration> = Vec::new();
         let all = self.requirements_of(package);
-        for (version, requirements) in
-            all.iter().filter(|(version, _)| dependents.contains(version))
-        {
+        for (version, requirements) in all.iter().filter(|(version, _)| dependents.holds(version)) {
             let requirements: Vec<Constraint> = requirements
                 .iter()
                 .filter(|(node, _)| node == dependency)
@@ -642,7 +640,7 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
             .iter()
             .flat_map(|listing| listing.usable.iter().rev())
             .map(|candidate| &candidate.version)
-            .filter(|version| set.contains(version))
+            .filter(|version| set.holds(version))
             .cloned()
             .collect();
         self.named(package, &versions, joiner)
@@ -688,7 +686,7 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
     ) -> Vec<Clause> {
         let declarations = self.declarations(package, dependents, node);
         let dependency = &node.name;
-        if *allowed != Versions::empty() {
+        if !allowed.is_empty() {
             let rejected = self.rejected(dependency, &declarations);
             self.passed_over.borrow_mut().entry(dependency.clone()).or_default().extend(rejected);
         }
