@@ -277,6 +277,22 @@ fn clashes_are_reported_with_both_sides() {
 }
 
 #[test]
+fn a_pattern_full_of_stars_is_answered_at_once() {
+    let pattern = format!("src/{}b.cpp", "*a".repeat(10));
+    let p = package("app")
+        .file(
+            "Fracht.toml",
+            &format!("{MANIFEST}\n[[bin]]\nname = \"tool\"\nsources = [\"{pattern}\"]\n"),
+        )
+        .file(&format!("src/{}.cpp", "a".repeat(40)), "int a() { return 0; }\n")
+        .build();
+    p.fracht("build").assert().failure().stderr_has(&format!(
+        "error: package `app`: [[bin]] `tool` has the pattern `{pattern}`, \
+         which matches none of the package's source files"
+    ));
+}
+
+#[test]
 fn programs_of_a_dependency_are_never_built() {
     let manifest = format!("{MANIFEST}\n[dependencies]\nlib = {{ path = \"../lib\" }}\n");
     let p = package("app").file("Fracht.toml", &manifest).build();

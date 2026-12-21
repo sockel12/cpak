@@ -33,6 +33,11 @@ pub struct LockedPackage {
     pub checksum: Option<Sha256>,
 }
 
+#[derive(Deserialize)]
+struct Format {
+    version: Option<u32>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LockfileError {
     #[error("{0}")]
@@ -62,12 +67,14 @@ impl Lockfile {
         if let Some(index) = text.lines().position(marker) {
             return Err(LockfileError::MergeConflict { line: index + 1 });
         }
-        let lockfile: Self = toml::from_str(text)?;
-        if lockfile.version == FORMAT {
-            Ok(lockfile)
-        } else {
-            Err(LockfileError::UnknownFormat(lockfile.version))
+        // A newer format may have keys that this one refuses, so its version
+        // is read on its own first.
+        if let Ok(Format { version: Some(version) }) = toml::from_str(text)
+            && version != FORMAT
+        {
+            return Err(LockfileError::UnknownFormat(version));
         }
+        Ok(toml::from_str(text)?)
     }
 
     pub fn render(&self) -> String {
@@ -318,7 +325,19 @@ mod tests {
 
     #[test]
     fn newer_format_is_refused_with_advice() {
-        let error = Lockfile::parse("version = 2\n").unwrap_err().to_string();
-        assert!(error.contains("upgrade fracht"), "{error}");
+        for text in [
+            "version = 2\n",
+            "version = 2\nresolver = \"new\"\n",
+            "version = 2\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nfeatures = [\"x\"]\n",
+        ] {
+            let error = Lockfile::parse(text).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                "it has format version 2, which this version of fracht does not know; upgrade fracht",
+                "{text}"
+            );
+        }
+        let error = Lockfile::parse("version = 1\nresolver = \"new\"\n").unwrap_err().to_string();
+        assert!(error.contains("unknown field `resolver`"), "{error}");
     }
 }

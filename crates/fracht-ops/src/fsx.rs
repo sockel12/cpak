@@ -1,9 +1,11 @@
 //! File operations whose errors name the path, which `std::io::Error` does not.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, thiserror::Error)]
 #[error("cannot {action} {}: {source}", path.display())]
@@ -31,6 +33,80 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), IoError> {
         create_dir_all(parent)?;
     }
     fs::write(path, contents).map_err(error("write", path))
+}
+
+/// Writes a new file at `path`, and returns false without writing if the
+/// name exists as anything, a symbolic link that leads nowhere included.
+/// Creates missing parent directories.
+pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> Result<bool, IoError> {
+    if let Some(parent) = path.parent() {
+        create_dir_all(parent)?;
+    }
+    let mut file = match File::create_new(path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(source) => return Err(error("write", path)(source)),
+    };
+    file.write_all(contents.as_ref()).map_err(error("write", path))?;
+    Ok(true)
+}
+
+/// Replaces the file at `path` as a whole, so that an interruption or a full
+/// disk leaves the file as it was: the contents go to a new file next to it,
+/// which then takes its place. Keeps the permissions of the file it
+/// replaces and refuses one that may not be written. A symbolic link at
+/// `path` stays, and the file it leads to is replaced. Creates missing
+/// parent directories.
+pub fn replace(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), IoError> {
+    let failed = error("write", path);
+    let is_link = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink());
+    let target = match is_link.then(|| fs::canonicalize(path)) {
+        Some(Ok(target)) => target,
+        _ => path.to_owned(),
+    };
+    if let Some(parent) = target.parent() {
+        create_dir_all(parent)?;
+    }
+    let permissions = match fs::metadata(&target) {
+        Ok(metadata) if metadata.permissions().readonly() => {
+            return Err(failed(io::Error::from(io::ErrorKind::PermissionDenied)));
+        }
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => return Err(error("inspect", path)(source)),
+    };
+    let (temporary, mut file) = create_temporary(&target).map_err(error("write", path))?;
+    let written = file
+        .write_all(contents.as_ref())
+        .and_then(|()| permissions.map_or(Ok(()), |permissions| file.set_permissions(permissions)))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temporary, &target));
+    if let Err(source) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(failed(source));
+    }
+    Ok(())
+}
+
+static TEMPORARIES: AtomicUsize = AtomicUsize::new(0);
+
+/// A new file next to `target`, created exclusively so that nothing found
+/// under its name, a symbolic link included, is written through.
+fn create_temporary(target: &Path) -> io::Result<(PathBuf, File)> {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let mut attempts = 0;
+    loop {
+        let number = TEMPORARIES.fetch_add(1, Ordering::Relaxed);
+        let temporary =
+            target.with_file_name(format!(".{name}.{}-{number}.tmp", std::process::id()));
+        match File::create_new(&temporary) {
+            Ok(file) => return Ok((temporary, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempts < 100 => {
+                attempts += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 pub fn create_dir_all(path: &Path) -> Result<(), IoError> {
@@ -68,19 +144,43 @@ pub struct FileLock {
 /// created with its parent directories if needed and left in place.
 /// `on_wait` runs before waiting, if there is anything to wait for.
 pub fn lock(path: &Path, on_wait: impl FnOnce()) -> Result<FileLock, IoError> {
-    if let Some(parent) = path.parent() {
-        create_dir_all(parent)?;
-    }
-    let file = File::create(path).map_err(error("create", path))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            on_wait();
-            file.lock().map_err(error("lock", path))?;
+    let mut on_wait = Some(on_wait);
+    loop {
+        if let Some(parent) = path.parent() {
+            create_dir_all(parent)?;
         }
-        Err(TryLockError::Error(source)) => return Err(error("lock", path)(source)),
+        let file = File::create(path).map_err(error("create", path))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                if let Some(on_wait) = on_wait.take() {
+                    on_wait();
+                }
+                file.lock().map_err(error("lock", path))?;
+            }
+            Err(TryLockError::Error(source)) => return Err(error("lock", path)(source)),
+        }
+        // The holder may have removed the file, as `fracht clean` does, and
+        // the next taker would lock a new one at the same path.
+        if still_named(path, &file) {
+            return Ok(FileLock { _file: file });
+        }
     }
-    Ok(FileLock { _file: file })
+}
+
+#[cfg(unix)]
+fn still_named(path: &Path, file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(path), file.metadata()) {
+        (Ok(named), Ok(open)) => named.dev() == open.dev() && named.ino() == open.ino(),
+        _ => false,
+    }
+}
+
+/// Elsewhere a file that is open cannot be removed.
+#[cfg(not(unix))]
+fn still_named(_: &Path, _: &File) -> bool {
+    true
 }
 
 /// Copies a directory with everything in it, hidden files included. A
@@ -102,6 +202,7 @@ pub fn copy_dir(from: &Path, to: &Path) -> Result<(), IoError> {
                 Ok(false)
             }
             Kind::BadLink(BadLink::Dangling(source)) => Err(error("copy", &entry.path)(source)),
+            Kind::BadLink(BadLink::Repeated) => Err(error("copy", &entry.path)(reached_already())),
             Kind::BadLink(_) => Err(error("copy", &entry.path)(too_many_links())),
         }
     })
@@ -115,7 +216,7 @@ pub fn files_below(dir: &Path) -> Result<Vec<String>, IoError> {
 
 /// [`files_below`] without the entries directly below `dir` that `skipped` names.
 /// A symbolic link that leads nowhere is skipped, and so is one that leads
-/// to a directory the walk is already inside.
+/// to a directory the walk is already inside or has already been through.
 pub fn files_below_except(dir: &Path, skipped: &[&str]) -> Result<Vec<String>, IoError> {
     const SOURCES: Walk = Walk {
         hidden: Hidden::Skip,
@@ -217,6 +318,9 @@ pub enum BadLink {
     LeadsOutside,
     /// It leads to a directory the walk is inside, which would never end.
     LeadsBack,
+    /// It leads to a directory that another link already led to. Following
+    /// it again would let links multiply a tree without bound.
+    Repeated,
 }
 
 /// Hands every entry below `dir` to `visit`, by name within a directory,
@@ -226,7 +330,7 @@ pub fn walk<E: From<IoError>>(
     how: Walk,
     mut visit: impl FnMut(Entry) -> Result<bool, E>,
 ) -> Result<(), E> {
-    let mut walker = Walker { how, inside: Vec::new() };
+    let mut walker = Walker { how, inside: Vec::new(), seen: BTreeSet::new() };
     walker.dir(dir, None, &mut visit)
 }
 
@@ -235,6 +339,10 @@ struct Walker {
     /// The canonical paths of the directories being walked, outermost first,
     /// while links are followed.
     inside: Vec<PathBuf>,
+    /// The canonical paths of the directories entered through a link. A real
+    /// directory is walked whether or not a link led to it, so that what is
+    /// walked does not depend on how the names of links sort.
+    seen: BTreeSet<PathBuf>,
 }
 
 /// What [`Walker::inspect`] found out about an entry.
@@ -298,6 +406,9 @@ impl Walker {
                 && let Some(into) = into
             {
                 let following = canonical.is_some();
+                if is_link {
+                    self.seen.extend(canonical.clone());
+                }
                 self.inside.extend(canonical);
                 self.dir(&into, Some((&relative, &relative_path)), visit)?;
                 if following {
@@ -351,6 +462,8 @@ impl Walker {
             found(Kind::NotDir(metadata), Some(target), None)
         } else if self.inside.contains(&target) {
             found(Kind::BadLink(BadLink::LeadsBack), Some(target), None)
+        } else if self.seen.contains(&target) {
+            found(Kind::BadLink(BadLink::Repeated), Some(target), None)
         } else {
             found(Kind::Dir, Some(target.clone()), Some(target))
         }
@@ -364,6 +477,10 @@ impl Walker {
 /// What the system says when a path leads through links without end.
 pub(crate) fn too_many_links() -> io::Error {
     io::Error::from_raw_os_error(ELOOP)
+}
+
+pub(crate) fn reached_already() -> io::Error {
+    io::Error::other("another link already led to the directory it leads to")
 }
 
 /// "Too many levels of symbolic links", which `io::ErrorKind` names only on nightly.
@@ -421,6 +538,7 @@ mod tests {
         symlink("src", tree.join("inner")).unwrap();
         symlink("../outside", tree.join("out")).unwrap();
         symlink("nothing", tree.join("gone")).unwrap();
+        symlink("src", tree.join("twice")).unwrap();
 
         let seen = |hidden, links| {
             let how = Walk { hidden, links, bad_links: BadLinks::Report, vanished: Vanished::Fail };
@@ -433,6 +551,7 @@ mod tests {
                     Kind::BadLink(BadLink::Dangling(_)) => "dangling",
                     Kind::BadLink(BadLink::LeadsOutside) => "outside",
                     Kind::BadLink(BadLink::LeadsBack) => "back",
+                    Kind::BadLink(BadLink::Repeated) => "again",
                 };
                 seen.push(format!("{} {what}", entry.relative));
                 Ok::<_, IoError>(true)
@@ -453,7 +572,8 @@ mod tests {
                 "src dir",
                 "src/a.cpp file",
                 "src/file link",
-                "src/up link"
+                "src/up link",
+                "twice link"
             ]
         );
         let followed = seen(Hidden::Skip, Links::Follow);
@@ -470,7 +590,8 @@ mod tests {
                 "src dir",
                 "src/a.cpp file",
                 "src/file file",
-                "src/up back"
+                "src/up back",
+                "twice again"
             ]
         );
         let inside = seen(Hidden::Skip, Links::FollowInside);
@@ -496,6 +617,66 @@ mod tests {
     }
 
     #[test]
+    fn links_that_multiply_a_tree_are_followed_once_per_directory() {
+        let root = TestDir::new("fsx-bomb");
+        write(&root.join("n6/f.cpp"), "").unwrap();
+        for level in 0..6 {
+            let dir = if level == 0 { root.join("src") } else { root.join(format!("n{level}")) };
+            create_dir_all(&dir).unwrap();
+            for link in 0..10 {
+                symlink(format!("../n{}", level + 1), dir.join(format!("l{link}"))).unwrap();
+            }
+        }
+
+        let files = files_below(&root.join("src")).unwrap();
+
+        assert_eq!(files, ["l0/l0/l0/l0/l0/l0/f.cpp"]);
+        let error = copy_dir(&root.join("src"), &root.join("copy")).unwrap_err().to_string();
+        let second = root.join("src/l0/l0/l0/l0/l0/l1");
+        assert_eq!(
+            error,
+            format!(
+                "cannot copy {}: another link already led to the directory it leads to",
+                second.display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_real_directory_and_one_link_to_it_are_both_walked_whatever_the_order() {
+        let root = TestDir::new("fsx-order");
+        let make = |links: &[&str]| {
+            let from = root.join(links.join("-"));
+            write(&from.join("src/a.cpp"), "").unwrap();
+            for link in links {
+                symlink("src", from.join(link)).unwrap();
+            }
+            from
+        };
+
+        for link in ["aaa", "zzz"] {
+            let from = make(&[link]);
+            let to = root.join(format!("copy-{link}"));
+            copy_dir(&from, &to).unwrap();
+            assert!(to.join("src/a.cpp").is_file() && to.join(link).join("a.cpp").is_file());
+            let mut expected = [format!("{link}/a.cpp"), "src/a.cpp".to_owned()];
+            expected.sort();
+            assert_eq!(files_below(&from).unwrap(), expected);
+        }
+
+        let from = make(&["aaa", "zzz"]);
+        let error = copy_dir(&from, &root.join("copy-both")).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!(
+                "cannot copy {}: another link already led to the directory it leads to",
+                from.join("zzz").display()
+            )
+        );
+        assert_eq!(files_below(&from).unwrap(), ["aaa/a.cpp", "src/a.cpp"]);
+    }
+
+    #[test]
     fn a_copy_stops_at_a_link_back_into_the_directory_it_copies() {
         let root = TestDir::new("fsx-copy-cycle");
         let from = root.join("from");
@@ -507,6 +688,82 @@ mod tests {
         let link = from.join("src/up");
         assert!(error.starts_with(&format!("cannot copy {}: ", link.display())), "{error}");
         assert!(!root.join("to/src/up/src").exists());
+    }
+
+    #[test]
+    fn replace_puts_a_whole_new_file_in_place_and_keeps_permissions_and_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TestDir::new("fsx-replace");
+        let path = root.join("below/Fracht.toml");
+        replace(&path, "new\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let other_name = root.join("hard-link");
+        fs::hard_link(&path, &other_name).unwrap();
+        replace(&path, "newer\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "newer\n");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(fs::read_to_string(&other_name).unwrap(), "new\n", "a new file, not rewritten");
+
+        let link = root.join("link.toml");
+        symlink("below/Fracht.toml", &link).unwrap();
+        replace(&link, "through the link\n").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "through the link\n");
+        assert_eq!(crate::testdir::names(&root.join("below")), ["Fracht.toml"]);
+    }
+
+    #[test]
+    fn replace_writes_through_no_link_in_its_way_and_leaves_the_file_when_it_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TestDir::new("fsx-replace-fails");
+        let path = root.join("Fracht.lock");
+        write(&path, "old\n").unwrap();
+        let victim = root.join("victim");
+        write(&victim, "mine\n").unwrap();
+        let next = TEMPORARIES.load(Ordering::Relaxed);
+        for number in next..next + 20 {
+            let name = format!(".Fracht.lock.{}-{number}.tmp", std::process::id());
+            symlink(&victim, root.join(name)).unwrap();
+        }
+        replace(&path, "new\n").unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+
+        let read_only = root.join("read-only");
+        write(&read_only, "old\n").unwrap();
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o444)).unwrap();
+        let error = replace(&read_only, "new\n").unwrap_err().to_string();
+        assert!(error.starts_with(&format!("cannot write {}: ", read_only.display())), "{error}");
+        assert_eq!(fs::read_to_string(&read_only).unwrap(), "old\n");
+
+        let directory = root.join("dir");
+        write(&directory.join("inside"), "").unwrap();
+        assert!(replace(&directory, "new\n").is_err());
+        let temporaries = crate::testdir::names(&root).into_iter().filter(|n| n.ends_with(".tmp"));
+        assert_eq!(temporaries.count(), 20, "only the links put in the way");
+    }
+
+    #[test]
+    fn a_lock_whose_file_was_removed_while_waiting_is_taken_on_the_new_file() {
+        let root = TestDir::new("fsx-lock-removed");
+        let path = root.join("build/.lock");
+        let held = lock(&path, || {}).unwrap();
+        let (waiting, waited) = std::sync::mpsc::channel();
+        let taker = {
+            let path = path.clone();
+            std::thread::spawn(move || lock(&path, || waiting.send(()).unwrap()))
+        };
+        waited.recv().unwrap();
+        fs::remove_dir_all(root.join("build")).unwrap();
+        drop(held);
+        let taken = taker.join().unwrap().unwrap();
+
+        let third = File::open(&path).unwrap();
+        assert!(matches!(third.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(taken);
+        third.try_lock().unwrap();
     }
 
     #[test]

@@ -67,7 +67,7 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
     let Packed { archive, entry, files, .. } = &packed;
     let file_name = archive::file_name(&entry.name, &entry.vers);
     let path = root.root.join(layout::BUILD_DIR).join(layout::PACKAGE_OUTPUT_DIR).join(file_name);
-    fsx::write(&path, archive)?;
+    fsx::replace(&path, archive)?;
     context.shell.status(
         "Packaged",
         format!(

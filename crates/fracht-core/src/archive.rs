@@ -39,14 +39,32 @@ impl Limit {
             Self::Pinned => 4 * 1024 * 1024 * 1024,
         }
     }
+
+    /// How many entries an archive may have, directories and links included.
+    pub fn entries(self) -> usize {
+        match self {
+            Self::Package => 100_000,
+            Self::Pinned => 1_000_000,
+        }
+    }
+}
+
+impl Limit {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Package => "a package archive",
+            Self::Pinned => "an archive pinned by `sha256`",
+        }
+    }
 }
 
 impl fmt::Display for Limit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Package => "512 MiB, the limit for a package archive",
-            Self::Pinned => "4 GiB, the limit for an archive pinned by `sha256`",
-        })
+        let size = match self {
+            Self::Package => "512 MiB",
+            Self::Pinned => "4 GiB",
+        };
+        write!(f, "{size}, the limit for {}", self.kind())
     }
 }
 
@@ -77,6 +95,8 @@ pub enum ArchiveError {
     CaseConflict(String, String),
     #[error("the archive unpacks to more than {0}")]
     TooLarge(Limit),
+    #[error("the archive has more than {} entries, the limit for {}", .0.entries(), .0.kind())]
+    TooManyEntries(Limit),
     #[error("the archive has no {} at its top level", brand::MANIFEST_FILE)]
     NoManifest,
     #[error("the archive's {} is invalid:\n{}", brand::MANIFEST_FILE, .0)]
@@ -155,7 +175,10 @@ fn read_entries(tar: impl Read, links: Links, limit: Limit) -> Result<Vec<Entry>
     let mut entries: Vec<Entry> = Vec::new();
     let mut linked = Vec::new();
     let mut unpacked_bytes = 0u64;
-    for file in tar::Archive::new(tar).entries()? {
+    for (index, file) in tar::Archive::new(tar).entries()?.enumerate() {
+        if index == limit.entries() {
+            return Err(ArchiveError::TooManyEntries(limit));
+        }
         let mut file = file?;
         let path = file.path()?.to_string_lossy().into_owned();
         if !is_safe(&path) {
@@ -176,26 +199,32 @@ fn read_entries(tar: impl Read, links: Links, limit: Limit) -> Result<Vec<Entry>
             }
             _ => continue,
         }
-        unpacked_bytes += file.size();
-        if unpacked_bytes > limit.bytes() {
-            return Err(ArchiveError::TooLarge(limit));
-        }
+        unpacked_bytes = add(unpacked_bytes, file.size(), limit)?;
         let executable = file.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
         let mut contents = Vec::new();
         file.read_to_end(&mut contents)?;
         entries.push(Entry { path, contents, executable });
     }
+    let files: HashMap<&str, usize> =
+        entries.iter().enumerate().map(|(at, entry)| (entry.path.as_str(), at)).collect();
+    let mut copies = Vec::new();
     for (path, target) in linked {
-        if let Some(original) = entries.iter().find(|entry| entry.path == target) {
-            unpacked_bytes += original.contents.len() as u64;
-            if unpacked_bytes > limit.bytes() {
-                return Err(ArchiveError::TooLarge(limit));
-            }
-            entries.push(Entry { path, ..original.clone() });
+        if let Some(&at) = files.get(target.as_str()) {
+            let original = &entries[at];
+            unpacked_bytes = add(unpacked_bytes, original.contents.len() as u64, limit)?;
+            copies.push(Entry { path, ..original.clone() });
         }
     }
+    entries.extend(copies);
     check_names(&entries)?;
     Ok(entries)
+}
+
+fn add(total: u64, bytes: u64, limit: Limit) -> Result<u64, ArchiveError> {
+    total
+        .checked_add(bytes)
+        .filter(|sum| *sum <= limit.bytes())
+        .ok_or(ArchiveError::TooLarge(limit))
 }
 
 /// Refuses entries that would unpack to different files on different
@@ -449,6 +478,61 @@ mod tests {
             "the archive unpacks to more than 4 GiB, the limit for an archive pinned by `sha256`"
         );
         assert!(matches!(unpack_pinned(&over_pinned), Err(ArchiveError::TooLarge(Limit::Pinned))));
+    }
+
+    fn tar_of(build: impl FnOnce(&mut tar::Builder<GzEncoder<Vec<u8>>>)) -> Vec<u8> {
+        let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        build(&mut tar);
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn empty_file(tar: &mut tar::Builder<GzEncoder<Vec<u8>>>, path: &str) {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(0);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, path, &b""[..]).unwrap();
+    }
+
+    #[test]
+    fn many_links_to_one_file_are_copied_at_once() {
+        let files = 50_000;
+        let archive = tar_of(|tar| {
+            for i in 0..files {
+                empty_file(tar, &format!("p/f{i}.h"));
+            }
+            for i in 0..files {
+                let mut link = tar::Header::new_gnu();
+                link.set_entry_type(tar::EntryType::Symlink);
+                link.set_size(0);
+                tar.append_link(&mut link, format!("p/l{i}.h"), format!("f{}.h", files - 1))
+                    .unwrap();
+            }
+        });
+
+        let entries = unpack_upstream(&archive).unwrap();
+
+        assert_eq!(entries.len(), 2 * files);
+        assert_eq!(entries.last().unwrap().path, format!("p/l{}.h", files - 1));
+    }
+
+    #[test]
+    fn the_number_of_entries_is_limited() {
+        let archive = tar_of(|tar| {
+            for i in 0..=Limit::Package.entries() {
+                empty_file(tar, &format!("e{i}"));
+            }
+        });
+        assert_eq!(
+            unpack(&archive).unwrap_err().to_string(),
+            "the archive has more than 100000 entries, the limit for a package archive"
+        );
+        assert!(unpack_pinned(&archive).is_ok());
+    }
+
+    #[test]
+    fn sizes_that_add_up_beyond_any_number_are_too_large() {
+        assert!(matches!(add(1, u64::MAX, Limit::Pinned), Err(ArchiveError::TooLarge(_))));
+        assert_eq!(add(1, 2, Limit::Package).unwrap(), 3);
     }
 
     #[test]

@@ -1,11 +1,11 @@
 //! `fracht lsp` as an editor runs it: the built program, spoken to over pipes.
 
 use fracht_testkit::lsp::{
-    answer, at, change, diagnostics, exit, file_uri, in_document, initialize, initialized, input,
-    messages, open, shutdown,
+    answer, at, change, close, diagnostics, edit, exit, file_uri, in_document, initialize,
+    initialized, input, messages, open, shutdown,
 };
 use fracht_testkit::project;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const MANIFEST: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n";
 
@@ -29,6 +29,28 @@ fn the_editor_and_the_command_line_report_a_mistake_in_the_same_words() {
         assert!(build.stderr().contains(message), "{message}\n---\n{}", build.stderr());
         assert!(!message.is_empty());
     }
+}
+
+#[test]
+fn a_hostile_manifest_gets_answers_not_a_crash() {
+    let nested = format!("cfg({}unix{})", "not(".repeat(20_000), ")".repeat(20_000));
+    let comments = "# a comment\n".repeat(200_000);
+    let text = format!("{MANIFEST}[target.'{nested}'.build]\n{comments}defines = [\"X\"]\n");
+    let p = project().file("Fracht.toml", MANIFEST).build();
+    let uri = file_uri(&p.root().join("Fracht.toml"));
+    let session = input(&[
+        initialize(1),
+        open(&uri, &text),
+        at(2, "textDocument/completion", &uri, 200_005, 3),
+        shutdown(3),
+        exit(),
+    ]);
+    let lsp = p.fracht("lsp").assert_with_input(&session).success();
+    let messages = messages(lsp.stdout().as_bytes());
+    let message = diagnostics(&messages, &uri)[0]["message"].as_str().unwrap();
+    assert!(message.contains("conditions are nested more than 64 deep"), "{message}");
+    let items = answer(&messages, 2)["result"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["label"] == "defines"), "{items:?}");
 }
 
 #[test]
@@ -97,6 +119,72 @@ fn a_path_dependency_that_does_not_read_is_reported_as_the_build_reports_it() {
         let column = text.lines().nth(line).unwrap().find('"').unwrap();
         assert_eq!(found[0]["range"]["start"], json!({ "line": line, "character": column }));
     }
+}
+
+fn package() -> fracht_testkit::Project {
+    project()
+        .file("Fracht.toml", MANIFEST)
+        .file("include/app.hpp", "")
+        .file("src/app.cpp", "")
+        .file("tests/app_test.cpp", "")
+        .build()
+}
+
+#[test]
+fn keystrokes_are_applied_to_the_text_the_editor_has() {
+    let p = package();
+    let uri = file_uri(&p.root().join("Fracht.toml"));
+    let session = input(&[
+        initialize(1),
+        open(&uri, MANIFEST),
+        edit(&uri, 2, &[(Some([(4, 0), (4, 0)]), "[profile.release]\r\nlink = \"\"\r\n")]),
+        edit(&uri, 3, &[(Some([(5, 8), (5, 8)]), "😀")]),
+        at(2, "textDocument/hover", &uri, 4, 3),
+        edit(&uri, 4, &[(Some([(5, 7), (5, 11)]), "\"static\"")]),
+        edit(&uri, 5, &[(None, MANIFEST), (Some([(1, 8), (1, 11)]), "lib")]),
+        shutdown(3),
+        exit(),
+    ]);
+    let p = p.fracht("lsp").assert_with_input(&session).success();
+    let messages = messages(p.stdout().as_bytes());
+    let published: Vec<&Value> = messages
+        .iter()
+        .filter(|message| message["method"] == "textDocument/publishDiagnostics")
+        .collect();
+    let count = |at: usize| published[at]["params"]["diagnostics"].as_array().unwrap().len();
+    assert_eq!((count(0), count(1), count(2), count(3), count(4)), (0, 1, 1, 0, 0));
+    let range = &published[2]["params"]["diagnostics"][0]["range"];
+    assert_eq!(range["start"], json!({ "line": 5, "character": 7 }));
+    assert_eq!(range["end"], json!({ "line": 5, "character": 11 }));
+    let hover = answer(&messages, 2)["result"]["contents"]["value"].as_str().unwrap();
+    assert!(hover.starts_with("`[profile]`"), "{hover}");
+}
+
+#[test]
+fn a_closed_document_is_cleared_and_read_again_when_opened() {
+    let p = package();
+    let uri = file_uri(&p.root().join("Fracht.toml"));
+    let bad = format!("{MANIFEST}[buld]\n");
+    let session = input(&[
+        initialize(1),
+        open(&uri, &bad),
+        close(&uri),
+        at(2, "textDocument/hover", &uri, 4, 2),
+        close(&uri),
+        edit(&uri, 3, &[(Some([(0, 0), (0, 0)]), "x")]),
+        open(&uri, &p.read("Fracht.toml")),
+        shutdown(3),
+        exit(),
+    ]);
+    let p = p.fracht("lsp").assert_with_input(&session).success();
+    let messages = messages(p.stdout().as_bytes());
+    let published: Vec<usize> = messages
+        .iter()
+        .filter(|message| message["method"] == "textDocument/publishDiagnostics")
+        .map(|message| message["params"]["diagnostics"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(published, [1, 0, 0], "{messages:?}");
+    assert_eq!(answer(&messages, 2)["result"], json!(null));
 }
 
 /// Language clients built on Microsoft's library for Node pass `--stdio`.

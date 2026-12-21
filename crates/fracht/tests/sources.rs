@@ -481,3 +481,13 @@ fn git_is_given_nothing_it_reads_as_an_option_or_a_command() {
     }
     assert!(!pwned.exists());
 }
+
+#[test]
+fn lockfile_of_a_newer_format_asks_for_a_newer_fracht() {
+    let p = app("").build();
+    p.write("Fracht.lock", "version = 2\nresolver = \"new\"\n");
+    p.fracht("build").assert().failure().stderr_has(
+        "error: [..]Fracht.lock: it has format version 2, which this version of fracht does not \
+         know; upgrade fracht",
+    );
+}

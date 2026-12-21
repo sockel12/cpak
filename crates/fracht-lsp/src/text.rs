@@ -64,7 +64,10 @@ impl<'a> Lines<'a> {
             return self.text.len();
         };
         let line = &self.text[start..];
-        let line = &line[..line.find('\n').unwrap_or(line.len())];
+        let line = match line.find('\n') {
+            Some(end) => line[..end].strip_suffix('\r').unwrap_or(&line[..end]),
+            None => line,
+        };
         let wanted = position.character as usize;
         let mut units = 0;
         for (at, c) in line.char_indices() {
@@ -105,6 +108,14 @@ mod tests {
         assert_eq!(lines.offset(Position { line: 7, character: 0 }, Encoding::Utf16), text.len());
         assert_eq!(lines.position(text.len(), Encoding::Utf16), Position { line: 2, character: 0 });
         assert_eq!(lines.position(x - 1, Encoding::Utf8), lines.position(x - 4, Encoding::Utf8));
+    }
+
+    #[test]
+    fn a_position_past_the_end_of_a_line_is_before_its_carriage_return() {
+        let lines = Lines::new("ab\r\ncd\r\n");
+        assert_eq!(lines.offset(Position { line: 0, character: 9 }, Encoding::Utf16), 2);
+        assert_eq!(lines.offset(Position { line: 1, character: 2 }, Encoding::Utf16), 6);
+        assert_eq!(lines.offset(Position { line: 2, character: 0 }, Encoding::Utf16), 8);
     }
 
     #[test]

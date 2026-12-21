@@ -18,10 +18,16 @@ fracht tree [OPTIONS]
 ```text
 http 1.0.0 features: default, tls
 ├── zip 1.3.1 (default) features: default, fast; with tests: default, fast, small
+│   └── zlib 1.3.1 (default)
 ├── openssl 3.0.0 (default)
+│   └── zlib 1.3.1 (default)
 └── mock 1.0.0 (default) [dev]
-    └── zip 1.3.1 (default) features: default, fast; with tests: default, fast, small
+    └── zip 1.3.1 (default) features: default, fast; with tests: default, fast, small (*)
+
+(*) the dependencies of this package are listed above
 ```
+
+A package that several others depend on is printed with its dependencies where it first appears. Where it appears again, and has dependencies, its line ends in `(*)` and its dependencies are left out; a last line explains the mark. The tree stays as short as the number of packages, however many paths lead to them.
 
 `--features`, `--all-features` and `--no-default-features` choose the features of the package as for `fracht build`. An optional dependency that no feature switches on is not shown.
 
