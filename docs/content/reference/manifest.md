@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
+Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
 
 ## [package]
 
@@ -56,6 +56,161 @@ mylib = { path = "../mylib" }
 ```
 
 The forms of a dependency, the rules for combining keys and the choice of versions are in [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}}).
+
+## [system-dependencies]
+
+Libraries that are already on the machine and are described by pkg-config files (`.pc`). To use one in a package, see [Using a library that is already installed]({{< relref "guide/dependencies.md#using-a-library-that-is-already-installed" >}}).
+
+```toml
+[system-dependencies]
+zlib = ">=1.2"
+Qt6Widgets = "6"
+boost-filesystem = { version = ">=1.80", pkg-config = ["boost-filesystem", "boost_filesystem"] }
+```
+
+The key is the pkg-config module name: the file name without `.pc`, `zlib` for `zlib.pc`. The value is a version requirement in the [usual syntax]({{< relref "reference/specifying-dependencies.md" >}}), or a table:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `version` | string | required | The version requirement. |
+| `pkg-config` | list of strings | the key | Module names to try instead of the key, in order. The first one found wins. Only these names are tried, not the key. An empty list is an error. |
+
+`pkg-config` is for a library that has another name where it comes from: Conan 1 writes `boost_filesystem.pc`, Conan 2 `boost-filesystem.pc`.
+
+A module name is an error if it is empty, contains white space, starts with `-`, contains `/` or `\`, or contains `,`, `<`, `>`, `=` or `!`. A name with `.pc` is refused too:
+
+```text
+`zlib.pc` names the file; a pkg-config module is named without `.pc`, so write `zlib`
+```
+
+### How the files are read
+
+fracht reads the `.pc` files itself. It does not run `pkg-config` and needs no such program, so system dependencies work on CentOS 6 and in bare containers, and the result does not depend on which implementation is installed.
+
+The files may use variables and `${var}` expansion, the predefined `pcfiledir` and `pc_sysrootdir` (which is `/`), the fields `Name`, `Version`, `Requires`, `Requires.private`, `Cflags`, `Libs` and `Libs.private`, `#` comments, `\` line continuation and shell-like quoting in flags; Conan writes `-L"${libdir}"`. A version constraint in `Requires` (`foo >= 1.2`) may use `<`, `<=`, `=`, `!=`, `>=` and `>`. Other fields are ignored. A broken file is an error that names the file and the line:
+
+```text
+error: /usr/lib/pkgconfig/x.pc, line 2: `nonsense` is neither a variable such as `prefix=/usr` nor a field such as `Libs: -lz`
+  the file was read for system dependency `zlib` of package `app`; correct the file, or take its directory out of PKG_CONFIG_PATH
+```
+
+A file that cannot be read gives `cannot read <path>: <reason>` and a line that names the system dependency and the package.
+
+### Where the files are searched
+
+In this order:
+
+1. The directories of `PKG_CONFIG_PATH`, separated by `:`, from fracht's own environment.
+2. The directories of `PKG_CONFIG_LIBDIR`, if it is set. If it is set and empty, only `PKG_CONFIG_PATH` is searched. If it is not set, the built-in directories.
+
+The built-in directories on Linux are `/usr/local/lib/<multiarch>/pkgconfig`, `/usr/local/lib64/pkgconfig` (64-bit targets only), `/usr/local/lib/pkgconfig` and `/usr/local/share/pkgconfig`, then the same below `/usr`. `<multiarch>` is Debian's name for the architecture: `x86_64-linux-gnu`, `i386-linux-gnu`, `aarch64-linux-gnu` or `arm-linux-gnueabihf`. FreeBSD adds `/usr/local/libdata/pkgconfig` first and `/usr/libdata/pkgconfig` last. On macOS they are `/opt/homebrew/lib/pkgconfig`, `/opt/homebrew/share/pkgconfig`, `/usr/local/lib/pkgconfig`, `/usr/local/share/pkgconfig` and `/usr/lib/pkgconfig`. Homebrew's keg-only formulae, such as `openssl@3`, are not there; add `$(brew --prefix openssl@3)/lib/pkgconfig` to `PKG_CONFIG_PATH`. On Windows there are none. The list is chosen for the target of the compiler, its architecture, and not by asking a program.
+
+`Requires:` chains are followed through the same directories. A module that is missing, or a cycle, is an error that shows the chain.
+
+### Versions
+
+The requirement is checked against the leading numbers of the file's `Version:`, padded to three: `1.2.11` is 1.2.11, `6.5` is 6.5.0, `3.0.2g` is 3.0.2 and `1.2.3.4` is 1.2.3. A version that does not start with a number, such as `cci.20210118`, satisfies only `"*"`. A constraint in `Requires:` compares all leading numbers.
+
+### Errors
+
+`fracht build`, `run` and `test` print these as `error: …` and stop before compiling anything. A module that is not found:
+
+```text
+error: system dependency `zlib` of package `app` was not found
+  looked for zlib.pc in:
+    /usr/local/lib/x86_64-linux-gnu/pkgconfig
+    /usr/local/lib64/pkgconfig
+    /usr/local/lib/pkgconfig
+    /usr/local/share/pkgconfig
+    /usr/lib/x86_64-linux-gnu/pkgconfig
+    /usr/lib64/pkgconfig
+    /usr/lib/pkgconfig
+    /usr/share/pkgconfig
+  install the development package of the library, which has zlib.pc, or add the directory of zlib.pc to PKG_CONFIG_PATH
+```
+
+With `pkg-config` alternatives the line says `looked for boost-filesystem.pc or boost_filesystem.pc in:`. If no directory is searched at all, the list is `    no directory at all`.
+
+A version that does not fit:
+
+```text
+error: system dependency `zlib` of package `app` needs version >=1.3, but /usr/lib/x86_64-linux-gnu/pkgconfig/zlib.pc has version 1.2.11
+  install a version that fits and add the directory of its .pc file to PKG_CONFIG_PATH, or change the requirement under [system-dependencies]
+```
+
+Where that applies, it says `has the version `cci.20210118`, which does not start with a number` or `has no version` instead of `has version …`.
+
+A module in a `Requires:` chain that is missing:
+
+```text
+error: `Qt6Gui` was not found, which system dependency `Qt6Widgets` of package `app` requires: Qt6Widgets -> Qt6Gui (named in /opt/qt/lib/pkgconfig/Qt6Widgets.pc)
+  looked for Qt6Gui.pc in:
+    /opt/qt/lib/pkgconfig
+    …
+  install the development package that has Qt6Gui.pc, or add its directory to PKG_CONFIG_PATH
+```
+
+A version in a chain that does not fit:
+
+```text
+error: system dependency `widgets` of package `app` requires `core >= 6.6`: widgets -> gui -> core (named in /pc/gui.pc)
+  but /pc/core.pc has version 6.5.1; install a version of core that fits, or add the directory of its .pc file to PKG_CONFIG_PATH
+```
+
+A cycle:
+
+```text
+error: the .pc files of system dependency `a` of package `app` require each other in a circle: a -> b -> a
+  correct the `Requires:` lines of these files
+```
+
+### Compiling
+
+The `-I` and `-isystem` directories of `Cflags:` become `-isystem`, except the compiler's default directories `/usr/include` and `/usr/local/include`, which are dropped: passed as `-isystem` they would break `#include_next` in libstdc++. `-D` and other compile flags are kept in order. `-std=` is dropped, because the package decides its standard. The `Cflags:` of `Requires.private` modules count too, as in pkg-config.
+
+These flags reach the package that declares the system dependency and every package that depends on it, like its exported include directories: after the include directories of the dependencies and before the exported defines.
+
+### Linking
+
+Every program and test program gets, after fracht's own static libraries and in this order, the exported link flags and the link mode flags, the flags of the system dependencies, and `system-libs` of [`[exports]`](#exports). The flags of the system dependencies are:
+
+- `-L` directories, each once at its first place. A default linker directory such as `/usr/lib`, `/usr/lib64`, `/lib` or `/usr/lib/<multiarch>` is dropped.
+- Then `-l` libraries, `-pthread`, `-framework X` and plain paths to libraries or object files, in dependency order: the libraries of a module come before those of the modules it requires, and the packages in link order. A duplicate keeps its last place.
+
+Run paths in the file (`-Wl,-rpath,…`, `-Wl,-R…`, `-R…`, `-Wl,-rpath -Wl,<dir>`) are dropped. Conan 1 writes absolute ones even for static libraries. fracht decides run paths itself.
+
+`Libs.private` and `Requires.private` are linked when the profile links fully static (`link = "static"` under [`[profile.*]`](#profiledev-and-profilerelease)), or when the directories of the module, its `-L` directories and then the linker's default ones, hold only a static library (`lib<name>.a` and no `.so`, `.dylib` or `.tbd`) for one of its `-l` names.
+
+### Run paths
+
+For every program and test program that it links, fracht adds one `-Wl,-rpath,<dir>` for each directory that is not a default linker directory and holds a shared library that the link uses: one found for a `-l`, or given as a path to a `.so` or `.dylib`. `fracht run`, `fracht test` and a debugger then start the program without `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`, on macOS too. A fully static link (`link = "static"`) gets none.
+
+The run paths are absolute paths of the build machine. See [Portable binaries]({{< relref "guide/portable-binaries.md#libraries-of-the-system" >}}).
+
+### Rebuilds
+
+The flags are part of every command line, and fracht records command lines. A changed `.pc` file that changes the flags recompiles and relinks what it affects. The library files that the link uses, the `.so` or `.a` found for a `-l` and plain paths, are inputs of the link: a replaced `libz.a` relinks.
+
+### Not in the lockfile
+
+System dependencies are a property of the machine, not of the package's sources. Two machines that build the same `Fracht.lock` may have different versions installed. `Fracht.lock` does not record them; fracht checks the requirement under `[system-dependencies]` on every build.
+
+### Conditions and publishing
+
+`[target.'cfg(…)'.system-dependencies]` adds entries where its condition holds, and replaces an entry of the same name in `[system-dependencies]`; later tables replace earlier ones, in file order. `cfg(feature = "gui")` works, so a [feature](#features) can switch a system dependency on:
+
+```toml
+[target.'cfg(feature = "gui")'.system-dependencies]
+Qt6Widgets = "6"
+```
+
+There is no `optional = true` for a system dependency; use such a table. There is no `[dev-system-dependencies]`.
+
+`fracht package` and `fracht publish` keep `Fracht.toml` as written. The registry index does not list system dependencies, because they are not resolved like packages. A package with system dependencies that is used as a dependency has them checked and used on the machine that builds it.
+
+With `--target`, the built-in directories are those of the target's architecture, plus `/usr/lib/pkgconfig` and `/usr/share/pkgconfig`, which on most systems hold files of the host. Set `PKG_CONFIG_LIBDIR`, and `PKG_CONFIG_PATH`, to the target's directories for a cross build.
+
+For a package built with CMake, see [Recipes]({{< relref "reference/recipes.md#system-dependencies" >}}).
 
 ## [profile.dev] and [profile.release]
 
@@ -438,7 +593,7 @@ openssl = { version = "3", optional = true }
 
 ## [target]
 
-Settings for some systems or [features](#features) only. A table `[target.'cfg(…)'.build]` or `[target.'cfg(…)'.exports]` adds to `[build]` or `[exports]` where its condition holds. The syntax is Cargo's.
+Settings for some systems or [features](#features) only. A table `[target.'cfg(…)'.build]`, `[target.'cfg(…)'.exports]` or `[target.'cfg(…)'.system-dependencies]` adds to `[build]`, `[exports]` or `[system-dependencies]` where its condition holds. The syntax is Cargo's.
 
 ```toml
 [target.'cfg(os = "macos")'.exports]
@@ -530,6 +685,7 @@ One compiler builds the package and all its dependencies, so the target tables o
 | `[target.'cfg(…)'.build.cmake]` | `options` |
 | `[target.'cfg(…)'.build.test]` | `defines`, `flags` |
 | `[target.'cfg(…)'.exports]` | `defines`, `flags`, `link-flags`, `system-libs`, `libs` |
+| `[target.'cfg(…)'.system-dependencies]` | The entries of [`[system-dependencies]`](#system-dependencies). |
 
 The keys mean what they mean in `[build]`, `[build.cmake]`, `[build.test]` and `[exports]`, and are checked the same way. [Placeholders](#placeholders) are replaced after the tables that hold have been added. Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]` and the dependencies:
 
@@ -541,6 +697,7 @@ The keys mean what they mean in `[build]`, `[build.cmake]`, `[build.test]` and `
 How the tables combine:
 
 - A list is appended to the unconditional list, then the lists of the other tables that hold. The tables count in the order in which their `cfg(…)` first appears in the file. So in `flags` the unconditional entries come first, and a later table can override an earlier one, as a compiler takes the last of two contradicting flags.
+- An entry in `[target.'cfg(…)'.system-dependencies]` replaces the entry of the same name in `[system-dependencies]`. Where several tables that hold name the same entry, the one later in the file wins.
 - An option in `[target.'cfg(…)'.build.cmake] options` replaces the option of the same name in `[build.cmake]`. Where several tables that hold set the same option, the one later in the file wins.
 - `exclude` patterns apply only where their table holds, but every pattern of the manifest, in every target table, must match a file that would be compiled on some system. A typo in the Windows table shows on Linux too. The [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) also covers the files that only a target table leaves out.
 - A program or test program is not built on a system where a target table leaves out all of its sources. That is how a package has a tool for one system only:

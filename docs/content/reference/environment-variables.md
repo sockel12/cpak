@@ -20,6 +20,8 @@ This page lists the environment variables fracht reads. An empty value counts as
 | `CLANG_TIDY` | The `clang-tidy` program. |
 | `CLANG_APPLY_REPLACEMENTS` | The `clang-apply-replacements` program. |
 | `PATH` | Where fracht looks for programs. |
+| `PKG_CONFIG_PATH` | Directories with `.pc` files for [`[system-dependencies]`]({{< relref "reference/manifest.md#where-the-files-are-searched" >}}), separated by `:`, searched first. fracht reads the files itself and does not run `pkg-config`. |
+| `PKG_CONFIG_LIBDIR` | The directories searched after `PKG_CONFIG_PATH`, instead of the built-in ones. Set and empty: none. |
 | `FRACHT_REGISTRY_<NAME>_TOKEN` | The token of registry `<NAME>`, instead of `credentials.toml`. `<NAME>` is upper case, and every character that is not a letter or digit becomes `_`. |
 | `FRACHT_REGISTRY_<NAME>_INDEX` | The index that the credentials of registry `<NAME>` may go to; only its origin counts. Like `index` in `credentials.toml`, which wins if both are set. Needed when only a package's `.fracht/config.toml` defines the registry. |
 | `SSL_CERT_FILE` | PEM bundle of trusted certificate authorities, if `ca-bundle` is not set. Replaces the built-in roots. |
@@ -41,4 +43,5 @@ fracht sets these for the programs it starts.
 |---|---|---|
 | `CMAKE_BUILD_PARALLEL_LEVEL` | CMake steps | The number of jobs (`-j`). |
 | `GIT_TERMINAL_PROMPT` | `git` | `0`. git never asks for credentials during a build. |
+| `PKG_CONFIG_PATH` | CMake steps | The directories of the `.pc` files fracht read, in the toolchain file. |
 | `LC_MESSAGES` | Compilers, linkers, CMake, clang-tidy and the other clang tools | `C`, so that their messages are in English, which fracht reads and keeps. If `LC_ALL` is set to something other than `C` or `POSIX`, fracht removes it and gives its value to every other category (`LC_CTYPE`, `LC_COLLATE`, …), so only the language of messages changes; `LANGUAGE` is then ignored by GNU gettext. |

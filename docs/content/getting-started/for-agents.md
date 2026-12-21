@@ -118,6 +118,16 @@ error: Fracht.lock is out of date and `--locked` forbids changing it
   run without `--locked` to update it
 ```
 
+A system dependency that is missing. Install the development package of the library, or add the directory of its `.pc` file to `PKG_CONFIG_PATH`. Never set `LD_LIBRARY_PATH`: fracht gives programs the run paths of the libraries they use. See [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}}):
+
+```text
+error: system dependency `zlib` of package `app` was not found
+  looked for zlib.pc in:
+    /usr/lib/x86_64-linux-gnu/pkgconfig
+    /usr/share/pkgconfig
+  install the development package of the library, which has zlib.pc, or add the directory of zlib.pc to PKG_CONFIG_PATH
+```
+
 ## More
 
 - [Commands]({{< relref "commands/_index.md" >}}): every command, the global options and the exit codes.

@@ -117,8 +117,53 @@ app 0.1.0
 
 The text in parentheses is the source: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies.
 
+## Using a library that is already installed
+
+A library that the system provides, and that has a pkg-config file, is a `[system-dependencies]` entry instead of a package:
+
+```toml
+[system-dependencies]
+zlib = ">=1.2"
+```
+
+```cpp
+#include <zlib.h>
+```
+
+fracht reads `zlib.pc`, checks the version, and adds the include directories and libraries to every build step that needs them. No `pkg-config` program is needed. Install the development package of the library first: `zlib1g-dev` on Debian and Ubuntu, `zlib-devel` on CentOS and Fedora. On macOS the SDK has no `zlib.pc`; `brew install zlib` installs a keg-only formula, which needs
+
+```console
+$ PKG_CONFIG_PATH=$(brew --prefix zlib)/lib/pkgconfig fracht run
+```
+
+If the library is missing or too old, `fracht build` stops before compiling and lists the directories it searched; see [the manifest]({{< relref "reference/manifest.md#system-dependencies" >}}).
+
+Libraries built by [Conan](https://conan.io/) are found the same way. In Conan 2, a `conanfile.txt` with
+
+```ini
+[requires]
+fmt/11.0.2
+
+[generators]
+PkgConfigDeps
+```
+
+and `conan install . --output-folder=build/conan` write `fmt.pc` into `build/conan`. Then:
+
+```toml
+[system-dependencies]
+fmt = "11"
+```
+
+```console
+$ PKG_CONFIG_PATH=$PWD/build/conan fracht run
+```
+
+Conan 1 writes the same files with the `pkg_config` generator and `conan install . -if build/conan`. It writes run paths into them; fracht drops those and gives the program its own, so the program starts without `LD_LIBRARY_PATH`. A later version of fracht will run Conan itself.
+
 ## See also
 
 - [Offline builds]({{< relref "guide/offline.md" >}})
+- [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}})
 - [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}})
 - [`fracht add`]({{< relref "commands/fracht-add.md" >}}), [`fracht update`]({{< relref "commands/fracht-update.md" >}}), [`fracht tree`]({{< relref "commands/fracht-tree.md" >}})

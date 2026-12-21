@@ -255,6 +255,12 @@ find_package(base REQUIRED)
 target_link_libraries(mylib PRIVATE base::base)
 ```
 
+### System dependencies
+
+A CMake package that has [system dependencies]({{< relref "reference/manifest.md#system-dependencies" >}}), its own or those of its dependencies, gets two more things in the toolchain file. The prefixes of the modules are added to `CMAKE_PREFIX_PATH` and `CMAKE_FIND_ROOT_PATH`: the `prefix` variable of each `.pc` file, or the directory above its `lib/pkgconfig`. `ENV{PKG_CONFIG_PATH}` is set to the directories of the `.pc` files fracht read. So `pkg_check_modules` and `find_package` in the CMake project find the same libraries.
+
+fracht does not add the flags of the system dependencies to the CMake project's own compile lines; the project finds them itself. Packages that depend on the CMake package get the flags as usual.
+
 ### The cmake program
 
 fracht looks for `cmake` only when a package in the build needs it. `CMAKE` names another program. `minimum` in `[build.cmake]` makes fracht check the version first:

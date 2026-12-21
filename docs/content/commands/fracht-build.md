@@ -21,6 +21,8 @@ It checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >
 
 The dev profile builds into `build/dev`. `--release` builds into `build/release`. `--target <triple>` builds with the cross compiler `<triple>-g++` into `build/target/<triple>/dev` or `.../release`; see [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}). `--dry-run` prints every command of a full build and runs none. `--features`, `--all-features` and `--no-default-features` choose the [features]({{< relref "reference/manifest.md#features" >}}) of the package; each dependency is built with the features that its users ask for. They never change `Fracht.lock`, and only the dependencies that the build needs are downloaded. With `--locked`, the command fails if `Fracht.lock` would change. With `--offline`, it uses only what is already on the machine.
 
+Before it compiles anything, it checks the [system dependencies]({{< relref "reference/manifest.md#system-dependencies" >}}) of the package and of its dependencies. One that is missing or does not fit is an error, and nothing is compiled. `fracht run` and `fracht test` do the same.
+
 Warnings of a step are printed under it, and again under a `Fresh` line on every later build while the step is up to date. `--message-format json` prints them, and fracht's own messages, as JSON lines on standard output; see [JSON messages]({{< relref "reference/message-format.md" >}}).
 
 ## Options

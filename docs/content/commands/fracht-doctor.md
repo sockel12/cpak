@@ -13,11 +13,21 @@ fracht doctor [OPTIONS]
 
 ## Description
 
-`fracht doctor` shows the compiler, the tools and, inside a package, the package, with what is wrong and hints. It exits with 1 if something keeps fracht from working: no compiler, an unsupported `cxx-std` or `c-std`, an unreadable manifest, or a tool that does not satisfy a `[tools]` requirement. A tool that is only missing is not a problem.
+`fracht doctor` shows the compiler, the tools and, inside a package, the package, with what is wrong and hints. It exits with 1 if something keeps fracht from working: no compiler, an unsupported `cxx-std` or `c-std`, an unreadable manifest, a tool that does not satisfy a `[tools]` requirement, or a system dependency that is missing or does not fit. A tool that is only missing is not a problem.
 
 The compiler part names the compiler's target, such as `x86_64-pc-linux-gnu`, and in the line `cfg` the facts that the conditions of [`[target.'cfg(…)']` tables]({{< relref "reference/manifest.md#target" >}}) are evaluated against, such as `os = "linux", arch = "x86_64", compiler = "gcc", unix`. A target fracht does not recognize gets a hint. The line `standards` shows the C++ standards of the C++ compiler, and below them the C standards of the C compiler.
 
 With `--target <triple>`, the compiler part shows the cross compiler that `fracht build --target <triple>` would use, or why there is none.
+
+In the package part, each [system dependency]({{< relref "reference/manifest.md#system-dependencies" >}}) gets a row, as it applies to the compiler's target with the default features; without a compiler, only the unconditional ones:
+
+```text
+system   zlib ^1.2: found 1.3.1 at /usr/lib/x86_64-linux-gnu/pkgconfig/zlib.pc
+system   boost-filesystem >=1.80: found boost_filesystem 1.86.0 at /opt/conan/boost_filesystem.pc
+system   png *: not usable; see Problems
+```
+
+The module is named when it is not the key. A system dependency that is not usable is a problem: its message, as `fracht build` prints it without `error: `, is under Problems, and the exit code is 1.
 
 The command also works outside a package, where it skips the package part.
 
