@@ -1,7 +1,7 @@
 //! `[features]`, `cfg(feature = …)` and the flags that choose features.
 
 use fracht_testkit::fakecc::{self, Invocation};
-use fracht_testkit::{Project, package, project, registry};
+use fracht_testkit::{Project, machine, package, project, registry, unchecked_archive};
 
 const HTTP: &str = "[package]\nname = \"http\"\nversion = \"1.0.0\"\ncxx-std = \"17\"\n\n\
 [features]\ndefault = [\"tls\"]\ntls = []\ncompress = []\nfull = [\"tls\", \"compress\"]\n\n\
@@ -458,4 +458,141 @@ fn switching_off_defaults_that_a_newer_version_no_longer_has_changes_nothing() {
 
     p.fracht("build").toolchain(&gcc).assert().success();
     p.fracht("tree").assert().success().stdout_has("    └── base 1.1.0");
+}
+
+const NOWHERE_GIT: &str = "file:///nowhere/g.git";
+
+/// `net`, a path dependency, has an optional git dependency `g` behind its
+/// feature `tls` and an optional url dependency `blob` behind `zip`; `blob`
+/// has an optional git dependency of its own.
+fn app_with_optional_sources(git: &str, url: &str, sha256: &str) -> Project {
+    let p = app_with("net = { path = \"../net\" }");
+    p.write(
+        "../net/Fracht.toml",
+        &format!(
+            "[package]\nname = \"net\"\nversion = \"1.0.0\"\ncxx-std = \"17\"\n\n\
+             [dependencies]\ng = {{ git = \"{git}\", tag = \"v1.0.0\", optional = true }}\n\
+             blob = {{ url = \"{url}\", sha256 = \"{sha256}\", optional = true }}\n\n\
+             [features]\ntls = [\"dep:g\"]\nzip = [\"dep:blob\"]\n"
+        ),
+    );
+    p
+}
+
+fn switch_on(p: &Project, features: &str) {
+    let manifest = p.read("Fracht.toml");
+    p.write("Fracht.toml", &format!("{manifest}\n[features]\n{features}\n"));
+}
+
+#[test]
+fn an_optional_git_or_url_dependency_that_nothing_switches_on_is_not_fetched() {
+    let p = app_with_optional_sources(NOWHERE_GIT, "file:///nowhere/blob.fracht", &"0".repeat(64));
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    for command in ["build", "build --offline", "build --offline --locked", "test --offline"] {
+        p.fracht(command).toolchain(&gcc).assert().success();
+    }
+    let lock = p.read("Fracht.lock");
+    assert!(!lock.contains("name = \"g\"") && !lock.contains("blob"), "{lock}");
+    p.fracht("tree --offline").assert().success().stdout_lacks("blob").stdout_lacks("── g ");
+    p.fracht("metadata").assert().success();
+    p.fracht("fetch --offline").assert().success();
+    p.fracht("vendor --offline").assert().success();
+    let vendored = p.root().join("vendor").read_dir().into_iter().flatten().flatten();
+    assert!(vendored.map(|entry| entry.file_name()).all(|name| {
+        !name.to_string_lossy().starts_with("g-") && !name.to_string_lossy().starts_with("blob-")
+    }));
+
+    switch_on(&p, "secure = [\"net/tls\"]");
+    p.fracht("build").toolchain(&gcc).assert().failure().stderr_has("error: the dependency `g`: ");
+    p.fracht("build --offline")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("the dependency `g`: ");
+    p.write("Fracht.toml", &p.read("Fracht.toml").replace("net/tls", "net/zip"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("error: the dependency `blob`: ");
+}
+
+#[test]
+fn an_optional_url_dependency_is_fetched_once_a_feature_switches_it_on() {
+    let manifest = format!(
+        "[package]\nname = \"blob\"\nversion = \"1.0.0\"\ncxx-std = \"17\"\n\n\
+         [dependencies]\ndeep = {{ git = \"{NOWHERE_GIT}\", branch = \"main\", optional = true }}\n\n\
+         [features]\nextra = [\"dep:deep\"]\n\n\
+         [target.'cfg(feature = \"extra\")'.exports]\ndefines = [\"BLOB_EXTRA\"]\n"
+    );
+    let contents = unchecked_archive(&[
+        ("Fracht.toml", &manifest),
+        ("src/blob.cpp", "int blob() { return 1; }\n"),
+    ]);
+    let sha256 = fracht_core::checksum::Sha256::of(&contents);
+    let tmp = package("tmp").build();
+    let archive = tmp.root().with_file_name("blob-1.0.0.fracht");
+    std::fs::write(&archive, &contents).unwrap();
+    let url = format!("file://{}", archive.display());
+    let p = app_with_optional_sources(NOWHERE_GIT, &url, sha256.as_str());
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_lacks("blob");
+
+    switch_on(&p, "wide = [\"net/zip\"]");
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_lacks("Compiling blob");
+    let lock = p.read("Fracht.lock");
+    assert!(
+        lock.contains(&format!("name = \"blob\"\nversion = \"1.0.0\"\nsource = \"url+{url}\""))
+    );
+    assert!(!lock.contains("deep"), "{lock}");
+
+    std::fs::remove_file(&archive).unwrap();
+    p.fracht("build --offline --locked --features wide")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("Compiling blob src/blob.cpp");
+    let compile = joined(&gcc.compilation_of("src/main.cpp"));
+    assert!(!compile.contains("BLOB_EXTRA"), "{compile}");
+    p.fracht("tree --offline --features wide")
+        .assert()
+        .success()
+        .stdout_has("└── net 1.0.0 ([..]) features: zip")
+        .stdout_has("    └── blob 1.0.0 (file://[..]blob-1.0.0.fracht)")
+        .stdout_lacks("deep");
+}
+
+#[test]
+fn an_optional_git_dependency_is_cloned_once_a_feature_switches_it_on() {
+    let p = package("tmp").build();
+    let Some(git) = machine::git() else { return };
+    let repository = p.root().with_file_name("g");
+    p.write("../g/Fracht.toml", "[package]\nname = \"g\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n");
+    p.write("../g/src/g.cpp", "int g() { return 1; }\n");
+    for args in ["init --quiet", "add .", "commit --quiet -m one", "tag v1.0.0"] {
+        p.command(git.to_str().unwrap())
+            .args("-c user.name=t -c user.email=t@example.invalid -C ../g")
+            .args(args)
+            .assert()
+            .success();
+    }
+    let url = format!("file://{}", repository.display());
+    let p2 = app_with_optional_sources(&url, "file:///nowhere/blob.fracht", &"0".repeat(64));
+    let gcc = p2.install(fakecc::gcc("13.2.0"));
+    p2.fracht("build").toolchain(&gcc).assert().success();
+    assert!(!p2.home().join(".fracht/git").exists());
+
+    switch_on(&p2, "secure = [\"net/tls\"]");
+    p2.fracht("build").toolchain(&gcc).assert().success().stderr_lacks("Compiling g");
+    assert!(p2.read("Fracht.lock").contains(&format!("source = \"git+{url}?tag=v1.0.0#")));
+    std::fs::remove_dir_all(&repository).unwrap();
+    p2.fracht("build --offline --locked --features secure")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("Compiling g src/g.cpp");
+    p2.fracht("tree --offline --features secure")
+        .assert()
+        .success()
+        .stdout_has("    └── g 1.0.0 (file://[..]/g#[..])");
 }

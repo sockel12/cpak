@@ -113,7 +113,7 @@ For the GNU dialect the warning names it: `GCC 4.4.7 knows GNU C++11 only as a d
 
 Each version of a dependency has its own `cxx-std`. When your package is set to C++14, versions that need C++17 are passed over, and an older version is used if the requirement allows it. If none is left, the error names the version and the standard it needs. The built-in googletest follows the same rule; see [Testing]({{< relref "guide/testing.md" >}}).
 
-A dependency counts as needing its `cxx-std` if its library or programs have C++ sources, or if it compiles no library, as a package of headers may be C++. A library in C whose only C++ is its tests needs no C++ standard of the packages that use it, and fits any. A package without `cxx-std` takes versions that need any standard; whether they build is decided when they are compiled.
+A dependency counts as needing its `cxx-std` if its library has C++ sources, or if it compiles no library, as a package of headers may be C++. A library in C whose only C++ is its tests, its `main` or its other programs, which are built only for the package you build, needs no C++ standard of the packages that use it, and fits any. A package without `cxx-std` takes versions that need any standard; whether they build is decided when they are compiled.
 
 ## c-std
 

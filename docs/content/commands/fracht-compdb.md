@@ -13,7 +13,7 @@ fracht compdb [OPTIONS]
 
 ## Description
 
-`fracht compdb` writes `build/compile_commands.json` without compiling anything. The file lists every source of the package, its programs, its test programs and its dependencies, with the exact flags of the build. Files left out with `exclude` in `[build]` are not in it. `--release` selects the release flags, `--target` the cross compiler and its target.
+`fracht compdb` writes `build/compile_commands.json` without compiling anything. The file lists every source of the package, its programs, its test programs and its dependencies, with the exact flags of the build. JSON holds only UTF-8, so a path that is not valid UTF-8 is an error that names it; `fracht build` and `fracht tidy`, which write the file as well, report it the same way. Files left out with `exclude` in `[build]` are not in it. `--release` selects the release flags, `--target` the cross compiler and its target.
 
 `build`, `run`, `test` and `tidy` write the file too.
 

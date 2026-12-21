@@ -1,7 +1,6 @@
 //! Gathers what `doctor` reports. Nothing here fails: what cannot be found
 //! or read is itself a finding.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -90,19 +89,15 @@ fn package(start: &Path, env: &Env) -> Option<Result<doctor::Package, String>> {
     Some(loaded.map(|package| {
         let manifest = package.manifest;
         let requirement = |(program, versions): (String, _)| {
-            // `[tools]` may name programs fracht itself never runs.
-            let lookup = match tool::ALL.iter().find(|tool| tool.program == program) {
-                Some(tool) => lookup(tool, env),
-                None => env.find(OsStr::new(&program)).map_or(Lookup::NotFound, found),
-            };
-            Requirement { program, versions, lookup }
+            let tool = tool::ALL.iter().find(|tool| tool.program == program)?;
+            Some(Requirement { program, versions, lookup: lookup(tool, env) })
         };
         doctor::Package {
             name: manifest.package.name.to_string(),
             version: manifest.package.version.to_string(),
             cxx_std: manifest.package.cxx_std,
             c_std: manifest.package.c_std,
-            requirements: manifest.tools.into_iter().map(requirement).collect(),
+            requirements: manifest.tools.into_iter().filter_map(requirement).collect(),
         }
     }))
 }

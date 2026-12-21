@@ -1,5 +1,7 @@
 use std::fs;
 use std::net::TcpListener;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 
 use fracht_core::archive::{self, Entry};
 use fracht_core::checksum::Sha256;
@@ -306,6 +308,37 @@ fn add_and_remove_edit_the_manifest_and_the_lockfile() {
 }
 
 #[test]
+fn add_and_remove_replace_the_manifest_and_the_lockfile_as_whole_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = app("").build();
+    fmt_and_friends().publish(&p);
+    p.fracht("add zlib").assert().success();
+    // A second name for each file keeps what it had if fracht writes a new file in its place.
+    let copies = p.root().join("copies");
+    fs::create_dir(&copies).unwrap();
+    for name in ["Fracht.toml", "Fracht.lock"] {
+        fs::hard_link(p.root().join(name), copies.join(name)).unwrap();
+    }
+    let manifest = p.root().join("Fracht.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+    let (manifest_before, lock_before) = (p.read("Fracht.toml"), p.read("Fracht.lock"));
+
+    p.fracht("add fmt").assert().success();
+    assert!(p.read("Fracht.toml").contains("fmt = "));
+    assert_eq!(fs::read_to_string(copies.join("Fracht.toml")).unwrap(), manifest_before);
+    assert_eq!(fs::read_to_string(copies.join("Fracht.lock")).unwrap(), lock_before);
+    assert_eq!(fs::metadata(&manifest).unwrap().permissions().mode() & 0o777, 0o600);
+
+    p.fracht("remove fmt").assert().success();
+    let names: Vec<String> = fs::read_dir(p.root())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+}
+
+#[test]
 fn package_and_publish_to_a_directory_registry() {
     let lib = package("mylib").build();
     let reg = registry().package("zlib", "1.3.1").publish(&lib);
@@ -576,17 +609,17 @@ fn bearer_registry(base_url: &str) -> String {
 fn token_goes_only_where_it_is_needed_and_to_the_host_of_the_index() {
     let lib = package("mylib").build();
     let data_dir = lib.root().with_file_name("server-data");
-    let serve_data = |base_url: Option<&str>, protect_reads: bool| {
+    let serve_data = |data_dir: &Path, base_url: Option<&str>, protect_reads: bool| {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let own_url = format!("http://{}", listener.local_addr().unwrap());
         let base_url = base_url.unwrap_or(&own_url).parse().unwrap();
-        let mut config = ServerConfig::new(data_dir.clone(), base_url);
+        let mut config = ServerConfig::new(data_dir, base_url);
         config.tokens = vec!["s3cret".parse().unwrap()];
         config.require_token_for_reads = protect_reads;
         (own_url, serve(listener, &config).unwrap())
     };
 
-    let (open_host, _open) = serve_data(None, false);
+    let (open_host, _open) = serve_data(&data_dir, None, false);
     lib.write_home("config.toml", &bearer_registry(&open_host));
     lib.fracht("publish")
         .assert()
@@ -606,10 +639,28 @@ fn token_goes_only_where_it_is_needed_and_to_the_host_of_the_index() {
     reader.write_home("config.toml", &bearer_registry(&open_host));
     reader.fracht("fetch").assert().success().stderr_has("Fetched 1 package;");
 
-    // Two more servers over the same data: one that wants a token for
-    // downloads, and one whose config.json sends downloads to it.
-    let (archive_host, _archives) = serve_data(None, true);
-    let (index_host, _index) = serve_data(Some(&archive_host), true);
+    // Two more servers over copies of the data, since a server locks its
+    // own: one that wants a token for downloads, and one whose config.json
+    // sends downloads to it.
+    let copies = [data_dir.with_file_name("archive-data"), data_dir.with_file_name("index-data")];
+    for copy in &copies {
+        // Made 0755 whatever the umask, since the server refuses directories others can write to.
+        let mut pending = vec![(data_dir.clone(), copy.clone())];
+        while let Some((from, to)) = pending.pop() {
+            fs::DirBuilder::new().mode(0o755).create(&to).unwrap();
+            for entry in fs::read_dir(&from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    pending.push((entry.path(), target));
+                } else {
+                    fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+    }
+    let (archive_host, _archives) = serve_data(&copies[0], None, true);
+    let (index_host, _index) = serve_data(&copies[1], Some(&archive_host), true);
     let user = app("mylib = \"0.1\"\n").build();
     user.write_home("config.toml", &bearer_registry(&index_host));
     user.fracht("fetch")

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use fracht_core::language;
 use fracht_core::manifest::{DependencySource, Manifest};
-use fracht_ops::graph;
+use fracht_ops::graph::{self, GraphError};
 use fracht_ops::package::{Package, PackageError};
 
 use crate::diagnose::Located;
@@ -45,11 +45,23 @@ pub fn check_path_dependencies(manifest: &Path) -> Vec<Located> {
             let dir = graph::path_dependency_dir(root, path);
             if let Err(error) = graph::package_in(&parsed.package.name, name, dir) {
                 let places = place::of_path_dependency(section, name.as_str());
-                found.push(Located { message: error.to_string(), places });
+                found.push(Located { message: message_of(&error), places });
             }
         }
     }
     found
+}
+
+/// The words of the build, except that a manifest which is a symbolic link
+/// is named by the file behind it: the quoted line is that file's.
+fn message_of(error: &GraphError) -> String {
+    match error {
+        GraphError::Package(PackageError::Manifest { path, source }) => {
+            let read = path.canonicalize().unwrap_or_else(|_| path.clone());
+            format!("{}: {source}", read.display())
+        }
+        error => error.to_string(),
+    }
 }
 
 /// The manifest's own errors are reported from the editor's text, and

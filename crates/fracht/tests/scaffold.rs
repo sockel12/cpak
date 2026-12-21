@@ -83,6 +83,24 @@ fn init_adds_what_is_missing_and_keeps_what_exists() {
 }
 
 #[test]
+fn init_leaves_a_link_that_leads_nowhere_alone() {
+    let p = project().file("elsewhere/README", "").build();
+    for name in [".clang-format", "Fracht.toml"] {
+        std::os::unix::fs::symlink(format!("elsewhere/{name}"), p.root().join(name)).unwrap();
+    }
+    p.fracht("init --name tool")
+        .assert()
+        .failure()
+        .stderr_has("error: cannot read [..]Fracht.toml: [..]");
+    std::fs::remove_file(p.root().join("Fracht.toml")).unwrap();
+
+    p.fracht("init --name tool").assert().success();
+
+    assert!(!p.root().join("elsewhere/.clang-format").exists(), "written through the link");
+    assert!(p.root().join("Fracht.toml").is_file());
+}
+
+#[test]
 fn standard_of_a_new_package_follows_an_old_compiler() {
     let p = project().build();
     let gcc = p.install(fakecc::gcc("4.4.7"));

@@ -49,6 +49,32 @@ fn vendor_dir_that_lacks_a_locked_version_is_reported() {
 }
 
 #[test]
+fn vendor_again_says_it_is_up_to_date_and_removes_copies_the_lockfile_no_longer_names() {
+    let p = vendored_app();
+    p.fracht("vendor")
+        .assert()
+        .success()
+        .stderr_has(
+            "note: every dependency from a registry, a URL or git is already vendored in vendor/",
+        )
+        .stderr_lacks("Vendored")
+        .stderr_lacks("nothing to vendor");
+
+    p.write("vendor/mine/notes.txt", "");
+    p.write("Fracht.toml", &p.read("Fracht.toml").replace("=1.2.0", "1"));
+    p.fracht("update a").assert().success();
+    p.fracht("vendor")
+        .assert()
+        .success()
+        .stderr_has("Vendored a 1.3.0")
+        .stderr_has("Removed vendor/a-1.2.0, which Fracht.lock no longer names")
+        .stderr_has("warning: vendor/mine is not named by Fracht.lock, but `fracht vendor` did not copy it there, so it stays; remove it if nothing needs it");
+    assert!(!p.root().join("vendor/a-1.2.0").exists());
+    assert!(p.root().join("vendor/mine/notes.txt").exists());
+    assert!(p.root().join("vendor/b-1.1.0").exists());
+}
+
+#[test]
 fn vendored_copy_is_checked_against_what_was_vendored() {
     let p = vendored_app();
     p.write("vendor/a-1.2.0/src/a.cpp", "int a_version() { return 2; }\n");

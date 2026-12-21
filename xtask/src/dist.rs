@@ -77,6 +77,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "cargo",
         "run",
         "--quiet",
+        "--locked",
         "--package",
         "xtask",
         "--",
@@ -103,7 +104,7 @@ fn git(args: &[&str]) -> Option<String> {
 
 fn build(target: &str, machine: Machine) -> Result<()> {
     let mut command = cargo();
-    command.args(["zigbuild", "--release", "--target", target]).args([
+    command.args(["zigbuild", "--release", "--locked", "--target", target]).args([
         "--workspace",
         "--exclude",
         "xtask",

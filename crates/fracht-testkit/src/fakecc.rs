@@ -35,6 +35,10 @@ pub use cmake::{CMake, CMakeIdentity, cmake};
 pub const FAILING_PROGRAMS: &str = "FAKECC_FAILING_PROGRAMS";
 /// The environment variable that names the "linked" programs that abort, ending by a signal.
 pub const ABORTING_PROGRAMS: &str = "FAKECC_ABORTING_PROGRAMS";
+/// The environment variable that names a file to which every compilation
+/// appends a line after it has read its source, as an editor saving during
+/// the build would.
+pub const EDIT_WHILE_COMPILING: &str = "FAKECC_EDIT_WHILE_COMPILING";
 
 const IDENTITY_FILE: &str = "fakecc.json";
 const LOG_FILE: &str = "invocations.jsonl";
@@ -551,6 +555,13 @@ fn compile(args: &[String], output: &Path) -> Reply {
             rule.push_str(&format!(" \\\n  {}", escaped(&header.to_string_lossy())));
         }
         write_output(Path::new(depfile), rule + "\n");
+    }
+    if let Some(edited) = std::env::var_os(EDIT_WHILE_COMPILING) {
+        OpenOptions::new()
+            .append(true)
+            .open(edited)
+            .and_then(|mut file| file.write_all(b"// edited while compiling\n"))
+            .expect("edit the file named to be edited");
     }
     reply
 }
