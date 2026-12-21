@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::brand;
 use crate::checksum::Sha256;
+use crate::commit::{CommitId, InvalidCommit};
 use crate::manifest::GitReference;
-use crate::name::PackageName;
+use crate::name::{InvalidRegistryName, PackageName, RegistryName};
 use crate::version::Version;
 
 const FORMAT: u32 = 1;
@@ -95,12 +96,11 @@ impl Lockfile {
 
 /// Where a locked package came from, as `source` in the lockfile spells it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "String", into = "String")]
+#[serde(try_from = "String", into = "String")]
 pub enum LockedSource {
     /// Shipped inside the executable: `builtin`.
     Builtin,
-    /// The name of the registry.
-    Registry(String),
+    Registry(RegistryName),
     /// `url+<url>`.
     Url(String),
     Git(GitSource),
@@ -114,17 +114,39 @@ const BUILTIN: &str = "builtin";
 const URL_PREFIX: &str = "url+";
 const GIT_PREFIX: &str = "git+";
 
-impl From<String> for LockedSource {
-    fn from(source: String) -> Self {
-        if source == BUILTIN {
+/// A `source` that names something that cannot be.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidSource {
+    #[error(
+        "the git source records the commit `{}`, which is not a commit id of 40 or 64 lowercase \
+         hexadecimal digits\n  delete the [[package]] entry that holds it; the next build records \
+         the commit of the reference again",
+        .0.0
+    )]
+    Commit(InvalidCommit),
+    #[error(
+        "{0}\n  a `source` is `builtin`, the name of a registry, `url+<url>` or `git+<url>`; \
+         delete the [[package]] entry that holds it, and the next build records it again"
+    )]
+    Registry(InvalidRegistryName),
+}
+
+impl TryFrom<String> for LockedSource {
+    type Error = InvalidSource;
+
+    fn try_from(source: String) -> Result<Self, Self::Error> {
+        Ok(if source == BUILTIN {
             Self::Builtin
         } else if let Some(url) = source.strip_prefix(URL_PREFIX) {
             Self::Url(url.to_owned())
         } else if source.starts_with(GIT_PREFIX) {
-            GitSource::parse(&source).map_or(Self::Unreadable(source), Self::Git)
+            match GitSource::parse(&source) {
+                Some(git) => Self::Git(git.map_err(InvalidSource::Commit)?),
+                None => Self::Unreadable(source),
+            }
         } else {
-            Self::Registry(source)
-        }
+            Self::Registry(source.parse().map_err(InvalidSource::Registry)?)
+        })
     }
 }
 
@@ -138,7 +160,7 @@ impl fmt::Display for LockedSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Builtin => f.write_str(BUILTIN),
-            Self::Registry(registry) => f.write_str(registry),
+            Self::Registry(registry) => f.write_str(registry.as_str()),
             Self::Url(url) => write!(f, "{URL_PREFIX}{url}"),
             Self::Git(git) => f.write_str(&git.render()),
             Self::Unreadable(source) => f.write_str(source),
@@ -152,11 +174,12 @@ impl fmt::Display for LockedSource {
 pub struct GitSource {
     pub url: String,
     pub reference: GitReference,
-    pub commit: String,
+    pub commit: CommitId,
 }
 
 impl GitSource {
-    fn parse(source: &str) -> Option<Self> {
+    /// `None` for a source without a reference, which this version cannot read.
+    fn parse(source: &str) -> Option<Result<Self, InvalidCommit>> {
         let (location, commit) = source.strip_prefix(GIT_PREFIX)?.rsplit_once('#')?;
         // git refuses `?` in the names of tags and branches.
         let (url, query) = location.rsplit_once('?')?;
@@ -166,7 +189,8 @@ impl GitSource {
             ("rev", rev) => GitReference::Rev(rev.to_owned()),
             _ => return None,
         };
-        Some(Self { url: url.to_owned(), reference, commit: commit.to_owned() })
+        let url = url.to_owned();
+        Some(commit.parse().map(|commit| Self { url, reference, commit }))
     }
 
     fn render(&self) -> String {
@@ -196,7 +220,7 @@ mod tests {
         LockedPackage {
             name: name.parse().unwrap(),
             version: version.parse().unwrap(),
-            source: source.map(|source| LockedSource::from(source.to_owned())),
+            source: source.map(|source| LockedSource::try_from(source.to_owned()).unwrap()),
             checksum: None,
         }
     }
@@ -226,16 +250,16 @@ mod tests {
             GitReference::Rev("9f2c1ab".to_owned()),
         ] {
             let url = "https://example.com/g.git?x=1".to_owned();
-            let source = GitSource { url, reference, commit: commit.clone() };
-            assert_eq!(GitSource::parse(&source.render()), Some(source));
+            let source = GitSource { url, reference, commit: commit.parse().unwrap() };
+            assert_eq!(GitSource::parse(&source.render()), Some(Ok(source)));
         }
         let rendered = GitSource {
             url: "https://example.com/g.git".to_owned(),
             reference: GitReference::Tag("v1".to_owned()),
-            commit: "abc".to_owned(),
+            commit: commit.parse().unwrap(),
         }
         .render();
-        assert_eq!(rendered, "git+https://example.com/g.git?tag=v1#abc");
+        assert_eq!(rendered, format!("git+https://example.com/g.git?tag=v1#{commit}"));
     }
 
     #[test]
@@ -246,26 +270,48 @@ mod tests {
     }
 
     #[test]
+    fn a_git_source_whose_commit_is_no_commit_id_makes_the_lockfile_invalid() {
+        for commit in ["HEAD", ":/../../x", "abc", &"5F60DC9B83".repeat(4)] {
+            let text = format!(
+                "version = 1\n[[package]]\nname = \"g\"\nversion = \"1.0.0\"\n\
+                 source = \"git+https://example.com/g.git?branch=main#{commit}\"\n"
+            );
+            let error = Lockfile::parse(&text).unwrap_err().to_string();
+            assert!(error.contains("line 5"), "{error}");
+            assert!(
+                error.contains(&format!(
+                    "the git source records the commit `{commit}`, which is not a commit id"
+                )),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn every_source_reads_as_its_kind_and_renders_back_unchanged() {
+        let commit = "ab".repeat(20);
         let git = GitSource {
             url: "https://example.com/g.git".to_owned(),
             reference: GitReference::Branch("main".to_owned()),
-            commit: "abc".to_owned(),
+            commit: commit.parse().unwrap(),
         };
         for (text, source) in [
             ("builtin", LockedSource::Builtin),
-            ("default", LockedSource::Registry("default".to_owned())),
+            ("default", LockedSource::Registry(RegistryName::default_registry())),
             (
                 "url+https://example.com/a.tar.gz",
                 LockedSource::Url("https://example.com/a.tar.gz".to_owned()),
             ),
-            ("git+https://example.com/g.git?branch=main#abc", LockedSource::Git(git)),
+            (
+                &format!("git+https://example.com/g.git?branch=main#{commit}"),
+                LockedSource::Git(git),
+            ),
             (
                 "git+https://example.com/g.git#abc",
                 LockedSource::Unreadable("git+https://example.com/g.git#abc".to_owned()),
             ),
         ] {
-            assert_eq!(LockedSource::from(text.to_owned()), source, "{text}");
+            assert_eq!(LockedSource::try_from(text.to_owned()), Ok(source.clone()), "{text}");
             assert_eq!(source.to_string(), text);
         }
     }

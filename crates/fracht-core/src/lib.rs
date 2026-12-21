@@ -4,6 +4,7 @@ pub mod brand;
 pub mod c_std;
 pub mod checksum;
 pub mod cmake;
+pub mod commit;
 pub mod compdb;
 pub mod cxx_std;
 pub mod cycle;

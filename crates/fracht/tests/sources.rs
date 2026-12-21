@@ -358,6 +358,130 @@ fn edited_or_conflicted_lockfile_is_called_what_it_may_be() {
         .stderr_has("error: [..]Fracht.lock: line 4 is a merge conflict marker[..]");
 }
 
+/// The commit in the lockfile names a revision and a directory: `HEAD` would
+/// not pin anything, and `:/../..` would unpack a tree outside the home.
+#[test]
+fn a_locked_git_commit_must_be_a_commit_id() {
+    let p = app("").build();
+    let Some(_git) = git_repository(&p) else { return };
+    let url = p.root().with_file_name("g");
+    p.write(
+        "Fracht.toml",
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+             [dependencies]\ng = {{ git = \"{}\", branch = \"dev\" }}\n",
+            url.display()
+        ),
+    );
+    p.fracht("tree").assert().success().stdout_has("── g 3.0.0 (");
+    let locked = p.read("Fracht.lock");
+    let commit = locked_source(&p).rsplit('#').next().unwrap().trim_end_matches('"').to_owned();
+    for wrong in ["HEAD", ":/../../../../escaped", &commit[..12], &commit.to_uppercase()] {
+        p.write("Fracht.lock", &locked.replace(&commit, wrong));
+        p.fracht("tree")
+            .assert()
+            .failure()
+            .stderr_has("error: [..]Fracht.lock: TOML parse error at line [..]")
+            .stderr_has(&format!(
+                "the git source records the commit `{wrong}`, which is not a commit id \
+                 of 40 or 64 lowercase hexadecimal digits"
+            ))
+            .stderr_has("  delete the [[package]] entry that holds it; [..]");
+    }
+    p.write("Fracht.lock", &locked);
+    p.fracht("tree").assert().success();
+    assert!(!p.home().join("escaped").exists() && !p.root().with_file_name("escaped").exists());
+}
+
+/// A registry's name becomes the name of its directories in the home.
+#[test]
+fn a_registry_name_follows_the_rules_of_package_names() {
+    let p = app("lib = { version = \"1\", registry = \"../../escaped\" }\n").build();
+    let reg = registry().package("lib", "1.0.0").publish(&p);
+    p.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has("error: [..]/project/Fracht.toml: TOML parse error at line 7, column 35")
+        .stderr_has(
+            "invalid registry name `../../escaped`: it must start with a lowercase letter from `a` to `z`",
+        );
+
+    p.write("Fracht.toml", &p.read("Fracht.toml").replace("../../escaped", "company"));
+    let index = format!("index = \"{}\"\n", reg.dir().display());
+    for name in ["\"../../escaped\"", "Company"] {
+        p.write(".fracht/config.toml", &format!("[registries.{name}]\n{index}"));
+        p.fracht("tree")
+            .assert()
+            .failure()
+            .stderr_has(
+                "error: [..]/project/.fracht/config.toml: TOML parse error at line 1, column [..]",
+            )
+            .stderr_has(&format!(
+                "invalid registry name `{}`: it must start with a lowercase letter[..]",
+                name.trim_matches('"')
+            ));
+    }
+    p.write(".fracht/config.toml", &format!("[registries.company]\n{index}"));
+    p.fracht("tree").assert().success().stdout_has("└── lib 1.0.0 (company)");
+    assert!(!p.home().join("escaped").exists());
+}
+
+/// A dependency's manifest chooses what fracht hands to git: nothing of it
+/// may read as an option or name a remote helper that runs a command.
+#[test]
+fn git_is_given_nothing_it_reads_as_an_option_or_a_command() {
+    let p = app("").build();
+    let pwned = p.root().with_file_name("PWNED");
+    let options = format!("--upload-pack=touch {}", pwned.display());
+    let helper = format!("ext::sh -c touch% {}", pwned.display());
+    for (dependency, key, value, why) in [
+        (
+            format!("git = {options:?}, branch = \"main\""),
+            "git",
+            options.as_str(),
+            "which git would read as an option",
+        ),
+        (
+            format!("git = {helper:?}, branch = \"main\""),
+            "git",
+            helper.as_str(),
+            "which names the remote helper `ext` instead of a repository",
+        ),
+        (
+            "git = \"https://example.com/g.git\", branch = \"--help\"".to_owned(),
+            "branch",
+            "--help",
+            "which git would read as an option",
+        ),
+        (
+            "git = \"https://example.com/g.git\", tag = \"-v\"".to_owned(),
+            "tag",
+            "-v",
+            "which git would read as an option",
+        ),
+        (
+            "git = \"https://example.com/g.git\", rev = \"--all\"".to_owned(),
+            "rev",
+            "--all",
+            "which git would read as an option",
+        ),
+    ] {
+        p.write(
+            "Fracht.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+                 [dependencies]\ng = {{ {dependency} }}\n"
+            ),
+        );
+        p.fracht("tree")
+            .assert()
+            .failure()
+            .stderr_has("error: [..]/project/Fracht.toml: TOML parse error at line 7, column [..]")
+            .stderr_has(&format!("`{key}` is `{value}`, {why}[..]"));
+    }
+    assert!(!pwned.exists());
+}
+
 #[test]
 fn lockfile_of_a_newer_format_asks_for_a_newer_fracht() {
     let p = app("").build();

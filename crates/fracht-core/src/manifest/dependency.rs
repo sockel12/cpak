@@ -8,6 +8,7 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 
 use crate::checksum::Sha256;
 use crate::feature::{FeatureName, FeatureSet};
+use crate::name::RegistryName;
 use crate::version::VersionReq;
 
 /// A dependency: where it comes from and which of its features are asked for.
@@ -22,7 +23,7 @@ pub struct Dependency {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DependencySource {
-    Registry { req: VersionReq, registry: Option<String> },
+    Registry { req: VersionReq, registry: Option<RegistryName> },
     Path { path: String, req: Option<VersionReq> },
     Git { url: String, reference: GitReference, req: Option<VersionReq> },
     Url { url: String, sha256: Sha256 },
@@ -65,7 +66,7 @@ pub enum GitReference {
 #[serde(deny_unknown_fields)]
 struct DependencyTable {
     version: Option<VersionReq>,
-    registry: Option<String>,
+    registry: Option<RegistryName>,
     path: Option<String>,
     git: Option<String>,
     tag: Option<String>,
@@ -151,10 +152,13 @@ impl TryFrom<DependencyTable> for DependencySource {
                     sha256.is_some() || registry.is_some(),
                     "`git` only combines with `version` and a reference",
                 )?;
+                git_url(&url)?;
                 let reference = match (tag, rev, branch) {
-                    (Some(tag), None, None) => GitReference::Tag(tag),
-                    (None, Some(rev), None) => GitReference::Rev(rev),
-                    (None, None, Some(branch)) => GitReference::Branch(branch),
+                    (Some(tag), None, None) => GitReference::Tag(git_argument("tag", tag)?),
+                    (None, Some(rev), None) => GitReference::Rev(git_argument("rev", rev)?),
+                    (None, None, Some(branch)) => {
+                        GitReference::Branch(git_argument("branch", branch)?)
+                    }
                     _ => {
                         return Err(
                             "a git dependency needs exactly one of `tag`, `rev` or `branch`"
@@ -175,6 +179,36 @@ impl TryFrom<DependencyTable> for DependencySource {
             _ => Err("`path`, `git` and `url` exclude each other".to_owned()),
         }
     }
+}
+
+/// git reads an argument that starts with `-` as an option, wherever it stands.
+fn git_argument(key: &str, value: String) -> Result<String, String> {
+    if value.starts_with('-') {
+        return Err(format!(
+            "`{key}` is `{value}`, which git would read as an option; it cannot start with `-`"
+        ));
+    }
+    Ok(value)
+}
+
+/// git hands a URL of the form `<transport>::<address>` to the remote
+/// helper `git-remote-<transport>`, which may run any command, as `ext::` does.
+fn git_url(url: &str) -> Result<(), String> {
+    git_argument("git", url.to_owned())?;
+    let scheme_end = url
+        .char_indices()
+        .find(|&(at, c)| {
+            !(c.is_ascii_alphabetic() || (at > 0 && (c.is_ascii_digit() || "+-.".contains(c))))
+        })
+        .map_or(url.len(), |(at, _)| at);
+    if scheme_end > 0 && url[scheme_end..].starts_with("::") {
+        return Err(format!(
+            "`git` is `{url}`, which names the remote helper `{}` instead of a repository; \
+             write a URL such as https://example.com/repo.git, or a path",
+            &url[..scheme_end]
+        ));
+    }
+    Ok(())
 }
 
 fn reject(condition: bool, message: &str) -> Result<(), String> {
@@ -242,6 +276,35 @@ mod tests {
         assert!(error.contains("exactly one of `tag`, `rev` or `branch`"), "{error}");
         let error = dependency("{ path = \"x\", url = \"y\" }").unwrap_err().to_string();
         assert!(error.contains("exclude each other"), "{error}");
+    }
+
+    #[test]
+    fn git_gets_neither_options_nor_remote_helpers() {
+        let refused = |spec: &str| dependency(spec).unwrap_err().to_string();
+        let error = refused("{ git = \"--upload-pack=touch x\", branch = \"main\" }");
+        assert!(
+            error.contains("`git` is `--upload-pack=touch x`, which git would read as an option")
+        );
+        assert!(error.contains("line 6"), "{error}");
+        for key in ["tag", "rev", "branch"] {
+            let error =
+                refused(&format!("{{ git = \"https://e.example/g.git\", {key} = \"-x\" }}"));
+            assert!(error.contains(&format!("`{key}` is `-x`, which git would read")), "{error}");
+        }
+        for helper in ["ext::sh -c touch% x", "fd::17", "a+b.c-d::x", "C::x"] {
+            let error = refused(&format!("{{ git = {helper:?}, tag = \"v1\" }}"));
+            assert!(error.contains("names the remote helper"), "{error}");
+        }
+        for fine in [
+            "https://e.example/g.git",
+            "ssh://[::1]/g.git",
+            "git@e.example:g.git",
+            "/srv/g",
+            "../g",
+        ] {
+            let spec = format!("{{ git = {fine:?}, branch = \"feature/-x\" }}");
+            assert!(dependency(&spec).is_ok(), "{fine}");
+        }
     }
 
     #[test]
