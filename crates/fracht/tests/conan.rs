@@ -352,3 +352,72 @@ fn the_conan_table_of_a_path_dependency_is_noted_and_not_used() {
         .stderr_has("  have the [conan] of `app` install what `low` needs under [system-dependencies]");
     assert!(conan.installs().is_empty());
 }
+
+/// `fracht run` and a single test program take the place of fracht; with
+/// several test programs, fracht starts each as a child. All get the variables.
+#[cfg(unix)]
+#[test]
+fn the_run_environment_survives_the_hand_over_and_reaches_every_test_program() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(WITH_ZLIB, "[requires]\nzlib/1.3.1\n# runenv: OUR_MODULE_PATH=/opt/modules\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    let handed_over = format!("fake program was started by {}", std::process::id());
+    for command in ["run", "test"] {
+        isolated(&p, command, &gcc, &conan)
+            .env(SHOWN_VARIABLES, "OUR_MODULE_PATH")
+            .assert()
+            .success()
+            .stdout_has(&handed_over)
+            .stdout_has("fake program sees OUR_MODULE_PATH=/opt/modules");
+    }
+    p.write("tests/more/more.cpp", "int main() {}\n");
+    let more = "\n[[test]]\nname = \"more\"\nsources = [\"tests/more/**\"]\n";
+    p.write("Fracht.toml", &(p.read("Fracht.toml") + more));
+    let several = isolated(&p, "test", &gcc, &conan)
+        .env(SHOWN_VARIABLES, "OUR_MODULE_PATH")
+        .assert()
+        .success()
+        .stdout_lacks(&handed_over);
+    assert_eq!(
+        several.stdout().matches("fake program sees OUR_MODULE_PATH=/opt/modules").count(),
+        2
+    );
+}
+
+#[test]
+fn compilers_linkers_and_cmake_never_get_the_run_environment() {
+    if !machine::shell() {
+        return;
+    }
+    let tables = format!("{WITH_ZLIB}\n[dependencies]\ngreet = {{ path = \"../greet\" }}\n");
+    let p = app(&tables, "[requires]\nzlib/1.3.1\n# runenv: OUR_MODULE_PATH=/opt/modules\n");
+    p.write(
+        "../greet/Fracht.toml",
+        "[package]\nname = \"greet\"\nversion = \"1.2.0\"\ncxx-std = \"11\"\n\n\
+         [build]\nsystem = \"cmake\"\n\n[exports]\nlibs = [\"greet\"]\n",
+    );
+    p.write("../greet/CMakeLists.txt", "project(greet CXX)\n# installs: lib/libgreet.a\n");
+    p.write("../greet/include/greet/greet.h", "#pragma once\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    for command in ["run", "test", "build --release"] {
+        isolated(&p, command, &gcc, &conan)
+            .cmake(&cmake)
+            .env(SHOWN_VARIABLES, "OUR_MODULE_PATH")
+            .assert()
+            .success();
+    }
+    let steps: Vec<Invocation> =
+        gcc.invocations().into_iter().chain(cmake.builds()).chain(cmake.configurations()).collect();
+    assert!(steps.iter().any(|call| call.has("-o")), "the compiler and the linker ran");
+    assert!(!cmake.builds().is_empty());
+    for call in steps {
+        for name in ["OUR_MODULE_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"] {
+            assert!(!call.env.contains(name), "{name} reached {} {:?}", call.program, call.args);
+        }
+    }
+}
