@@ -9,7 +9,7 @@ use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use super::keyed::{Key, Unknown, keyed_table};
 use super::profile::ProfileKind;
 use crate::cmake::{CMakeVersion, OptionName};
-use crate::name::{PackageName, SystemLib};
+use crate::name::{LibName, PackageName, SystemLib};
 use crate::path::RelativePath;
 use crate::placeholder::Expandable;
 use crate::target::Cfg;
@@ -111,13 +111,13 @@ impl<T: Clone> Lists<T> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Build {
     pub system: BuildSystem,
-    /// Source files relative to the package root. Recipes only.
-    pub sources: Option<Vec<String>>,
+    /// Source files and patterns relative to the package root.
+    pub sources: Option<Vec<RelativePath>>,
     /// Patterns of sources not to compile, relative to where `sources` are.
     pub exclude: Vec<RelativePath>,
     /// Public include directories. Recipes only; native packages use `include`.
-    pub include_dirs: Option<Vec<String>>,
-    pub private_include_dirs: Vec<String>,
+    pub include_dirs: Option<Vec<RelativePath>>,
+    pub private_include_dirs: Vec<RelativePath>,
     pub lists: Lists<Expandable>,
     pub cmake: CMake,
     pub test: BuildTest,
@@ -159,9 +159,9 @@ pub struct Exports {
     pub lists: Lists<Expandable>,
     pub system_libs: Vec<SystemLib>,
     /// Names of the libraries a CMake build installs, in link order.
-    pub libs: Vec<String>,
+    pub libs: Vec<LibName>,
     /// Include directories below a CMake build's install prefix.
-    pub include_dirs: Option<Vec<String>>,
+    pub include_dirs: Option<Vec<RelativePath>>,
 }
 
 keyed_table!(

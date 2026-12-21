@@ -373,10 +373,15 @@ const REGISTRY: &[KeyDoc] = &[
     ),
 ];
 const HTTP: &[KeyDoc] = &[
-    key("proxy", "Proxy URL for all requests, instead of `HTTPS_PROXY` and the like."),
+    key(
+        "proxy",
+        "Proxy URL for all requests, instead of `HTTPS_PROXY` and the like. \
+         Only in your own `config.toml`; a package's is ignored.",
+    ),
     key(
         "ca-bundle",
-        "A PEM file with the certificate authorities to trust instead of the built-in ones.",
+        "A PEM file with the certificate authorities to trust instead of the built-in ones, \
+         relative to this file's directory. Only in your own `config.toml`; a package's is ignored.",
     ),
     key("timeout-seconds", "Time limit for one request, 300 seconds unless set."),
 ];

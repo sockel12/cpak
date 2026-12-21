@@ -121,6 +121,10 @@ fn fake_compiler_records_what_it_was_asked() {
   if it is in `FAKECC_ABORTING_PROGRAMS` (`fakecc::ABORTING_PROGRAMS`).
   After `gcc.edit_while_compiling(&file)` each compilation appends a line to
   that file, as an edit saved during the build would, until `gcc.stop_editing()`.
+  Installing a fake tool hard-links the built program on Linux, so that no test
+  process holds it open for writing (`exec` would fail with "Text file busy");
+  where that fails, the program is started with `FAKECC_COPY_TO=<path>`, copies
+  itself there and exits.
 - `p.install_tools(fakecc::clang_tools(version))` does the same for
   clang-format, clang-tidy and clang-apply-replacements, which react to marker
   words such as `UNFORMATTED` and `TIDY_WARNING` in the files they are given.

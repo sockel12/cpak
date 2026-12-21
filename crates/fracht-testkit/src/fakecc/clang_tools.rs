@@ -49,7 +49,7 @@ impl ClangTools {
     pub(crate) fn install(dir: PathBuf, identity: &ToolsIdentity) -> Self {
         fs::create_dir_all(&dir).expect("create tools directory");
         for tool in TOOLS {
-            fs::copy(bins::fakecc(), dir.join(tool)).expect("copy fake tool");
+            bins::install_fakecc(&dir.join(tool));
         }
         let identity_json = serde_json::to_string(identity).expect("serialize identity");
         fs::write(dir.join(IDENTITY_FILE), identity_json).expect("write identity file");

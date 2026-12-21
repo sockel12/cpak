@@ -154,9 +154,9 @@ impl Toolchain {
     pub(crate) fn install(dir: PathBuf, identity: Identity) -> Self {
         fs::create_dir_all(&dir).expect("create toolchain directory");
         let (cxx, cc) = identity.driver_names();
-        // Copied, not linked: the program finds its identity file next to its own path.
+        // The program finds its identity file next to the path it is started by.
         for tool in [cxx, cc, identity.archiver_name()] {
-            fs::copy(bins::fakecc(), dir.join(tool)).expect("copy fake compiler");
+            bins::install_fakecc(&dir.join(tool));
         }
         let identity_json = serde_json::to_string(&identity).expect("serialize identity");
         fs::write(dir.join(IDENTITY_FILE), identity_json).expect("write identity file");
@@ -488,7 +488,7 @@ fn link(args: &[String], output: &Path) -> Reply {
         fs::create_dir_all(parent).expect("create output directory");
     }
     let myself = std::env::current_exe().expect("locate fake compiler");
-    fs::copy(myself, output).expect("write fake program");
+    bins::link_fakecc(&myself, output);
     Reply::default()
 }
 
@@ -613,6 +613,16 @@ fn collect_headers(file: &Path, search_dirs: &[PathBuf], found: &mut BTreeSet<Pa
 
 /// Entry point of the fake compiler executable.
 pub fn main() -> ExitCode {
+    if let Some(destination) = std::env::var_os(bins::COPY_TO) {
+        let copied = std::env::current_exe().and_then(|myself| fs::copy(myself, destination));
+        return match copied {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("fakecc: cannot copy itself: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let executable = std::env::current_exe().expect("locate fake compiler");
     let dir = executable.parent().expect("fake compiler has a parent directory");
     let program = executable.file_name().unwrap_or_default().to_string_lossy().into_owned();

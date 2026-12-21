@@ -10,7 +10,7 @@ use super::keyed::{Key, Unknown, conditional_table, keyed_table};
 use super::tables::{DEFINES, FLAGS, LINK_FLAGS};
 use super::{Lists, Manifest, Table};
 use crate::cmake::OptionName;
-use crate::name::SystemLib;
+use crate::name::{LibName, SystemLib};
 use crate::path::RelativePath;
 use crate::placeholder::Expandable;
 use crate::target::{Cfg, CfgFacts};
@@ -38,7 +38,7 @@ pub struct TargetTable {
 pub struct TargetBuild {
     pub lists: Lists<Expandable>,
     pub exclude: Vec<RelativePath>,
-    pub sources: Vec<String>,
+    pub sources: Vec<RelativePath>,
     pub cmake: TargetCMake,
     pub test: TargetBuildTest,
 }
@@ -58,7 +58,7 @@ pub struct TargetCMake {
 pub struct TargetExports {
     pub lists: Lists<Expandable>,
     pub system_libs: Vec<SystemLib>,
-    pub libs: Vec<String>,
+    pub libs: Vec<LibName>,
 }
 
 #[derive(Default)]
