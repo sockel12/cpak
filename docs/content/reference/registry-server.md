@@ -31,6 +31,12 @@ The environment variable `FRACHT_REGISTRY_TOKEN` adds one more token. A token is
 
 The server speaks plain HTTP/1.1 and closes the connection after every request. Uploads are limited to 64 MiB and need a `Content-Length` header, so a proxy in front must not use chunked uploads.
 
+## What a token may do
+
+Every token may do everything: publish a new version of any package, publish a new package under any name, and yank or unyank any version, also of packages that someone else published. The server does not record who published what, and there are no per-package owners or scopes.
+
+So give tokens only to people and machines who may change every package in the registry. To keep groups apart that should not touch each other's packages, run one registry per such group, each with its own data directory, port and token file. Clients can use several registries at once, with `registry = "<name>"` on a dependency (see [configuration]({{< relref "reference/configuration.md" >}})). To take a token away, remove it from the token file and restart the server.
+
 ## Limits
 
 The server is meant to run behind a reverse proxy, but it holds out on its own against single clients that are slow or greedy:
