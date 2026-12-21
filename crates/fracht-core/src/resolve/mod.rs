@@ -8,26 +8,29 @@
 //! Features take part as packages of their own: `a` with the feature `tls`
 //! is a node that exists in the version of `a` that is chosen and depends on
 //! what `tls` switches on, so that an optional dependency is chosen only if
-//! a feature that somebody asks for switches it on. A feature that a version
-//! does not declare switches on nothing; asking for it is reported once the
-//! versions are chosen.
+//! a feature that somebody asks for switches it on. A version that does not
+//! declare a feature that a dependent asks for cannot be chosen for that
+//! dependent. Every version counts as declaring `default`, as in Cargo: one
+//! without it switches nothing on by default.
 
 mod explain;
 #[cfg(test)]
 mod tests;
 mod versions;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pubgrub::{
     Dependencies, DependencyProvider, PackageResolutionStatistics, PubGrubError, VersionSet,
 };
 
-use self::versions::Versions;
+use self::versions::{Pick, Published, Versions};
+use crate::brand;
 use crate::cxx_std::CxxStd;
 use crate::feature::{self, FeatureEntry, FeatureName, FeatureSet, Features};
 use crate::manifest::Dependency;
@@ -92,8 +95,11 @@ pub struct Request<'a> {
     /// the root counts as switched on.
     pub dependencies: &'a [Requirement],
     pub features: &'a Features,
-    /// Versions from the lockfile. Each is kept as long as it still satisfies
-    /// every requirement.
+    /// Versions from the lockfile. Each is tried before newer versions when
+    /// the search comes to its package, and so is kept while it satisfies
+    /// every requirement of what is chosen. Packages the search decides
+    /// earlier still take their newest versions, though: a locked version
+    /// that only an older version of its dependent allows gives way.
     pub locked: &'a BTreeMap<PackageName, Version>,
 }
 
@@ -105,11 +111,25 @@ pub struct Resolution {
     pub candidates: BTreeMap<PackageName, Candidate>,
 }
 
+/// What the search may cost, in the units of [`Published::work`]. Measured
+/// with release builds: synthetic registries of up to 1000 packages with 100
+/// versions each that need backtracking took at most 0.5 million units, and
+/// 100 million take about two seconds and 450 MB in the costliest shape found.
+const MAX_WORK: u64 = 100_000_000;
+
 /// `E` is the error of the [`PackageSource`].
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ResolveError<E: std::error::Error + 'static> {
     #[error("no combination of versions satisfies every requirement\n{explanation}")]
     NoSolution { explanation: String },
+    #[error(
+        "gave up looking for a combination of versions after {steps} steps\n  \
+         the versions on offer leave more combinations than fracht tries; require narrower versions \
+         in {manifest} (for example `=1.2.3`), update one package at a time with `fracht update <package>`, \
+         or report the packages that make the search this long to the registry's operators",
+        manifest = brand::MANIFEST_FILE
+    )]
+    GaveUp { steps: u64 },
     #[error("cannot look up the versions of `{package}`: {source}")]
     Source { package: PackageName, source: E },
 }
@@ -150,10 +170,18 @@ impl fmt::Display for Node {
     }
 }
 
+/// Whether `candidate` has `feature`, which every version has of `default`.
+fn declares(candidate: &Candidate, feature: &FeatureName) -> bool {
+    feature.as_str() == feature::DEFAULT || candidate.features.contains(feature.as_str())
+}
+
 /// The versions one node allows of another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Constraint {
     Req(VersionReq),
+    /// The versions that match and declare the feature of the node it
+    /// constrains.
+    Declaring(VersionReq),
     /// A feature exists only in the version of its package.
     Exactly(Version),
     /// A version that excludes itself.
@@ -163,7 +191,7 @@ enum Constraint {
 impl Constraint {
     fn allows(&self, version: &Version) -> bool {
         match self {
-            Self::Req(req) => req.matches(version),
+            Self::Req(req) | Self::Declaring(req) => req.matches(version),
             Self::Exactly(exact) => exact == version,
             Self::Nothing => false,
         }
@@ -174,14 +202,31 @@ pub fn resolve<E: std::error::Error + 'static>(
     request: &Request<'_>,
     source: &dyn PackageSource<Error = E>,
 ) -> Result<Resolution, ResolveError<E>> {
-    let catalog = Catalog { request, source, listings: RefCell::new(BTreeMap::new()) };
+    resolve_within(request, source, MAX_WORK)
+}
+
+fn resolve_within<E: std::error::Error + 'static>(
+    request: &Request<'_>,
+    source: &dyn PackageSource<Error = E>,
+    budget: u64,
+) -> Result<Resolution, ResolveError<E>> {
+    let catalog = Catalog {
+        request,
+        source,
+        listings: RefCell::new(BTreeMap::new()),
+        steps: Cell::new(0),
+        budget,
+    };
     let root = Node::package(request.root.clone());
-    match pubgrub::resolve(&catalog, root, request.root_version.clone()) {
+    let root_version = catalog.listing(request.root)?.pick(request.root_version);
+    let Some(root_version) = root_version else { return Ok(Resolution::default()) };
+    let outcome = pubgrub::resolve(&catalog, root, root_version);
+    match outcome {
         Ok(selected) => {
             let packages: BTreeMap<PackageName, Version> = selected
                 .into_iter()
                 .filter(|(node, _)| node.feature.is_none() && node.name != *request.root)
-                .map(|(node, version)| (node.name, version))
+                .map(|(node, pick)| (node.name, pick.version))
                 .collect();
             let chosen = |(name, version): (&PackageName, &Version)| {
                 let listing = catalog.fetched(name)?;
@@ -207,6 +252,9 @@ struct Catalog<'a, E> {
     request: &'a Request<'a>,
     source: &'a dyn PackageSource<Error = E>,
     listings: RefCell<BTreeMap<PackageName, Rc<Listing>>>,
+    /// How often the search has asked whether to go on.
+    steps: Cell<u64>,
+    budget: u64,
 }
 
 struct Listing {
@@ -214,6 +262,10 @@ struct Listing {
     usable: Vec<Candidate>,
     /// Newest first.
     rejected: Vec<(Version, Rejection)>,
+    /// Every version, oldest first.
+    published: Arc<Published>,
+    /// The place in `published` of each of `usable`.
+    usable_at: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -245,7 +297,12 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         candidates.dedup_by(|later, earlier| later.version == earlier.version);
 
         let locked = self.request.locked.get(name);
-        let mut listing = Listing { usable: Vec::new(), rejected: Vec::new() };
+        let mut listing = Listing {
+            usable: Vec::new(),
+            rejected: Vec::new(),
+            published: Arc::default(),
+            usable_at: Vec::new(),
+        };
         for candidate in candidates {
             if candidate.yanked && locked != Some(&candidate.version) {
                 listing.rejected.push((candidate.version, Rejection::Yanked));
@@ -257,10 +314,21 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
                 listing.usable.push(candidate);
             }
         }
+        let mut published: Vec<Version> =
+            listing.usable.iter().map(|c| c.version.clone()).collect();
+        published.extend(listing.rejected.iter().map(|(version, _)| version.clone()));
+        published.sort();
+        let at = |version: &Version| published.binary_search(version).unwrap_or_default();
+        listing.usable_at = listing.usable.iter().map(|candidate| at(&candidate.version)).collect();
+        listing.published = Published::new(published);
 
         let listing = Rc::new(listing);
         self.listings.borrow_mut().insert(name.clone(), Rc::clone(&listing));
         Ok(listing)
+    }
+
+    fn work(&self) -> u64 {
+        self.listings.borrow().values().map(|listing| listing.published.work()).sum()
     }
 
     fn fetched(&self, name: &PackageName) -> Option<Rc<Listing>> {
@@ -320,7 +388,7 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         let name = &requirement.name;
         let default = requirement.default_features.then(|| self.default_of(name)).transpose()?;
         let default = default.flatten();
-        let features = requirement.features.iter().chain(wanted).chain(&default);
+        let asked = requirement.features.iter().chain(wanted);
         if *name == node.name {
             // A version either satisfies a requirement on its own package or
             // can never be used. Deciding that here keeps self-references out
@@ -329,8 +397,12 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
                 requirements.push((Node::package(name.clone()), Constraint::Nothing));
                 return Ok(());
             }
+            if asked.clone().any(|feature| !declares(candidate, feature)) {
+                requirements.push((Node::package(name.clone()), Constraint::Nothing));
+                return Ok(());
+            }
             let itself = Constraint::Exactly(candidate.version.clone());
-            for feature in features {
+            for feature in asked.chain(&default) {
                 let feature = Node::feature(name.clone(), feature.clone());
                 if feature != *node {
                     requirements.push((feature, itself.clone()));
@@ -338,10 +410,14 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
             }
             return Ok(());
         }
-        let constraint = Constraint::Req(requirement.req.clone());
-        requirements.push((Node::package(name.clone()), constraint.clone()));
-        for feature in features {
-            requirements.push((Node::feature(name.clone(), feature.clone()), constraint.clone()));
+        let req = &requirement.req;
+        requirements.push((Node::package(name.clone()), Constraint::Req(req.clone())));
+        for feature in asked {
+            let feature = Node::feature(name.clone(), feature.clone());
+            requirements.push((feature, Constraint::Declaring(req.clone())));
+        }
+        if let Some(default) = default {
+            requirements.push((Node::feature(name.clone(), default), Constraint::Req(req.clone())));
         }
         Ok(())
     }
@@ -353,18 +429,17 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         Ok(declares.then(|| feature::DEFAULT.parse().ok()).flatten())
     }
 
-    fn matching(
-        &self,
-        name: &PackageName,
-        constraint: &Constraint,
-    ) -> Result<Versions, ResolveError<E>> {
-        let listing = self.listing(name)?;
-        Ok(listing
-            .usable
-            .iter()
-            .filter(|candidate| constraint.allows(&candidate.version))
-            .map(|candidate| candidate.version.clone())
-            .collect())
+    fn matching(&self, node: &Node, constraint: &Constraint) -> Result<Versions, ResolveError<E>> {
+        let listing = self.listing(&node.name)?;
+        let mut member = vec![false; listing.published.versions().len()];
+        for (candidate, at) in listing.usable.iter().zip(&listing.usable_at) {
+            member[*at] = constraint.allows(&candidate.version)
+                && match (constraint, &node.feature) {
+                    (Constraint::Declaring(_), Some(feature)) => declares(candidate, feature),
+                    _ => true,
+                };
+        }
+        Ok(Versions::of(&listing.published, |at| member[at]))
     }
 }
 
@@ -374,11 +449,15 @@ impl Listing {
     fn candidate(&self, version: &Version) -> Option<&Candidate> {
         self.usable.iter().find(|candidate| candidate.version == *version)
     }
+
+    fn pick(&self, version: &Version) -> Option<Pick> {
+        Pick::new(&self.published, self.published.versions().binary_search(version).ok()?)
+    }
 }
 
 impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
     type P = Node;
-    type V = Version;
+    type V = Pick;
     type VS = Versions;
     /// No version is ever reported as unavailable to pubgrub. The type is the
     /// wording `explain` attaches to the proof afterwards.
@@ -394,39 +473,49 @@ impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
         range: &Versions,
         statistics: &PackageResolutionStatistics,
     ) -> Self::Priority {
-        let choices = self.fetched(&package.name).map_or(0, |listing| {
-            listing.usable.iter().filter(|candidate| range.contains(&candidate.version)).count()
-        });
+        let choices = self
+            .fetched(&package.name)
+            .map_or(0, |listing| listing.usable_at.iter().filter(|at| range.has(**at)).count());
         (statistics.conflict_count(), Reverse(choices))
+    }
+
+    fn should_cancel(&self) -> Result<(), ResolveError<E>> {
+        let steps = self.steps.get() + 1;
+        self.steps.set(steps);
+        if self.work() > self.budget {
+            return Err(ResolveError::GaveUp { steps });
+        }
+        Ok(())
     }
 
     fn choose_version(
         &self,
         package: &Node,
         range: &Versions,
-    ) -> Result<Option<Version>, ResolveError<E>> {
+    ) -> Result<Option<Pick>, ResolveError<E>> {
         let listing = self.listing(&package.name)?;
         let mut allowed =
-            listing.usable.iter().map(|candidate| &candidate.version).filter(|v| range.contains(v));
+            listing.usable.iter().zip(&listing.usable_at).filter(|(_, at)| range.has(**at));
         let locked = self.request.locked.get(&package.name);
-        let kept = allowed.clone().find(|version| Some(*version) == locked);
-        Ok(kept.or_else(|| allowed.next()).cloned())
+        let kept = allowed.clone().find(|(candidate, _)| Some(&candidate.version) == locked);
+        let chosen = kept.or_else(|| allowed.next());
+        Ok(chosen.and_then(|(_, at)| Pick::new(&listing.published, *at)))
     }
 
     fn get_dependencies(
         &self,
         package: &Node,
-        version: &Version,
+        pick: &Pick,
     ) -> Result<Dependencies<Node, Versions, String>, ResolveError<E>> {
         let listing = self.listing(&package.name)?;
-        let Some(candidate) = listing.candidate(version) else {
+        let Some(candidate) = listing.candidate(&pick.version) else {
             return Ok(Dependencies::Available(Default::default()));
         };
         let mut constraints: BTreeMap<Node, Versions> = BTreeMap::new();
         for (node, constraint) in self.requirements_of(package, candidate)? {
             let matching = match constraint {
                 Constraint::Nothing => Versions::empty(),
-                _ => self.matching(&node.name, &constraint)?,
+                _ => self.matching(&node, &constraint)?,
             };
             constraints
                 .entry(node)

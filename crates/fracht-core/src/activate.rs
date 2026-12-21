@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::feature::{self, FeatureEntry, FeatureName, FeatureSet, listed};
 use crate::name::PackageName;
 use crate::resolve::{Candidate, Requirement};
+use crate::version::Version;
 
 /// What a build of the root reaches.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,17 +25,21 @@ pub struct Active {
     pub dev_dependencies: BTreeSet<PackageName>,
 }
 
+/// The resolver chooses no version that lacks a feature asked of it, so these
+/// are found there first; activation checks again rather than build a
+/// package without what its users rely on.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ActivationError {
     #[error(
-        "{asker} asks for the feature `{feature}` of `{package}`, which `{package}` does not declare\n  {declared}"
+        "{asker} asks for the feature `{feature}` of `{package}` {version}, which does not declare it\n  {declared}"
     )]
-    UnknownFeature { asker: String, package: PackageName, feature: FeatureName, declared: String },
-    #[error(
-        "`{dependent}` switches off the default features of `{package}`, which has none\n  \
-         `{package}` declares no feature `default`; remove `default-features = false` from the dependency"
-    )]
-    NoDefaults { dependent: PackageName, package: PackageName },
+    UnknownFeature {
+        asker: String,
+        package: PackageName,
+        version: Version,
+        feature: FeatureName,
+        declared: String,
+    },
     #[error("`{0}` is needed, but no version of it was chosen")]
     Unresolved(PackageName),
 }
@@ -104,12 +109,6 @@ pub fn activate<'a>(
                 let name = &requirement.name;
                 let used = find(name)?;
                 let declares_default = used.features.contains(feature::DEFAULT);
-                if !requirement.default_features && !declares_default {
-                    return Err(ActivationError::NoDefaults {
-                        dependent: dependent.clone(),
-                        package: name.clone(),
-                    });
-                }
                 if let Some(active) = activation.packages.get_mut(&dependent) {
                     let edges =
                         if dev { &mut active.dev_dependencies } else { &mut active.dependencies };
@@ -141,6 +140,7 @@ pub fn activate<'a>(
                 let owner = find(&package)?;
                 let Some(entries) = owner.features.get(feature.as_str()) else {
                     let asker = match asker {
+                        _ if feature.as_str() == feature::DEFAULT => continue,
                         Asker::Quiet => continue,
                         Asker::Dependency(dependent) => format!("`{dependent}`"),
                         Asker::Entry(dependent, by) => {
@@ -158,6 +158,7 @@ pub fn activate<'a>(
                     return Err(ActivationError::UnknownFeature {
                         asker,
                         package,
+                        version: owner.version.clone(),
                         feature,
                         declared,
                     });
@@ -342,19 +343,22 @@ mod tests {
         let asking = world(candidate("", "net = { version = \"1\", features = [\"tsl\"] }"));
         assert_eq!(
             asking.activate(&[], false).unwrap_err().to_string(),
-            "`app` asks for the feature `tsl` of `net`, which `net` does not declare\n  \
+            "`app` asks for the feature `tsl` of `net` 1.0.0, which does not declare it\n  \
              its features are `default`, `fast`, `tls` and `zip`; correct the name"
         );
         let entry = world(candidate("web = [\"ssl/fips\"]", "ssl = \"3\""));
         assert_eq!(
             entry.activate(&["web"], false).unwrap_err().to_string(),
-            "the feature `web` of `app` asks for the feature `fips` of `ssl`, which `ssl` does \
-             not declare\n  `ssl` declares no features; remove the request"
+            "the feature `web` of `app` asks for the feature `fips` of `ssl` 1.0.0, which does \
+             not declare it\n  `ssl` declares no features; remove the request"
         );
+        let named = world(candidate("", "ssl = { version = \"3\", features = [\"default\"] }"));
+        assert!(named.activate(&[], false).is_ok(), "every package counts as declaring `default`");
+    }
+
+    #[test]
+    fn switching_off_the_defaults_of_a_package_without_any_changes_nothing() {
         let off = world(candidate("", "ssl = { version = \"3\", default-features = false }"));
-        assert_eq!(
-            off.activate(&[], false).unwrap_err(),
-            ActivationError::NoDefaults { dependent: name("app"), package: name("ssl") }
-        );
+        assert_eq!(off.features(&[], false)[2], "ssl: ");
     }
 }

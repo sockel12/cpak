@@ -685,7 +685,9 @@ type Selection = BTreeMap<PackageName, Version>;
 /// What the project needs with `selection`: every package it reaches through
 /// required dependencies and those that switched-on features switch on, with
 /// every feature of the project on. `None` if a package it reaches is not
-/// selected, cannot be used, or does not meet a requirement.
+/// selected, cannot be used, does not meet a requirement, or does not declare
+/// a feature that a dependent asks for by name (`default` needs no
+/// declaring, nor does a feature a package names among its own).
 fn reached(
     selection: &Selection,
     project: &Project,
@@ -693,7 +695,8 @@ fn reached(
 ) -> Option<BTreeSet<PackageName>> {
     enum Step<'a> {
         Use(&'a Requirement),
-        Feature(PackageName, FeatureName),
+        /// Whether a dependent asks for the feature by name.
+        Feature(PackageName, FeatureName, bool),
     }
     let root: PackageName = ROOT.parse().unwrap();
     let root_candidate = Candidate {
@@ -718,7 +721,7 @@ fn reached(
     let mut on: BTreeSet<(PackageName, FeatureName)> = BTreeSet::new();
     let mut steps: Vec<Step> = Vec::new();
     steps.extend(root_candidate.dependencies.iter().filter(|r| !r.optional).map(Step::Use));
-    steps.extend(project.features.names().map(|f| Step::Feature(root.clone(), f.clone())));
+    steps.extend(project.features.names().map(|f| Step::Feature(root.clone(), f.clone(), false)));
     while let Some(step) = steps.pop() {
         match step {
             Step::Use(requirement) => {
@@ -727,24 +730,33 @@ fn reached(
                     return None;
                 }
                 let name = &requirement.name;
-                let mut features: Vec<FeatureName> = requirement.features.iter().cloned().collect();
+                let asked = requirement.features.iter().map(|f| (f.clone(), true));
+                let mut features: Vec<(FeatureName, bool)> = asked.collect();
                 if requirement.default_features {
-                    features.push(feature_name("default"));
+                    features.push((feature_name("default"), false));
                 }
-                steps.extend(features.into_iter().map(|f| Step::Feature(name.clone(), f)));
+                steps.extend(
+                    features.into_iter().map(|(f, asked)| Step::Feature(name.clone(), f, asked)),
+                );
                 if reached.insert(name.clone()) {
                     steps.extend(used.dependencies.iter().filter(|r| !r.optional).map(Step::Use));
                 }
             }
-            Step::Feature(name, feature) => {
+            Step::Feature(name, feature, asked) => {
+                let owner = candidate(&name)?;
+                if asked
+                    && feature.as_str() != "default"
+                    && !owner.features.contains(feature.as_str())
+                {
+                    return None;
+                }
                 if !on.insert((name.clone(), feature.clone())) {
                     continue;
                 }
-                let owner = candidate(&name)?;
                 for entry in owner.features.get(feature.as_str()).unwrap_or_default() {
                     let (dependency, wanted) = match entry {
                         FeatureEntry::Feature(other) => {
-                            steps.push(Step::Feature(name.clone(), other.clone()));
+                            steps.push(Step::Feature(name.clone(), other.clone(), false));
                             continue;
                         }
                         FeatureEntry::Dependency(dependency) => (dependency, None),
@@ -755,7 +767,7 @@ fn reached(
                     for requirement in owner.dependencies.iter().filter(|r| r.name == *dependency) {
                         steps.push(Step::Use(requirement));
                         if let Some(wanted) = wanted {
-                            steps.push(Step::Feature(dependency.clone(), wanted.clone()));
+                            steps.push(Step::Feature(dependency.clone(), wanted.clone(), true));
                         }
                     }
                 }
@@ -774,30 +786,58 @@ fn needed(selection: &Selection, project: &Project, registry: &Registry) -> BTre
     reached(selection, project, registry).unwrap_or_default()
 }
 
-fn some_valid_selection_exists(project: &Project, registry: &Registry) -> bool {
+/// Whether some valid selection that agrees with `pinned` and needs what it
+/// pins exists.
+fn some_valid_selection_exists(project: &Project, registry: &Registry, pinned: &Selection) -> bool {
     fn search(
         remaining: &[&str],
         selection: &mut Selection,
         project: &Project,
         registry: &Registry,
+        pinned: &Selection,
     ) -> bool {
         let Some((first, rest)) = remaining.split_first() else {
-            return is_valid(selection, project, registry);
+            let needed = reached(selection, project, registry);
+            return needed.is_some_and(|needed| pinned.keys().all(|name| needed.contains(name)));
         };
         let name: PackageName = first.parse().unwrap();
-        if search(rest, selection, project, registry) {
+        if let Some(version) = pinned.get(&name) {
+            selection.insert(name.clone(), version.clone());
+            let found = search(rest, selection, project, registry, pinned);
+            selection.remove(&name);
+            return found;
+        }
+        if search(rest, selection, project, registry, pinned) {
             return true;
         }
         for candidate in registry.packages.get(&name).into_iter().flatten() {
             selection.insert(name.clone(), candidate.version.clone());
-            if search(rest, selection, project, registry) {
+            if search(rest, selection, project, registry, pinned) {
                 return true;
             }
         }
         selection.remove(&name);
         false
     }
-    search(&NAMES, &mut Selection::new(), project, registry)
+    search(&NAMES, &mut Selection::new(), project, registry, pinned)
+}
+
+/// The chosen packages that could be raised to a newer version with
+/// everything else as chosen. Locked packages are left out: the lockfile
+/// may hold them back.
+fn could_be_newer(selection: &Selection, project: &Project, registry: &Registry) -> Vec<String> {
+    let mut newer = Vec::new();
+    for (name, version) in selection.iter().filter(|(name, _)| !project.locked.contains_key(*name))
+    {
+        for candidate in registry.packages.get(name).into_iter().flatten() {
+            let mut raised = selection.clone();
+            raised.insert(name.clone(), candidate.version.clone());
+            if candidate.version > *version && is_valid(&raised, project, registry) {
+                newer.push(format!("{name} {}", candidate.version));
+            }
+        }
+    }
+    newer
 }
 
 proptest! {
@@ -805,7 +845,7 @@ proptest! {
 
     #[test]
     fn agrees_with_exhaustive_search(registry in any_registry(), project in any_project()) {
-        let solvable = some_valid_selection_exists(&project, &registry);
+        let solvable = some_valid_selection_exists(&project, &registry, &Selection::new());
 
         match project.resolve(&registry) {
             Ok(resolution) => {
@@ -813,14 +853,23 @@ proptest! {
                 prop_assert!(is_valid(&resolution.packages, &project, &registry), "{resolution:?}");
                 let listed: BTreeSet<PackageName> = resolution.packages.keys().cloned().collect();
                 prop_assert_eq!(listed, needed(&resolution.packages, &project, &registry));
+                let newer = could_be_newer(&resolution.packages, &project, &registry);
+                prop_assert!(newer.is_empty(), "{newer:?} would do in {resolution:?}");
             }
             Err(ResolveError::NoSolution { explanation }) => {
                 prop_assert!(!solvable, "gave up although a selection exists:\n{explanation}");
                 prop_assert!(explanation.starts_with("Because "), "{explanation}");
                 prop_assert!(explanation.contains(ROOT), "{explanation}");
-                for fallback in ["left to try", "being built", "no version of"] {
+                for fallback in ["left to try", "being built"] {
                     prop_assert!(!explanation.contains(fallback), "{explanation}");
                 }
+                let of_a_feature = |rest: &str| {
+                    rest.split_once(' ').is_some_and(|(_, after)| {
+                        after.starts_with("matching ") || after.starts_with("declares ")
+                    })
+                };
+                let no_version = explanation.split("no version of ").skip(1).all(of_a_feature);
+                prop_assert!(no_version, "{explanation}");
             }
             Err(other) => prop_assert!(false, "unexpected error: {other}"),
         }
@@ -853,6 +902,134 @@ fn a_chain_too_long_to_explain_is_cut_short_and_names_its_end() {
         project(&[("p0", "^1")]).explanation(&registry),
         "Because p10000 1.0.0 depends on nope ^1 and nope was not found in any source, \
          the dependencies of myapp cannot be satisfied through a chain of more than 256 \
-         requirements or 4096 steps, too long to explain here."
+         requirements, too long to explain here."
+    );
+}
+
+/// `packages` packages of `versions` versions each, every version of one
+/// needing at least the same version of the next, and the last needing a
+/// package nobody published: every version of every package fails for the
+/// same reasons, which the proof shares.
+fn chain_to_nowhere(packages: usize, versions: usize) -> (Registry, Project) {
+    let names: Vec<String> = (0..packages).map(|i| format!("p{i}")).collect();
+    let mut registry = Registry::default();
+    for (at, name) in names.iter().enumerate() {
+        for version in 0..versions {
+            let (next, req) = match names.get(at + 1) {
+                Some(next) => (next.as_str(), format!(">={version}.0.0")),
+                None => ("nowhere", "*".to_owned()),
+            };
+            registry = registry.with(name, &format!("{version}.0.0"), &[(next, &req)]);
+        }
+    }
+    (registry, project(&[(&names[0], "*")]))
+}
+
+#[test]
+fn a_step_shared_by_several_conclusions_is_explained_once() {
+    let (registry, project) = chain_to_nowhere(8, 5);
+
+    let explanation = project.explanation(&registry);
+
+    let mut seen = BTreeSet::new();
+    for line in explanation.lines().filter(|line| !line.is_empty()) {
+        let line = line.trim_end_matches(|c: char| c.is_ascii_digit() || " ()".contains(c));
+        assert!(seen.insert(line), "explained twice: {line}\n\n{explanation}");
+    }
+}
+
+#[test]
+fn a_long_explanation_keeps_its_beginning_and_end_and_counts_what_it_leaves_out() {
+    let (registry, project) = chain_to_nowhere(8, 20);
+
+    let explanation = project.explanation(&registry);
+
+    let steps = explanation.lines().filter(|line| !line.is_empty()).count();
+    assert!(steps <= 52, "{steps} lines:\n{explanation}");
+    assert!(explanation.starts_with("Because p7 "), "{explanation}");
+    assert!(
+        explanation.ends_with("the dependencies of myapp cannot be satisfied."),
+        "{explanation}"
+    );
+    let left_out = explanation.lines().find(|line| line.starts_with('(')).unwrap();
+    assert!(
+        left_out.ends_with(" more steps of this explanation are left out here.)"),
+        "{left_out}"
+    );
+}
+
+#[test]
+fn a_search_past_its_budget_gives_up_and_says_what_to_do() {
+    let (registry, project) = chain_to_nowhere(8, 20);
+    let request = Request {
+        root: &ROOT.parse().unwrap(),
+        root_version: &Version::new(0, 1, 0),
+        cxx_std: project.cxx_std,
+        dependencies: &project.dependencies,
+        features: &project.features,
+        locked: &project.locked,
+    };
+
+    let error = resolve_within(&request, &registry, 10_000).unwrap_err();
+
+    let ResolveError::GaveUp { steps } = error else { panic!("{error}") };
+    assert!(steps > 1 && steps < 276, "{steps}");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "gave up looking for a combination of versions after {steps} steps\n  \
+             the versions on offer leave more combinations than fracht tries; require narrower \
+             versions in Fracht.toml (for example `=1.2.3`), update one package at a time with \
+             `fracht update <package>`, or report the packages that make the search this long \
+             to the registry's operators"
+        )
+    );
+    assert!(matches!(project.resolve(&registry), Err(ResolveError::NoSolution { .. })));
+}
+
+fn asking_for(name: &str, req: &str, features: &[&str]) -> Project {
+    let requirement = Requirement {
+        features: features.iter().map(|feature| feature.parse().unwrap()).collect(),
+        ..Requirement::new(name.parse().unwrap(), req.parse().unwrap())
+    };
+    Project { dependencies: vec![requirement], ..project(&[]) }
+}
+
+#[test]
+fn a_version_without_a_requested_feature_is_passed_over() {
+    let registry = Registry::default()
+        .with_features("net", "1.0.0", "tls = []", "")
+        .with_features("net", "1.1.0", "", "")
+        .with_features("net", "1.2.0", "default = []", "");
+
+    assert_eq!(asking_for("net", "^1", &["tls"]).outcome(&registry).as_deref(), Ok("net 1.0.0"));
+    assert_eq!(
+        asking_for("net", "^1", &["default"]).outcome(&registry).as_deref(),
+        Ok("net 1.2.0")
+    );
+    assert_eq!(
+        asking_for("net", "^1.1", &["tls"]).explanation(&registry),
+        "Because myapp depends on net ^1.1 with feature `tls` and no version of net matching \
+         ^1.1 declares the feature `tls` (net 1.1.0 and 1.2.0 do not), the dependencies of \
+         myapp cannot be satisfied."
+    );
+}
+
+#[test]
+fn a_feature_that_a_dependent_asks_for_in_a_feature_counts_too() {
+    let registry = Registry::default()
+        .with_features("net", "1.0.0", "tls = []", "")
+        .with_features("net", "1.1.0", "", "")
+        .with_features("http", "1.0.0", "secure = [\"net/tls\"]", "net = \"1\"");
+
+    assert_eq!(
+        asking_for("http", "1", &["secure"]).outcome(&registry).as_deref(),
+        Ok("http 1.0.0, net 1.0.0")
+    );
+    assert_eq!(
+        asking_for("net", "=1.1.0", &["tls"]).explanation(&registry),
+        "Because myapp depends on net =1.1.0 with feature `tls` and net 1.1.0 does not declare \
+         the feature `tls` (it declares no features), the dependencies of myapp cannot be \
+         satisfied."
     );
 }

@@ -1,34 +1,37 @@
 //! Words pubgrub's proof that no selection exists.
 //!
-//! pubgrub's reporter decides the order of the steps; everything it prints is
+//! The order of the steps is that of pubgrub's reporter, except that a step
+//! that several conclusions share is explained once and referred to by its
+//! number afterwards; pubgrub's reporter explains it again in some positions,
+//! which multiplies with every level of sharing. Everything printed is
 //! phrased here, in terms of published versions and of the requirements as
 //! their authors wrote them.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use pubgrub::{
-    DefaultStringReporter, DerivationTree, Derived, External, Map, ReportFormatter, Reporter, Term,
-    VersionSet,
-};
+use pubgrub::{DerivationTree, Derived, External, Map, ReportFormatter, Term, VersionSet};
 
 use super::versions::Versions;
-use super::{Catalog, Constraint, Node, Rejection};
+use super::{Catalog, Constraint, Node, Rejection, declares};
+use crate::feature::FeatureName;
 use crate::name::PackageName;
 use crate::version::{Version, VersionReq};
 
 const LISTED_AVAILABLE_VERSIONS: usize = 5;
-/// The wording and pubgrub's reporter recurse once per step of the proof,
-/// and a registry decides how long a chain of requirements is.
+/// The wording and the reporter recurse once per level of the proof, and a
+/// registry decides how long a chain of requirements is.
 const MAX_EXPLAINED_DEPTH: usize = 256;
-const MAX_EXPLAINED_STEPS: usize = 4096;
 const LISTED_DEAD_ENDS: usize = 5;
-/// How far a proof too long to word is searched for the facts it ends in.
-const MAX_SEARCHED_STEPS: usize = 1_000_000;
+/// Of a longer explanation, the first steps show where it starts to fail and
+/// the last how that reaches the project. Only the steps printed are worded.
+const PRINTED_FIRST_STEPS: usize = 40;
+const PRINTED_LAST_STEPS: usize = 10;
 
 /// The custom fact attached to a tree node is its finished wording.
 type Tree = DerivationTree<Node, Versions, String>;
+type Step = Derived<Node, Versions, String>;
 type Fact = External<Node, Versions, String>;
 type Terms = Map<Node, Term<Versions>>;
 type Mentions = RefCell<BTreeMap<PackageName, BTreeSet<Version>>>;
@@ -37,19 +40,26 @@ pub(super) fn explain<E: std::error::Error + 'static>(
     tree: Tree,
     catalog: &Catalog<'_, E>,
 ) -> String {
-    let wording =
-        Wording { catalog, explained: Mentions::default(), passed_over: Mentions::default() };
+    let wording = Wording {
+        catalog,
+        explained: Mentions::default(),
+        passed_over: Mentions::default(),
+        requirements: RefCell::default(),
+    };
     if let Some(dead_ends) = too_long(&tree) {
         let text = wording.too_long(&dead_ends);
         dismantle(tree);
         return text;
     }
-    let mut text = match wording.spell_out(&tree) {
+    let spelled = wording.spell_out(&tree, &mut HashMap::new());
+    let mut text = match &*spelled {
         DerivationTree::External(fact) => {
-            because("Because", &[wording.format_external(&fact)], &wording.dead_end())
+            because("Because", &[wording.format_external(fact)], &wording.dead_end())
         }
-        tree @ DerivationTree::Derived(_) => {
-            DefaultStringReporter::report_with_formatter(&tree, &wording)
+        DerivationTree::Derived(derived) => {
+            let mut report = Report::new(derived);
+            report.build(derived);
+            wording.lines(&report.lines)
         }
     };
 
@@ -70,38 +80,59 @@ pub(super) fn explain<E: std::error::Error + 'static>(
     text
 }
 
-/// `None` if the proof is short enough to be worded, else the facts it
-/// ends in, as far as they were reached.
+/// `None` if the proof is shallow enough to be worded, else the first facts
+/// it ends in. Each shared step is visited once, so this takes as long as the
+/// proof has distinct steps.
 fn too_long(tree: &Tree) -> Option<Vec<&Fact>> {
-    let mut dead_ends = Vec::new();
-    let mut steps = 0;
-    let mut too_long = false;
-    let mut stack = vec![(tree, 1)];
-    while let Some((tree, depth)) = stack.pop() {
-        steps += 1;
-        too_long |= depth > MAX_EXPLAINED_DEPTH || steps > MAX_EXPLAINED_STEPS;
-        if too_long && (dead_ends.len() == LISTED_DEAD_ENDS || steps > MAX_SEARCHED_STEPS) {
-            break;
-        }
-        match tree {
-            DerivationTree::Derived(derived) => {
-                stack.push((&derived.cause2, depth + 1));
-                stack.push((&derived.cause1, depth + 1));
-            }
-            DerivationTree::External(fact) if is_dead_end(fact) => {
-                if dead_ends.len() < LISTED_DEAD_ENDS {
+    enum Visit<'t> {
+        Enter(&'t Tree),
+        Leave(&'t Step),
+    }
+    let mut dead_ends: Vec<&Fact> = Vec::new();
+    let mut heights: HashMap<usize, usize> = HashMap::new();
+    let mut computed: Vec<usize> = Vec::new();
+    let mut stack = vec![Visit::Enter(tree)];
+    while let Some(visit) = stack.pop() {
+        match visit {
+            Visit::Enter(DerivationTree::External(fact)) => {
+                if is_dead_end(fact) && dead_ends.len() < LISTED_DEAD_ENDS {
                     dead_ends.push(fact);
                 }
+                computed.push(1);
             }
-            DerivationTree::External(_) => {}
+            Visit::Enter(DerivationTree::Derived(derived)) => {
+                match derived.shared_id.and_then(|id| heights.get(&id)) {
+                    Some(height) => computed.push(*height),
+                    None => stack.extend([
+                        Visit::Leave(derived),
+                        Visit::Enter(&derived.cause2),
+                        Visit::Enter(&derived.cause1),
+                    ]),
+                }
+            }
+            Visit::Leave(derived) => {
+                let below = computed.pop().unwrap_or(0).max(computed.pop().unwrap_or(0));
+                if let Some(id) = derived.shared_id {
+                    heights.insert(id, below + 1);
+                }
+                computed.push(below + 1);
+            }
         }
     }
-    too_long.then_some(dead_ends)
+    let height = computed.pop().unwrap_or(0);
+    (height > MAX_EXPLAINED_DEPTH).then_some(dead_ends)
+}
+
+fn conclusion_key(terms: &Terms) -> String {
+    let mut terms: Vec<String> =
+        terms.iter().map(|(node, term)| format!("{node} {term}")).collect();
+    terms.sort();
+    terms.join("; ")
 }
 
 fn is_dead_end(fact: &Fact) -> bool {
     match fact {
-        External::FromDependencyOf(_, _, _, allowed) => *allowed == Versions::empty(),
+        External::FromDependencyOf(_, _, _, allowed) => allowed.is_empty(),
         External::NoVersions(..) | External::Custom(..) => true,
         External::NotRoot(..) => false,
     }
@@ -119,6 +150,174 @@ fn dismantle(tree: Tree) {
     }
 }
 
+/// One line of the explanation, before it is worded.
+enum Line<'t> {
+    Blank,
+    Step { reason: Reason<'t>, terms: &'t Terms, number: Option<usize> },
+}
+
+enum Reason<'t> {
+    BothExternal(&'t Fact, &'t Fact),
+    BothRef(usize, &'t Step, usize, &'t Step),
+    RefAndExternal(usize, &'t Step, &'t Fact),
+    AndExternal(&'t Fact),
+    AndRef(usize, &'t Step),
+    AndPriorAndExternal(&'t Fact, &'t Fact),
+}
+
+/// pubgrub's `DefaultStringReporter`, with every shared conclusion explained
+/// once: a step is only explained through [`Report::build`], which numbers it
+/// if its conclusion is shared, and a numbered conclusion is always referred
+/// to. A conclusion is shared if pubgrub marks the step as shared or if it
+/// derived the same conclusion more than once, as it does after backtracking.
+struct Report<'t> {
+    lines: Vec<Line<'t>>,
+    /// The conclusion of each step, as an index into the distinct ones.
+    conclusions: HashMap<*const Step, usize>,
+    shared: HashSet<usize>,
+    numbers: HashMap<usize, usize>,
+    last_number: usize,
+}
+
+impl<'t> Report<'t> {
+    fn new(root: &'t Step) -> Self {
+        let mut distinct: HashMap<String, usize> = HashMap::new();
+        let mut conclusions = HashMap::new();
+        let mut shared = HashSet::new();
+        let mut stack = vec![root];
+        while let Some(step) = stack.pop() {
+            if conclusions.contains_key(&(step as *const Step)) {
+                continue;
+            }
+            let count = distinct.len();
+            let conclusion = *distinct.entry(conclusion_key(&step.terms)).or_insert(count);
+            if conclusion < count || step.shared_id.is_some() {
+                shared.insert(conclusion);
+            }
+            conclusions.insert(step as *const Step, conclusion);
+            for cause in [&step.cause1, &step.cause2] {
+                if let DerivationTree::Derived(derived) = &**cause {
+                    stack.push(derived);
+                }
+            }
+        }
+        Self { lines: Vec::new(), conclusions, shared, numbers: HashMap::new(), last_number: 0 }
+    }
+
+    fn conclusion(&self, derived: &Step) -> Option<usize> {
+        self.conclusions.get(&(derived as *const Step)).copied()
+    }
+
+    fn is_shared(&self, derived: &Step) -> bool {
+        self.conclusion(derived).is_some_and(|conclusion| self.shared.contains(&conclusion))
+    }
+
+    fn number_of(&self, derived: &Step) -> Option<usize> {
+        self.numbers.get(&self.conclusion(derived)?).copied()
+    }
+
+    fn push(&mut self, reason: Reason<'t>, terms: &'t Terms) {
+        self.lines.push(Line::Step { reason, terms, number: None });
+    }
+
+    /// Numbers the last line.
+    fn number(&mut self) -> usize {
+        self.last_number += 1;
+        if let Some(Line::Step { number, .. }) = self.lines.last_mut() {
+            *number = Some(self.last_number);
+        }
+        self.last_number
+    }
+
+    fn build(&mut self, derived: &'t Step) {
+        if self.number_of(derived).is_some() {
+            return;
+        }
+        self.explain(derived);
+        if let Some(conclusion) = self.conclusion(derived)
+            && self.shared.contains(&conclusion)
+            && !self.numbers.contains_key(&conclusion)
+        {
+            let number = self.number();
+            self.numbers.insert(conclusion, number);
+        }
+    }
+
+    fn explain(&mut self, current: &'t Step) {
+        let terms = &current.terms;
+        match (&*current.cause1, &*current.cause2) {
+            (DerivationTree::External(first), DerivationTree::External(second)) => {
+                self.push(Reason::BothExternal(first, second), terms);
+            }
+            (DerivationTree::Derived(derived), DerivationTree::External(external))
+            | (DerivationTree::External(external), DerivationTree::Derived(derived)) => {
+                match self.number_of(derived) {
+                    Some(number) => {
+                        self.push(Reason::RefAndExternal(number, derived, external), terms);
+                    }
+                    None => self.one_each(derived, external, terms),
+                }
+            }
+            (DerivationTree::Derived(first), DerivationTree::Derived(second)) => {
+                match (self.number_of(first), self.number_of(second)) {
+                    (Some(one), Some(two)) => {
+                        self.push(Reason::BothRef(one, first, two, second), terms);
+                    }
+                    (Some(one), None) => {
+                        self.build(second);
+                        self.push(Reason::AndRef(one, first), terms);
+                    }
+                    (None, Some(two)) => {
+                        self.build(first);
+                        self.push(Reason::AndRef(two, second), terms);
+                    }
+                    (None, None) => {
+                        self.build(first);
+                        let one = match self.number_of(first) {
+                            Some(number) => number,
+                            None => self.number(),
+                        };
+                        // Explaining the first may have explained the second.
+                        match self.number_of(second) {
+                            Some(two) => self.push(Reason::BothRef(one, first, two, second), terms),
+                            None => {
+                                self.lines.push(Line::Blank);
+                                self.build(second);
+                                self.push(Reason::AndRef(one, first), terms);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `derived` is not explained yet.
+    fn one_each(&mut self, derived: &'t Step, external: &'t Fact, terms: &'t Terms) {
+        let prior = match (&*derived.cause1, &*derived.cause2) {
+            (DerivationTree::Derived(prior), DerivationTree::External(prior_external))
+            | (DerivationTree::External(prior_external), DerivationTree::Derived(prior))
+                if !self.is_shared(derived) && self.number_of(prior).is_none() =>
+            {
+                Some((prior, prior_external))
+            }
+            _ => None,
+        };
+        match prior {
+            // The two facts follow from the prior step in one sentence, so a
+            // shared `derived` would get no line to be referred to by.
+            Some((prior, prior_external)) => {
+                self.build(prior);
+                self.push(Reason::AndPriorAndExternal(prior_external, external), terms);
+            }
+            None => {
+                self.build(derived);
+                self.push(Reason::AndExternal(external), terms);
+            }
+        }
+    }
+}
+
 struct Wording<'a, E> {
     catalog: &'a Catalog<'a, E>,
     /// Rejected versions whose rejection is a step of the proof.
@@ -127,7 +326,12 @@ struct Wording<'a, E> {
     /// allowed. The proof does not need them, but a reader wonders why a newer
     /// version was not taken.
     passed_over: Mentions,
+    /// What each version of a node depends on, newest first, worked out once
+    /// per node however many facts quote it.
+    requirements: RefCell<HashMap<Node, Arc<Requirements>>>,
 }
+
+type Requirements = Vec<(Version, Vec<(Node, Constraint)>)>;
 
 struct Phrase {
     text: String,
@@ -189,8 +393,8 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
             }
         }
         let consequence = format!(
-            "{} through a chain of more than {MAX_EXPLAINED_DEPTH} requirements \
-             or {MAX_EXPLAINED_STEPS} steps, too long to explain here",
+            "{} through a chain of more than {MAX_EXPLAINED_DEPTH} requirements, \
+             too long to explain here",
             self.dead_end()
         );
         if causes.is_empty() {
@@ -202,17 +406,18 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
     /// The search only reports that a requirement has no usable match, as a
     /// dependency on the empty set. This puts the reason next to it, as a
     /// step of its own: the package is unknown, nothing matches, or what
-    /// matches was rejected.
-    fn spell_out(&self, tree: &Tree) -> Tree {
-        match tree {
+    /// matches was rejected. A shared step is spelled out once and stays
+    /// shared.
+    fn spell_out(&self, tree: &Tree, done: &mut HashMap<usize, Arc<Tree>>) -> Arc<Tree> {
+        let spelled = match tree {
             DerivationTree::External(External::FromDependencyOf(
                 package,
                 dependents,
                 dependency,
                 allowed,
-            )) if *allowed == Versions::empty() => {
+            )) if allowed.is_empty() => {
                 let reason = self.unmet(package, dependents, dependency);
-                DerivationTree::Derived(Derived {
+                return Arc::new(DerivationTree::Derived(Derived {
                     terms: Map::from_iter([(package.clone(), Term::Positive(dependents.clone()))]),
                     shared_id: None,
                     cause1: Arc::new(tree.clone()),
@@ -221,16 +426,24 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
                         Versions::empty(),
                         reason,
                     ))),
-                })
+                }));
             }
-            DerivationTree::External(_) => tree.clone(),
-            DerivationTree::Derived(derived) => DerivationTree::Derived(Derived {
-                terms: derived.terms.clone(),
-                shared_id: derived.shared_id,
-                cause1: Arc::new(self.spell_out(&derived.cause1)),
-                cause2: Arc::new(self.spell_out(&derived.cause2)),
-            }),
+            DerivationTree::External(_) => return Arc::new(tree.clone()),
+            DerivationTree::Derived(derived) => derived,
+        };
+        if let Some(known) = spelled.shared_id.and_then(|id| done.get(&id)) {
+            return Arc::clone(known);
         }
+        let tree = Arc::new(DerivationTree::Derived(Derived {
+            terms: spelled.terms.clone(),
+            shared_id: spelled.shared_id,
+            cause1: self.spell_out(&spelled.cause1, done),
+            cause2: self.spell_out(&spelled.cause2, done),
+        }));
+        if let Some(id) = spelled.shared_id {
+            done.insert(id, Arc::clone(&tree));
+        }
+        tree
     }
 
     fn unmet(&self, package: &Node, dependents: &Versions, dependency: &Node) -> String {
@@ -238,11 +451,19 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
             return "that requirement excludes the version it comes from".to_owned();
         }
         let declarations = self.declarations(package, dependents, dependency);
+        let lacking = self.lacking(dependency, &declarations);
+        let feature = dependency.feature.as_ref();
         let dependency = &dependency.name;
         let rejected = self.rejected(dependency, &declarations);
-        if let Some(reason) = self.rejections(dependency, &rejected) {
+        let rejections = self.rejections(dependency, &rejected);
+        if rejections.is_some() {
             self.explained.borrow_mut().entry(dependency.clone()).or_default().extend(rejected);
-            return reason;
+        }
+        let lacks =
+            feature.and_then(|feature| self.lacks(dependency, feature, &lacking, &declarations));
+        let reasons: Vec<String> = rejections.into_iter().chain(lacks).collect();
+        if !reasons.is_empty() {
+            return reasons.join(" and ");
         }
 
         let known = self.known(dependency);
@@ -271,6 +492,61 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
         format!("{dependency} has no matching version ({available}{hint})")
     }
 
+    /// The usable versions that a requirement for a feature passed over
+    /// because they do not declare it, oldest first.
+    fn lacking(&self, dependency: &Node, declarations: &[Declaration]) -> Vec<Version> {
+        let Some(listing) = self.catalog.fetched(&dependency.name) else { return Vec::new() };
+        let Some(feature) = &dependency.feature else { return Vec::new() };
+        let asks = |declaration: &Declaration, version: &Version| {
+            declaration.allows(version)
+                && declaration.requirements.iter().any(|r| matches!(r, Constraint::Declaring(_)))
+        };
+        listing
+            .usable
+            .iter()
+            .rev()
+            .filter(|candidate| !declares(candidate, feature))
+            .filter(|candidate| declarations.iter().any(|d| asks(d, &candidate.version)))
+            .map(|candidate| candidate.version.clone())
+            .collect()
+    }
+
+    fn lacks(
+        &self,
+        package: &PackageName,
+        feature: &FeatureName,
+        lacking: &[Version],
+        declarations: &[Declaration],
+    ) -> Option<String> {
+        if let [version] = lacking
+            && let Some(candidate) = self.catalog.fetched(package)?.candidate(version)
+        {
+            let declared = if candidate.features.is_empty() {
+                "it declares no features".to_owned()
+            } else {
+                format!("its features are {}", candidate.features.listed())
+            };
+            return Some(format!(
+                "{package} {version} does not declare the feature `{feature}` ({declared})"
+            ));
+        }
+        let versions = self.named_package(package, lacking, "and");
+        let mut asked = declarations.iter().flat_map(|declaration| &declaration.requirements);
+        let matching = match (asked.next(), asked.next()) {
+            (Some(Constraint::Declaring(req)), None) if *req != VersionReq::STAR => {
+                format!(" matching {req}")
+            }
+            _ => String::new(),
+        };
+        (!lacking.is_empty()).then(|| {
+            format!(
+                "no version of {package}{matching} declares the feature `{feature}` ({} {} not)",
+                versions.text,
+                versions.verb("does", "do")
+            )
+        })
+    }
+
     fn declarations(
         &self,
         package: &Node,
@@ -278,24 +554,87 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
         dependency: &Node,
     ) -> Vec<Declaration> {
         let mut declarations: Vec<Declaration> = Vec::new();
-        let listing = self.catalog.fetched(&package.name);
-        let candidates = listing.iter().flat_map(|listing| listing.usable.iter().rev());
-        for candidate in candidates.filter(|candidate| dependents.contains(&candidate.version)) {
-            let requirements: Vec<Constraint> = self
-                .catalog
-                .requirements_of(package, candidate)
-                .unwrap_or_default()
-                .into_iter()
+        let all = self.requirements_of(package);
+        for (version, requirements) in all.iter().filter(|(version, _)| dependents.holds(version)) {
+            let requirements: Vec<Constraint> = requirements
+                .iter()
                 .filter(|(node, _)| node == dependency)
-                .map(|(_, constraint)| constraint)
+                .map(|(_, constraint)| constraint.clone())
                 .collect();
             match declarations.iter_mut().find(|same| same.requirements == requirements) {
-                Some(declaration) => declaration.versions.push(candidate.version.clone()),
-                None => declarations
-                    .push(Declaration { requirements, versions: vec![candidate.version.clone()] }),
+                Some(declaration) => declaration.versions.push(version.clone()),
+                None => {
+                    declarations.push(Declaration { requirements, versions: vec![version.clone()] })
+                }
             }
         }
         declarations
+    }
+
+    fn requirements_of(&self, package: &Node) -> Arc<Requirements> {
+        if let Some(known) = self.requirements.borrow().get(package) {
+            return Arc::clone(known);
+        }
+        let listing = self.catalog.fetched(&package.name);
+        let candidates = listing.iter().flat_map(|listing| listing.usable.iter().rev());
+        let all: Requirements = candidates
+            .map(|candidate| {
+                let requirements =
+                    self.catalog.requirements_of(package, candidate).unwrap_or_default();
+                (candidate.version.clone(), requirements)
+            })
+            .collect();
+        let all = Arc::new(all);
+        self.requirements.borrow_mut().insert(package.clone(), Arc::clone(&all));
+        all
+    }
+
+    fn lines(&self, lines: &[Line<'_>]) -> String {
+        let steps = lines.iter().filter(|line| matches!(line, Line::Step { .. })).count();
+        if steps <= PRINTED_FIRST_STEPS + PRINTED_LAST_STEPS {
+            return lines.iter().map(|line| self.line(line)).collect::<Vec<_>>().join("\n");
+        }
+        let left_out = steps - PRINTED_FIRST_STEPS - PRINTED_LAST_STEPS;
+        let mut text = Vec::new();
+        let mut step = 0;
+        for line in lines {
+            if matches!(line, Line::Step { .. }) {
+                step += 1;
+            }
+            if step <= PRINTED_FIRST_STEPS || step > PRINTED_FIRST_STEPS + left_out {
+                text.push(self.line(line));
+            } else if step == PRINTED_FIRST_STEPS + 1 && matches!(line, Line::Step { .. }) {
+                text.push(String::new());
+                text.push(format!(
+                    "({left_out} more steps of this explanation are left out here.)"
+                ));
+                text.push(String::new());
+            }
+        }
+        text.dedup_by(|later, earlier| later.is_empty() && earlier.is_empty());
+        text.join("\n")
+    }
+
+    fn line(&self, line: &Line<'_>) -> String {
+        let Line::Step { reason, terms, number } = line else { return String::new() };
+        let text = match *reason {
+            Reason::BothExternal(first, second) => self.explain_both_external(first, second, terms),
+            Reason::BothRef(one, first, two, second) => {
+                self.explain_both_ref(one, first, two, second, terms)
+            }
+            Reason::RefAndExternal(one, derived, external) => {
+                self.explain_ref_and_external(one, derived, external, terms)
+            }
+            Reason::AndExternal(external) => self.and_explain_external(external, terms),
+            Reason::AndRef(one, derived) => self.and_explain_ref(one, derived, terms),
+            Reason::AndPriorAndExternal(prior, external) => {
+                self.and_explain_prior_and_external(prior, external, terms)
+            }
+        };
+        match number {
+            Some(number) => format!("{text} ({number})"),
+            None => text,
+        }
     }
 
     fn rejected(&self, package: &PackageName, declarations: &[Declaration]) -> BTreeSet<Version> {
@@ -365,7 +704,7 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
             .iter()
             .flat_map(|listing| listing.usable.iter().rev())
             .map(|candidate| &candidate.version)
-            .filter(|version| set.contains(version))
+            .filter(|version| set.holds(version))
             .cloned()
             .collect();
         self.named(package, &versions, joiner)
@@ -411,7 +750,7 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
     ) -> Vec<Clause> {
         let declarations = self.declarations(package, dependents, node);
         let dependency = &node.name;
-        if *allowed != Versions::empty() {
+        if !allowed.is_empty() {
             let rejected = self.rejected(dependency, &declarations);
             self.passed_over.borrow_mut().entry(dependency.clone()).or_default().extend(rejected);
         }
@@ -424,8 +763,12 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
                     .requirements
                     .iter()
                     .filter_map(|requirement| match requirement {
-                        Constraint::Req(req) if *req == VersionReq::STAR => None,
-                        Constraint::Req(req) => Some(req.to_string()),
+                        Constraint::Req(req) | Constraint::Declaring(req)
+                            if *req == VersionReq::STAR =>
+                        {
+                            None
+                        }
+                        Constraint::Req(req) | Constraint::Declaring(req) => Some(req.to_string()),
                         Constraint::Exactly(version) => Some(format!("={version}")),
                         Constraint::Nothing => Some("no version".to_owned()),
                     })

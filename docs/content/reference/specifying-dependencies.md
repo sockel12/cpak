@@ -57,9 +57,15 @@ The whole dependency graph uses one version of each package. fracht picks the ne
 - yanked versions, unless `Fracht.lock` already names them;
 - versions whose `cxx-std` is newer than the standard of your package.
 
-A locked version is kept as long as it satisfies every requirement, until `fracht update`.
+A locked version is kept as long as it satisfies every requirement, until `fracht update`. A package that is not locked, such as one just added or named to `fracht update`, takes its newest version that fits; if that rules out a locked version that an older one would have allowed, the locked version moves.
 
-Features do not choose versions. The graph is resolved as if every feature of your package were on, with the dev-dependencies, so `--features` never changes `Fracht.lock`. An optional dependency of a dependency takes part only if a feature that somebody asks for switches it on. A feature asked of a version that does not declare it is an error once the versions are chosen, not a reason to choose another version.
+Features do not choose versions. The graph is resolved as if every feature of your package were on, with the dev-dependencies, so `--features` never changes `Fracht.lock`. An optional dependency of a dependency takes part only if a feature that somebody asks for switches it on. A version that does not declare a feature its dependent asks for is passed over like a version that does not match. If no version that matches declares the feature, resolution fails and says so:
+
+```text
+Because app depends on net ^1 with feature `tls` and no version of net matching ^1 declares the feature `tls` (net 1.1.0 and 1.2.0 do not), the dependencies of app cannot be satisfied.
+```
+
+Every version counts as declaring `default`: asking for it of a version without it switches nothing on.
 
 A dependency needs the same or an older standard than your package. A package set to C++17 never uses a version that needs C++20, and falls back to an older version if the requirement allows it.
 
@@ -87,10 +93,23 @@ Because app depends on nn ^0.1 and nn 0.1.0 requires C++20, but the project is s
 error: `zzz` was not found in any source
 ```
 
-An explanation of more than 256 requirements in a row or 4096 steps is not written out. fracht names where it ends instead:
+An explanation of more than 256 requirements in a row is not written out. fracht names where it ends instead:
 
 ```text
-Because p10000 1.0.0 depends on nope ^1 and nope was not found in any source, the dependencies of app cannot be satisfied through a chain of more than 256 requirements or 4096 steps, too long to explain here.
+Because p10000 1.0.0 depends on nope ^1 and nope was not found in any source, the dependencies of app cannot be satisfied through a chain of more than 256 requirements, too long to explain here.
+```
+
+Of an explanation of more than 50 steps, fracht prints the first 40, where the conflict starts, and the last 10, how it reaches the project, with a line in between that says how many steps it leaves out:
+
+```text
+(1270 more steps of this explanation are left out here.)
+```
+
+A search that takes far more work than any real dependency graph needs is given up. A registry anyone can publish to could otherwise make fracht use all memory and time:
+
+```text
+error: gave up looking for a combination of versions after 1762 steps
+  the versions on offer leave more combinations than fracht tries; require narrower versions in Fracht.toml (for example `=1.2.3`), update one package at a time with `fracht update <package>`, or report the packages that make the search this long to the registry's operators
 ```
 
 To resolve a conflict, change a requirement, use another version of a dependency, or point to your own copy with `path`. fracht has no `[patch]` table.
