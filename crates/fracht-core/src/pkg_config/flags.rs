@@ -23,6 +23,10 @@ pub struct SystemFlags {
     pub run_paths: Vec<PathBuf>,
     /// The library files the link reads, so that a replaced one relinks.
     pub libraries: Vec<PathBuf>,
+    /// The directories of the `.pc` files, for a CMake build to search.
+    pub pc_dirs: Vec<PathBuf>,
+    /// Where the modules are installed, for a CMake build to search.
+    pub prefixes: Vec<PathBuf>,
 }
 
 impl SystemFlags {
@@ -45,6 +49,8 @@ impl SystemFlags {
             link.extend(flags.link.iter().cloned());
             push_new(&mut merged.run_paths, &flags.run_paths);
             push_new(&mut merged.libraries, &flags.libraries);
+            push_new(&mut merged.pc_dirs, &flags.pc_dirs);
+            push_new(&mut merged.prefixes, &flags.prefixes);
         }
         merged.link = last_places(link);
         merged
@@ -56,16 +62,15 @@ impl SystemFlags {
         dirs.chain(self.compile.iter().cloned()).collect()
     }
 
-    /// `-L` for each directory, the libraries, then a run path for each
-    /// directory of a shared library unless `with_run_paths` is false.
-    pub fn link_args(&self, with_run_paths: bool) -> Vec<String> {
-        let mut args: Vec<String> =
-            self.link_dirs.iter().map(|dir| format!("-L{}", path(dir))).collect();
-        args.extend(self.link.iter().flat_map(|item| item.0.iter().cloned()));
-        if with_run_paths {
-            args.extend(self.run_paths.iter().map(|dir| format!("-Wl,-rpath,{}", path(dir))));
-        }
-        args
+    /// `-L` for each directory, then the libraries.
+    pub fn link_args(&self) -> Vec<String> {
+        let dirs = self.link_dirs.iter().map(|dir| format!("-L{}", path(dir)));
+        dirs.chain(self.link.iter().flat_map(|item| item.0.iter().cloned())).collect()
+    }
+
+    /// A run path for each directory of a shared library.
+    pub fn run_path_args(&self) -> Vec<String> {
+        self.run_paths.iter().map(|dir| format!("-Wl,-rpath,{}", path(dir))).collect()
     }
 }
 
@@ -244,6 +249,7 @@ mod tests {
             link: vec![item("-lpng"), item("-lz")],
             run_paths: vec!["/png/lib".into()],
             libraries: vec!["/png/lib/libpng.so".into()],
+            ..SystemFlags::default()
         };
         let low = SystemFlags {
             include_dirs: vec!["/z/include".into(), "/png/include".into()],
@@ -258,19 +264,10 @@ mod tests {
             ["-isystem", "/png/include", "-isystem", "/z/include", "-DPNG"]
         );
         assert_eq!(
-            merged.link_args(true),
-            [
-                "-L/png/lib",
-                "-L/z/lib",
-                "-lpng",
-                "-lz",
-                "-framework",
-                "Cocoa",
-                "-Wl,-rpath,/png/lib",
-                "-Wl,-rpath,/z/lib"
-            ]
+            merged.link_args(),
+            ["-L/png/lib", "-L/z/lib", "-lpng", "-lz", "-framework", "Cocoa"]
         );
-        assert_eq!(merged.link_args(false).len(), 6);
+        assert_eq!(merged.run_path_args(), ["-Wl,-rpath,/png/lib", "-Wl,-rpath,/z/lib"]);
         assert!(SystemFlags::default().is_empty() && !merged.is_empty());
     }
 }

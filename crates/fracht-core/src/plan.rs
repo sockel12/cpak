@@ -2,7 +2,7 @@
 //! them. Nothing here touches the file system, so a plan can be inspected,
 //! written out as a compilation database, or executed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::c_std::CStd;
@@ -12,6 +12,7 @@ use crate::cxx_std::{CxxStandard, CxxStd};
 use crate::layout::{self, Linked, Program};
 use crate::manifest::{LinkMode, Lists, OptLevel, Profile};
 use crate::name::PackageName;
+use crate::pkg_config::{ModuleName, SystemDependency, SystemFlags};
 use crate::toolchain::{StdFlag, Toolchain};
 
 /// One package as the planner sees it. All directories are absolute.
@@ -40,6 +41,10 @@ pub struct Unit {
     pub own: Lists<String>,
     pub exported: Lists<String>,
     pub system_libs: Vec<String>,
+    /// `[system-dependencies]` as they apply to the target.
+    pub system_dependencies: BTreeMap<ModuleName, SystemDependency>,
+    /// What those dependencies were found to need, for the unit and everything that depends on it.
+    pub system: SystemFlags,
     /// Set if CMake builds the unit instead of the plan's own compile commands.
     pub cmake: Option<CMakeBuild>,
     /// Where the unit's objects and library go, if not directly into the
@@ -351,6 +356,8 @@ impl Planner<'_> {
                 files.push(GeneratedFile { path, contents: self.imported(dependency) });
             }
         }
+        let system = self.system(&closure);
+        prefix_path.extend(system.prefixes.iter().cloned());
         let toolchain_file = base.join("toolchain.cmake");
         let profile = input.profile;
         let mut flags = profile_flags(profile);
@@ -366,6 +373,7 @@ impl Planner<'_> {
             exported_flags: &self.inherited(List::Flags, &closure),
             exported_link_flags: &self.inherited(List::LinkFlags, &closure),
             prefix_path: &prefix_path,
+            pkg_config_path: &system.pc_dirs,
         }
         .render();
         files.push(GeneratedFile { path: toolchain_file.clone(), contents });
@@ -420,11 +428,19 @@ impl Planner<'_> {
         let mut libraries =
             closure.iter().flat_map(|&unit| self.built[unit].iter().flat_map(|b| &b.libraries));
         let own = if units[index].library_sources.is_empty() { None } else { libraries.next() };
+        let system = self.system(&closure);
         let mut links: Vec<String> = libraries.map(|library| path_arg(library)).collect();
+        links.extend(system.link_args());
         links.extend(system_lib_flags(units, &closure));
-        let include_dirs: Vec<PathBuf> =
+        if self.input.profile.link != LinkMode::Static {
+            links.extend(system.run_path_args());
+        }
+        let mut include_dirs: Vec<PathBuf> =
             closure.iter().flat_map(|&unit| self.include_dirs(unit)).collect();
-        let defines = self.inherited(List::Defines, &closure);
+        include_dirs.extend(system.include_dirs.iter().cloned());
+        let mut defines = self.inherited(List::Defines, &closure);
+        let system_defines = system.compile.iter().filter_map(|flag| flag.strip_prefix("-D"));
+        defines.extend(system_defines.filter(|define| !define.is_empty()).map(str::to_owned));
         ImportedPackage {
             name: units[index].label(),
             library: own.map(PathBuf::as_path),
@@ -497,6 +513,7 @@ impl Planner<'_> {
                 after.extend(self.built[dependency].as_ref().map(|built| built.action));
             }
         }
+        args.extend(self.system(&closure).compile_args());
         let list = |list| self.entries(&layers(list, &closure, role), list);
         args.extend(list(List::Defines).map(|define| format!("-D{define}")));
         if closure.iter().any(|&unit| uses_threads(&input.units[unit])) {
@@ -553,6 +570,8 @@ impl Planner<'_> {
         }
 
         let mut args: Vec<String> = inputs.iter().map(|input| path_arg(input)).collect();
+        let system = self.system(units);
+        inputs.extend(system.libraries.iter().cloned());
         let link_flags = layers(List::LinkFlags, units, Role::Main);
         args.extend(self.entries(&link_flags, List::LinkFlags).cloned());
         match input.profile.link {
@@ -563,7 +582,12 @@ impl Planner<'_> {
             }
             LinkMode::Static => args.push("-static".to_owned()),
         }
+        args.extend(system.link_args());
         args.extend(system_lib_flags(input.units, units));
+        // A fully static program loads no library, so it needs no run path.
+        if input.profile.link != LinkMode::Static {
+            args.extend(system.run_path_args());
+        }
         args.extend(["-o".to_owned(), path_arg(output)]);
 
         let file_name = output.file_name().unwrap_or_default().to_string_lossy();
@@ -617,6 +641,11 @@ impl Planner<'_> {
             .filter(|layer| matches!(layer, Layer::Exports(_)))
             .collect();
         self.entries(&layers, list).cloned().collect()
+    }
+
+    /// The system dependencies of `units`, given in link order.
+    fn system(&self, units: &[usize]) -> SystemFlags {
+        SystemFlags::merged(units.iter().map(|&unit| &self.input.units[unit].system))
     }
 
     /// Each unit's C sources are compiled with its own standard; the
@@ -754,6 +783,7 @@ mod tests {
     use super::*;
     use crate::c_std::CYear;
     use crate::manifest::{Manifest, ProfileKind};
+    use crate::pkg_config::LinkItem;
     use crate::target::Triple;
     use crate::toolchain::{CompilerId, Driver, Vendor};
 
@@ -985,6 +1015,79 @@ mod tests {
         });
         let link = plan.actions.iter().find(|a| a.step == Step::Link).unwrap();
         assert_eq!(link.command.args[..2], ["-m32", "-cc"], "the C compiler's own arguments");
+    }
+
+    fn system(include: &str, define: &str, lib: &str) -> SystemFlags {
+        SystemFlags {
+            include_dirs: vec![format!("/opt/{lib}/include").into()],
+            compile: vec![define.to_owned()],
+            link_dirs: vec![format!("/opt/{lib}/lib").into()],
+            link: vec![LinkItem(vec![format!("-l{lib}")]), LinkItem(vec!["-lm".to_owned()])],
+            run_paths: vec![format!("/opt/{lib}/lib").into()],
+            libraries: vec![format!("/opt/{lib}/lib/lib{lib}.so").into()],
+            pc_dirs: vec![format!("/opt/{lib}/lib/pkgconfig").into()],
+            prefixes: vec![format!("/opt/{include}").into()],
+        }
+    }
+
+    #[test]
+    fn system_dependencies_reach_the_package_and_its_users_and_link_after_its_libraries() {
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            dependencies: vec![1],
+            system_libs: vec!["dl".to_owned()],
+            ..native("app")
+        };
+        let mid =
+            Unit { dependencies: vec![2], system: system("png", "-DPNG", "png"), ..native("mid") };
+        let low = Unit { system: system("z", "-DZ", "z"), ..native("low") };
+        let units = [app, mid, low];
+        let plan = planned(&units, false);
+
+        let compile =
+            |subject: &str| joined(plan.actions.iter().find(|a| a.subject == subject).unwrap());
+        let app = compile("app src/app.cpp");
+        assert!(
+            app.contains(
+                "-isystem /work/mid/include -isystem /work/low/include \
+                 -isystem /opt/png/include -isystem /opt/z/include -DPNG -DZ"
+            ),
+            "{app}"
+        );
+        assert!(compile("low src/low.cpp").contains("-isystem /opt/z/include -DZ "));
+        assert!(
+            !compile("low src/low.cpp").contains("png"),
+            "a package does not see what depends on it"
+        );
+
+        let link = plan.actions.last().unwrap();
+        let args = joined(link);
+        assert!(
+            args.ends_with(
+                "liblow.a -L/opt/png/lib -L/opt/z/lib -lpng -lz -lm -ldl \
+                 -Wl,-rpath,/opt/png/lib -Wl,-rpath,/opt/z/lib -o /work/app/build/dev/bin/app"
+            ),
+            "{args}"
+        );
+        assert!(
+            link.inputs.contains(&PathBuf::from("/opt/z/lib/libz.so")),
+            "a replaced library relinks"
+        );
+
+        let toolchain = toolchain();
+        let static_plan = super::plan(&PlanInput {
+            units: &units,
+            root: 0,
+            test_root: 0,
+            toolchain: &toolchain,
+            cxx_std: Some(CxxStd::Cxx17),
+            cmake: Path::new("/tc/cmake"),
+            profile: &Profile { link: LinkMode::Static, ..profile(ProfileKind::Release) },
+            out_dir: Path::new("/work/app/build/release"),
+            with_tests: false,
+        });
+        let args = joined(static_plan.actions.last().unwrap());
+        assert!(args.contains("-static -L/opt/png/lib") && !args.contains("rpath"), "{args}");
     }
 
     #[test]

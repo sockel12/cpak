@@ -35,10 +35,6 @@ pub struct Resolved {
     /// In the order of the keys.
     pub found: Vec<Found>,
     pub flags: SystemFlags,
-    /// The directories of every `.pc` file read, for a CMake build to search.
-    pub pc_dirs: Vec<PathBuf>,
-    /// Where the modules are installed, for a CMake build to search.
-    pub prefixes: Vec<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -404,9 +400,9 @@ impl<M: Machine> Finder<M> {
             push_new(&mut resolved.flags.include_dirs, &dirs);
             push_new(&mut compile, &flags);
             if let Some(dir) = file.path.parent() {
-                push_new(&mut resolved.pc_dirs, &[dir.to_owned()]);
+                push_new(&mut resolved.flags.pc_dirs, &[dir.to_owned()]);
             }
-            push_new(&mut resolved.prefixes, &prefix(file).into_iter().collect::<Vec<_>>());
+            push_new(&mut resolved.flags.prefixes, &prefix(file).into_iter().collect::<Vec<_>>());
         }
         resolved.flags.compile = compile.into_iter().flatten().collect();
 
@@ -555,6 +551,12 @@ mod tests {
         }
     }
 
+    fn all_args(flags: &SystemFlags) -> Vec<String> {
+        let mut args = flags.link_args();
+        args.extend(flags.run_path_args());
+        args
+    }
+
     fn linux() -> Defaults {
         Defaults::for_host(&Target::from_triple("x86_64-linux-gnu"))
     }
@@ -604,7 +606,7 @@ mod tests {
         let zlib_lib =
             "/root/.conan/data/zlib/1.3.1/_/_/package/1748639999ed79b998e4fe4a6d292ed8e874736a/lib";
         assert_eq!(
-            resolved.flags.link_args(true),
+            all_args(&resolved.flags),
             [
                 format!("-L{fmt_lib}"),
                 format!("-L{zlib_lib}"),
@@ -620,8 +622,10 @@ mod tests {
         let found: Vec<(&str, &str)> =
             resolved.found.iter().map(|f| (f.key.as_str(), f.module.as_str())).collect();
         assert_eq!(found, [("fmt", "fmt"), ("zlib", "zlib")]);
-        assert_eq!(resolved.pc_dirs, [PathBuf::from("/gen")]);
-        assert!(resolved.prefixes.contains(&PathBuf::from(zlib_lib).parent().unwrap().to_owned()));
+        assert_eq!(resolved.flags.pc_dirs, [PathBuf::from("/gen")]);
+        assert!(
+            resolved.flags.prefixes.contains(&PathBuf::from(zlib_lib).parent().unwrap().to_owned())
+        );
 
         let boost = finder
             .resolve(
@@ -661,7 +665,7 @@ mod tests {
             .resolve(&package(), &wanted(&[("a", "*", &[]), ("d", "*", &[])]), false)
             .unwrap();
         assert_eq!(
-            resolved.flags.link_args(true),
+            all_args(&resolved.flags),
             ["-L/d/lib", "-la", "-lb", "-lc", "-lshared", "-ld", "/d/lib/obj.o"]
         );
         assert_eq!(resolved.flags.include_dirs, [PathBuf::from("/c/include")]);
@@ -679,7 +683,7 @@ mod tests {
         let png = wanted(&[("png", ">=1.6", &[])]);
         let shared = files().with("/png/lib/libpng.so", "").with("/png/lib/libpng.a", "");
         let resolved = finder(shared, &["/pc"]).resolve(&package(), &png, false).unwrap();
-        assert_eq!(resolved.flags.link_args(true), ["-L/png/lib", "-lpng", "-Wl,-rpath,/png/lib"]);
+        assert_eq!(all_args(&resolved.flags), ["-L/png/lib", "-lpng", "-Wl,-rpath,/png/lib"]);
         assert_eq!(
             resolved.flags.include_dirs,
             [PathBuf::from("/z/include")],
@@ -689,7 +693,7 @@ mod tests {
         let archive = files().with("/png/lib/libpng.a", "");
         let resolved = finder(archive, &["/pc"]).resolve(&package(), &png, false).unwrap();
         assert_eq!(
-            resolved.flags.link_args(true),
+            all_args(&resolved.flags),
             ["-L/png/lib", "-L/z/lib", "-lpng", "-lm", "-lz", "-Wl,-rpath,/z/lib"]
         );
         assert_eq!(
@@ -699,10 +703,7 @@ mod tests {
 
         let shared = files().with("/png/lib/libpng.so", "").with("/png/lib/libpng.a", "");
         let resolved = finder(shared, &["/pc"]).resolve(&package(), &png, true).unwrap();
-        assert_eq!(
-            resolved.flags.link_args(true),
-            ["-L/png/lib", "-L/z/lib", "-lpng", "-lm", "-lz"]
-        );
+        assert_eq!(all_args(&resolved.flags), ["-L/png/lib", "-L/z/lib", "-lpng", "-lm", "-lz"]);
         assert_eq!(
             resolved.flags.libraries,
             [PathBuf::from("/png/lib/libpng.a"), PathBuf::from("/z/lib/libz.a")]

@@ -9,6 +9,7 @@ pub mod graph;
 pub mod home;
 pub mod http;
 pub mod package;
+pub mod pkg_config;
 pub mod publish;
 pub mod registry;
 pub mod scaffold;
