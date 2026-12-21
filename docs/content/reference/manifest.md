@@ -369,6 +369,7 @@ For each package of the build fracht takes, in this order: the root's `shared` o
 - Once any package of the build is shared, every package is compiled with `-fPIC`, because a static library may end up in a shared one. A package built from sources that cannot change then gets another directory below `build/<profile>/deps/`, so switching back and forth builds each form once.
 - A package [that CMake builds](#buildcmake) and that is shared is configured with `BUILD_SHARED_LIBS=ON`; with any shared package in the build, every CMake package gets `CMAKE_POSITION_INDEPENDENT_CODE=ON`. fracht then links `lib<name>.so` (`.dylib` on macOS) of each name in `libs` under [`[exports]`](#exports).
 - A package of headers only has nothing to build and stays as it is.
+- If the root package itself is shared, its programs and test programs link its shared library and no static library of its dependencies, which are inside it. They can call only what the shared library took from those static libraries, the object files it uses; another function of them is an `undefined reference` when the program is linked. Make that dependency shared too. See [When the package itself is shared]({{< relref "guide/shared-libraries.md#when-the-package-itself-is-shared" >}}).
 
 [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) copies the shared packages that a program loads into `lib/` of the bundle, under their sonames, as it does the shared libraries of the system.
 

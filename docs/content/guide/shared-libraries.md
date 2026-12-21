@@ -64,6 +64,23 @@ error: package `counter` is a static library that both the programs of `app` and
 
 With `counter` shared, there is one counter, in `libcounter.so`, which both load. A static library that only `geometry` uses stays inside `libgeometry.so` and is not linked into `app` again. A package of headers only has nothing to duplicate and never counts.
 
+### When the package itself is shared
+
+A library with `library = "shared"` under its own `[package]` builds its programs and test programs against its own shared library: they link `lib<name>.so.<soversion>` and nothing else of the package, and `fracht run` and `fracht test` start them through a run path. Its static dependencies are inside that library, so the program does not link them again, and what the program and the library use of them is one copy.
+
+The program gets such a dependency only through the library, and a shared library holds only the parts of a static library that it uses itself: the object files of the archive that something in the library needed. A program or a test that calls a function of a static dependency that the library never calls fails in the linker:
+
+```text
+/usr/bin/ld: /home/you/core/build/dev/obj/core/src/main.cpp.o: in function `main':
+/home/you/core/src/main.cpp:6:(.text+0x2c): undefined reference to `util::unused_by_core()'
+collect2: error: ld returned 1 exit status
+error: Linking core failed (exit status: 1)
+```
+
+On macOS the linker says `Undefined symbols for architecture arm64: "util::unused_by_core()", referenced from: _main in main.cpp.o`. Make that dependency shared too, here with `shared = ["util"]` under `[libraries]`; then the program and the library load it both. fracht does not refuse this up front, since linking the dependency into the program as well would make a second copy, and most programs of a library call only the library.
+
+This differs from a static package with a shared dependency: there the program links the static libraries of its package and their dependencies itself, so a static library that a shared dependency also holds would be in both images, and fracht refuses it.
+
 This holds for fracht's own packages. A static library of the system that two images link, through `[system-dependencies]`, is not detected; use the shared form of such a library.
 
 ## In a bundle
