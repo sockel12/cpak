@@ -8,7 +8,7 @@ use fracht_core::target::{Target, TargetName};
 use fracht_ops::package::{self, Package};
 use fracht_ops::{conan, graph, pkg_config, script_env};
 
-use crate::workspace::FeatureOptions;
+use crate::workspace::{self, FeatureOptions};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -48,18 +48,12 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         }),
         None => Vec::new(),
     };
-    // Only the root's [run.env]: this command reads no dependency.
-    let dir = package.root.to_string_lossy();
-    let declared: BTreeMap<VariableName, Merged<String>> = manifest
-        .run
-        .env
-        .iter()
-        .map(|(name, value)| {
-            let package = manifest.package.name.to_string();
-            let merged = Merged { value: value.expand(&dir), package };
-            (name.clone(), merged)
-        })
-        .collect();
+    let declared = declared_run_env(
+        context,
+        &package,
+        package.root.join(brand::LOCK_FILE).is_file(),
+        &args.features,
+    )?;
     let is_set = |name: &str| std::env::var_os(name).is_some();
     let run_environment = run_env::program_environment(&declared, &conan_environment, is_set);
     let run_environment: Vec<(String, String)> =
@@ -82,4 +76,44 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
     })?;
     shell::stdout(&metadata.render());
     Ok(())
+}
+
+/// `[run.env]` as `fracht run` merges it, if the graph loads from Fracht.lock
+/// and the sources on this machine; otherwise the root's alone, with a warning.
+fn declared_run_env(
+    context: &Context,
+    package: &Package,
+    locked: bool,
+    features: &FeatureOptions,
+) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
+    let manifest = &package.manifest;
+    let reason = if manifest.dependencies.is_empty() {
+        None
+    } else if !locked {
+        Some(format!("{} is missing", brand::LOCK_FILE))
+    } else {
+        match workspace::load_graph_offline(context, features) {
+            Ok(graph) => return workspace::declared_run_env(&graph, false),
+            Err(error) => Some(error.to_string()),
+        }
+    };
+    if let Some(reason) = reason {
+        context.shell.warn(format!(
+            "{reason}\n  `run-environment` has the [run.env] of `{}` only, not that of its \
+             dependencies; run `{} fetch` to have them",
+            manifest.package.name,
+            brand::TOOL_NAME
+        ));
+    }
+    let dir = package.root.to_string_lossy();
+    let package_name = manifest.package.name.to_string();
+    Ok(manifest
+        .run
+        .env
+        .iter()
+        .map(|(name, value)| {
+            let merged = Merged { value: value.expand(&dir), package: package_name.clone() };
+            (name.clone(), merged)
+        })
+        .collect())
 }

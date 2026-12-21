@@ -143,6 +143,15 @@ pub fn load_graph(
     Ok((graph, session))
 }
 
+/// The graph as Fracht.lock and the sources already on this machine have
+/// it, without touching the network or changing Fracht.lock.
+pub fn load_graph_offline(context: &Context, features: &FeatureOptions) -> crate::Result<Graph> {
+    let network = NetworkOptions { offline: true };
+    let (graph, _) =
+        load_graph_ignoring_vendor_state(context, &network, &Locking::Frozen, Some(features))?;
+    Ok(graph)
+}
+
 /// Like [`load_graph`], but says nothing about a `vendor/` that is out of
 /// date, for the command that brings it up to date.
 pub fn load_graph_ignoring_vendor_state(
@@ -364,12 +373,7 @@ impl Workspace {
         &self,
         tests: bool,
     ) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
-        let declared = self.declared(tests, |package| {
-            let dir = package.root.to_string_lossy();
-            let env = &package.manifest.run.env;
-            env.iter().map(|(name, value)| (name.clone(), value.expand(&dir))).collect()
-        });
-        Ok(run_env::merge(&declared, "[run.env]", Clone::clone)?)
+        declared_run_env(&self.graph, tests)
     }
 
     /// The run environment that Conan generated for `[conan]` of the root.
@@ -383,7 +387,7 @@ impl Workspace {
 
     /// `[bundle.env]` of the packages the programs are built from, merged.
     pub fn bundle_env(&self) -> crate::Result<BTreeMap<VariableName, Merged<BundleValue>>> {
-        let declared = self.declared(false, |package| package.manifest.bundle.env.clone());
+        let declared = declared(&self.graph, false, |package| package.manifest.bundle.env.clone());
         Ok(run_env::merge(&declared, "[bundle.env]", |value| value.as_str().to_owned())?)
     }
 
@@ -393,34 +397,6 @@ impl Workspace {
         let set = if tests { &self.graph.test } else { &self.graph.build };
         let members = set.members.iter().zip(&self.graph.nodes);
         members.filter(|(member, _)| member.is_some()).map(|(_, node)| &node.package)
-    }
-
-    fn declared<T>(
-        &self,
-        tests: bool,
-        values: impl Fn(&Package) -> BTreeMap<VariableName, T>,
-    ) -> Vec<Declared<'_, T>> {
-        let set = if tests { &self.graph.test } else { &self.graph.build };
-        let nodes = set.members.iter().zip(&self.graph.nodes);
-        nodes
-            .map(|(member, node)| {
-                let package = &node.package;
-                let Some(member) = member else {
-                    let name = package.manifest.package.name.as_str();
-                    return Declared {
-                        package: name,
-                        values: BTreeMap::new(),
-                        dependencies: Vec::new(),
-                    };
-                };
-                let dev = if tests { member.dev_dependencies.as_slice() } else { &[] };
-                Declared {
-                    package: package.manifest.package.name.as_str(),
-                    values: values(package),
-                    dependencies: member.dependencies.iter().chain(dev).copied().collect(),
-                }
-            })
-            .collect()
     }
 
     /// Waits until no other command uses the build directory.
@@ -704,4 +680,46 @@ pub fn missing_target(package: &Package, what: &str, file: &str) -> String {
         package.manifest.package.name,
         brand::MANIFEST_FILE
     )
+}
+
+/// `[run.env]` of the packages of `graph` that the programs, or with `tests`
+/// the test programs, are built from, merged.
+pub fn declared_run_env(
+    graph: &Graph,
+    tests: bool,
+) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
+    let declared = declared(graph, tests, |package| {
+        let dir = package.root.to_string_lossy();
+        let env = &package.manifest.run.env;
+        env.iter().map(|(name, value)| (name.clone(), value.expand(&dir))).collect()
+    });
+    Ok(run_env::merge(&declared, "[run.env]", Clone::clone)?)
+}
+
+fn declared<T>(
+    graph: &Graph,
+    tests: bool,
+    values: impl Fn(&Package) -> BTreeMap<VariableName, T>,
+) -> Vec<Declared<'_, T>> {
+    let set = if tests { &graph.test } else { &graph.build };
+    let nodes = set.members.iter().zip(&graph.nodes);
+    nodes
+        .map(|(member, node)| {
+            let package = &node.package;
+            let Some(member) = member else {
+                let name = package.manifest.package.name.as_str();
+                return Declared {
+                    package: name,
+                    values: BTreeMap::new(),
+                    dependencies: Vec::new(),
+                };
+            };
+            let dev = if tests { member.dev_dependencies.as_slice() } else { &[] };
+            Declared {
+                package: package.manifest.package.name.as_str(),
+                values: values(package),
+                dependencies: member.dependencies.iter().chain(dev).copied().collect(),
+            }
+        })
+        .collect()
 }

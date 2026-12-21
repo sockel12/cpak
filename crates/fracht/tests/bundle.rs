@@ -414,9 +414,34 @@ fn programs_and_tests_get_run_env_the_shell_wins_and_no_build_step_sees_it() {
     let metadata = p.fracht("metadata").env("APP_HOME", "/mine").assert().success().stdout_json();
     let environment = &metadata["run-environment"];
     assert!(environment.get("APP_HOME").is_none(), "the shell's value wins: {environment}");
-    let metadata = p.fracht("metadata").assert().success().stdout_json();
-    assert_eq!(metadata["run-environment"]["APP_HOME"], p.root().display().to_string());
-    assert!(metadata["run-environment"].get("MOD_PATH").is_none(), "metadata reads no dependency");
+    let lockfile = std::fs::read_to_string(p.root().join("Fracht.lock")).unwrap();
+    let metadata = p.fracht("metadata").assert().success().stderr_lacks("warning").stdout_json();
+    let environment = &metadata["run-environment"];
+    assert_eq!(environment["APP_HOME"], p.root().display().to_string());
+    assert_eq!(environment["MOD_PATH"], module.display().to_string(), "as `fracht run` has it");
+    assert_eq!(std::fs::read_to_string(p.root().join("Fracht.lock")).unwrap(), lockfile);
+
+    let only_the_root = |p: &Project, reason: &str| {
+        let metadata = p
+            .fracht("metadata")
+            .assert()
+            .success()
+            .stderr_has(&format!(
+                "warning: {reason}\n  `run-environment` has the [run.env] of `app` only, not \
+                 that of its dependencies; run `fracht fetch` to have them"
+            ))
+            .stdout_json();
+        let environment = &metadata["run-environment"];
+        assert_eq!(environment["APP_HOME"], p.root().display().to_string());
+        assert!(environment.get("MOD_PATH").is_none(), "{environment}");
+    };
+    std::fs::remove_file(p.root().join("Fracht.lock")).unwrap();
+    only_the_root(&p, "Fracht.lock is missing");
+    assert!(!p.root().join("Fracht.lock").exists(), "metadata writes no lockfile");
+    std::fs::write(p.root().join("Fracht.lock"), &lockfile).unwrap();
+    let moved = p.root().with_file_name("mod-moved");
+    std::fs::rename(p.root().with_file_name("mod"), &moved).unwrap();
+    only_the_root(&p, "cannot read [..]/mod/Fracht.toml");
 }
 
 #[test]
