@@ -235,7 +235,7 @@ profile = "gcc11"
 | `conanfile` | string | required | A `conanfile.txt` or `conanfile.py`, relative to the package root. It is used as it is. |
 | `profile` | string | Conan's default | A Conan profile, by name or path, passed to Conan as written with `-pr`. A relative path is relative to the package root. An empty string is an error. |
 
-Only the root package's `[conan]` is used: the one of the package a command runs in. In a dependency the table is not used; for a path dependency `fracht build` notes it:
+Only the root package's `[conan]` is used: the one of the package a command runs in, or in a [workspace]({{< relref "reference/workspaces.md" >}}) that of its top. In a dependency the table is not used; for a path dependency `fracht build` notes it, once per command, naming the top's `Fracht.toml` in a workspace:
 
 ```text
 note: [conan] of package `low` is not used: only the [conan] of the package that a command runs in installs anything
@@ -440,7 +440,7 @@ warning: package `headers` is named in `shared` under [libraries], but it has no
   remove it from `shared`; what its headers call is linked as its dependencies are
 ```
 
-In a workspace the advice names the top's `Fracht.toml`, such as `add it to \`shared\` under [libraries] of /src/shop/Fracht.toml: shared = ["core", "text"]`. A name is warned about once per command, and only if it is a package of no member's build.
+In a workspace the advice names the top's `Fracht.toml`, such as `add it to \`shared\` under [libraries] of /src/shop/Fracht.toml: shared = ["core", "text"]`. A name counts as known when it is a package of any member's build, whether or not the command builds that member: a member that does not use `core` gets no warning about `core`. A name that no member's build has is warned about once per command, as `` `nosuch` under [libraries] is no package of any member of the workspace ``.
 
 `[libraries]` in a dependency is not used. For a path dependency `fracht build` notes it; for a member of a workspace it is the warning about tables that only the top sets instead:
 
