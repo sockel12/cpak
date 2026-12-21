@@ -1,9 +1,9 @@
 //! `[conan]`: fracht runs `conan install` when what it reads has changed,
 //! searches the `.pc` files it generated first, and starts programs and
-//! test programs with the run environment it generated.
+//! test programs with the run environment it generated, which /bin/sh reads.
 
 use fracht_testkit::fakecc::{self, Conan, Invocation, SHOWN_VARIABLES, Toolchain};
-use fracht_testkit::{Cmd, Project, project};
+use fracht_testkit::{Cmd, Project, machine, project};
 
 const PACKAGE: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n";
 const CONAN_1: &str = "1.66.0";
@@ -77,6 +77,9 @@ fn each_major_version_gets_its_command_line_and_its_files_are_used() {
 
 #[test]
 fn conan_runs_again_only_when_what_it_reads_changes() {
+    if !machine::shell() {
+        return;
+    }
     let p = app(WITH_ZLIB, ZLIB);
     let gcc = p.install(fakecc::gcc("13.2.0"));
     let conan = p.install_conan(fakecc::conan(CONAN_2));
@@ -222,6 +225,9 @@ fn conan_s_files_come_before_pkg_config_path() {
 
 #[test]
 fn a_layout_moves_the_generated_files_of_conan_2() {
+    if !machine::shell() {
+        return;
+    }
     let p = app(
         WITH_ZLIB,
         "[requires]\nzlib/1.3.1\n# layout: build/Release/generators\n# runenv: OUR_MODULE_PATH=/opt/modules\n",
@@ -237,6 +243,9 @@ fn a_layout_moves_the_generated_files_of_conan_2() {
 
 #[test]
 fn programs_and_tests_get_the_run_environment_and_the_build_does_not_need_it() {
+    if !machine::shell() {
+        return;
+    }
     let conanfile = "[requires]\nzlib/1.3.1\n\
                      # runenv: OUR_MODULE_PATH=/opt/modules\n# env: OUR_OLD_PATH=/opt/old\n";
     for (version, old_style) in [(CONAN_1, "/opt/old"), (CONAN_2, "<unset>")] {
@@ -283,6 +292,9 @@ fn offline_runs_no_conan_and_fetch_does() {
 
 #[test]
 fn doctor_and_metadata_show_the_install_and_the_run_environment() {
+    if !machine::shell() {
+        return;
+    }
     let p = app(WITH_ZLIB, "[requires]\nzlib/1.3.1\n# runenv: QT_PLUGIN_PATH=/qt/plugins\n");
     let gcc = p.install(fakecc::gcc("13.2.0"));
     let conan = p.install_conan(fakecc::conan(CONAN_2));
