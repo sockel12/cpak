@@ -20,6 +20,7 @@ pub mod generate;
 pub mod index;
 pub mod language;
 pub mod layout;
+pub mod libraries;
 pub mod license;
 pub mod locale;
 pub mod lockfile;

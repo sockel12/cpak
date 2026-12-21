@@ -157,6 +157,10 @@ const MANIFEST_TOP: &[KeyDoc] = &[
         "conan",
         "Has Conan install libraries for `[system-dependencies]` from a conanfile. Root package only.",
     ),
+    key(
+        "libraries",
+        "Which packages of the build are shared libraries instead of static ones. Root package only.",
+    ),
     key("build", "How the package itself is compiled."),
     key("exports", "What packages that depend on this one get, besides its headers and library."),
     key("source", "Makes the package a recipe for code downloaded from elsewhere."),
@@ -195,6 +199,21 @@ const PACKAGE: &[KeyDoc] = &[
         "upstream-version",
         "The upstream version of a recipe when it is not valid SemVer, such as `1.1.1w`.",
     ),
+    choice(
+        "library",
+        "How the package's code is built when `[libraries]` of the root package does not name it: `\"static\"`, the default, or `\"shared\"`.",
+        LIBRARY_KINDS,
+    ),
+];
+const LIBRARY_KINDS: Values = Values::Fixed(&["\"static\"", "\"shared\""]);
+const LIBRARIES: &[KeyDoc] = &[
+    choice(
+        "default",
+        "How the packages that neither list nor their own `library` name are built: `\"static\"`, the default, or `\"shared\"`.",
+        LIBRARY_KINDS,
+    ),
+    key("shared", "Packages built as shared libraries, `lib<name>.so`, such as `[\"geometry\"]`."),
+    key("static", "Packages built as static libraries even with `default = \"shared\"`."),
 ];
 const DEPENDENCY: &[KeyDoc] = &[
     key("version", "The versions accepted, such as `\"10.2\"`, `\"~1.8\"` or `\">=1.12, <2\"`."),
@@ -571,6 +590,12 @@ static TABLES: &[TableDoc] = &[
         Keys::Fixed(CONAN),
     ),
     manifest(
+        &["libraries"],
+        "libraries",
+        "Which packages the build makes shared libraries: those of `shared`, then those whose own `library` says so, then all with `default = \"shared\"`.",
+        Keys::Fixed(LIBRARIES),
+    ),
+    manifest(
         &["run"],
         "runenv",
         "What the programs and test programs that fracht starts get.",
@@ -875,7 +900,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 31);
+        assert_eq!(probed, 32);
     }
 
     #[test]
