@@ -361,7 +361,7 @@ error: packages `mod` and `other` both set `MOD_LEVEL` under [run.env], to diffe
 
 When a program starts, a variable that is already set in fracht's own environment keeps its value. Otherwise `[run.env]` wins over a variable of the same name in [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}) that Conan generated.
 
-[`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) lists the variables under `run-environment`, with the same rule that a variable set in the environment `fracht metadata` runs in is left out. It lists the `[run.env]` of the root package only: it reads `Fracht.toml`, files and `Fracht.lock`, not the manifests of dependencies.
+[`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) lists the variables under `run-environment`, with the same rule that a variable set in the environment `fracht metadata` runs in is left out. It merges the `[run.env]` of the dependencies as `fracht run` does if their sources are on the machine; otherwise it lists the root's alone and warns.
 
 ## [bundle]
 

@@ -27,7 +27,7 @@ This page lists what fracht does not do.
 - **Libraries opened with `dlopen` are bundled only if their files are copied** with [`[[bundle.copy]]`]({{< relref "reference/manifest.md#bundlecopy" >}}). The program finds a library that only such a file needs only through `LD_LIBRARY_PATH`, which `[bundle.env]` has to set.
 - **The variables of Conan's run environment are not carried into the bundle by themselves.** They point into Conan's cache; copy what they name and set them under [`[bundle.env]`]({{< relref "reference/manifest.md#bundleenv" >}}).
 - **A `${env:NAME}` that holds several directories copies from the first only.**
-- **`fracht metadata` reports the `[run.env]` of the root package only,** not those of dependencies.
+- **A library that only the shell's `LD_LIBRARY_PATH` finds is not bundled.** [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) looks in the run paths of the link, in `LD_LIBRARY_PATH` of the run environment that fracht computes and in the run paths of the libraries; a library found nowhere else is left to the machine and listed.
 - **The start script follows symbolic links with `readlink`,** which every Linux has but POSIX does not require.
 - **No `[target.'cfg(…)']` form of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) or [`[bundle]`]({{< relref "reference/manifest.md#bundle" >}}).**
 - **The licenses of bundled libraries are not checked.** Shipping a library such as Qt (LGPL) carries obligations that fracht does not check.
