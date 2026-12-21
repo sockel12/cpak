@@ -51,12 +51,19 @@ The workflows in `.github/workflows/` call the same commands as above.
 | `windows.yml` | push to a branch `windows/**`, by hand | Builds on Windows and runs the `fracht-core` tests, which may fail, and a lab of experiments; nothing in it blocks a merge |
 | `release.yml` | a tag `v<version>` | All checks, then archives for Linux (i686, x86_64, arm64) and macOS (Apple silicon, Intel) with checksums and a build attestation, as a draft release |
 
-To release: set the version in `Cargo.toml`, merge, then tag that commit
-`v<version>` and push the tag. The workflow refuses a tag that does not match
-the version. Publish the draft by hand once it looks right.
+To release: set the version in `Cargo.toml`, merge, then tag that commit on
+`main` `v<version>` and push the tag. The workflow refuses a tag on a commit
+that is not on `main`, and a tag that does not match the version. Publish the draft by hand once it looks right.
 
-Dependabot proposes updates of crates and actions every week. After a crate
-update, run `cargo xtask third-party` on its branch.
+Dependabot proposes updates of crates and actions every week, and of the
+build environment of the static binaries: the base images in `docker/`, pinned
+by digest, and `cargo-zigbuild` and `ziglang` in
+`docker/dist-requirements.txt`, pinned by version and hash. The Rust version
+of that build comes from `rust-toolchain.toml`, not from the image. After a
+crate update, run `cargo xtask third-party` on its branch. Images named in
+xtask's code, such as `i386/centos:6` in `xtask/src/centos6.rs`, are updated
+by hand. Builds and tests run with `--locked`: after changing a dependency,
+update `Cargo.lock` with a plain `cargo build` before `cargo xtask`.
 
 ## Rules
 

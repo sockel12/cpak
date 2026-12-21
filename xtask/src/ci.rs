@@ -3,8 +3,12 @@ use crate::third_party;
 
 pub fn run() -> Result<()> {
     shell::run(cargo().args(["fmt", "--all", "--check"]))?;
-    shell::run(cargo().args(["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))?;
-    shell::run(cargo().args(["test", "--workspace"]))?;
+    shell::run(
+        cargo()
+            .args(["clippy", "--workspace", "--all-targets", "--locked"])
+            .args(["--", "-D", "warnings"]),
+    )?;
+    shell::run(cargo().args(["test", "--workspace", "--locked"]))?;
     third_party::run(&["--check".to_owned()])?;
     if shell::on_path("cargo-deny") {
         shell::run(cargo().args(["deny", "check"]))?;
