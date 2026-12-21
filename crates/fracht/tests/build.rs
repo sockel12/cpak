@@ -117,6 +117,14 @@ fn second_build_does_nothing_and_a_changed_header_rebuilds_its_users() {
     assert_eq!(gcc.compiled_sources(), ["app.cpp", "main.cpp"]);
 }
 
+#[test]
+fn a_fake_compiler_installed_twice_still_runs() {
+    let p = package("app").build();
+    p.install(fakecc::gcc("13.2.0"));
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+}
+
 fn edited_while_compiling() -> fracht_testkit::Project {
     project()
         .file("Fracht.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n")
