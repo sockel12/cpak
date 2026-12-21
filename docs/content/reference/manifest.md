@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
+Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[libraries]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
 
 ## [package]
 
@@ -31,6 +31,7 @@ Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependenci
 | `description` | string | none | Free text. No command uses it yet. |
 | `license` | string | none | Free text, by convention an SPDX expression such as `MIT`. `fracht new` and `fracht init` write it. No other command uses it. |
 | `upstream-version` | string | none | The upstream version of a recipe when it is not valid SemVer, such as `1.1.1w`. No command uses it yet. |
+| `library` | string | `"static"` | How the package's own code is built when [`[libraries]`](#libraries) of the root package does not name it: `"static"` or `"shared"`. See [Shared libraries]({{< relref "guide/shared-libraries.md" >}}). |
 
 `cxx-std` is a string. A package that compiles a C++ file needs it: the sources of its library and programs and, for the package you build, its tests. fracht compiles the package and all its dependencies with the level of the `cxx-std` of the package you build, such as C++20. Packages that depend on it need at least this level. The dialect is each package's own: with `cxx-std = "gnu17"`, the package's C++ sources are compiled with `-std=gnu++<level>`, and other packages are not affected. Other spellings, such as `"gnu++17"` or `"c++17"`, are errors that name the right one.
 
@@ -329,6 +330,116 @@ Conan's `VirtualRunEnv` (and in Conan 1 `virtualenv`) write what the installed p
 error: cannot read the run environment that Conan generated: /bin/sh could not source /home/me/app/build/conan/conanrun.sh (exit status: 2):
 …
   run `fracht clean` to have Conan generate it again
+```
+
+## [libraries]
+
+Which packages of the build are shared libraries instead of static ones. Only the root package's table counts: that of the package a command runs in. To start, see [Shared libraries]({{< relref "guide/shared-libraries.md" >}}).
+
+```toml
+[libraries]
+default = "static"                     # "static" (default) or "shared"
+shared = ["ourmodule", "geometry"]     # built as lib<name>.so
+static = ["zlib"]                      # exceptions when default = "shared"
+```
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `default` | string | `"static"` | How a package that neither list names, and whose own [`library`](#package) says nothing, is built: `"static"` or `"shared"`. |
+| `shared` | list of package names | `[]` | Packages built as shared libraries. |
+| `static` | list of package names | `[]` | Packages built as static libraries, whatever their own `library` or `default` says. |
+
+A library of a package can also say how it wants to be built, in its own `[package]`:
+
+```toml
+[package]
+name = "plugin-api"
+version = "1.0.0"
+library = "shared"      # its default when the root says nothing
+```
+
+For each package of the build fracht takes, in this order: the root's `shared` or `static` list, if one names it; the package's own `library`; the root's `default`; else static. The built-in googletest is shared only if `shared` names it. `fracht tree` shows each shared package with the reason, and [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) lists `library` for the package and its dependencies.
+
+### What a shared package is
+
+- A shared package is `lib<name>.so.<major>`, such as `libgeometry.so.1` for version 1.4.2, in the `lib/` directory where its static library would be (see [Build output]({{< relref "reference/build-output.md" >}})). Below version 1.0.0, where a minor version breaks compatibility, it is `lib<name>.so.0.<minor>`, and below 0.1.0 `lib<name>.so.0.0.<patch>`. That name is also its soname, the name programs load it by, so there is one file and no symbolic link. On macOS it is `lib<name>.<major>.dylib` with the install name `@rpath/lib<name>.<major>.dylib`.
+- It holds every object of the package, not only those another package uses, and it is linked against what it depends on: other shared packages, the static libraries of packages it reaches through static packages only, its system dependencies and the exported `link-flags` and `system-libs` of these packages, with a run path to each directory of a shared library among them. On Linux it is linked with `-Wl,--no-undefined`, so that a symbol it needs and nothing provides is an error when the library is built, not when a program loads it; with a sanitizer (`-fsanitize…`) in the profile's `flags` or `link-flags` it is left out, because Clang links the runtimes of sanitizers into programs only.
+- Symbols have the default visibility: the sources need no export macros and no change.
+- A program or another shared library links the shared libraries of everything it depends on by path, in link order with the static ones, and gets a run path to their directories. `fracht run`, `fracht test` and a debugger start the program without `LD_LIBRARY_PATH`. The static libraries inside a shared library are not linked again.
+- Once any package of the build is shared, every package is compiled with `-fPIC`, because a static library may end up in a shared one. A package built from sources that cannot change then gets another directory below `build/<profile>/deps/`, so switching back and forth builds each form once.
+- A package [that CMake builds](#buildcmake) and that is shared is configured with `BUILD_SHARED_LIBS=ON`; with any shared package in the build, every CMake package gets `CMAKE_POSITION_INDEPENDENT_CODE=ON`. fracht then links `lib<name>.so` (`.dylib` on macOS) of each name in `libs` under [`[exports]`](#exports).
+- A package of headers only has nothing to build and stays as it is.
+
+[`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) copies the shared packages that a program loads into `lib/` of the bundle, under their sonames, as it does the shared libraries of the system.
+
+### What is refused
+
+A static package whose code two images of one program would link in. An image is a file that is loaded when the program runs: the program itself and each shared library. A static package goes into every image that reaches it through static packages only; in two, its code and its global variables would exist twice. fracht refuses that before compiling and names what to write:
+
+```text
+error: package `zlib` is a static library that both the programs of `app` and the shared library of `geometry` would link in, so its code and its global variables would exist twice in one running program
+  build `zlib` as a shared library too: add it to `shared` under [libraries]: shared = ["geometry", "zlib"]
+```
+
+Where `static` names the package, the advice is to remove it from `static` instead. The test programs are checked as well, with their dev-dependencies; the message then names the test programs of the package.
+
+A profile that links fully static, `link = "static"`, or with the static C++ runtime, `link = "static-runtime"`, together with a shared package:
+
+```text
+error: package `geometry` is built as a shared library (named in `shared` under [libraries]), but [profile.release] has `link = "static"`, and a fully static program loads no shared library
+  remove `geometry` from `shared` under [libraries], or set `link = "dynamic"` under [profile.release]
+```
+
+```text
+error: package `geometry` is built as a shared library (named in `shared` under [libraries]), but [profile.release] has `link = "static-runtime"`, which would give each shared library a C++ runtime of its own
+  remove `geometry` from `shared` under [libraries], or set `link = "dynamic"` under [profile.release]; `fracht bundle` then ships the C++ runtime with the program
+```
+
+The text in parentheses says why the package is shared: the root's `shared` list, the package's own `library`, or the root's `default`. The advice follows it: for the latter two it is to add the package to `static` under `[libraries]`.
+
+A target other than Linux and macOS:
+
+```text
+error: package `geometry` is built as a shared library (named in `shared` under [libraries]), but fracht builds shared libraries of packages for Linux and macOS only so far, and this build is for x86_64-w64-mingw32
+  remove `geometry` from `shared` under [libraries]
+```
+
+The same name in both lists is an error when the manifest is read:
+
+```text
+`zlib` is in both `shared` and `static` under [libraries]; a package is built one way, so remove it from one of the lists
+```
+
+A shared package that CMake builds, whose project builds a static library anyway:
+
+```text
+error: package `greet` is built as a shared library, but its CMake project installed libgreet.a and no libgreet.so: it builds a static library even with BUILD_SHARED_LIBS on
+  add `greet` to `static` under [libraries], or have its CMakeLists.txt build `greet` with add_library(greet SHARED …) or without a type
+```
+
+A static library of the system that was not compiled with `-fPIC` cannot go into a shared library. The linker says so, and fracht shows its message under the failed step, such as `relocation R_X86_64_PC32 against symbol … can not be used when making a shared object; recompile with -fPIC`. Have that library built position-independent, or use its shared form.
+
+### What is only warned about
+
+A name in `shared` or `static` that is no package of the build, because it is misspelt, or because a feature or a [`[target]`](#target) table leaves the package out of this build:
+
+```text
+warning: `geometri` under [libraries] is no package of this build, so it changes nothing
+  correct the name; a package that a feature or a [target] table leaves out is not built
+```
+
+A package of headers only in `shared`:
+
+```text
+warning: package `headers` is named in `shared` under [libraries], but it has no code of its own, only headers, so it stays a package of headers
+  remove it from `shared`; what its headers call is linked as its dependencies are
+```
+
+`[libraries]` in a dependency is not used. For a path dependency `fracht build` notes it:
+
+```text
+note: [libraries] of package `geometry` is not used: only the [libraries] of the package that a command runs in decides
+  name the packages in the [libraries] of `app`, or give `geometry` its own `library = "shared"` under [package]
 ```
 
 ## [run.env]
@@ -806,7 +917,7 @@ What dependents get besides headers and library.
 | `flags` | list of strings | `[]` | Compiler flags for this package and everything that depends on it, directly or through other packages. Takes placeholders. |
 | `link-flags` | list of strings | `[]` | Linker flags for every program and test program that contains this package. Takes placeholders. |
 | `system-libs` | list of strings | `[]` | System libraries to link, as `-l<name>`. `"pthread"` becomes `-pthread` for compiling and linking. |
-| `libs` | list of strings | `[]` | CMake builds only, an error otherwise. The static libraries the build installs into `lib/`, without `lib` and `.a`, in link order. A name that is empty, starts with `-`, or contains whitespace, `/`, `\` or `..` is an error. |
+| `libs` | list of strings | `[]` | CMake builds only, an error otherwise. The libraries the build installs into `lib/`, without `lib` and `.a` (or `.so`, `.dylib` for a [shared](#libraries) package), in link order. A name that is empty, starts with `-`, or contains whitespace, `/`, `\` or `..` is an error. |
 | `include-dirs` | list of strings | `["include"]` | CMake builds only, an error otherwise. Include directories below the install prefix. They must lie below it, as paths in `[build]` must lie inside the package. |
 
 ```toml
@@ -821,7 +932,7 @@ fracht passes `flags` and `link-flags` to the compiler as written, one entry per
 
 A compile command gets the exported flags of the package's dependencies, deepest dependency first, then the package's own `exports.flags`, then its `[build] flags`. The later flag wins where two contradict each other, so a package can override what it inherits. The whole order is under [Order of flags](#order-of-flags).
 
-A link command lists the objects and the static libraries of the program's packages, each package before its dependencies. The exported `link-flags` follow, in the same order of packages, each package's list once. Then come the profile's `link-flags`, the root's `[build] link-flags`, the flags of the profile's `link` setting and the `system-libs` as `-l<name>`. The `system-libs` keep the order they are written in, and the packages come in the same order as their libraries, each before its dependencies. A library that several packages name is linked once, at its last place, so that it follows every library that needs it: write `["ssl", "crypto"]`, not the other way round. Two packages that export the same flags both have them on the command line.
+A link command lists the objects and the libraries of the program's packages, each package before its dependencies; a [shared library](#libraries) stands for the static libraries inside it. The exported `link-flags` follow, in the same order of packages, each package's list once. Then come the profile's `link-flags`, the root's `[build] link-flags`, the flags of the profile's `link` setting and the `system-libs` as `-l<name>`. The `system-libs` keep the order they are written in, and the packages come in the same order as their libraries, each before its dependencies. A library that several packages name is linked once, at its last place, so that it follows every library that needs it: write `["ssl", "crypto"]`, not the other way round. Two packages that export the same flags both have them on the command line.
 
 The exports of a `[dev-dependencies]` package apply only to compiling and linking the tests.
 

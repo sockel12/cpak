@@ -200,7 +200,7 @@ system-libs = ["ws2_32", "crypt32"]
 
 `[exports]` tells fracht what the install produced:
 
-- `libs` names the static libraries in link order, without `lib` and `.a`. They must match what the project installs. An empty list is allowed for a library of headers only. If the install puts a static library into `lib/` that `libs` does not name, nothing links it, and fracht warns after each CMake build of the package:
+- `libs` names the libraries in link order, without `lib` and `.a`; for a [shared]({{< relref "reference/manifest.md#libraries" >}}) package fracht links `lib<name>.so` (`.dylib` on macOS) of each instead. They must match what the project installs. An empty list is allowed for a library of headers only. If the install puts a static library into `lib/` that `libs` does not name, nothing links it, and fracht warns after each CMake build of the package:
 
   ```text
   warning: package `greet` installed libgreet.a, which `libs` under [exports] does not name, so nothing links it
@@ -222,7 +222,9 @@ system-libs = ["ws2_32", "crypt32"]
 | `CMAKE_C_FLAGS_RELEASE`, `CMAKE_CXX_FLAGS_RELEASE` | The flags of the profile: `-O0 -g` for dev, `-O2 -DNDEBUG` for release, followed by the profile's `defines` as `-D<define>` and its `flags`. |
 | `CMAKE_EXE_LINKER_FLAGS_RELEASE`, `CMAKE_SHARED_LINKER_FLAGS_RELEASE`, `CMAKE_MODULE_LINKER_FLAGS_RELEASE` | The profile's `link-flags`, if there are any, for what the project links itself. |
 | `CMAKE_INSTALL_LIBDIR` | `lib` |
-| `BUILD_SHARED_LIBS` | `OFF` |
+| `BUILD_SHARED_LIBS` | `OFF`, or `ON` for a package that [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) makes shared |
+| `CMAKE_POSITION_INDEPENDENT_CODE` | `ON` if any package of the build is shared, else not set. An option may set it. |
+| `CMAKE_INSTALL_RPATH_USE_LINK_PATH` | `ON` for a shared package, so that its installed libraries find the shared libraries they link. An option may set it. |
 | `BUILD_TESTING` | `OFF` |
 | `FETCHCONTENT_FULLY_DISCONNECTED` | `ON` |
 
@@ -289,7 +291,7 @@ CMake steps run one at a time. `-j N` sets `CMAKE_BUILD_PARALLEL_LEVEL`, which C
 
 - A CMake build runs the upstream project's own code with your permissions; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
 - Only `.tar.gz` archives, and no patches.
-- Only static libraries are used.
+- Only static libraries are used, unless [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) of the root package makes the package shared; then only shared ones.
 - The names in `exports.libs` must match the installed libraries. fracht does not discover them.
 - fracht does not control a CMake project's tests and options beyond the table above. Switch them off with `options`.
 
