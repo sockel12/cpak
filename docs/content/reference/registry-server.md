@@ -70,7 +70,15 @@ The server rewrites `index/config.json` at every start from `--base-url`:
 }
 ```
 
-Writes go through a temporary file and a rename. Back up the directory as it is.
+Writes go through a temporary file and a rename. A temporary file has a name that cannot be guessed, starting with `.` and ending in `.tmp`, and it is always created new, never written through a link. At start, the server removes such files that an interrupted write left behind. Back up the directory as it is.
+
+The server refuses to start if other users can write to the data directory or to a directory in it, because they could replace files with links or change what the registry serves:
+
+```console
+error: other users can write to `/var/lib/fracht-registry` (mode 775), so they could change what the registry serves; take that away with `chmod go-w /var/lib/fracht-registry`
+```
+
+The directories the server creates itself are never writable by group or others, whatever the umask.
 
 ## Use it
 

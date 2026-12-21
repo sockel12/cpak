@@ -1,10 +1,14 @@
 //! The registry's files: `index/` laid out as clients expect it and
 //! `archives/{name}/{version}/{name}-{version}.fracht`.
 
-use std::fs::{self, File};
+use std::collections::hash_map::RandomState;
+use std::fs::{self, File, OpenOptions};
+use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use fracht_core::index::{
     ChangeState, IndexChange, IndexEntry, IndexError, IndexFile, index_path, is_same_name,
@@ -51,17 +55,30 @@ pub enum StorageError {
     Io { action: &'static str, path: PathBuf, source: io::Error },
     #[error("the index file `{}` is damaged: {source}", path.display())]
     DamagedIndex { path: PathBuf, source: IndexError },
+    #[error(
+        "other users can write to `{0}` (mode {mode:o}), so they could change what the registry \
+         serves; take that away with `chmod go-w {0}`",
+        path.display()
+    )]
+    WritableByOthers { path: PathBuf, mode: u32 },
 }
 
 impl Storage {
+    /// Refuses a data directory that other users can write to, and removes
+    /// what interrupted writes left behind.
     pub fn open(data_dir: &Path) -> Result<Self, StorageError> {
         let storage = Self {
             index_dir: data_dir.join("index"),
             archive_dir: data_dir.join("archives"),
             write_lock: Mutex::new(()),
         };
+        create_dir(data_dir)?;
+        let metadata = fs::metadata(data_dir).map_err(io_error("inspect", data_dir))?;
+        check_not_writable_by_others(data_dir, &metadata)?;
         create_dir(&storage.index_dir)?;
         create_dir(&storage.archive_dir)?;
+        tidy(&storage.index_dir)?;
+        tidy(&storage.archive_dir)?;
         Ok(storage)
     }
 
@@ -198,7 +215,64 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Stor
 }
 
 fn create_dir(dir: &Path) -> Result<(), StorageError> {
-    fs::create_dir_all(dir).map_err(io_error("create the directory", dir))
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
+    builder.create(dir).map_err(io_error("create the directory", dir))
+}
+
+#[cfg(unix)]
+fn check_not_writable_by_others(dir: &Path, metadata: &fs::Metadata) -> Result<(), StorageError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = metadata.permissions().mode() & 0o7777;
+    if mode & 0o022 == 0 {
+        Ok(())
+    } else {
+        Err(StorageError::WritableByOthers { path: dir.to_owned(), mode })
+    }
+}
+
+#[cfg(not(unix))]
+fn check_not_writable_by_others(_: &Path, _: &fs::Metadata) -> Result<(), StorageError> {
+    Ok(())
+}
+
+/// Checks every directory below `dir` and removes temporary files. Links
+/// are not followed.
+fn tidy(dir: &Path) -> Result<(), StorageError> {
+    let metadata = fs::symlink_metadata(dir).map_err(io_error("inspect", dir))?;
+    check_not_writable_by_others(dir, &metadata)?;
+    for entry in fs::read_dir(dir).map_err(io_error("list", dir))? {
+        let entry = entry.map_err(io_error("list", dir))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(io_error("inspect", &path))?;
+        if kind.is_dir() {
+            tidy(&path)?;
+        } else if is_temporary(&entry.file_name().to_string_lossy()) {
+            fs::remove_file(&path).map_err(io_error("remove", &path))?;
+        }
+    }
+    Ok(())
+}
+
+/// No package name or archive starts with a dot, so such a name can never be requested.
+fn is_temporary(file_name: &str) -> bool {
+    file_name.starts_with('.') && file_name.ends_with(".tmp")
+}
+
+/// `.{file_name}.{random}.tmp`: unguessable, so nobody can put a link in
+/// its place beforehand.
+fn temporary_name(file_name: &str) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    hasher.write_u32(std::process::id());
+    if let Ok(since) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+        hasher.write_u128(since.as_nanos());
+    }
+    format!(".{file_name}.{:016x}.tmp", hasher.finish())
 }
 
 fn open(path: &Path) -> Result<Option<StoredFile>, StorageError> {
@@ -227,18 +301,21 @@ fn write_index(index_file: &Path, index: &str) -> Result<(), StorageError> {
 }
 
 /// Readers see the old file or the new one, never a partial one. The
-/// temporary name starts with a dot, which no package name or archive does,
-/// so it can never be requested.
+/// temporary file is created anew, never opened through a link.
 fn write_atomically(dir: &Path, file_name: &str, contents: &[u8]) -> Result<(), StorageError> {
     create_dir(dir)?;
     let target = dir.join(file_name);
-    let temporary = dir.join(format!(".{file_name}.tmp"));
+    let temporary = dir.join(temporary_name(file_name));
 
-    let written = File::create(&temporary).and_then(|mut file| {
-        file.write_all(contents)?;
-        file.sync_all()
-    });
-    written.map_err(io_error("write", &temporary))?;
+    let written =
+        OpenOptions::new().write(true).create_new(true).open(&temporary).and_then(|mut file| {
+            file.write_all(contents)?;
+            file.sync_all()
+        });
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(io_error("write", &temporary)(error));
+    }
     fs::rename(&temporary, &target).map_err(io_error("replace", &target))
 }
 
@@ -447,6 +524,88 @@ mod tests {
                 root.join("index/de/mo/demo"),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_a_temporary_file_used_to_go_is_not_written_through() {
+        let dir = TestDir::new();
+        let storage = Storage::open(dir.path()).unwrap();
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "untouched").unwrap();
+        let version_dir = dir.path().join("archives/demo/1.0.0");
+        fs::create_dir_all(&version_dir).unwrap();
+        fs::create_dir_all(dir.path().join("index/de/mo")).unwrap();
+        std::os::unix::fs::symlink(&victim, version_dir.join(".demo-1.0.0.fracht.tmp")).unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("index/de/mo/.demo.tmp")).unwrap();
+
+        storage.publish(&entry("demo", "1.0.0", b"a"), b"a").unwrap();
+
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched");
+        assert_eq!(fs::read(version_dir.join("demo-1.0.0.fracht")).unwrap(), b"a");
+    }
+
+    #[test]
+    fn temporary_names_cannot_be_guessed() {
+        let first = temporary_name("demo");
+        let second = temporary_name("demo");
+        assert_ne!(first, second);
+        assert!(first.starts_with(".demo.") && first.ends_with(".tmp"), "{first}");
+        assert!(first.len() >= ".demo..tmp".len() + 16, "{first}");
+    }
+
+    #[test]
+    fn leftovers_of_an_interrupted_write_are_removed_at_the_start() {
+        let dir = TestDir::new();
+        let version_dir = dir.path().join("archives/demo/1.0.0");
+        fs::create_dir_all(&version_dir).unwrap();
+        fs::create_dir_all(dir.path().join("index/de/mo")).unwrap();
+        let leftovers = [
+            version_dir.join(".demo-1.0.0.fracht.0123456789abcdef.tmp"),
+            dir.path().join("index/de/mo/.demo.tmp"),
+            dir.path().join("index/.config.json.fedcba9876543210.tmp"),
+        ];
+        for leftover in &leftovers {
+            fs::write(leftover, "partial").unwrap();
+        }
+        let kept = dir.path().join("index/de/mo/demo");
+        fs::write(&kept, "").unwrap();
+
+        Storage::open(dir.path()).unwrap();
+
+        for leftover in &leftovers {
+            assert!(!leftover.exists(), "{}", leftover.display());
+        }
+        assert!(kept.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_directory_that_others_can_write_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let data = dir.path().join("data");
+        let deeper = data.join("archives/demo");
+        fs::create_dir_all(&deeper).unwrap();
+        for (open, mode) in [(&data, 0o775), (&data, 0o757), (&deeper, 0o777)] {
+            for path in [&data, &deeper] {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            fs::set_permissions(open, fs::Permissions::from_mode(mode)).unwrap();
+
+            let error = Storage::open(&data).err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "other users can write to `{0}` (mode {mode:o}), so they could change \
+                     what the registry serves; take that away with `chmod go-w {0}`",
+                    open.display()
+                )
+            );
+        }
+        fs::set_permissions(&deeper, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Storage::open(&data).is_ok());
     }
 
     #[test]

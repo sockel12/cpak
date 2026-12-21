@@ -191,3 +191,24 @@ fn settings_that_cannot_work_stop_the_server_from_starting() {
         .unwrap();
     assert!(failure(&output).contains("cannot listen on `not-an-address`"));
 }
+
+#[cfg(unix)]
+#[test]
+fn data_directory_that_other_users_can_write_to_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let data = dir.path().join("data");
+    fs::create_dir(&data).unwrap();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o777)).unwrap();
+
+    let output = binary(&dir, &["--base-url", "http://registry.test"]).output().unwrap();
+    assert_eq!(
+        failure(&output),
+        format!(
+            "error: other users can write to `{0}` (mode 777), so they could change what the \
+             registry serves; take that away with `chmod go-w {0}`\n",
+            data.display()
+        )
+    );
+}
