@@ -11,6 +11,17 @@ impl RelativePath {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// `include`, the public include directory unless a manifest names others.
+    pub fn include_dir() -> Self {
+        Self(crate::layout::INCLUDE_DIR.to_owned())
+    }
+}
+
+impl PartialEq<&str> for RelativePath {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
 }
 
 impl AsRef<str> for RelativePath {
@@ -55,7 +66,16 @@ mod tests {
             let source_dir =
                 format!("[build]\nsystem = \"cmake\"\n[build.cmake]\nsource-dir = \"{path}\"\n");
             let exclude = format!("[build]\nexclude = [\"{path}\"]\n");
-            for extra in [source_dir, exclude] {
+            let list = |table: &str, key: &str| format!("{table}\n{key} = [\"a.c\", \"{path}\"]\n");
+            for extra in [
+                source_dir,
+                exclude,
+                list("[build]", "sources"),
+                list("[build]", "include-dirs"),
+                list("[build]", "private-include-dirs"),
+                list("[exports]", "include-dirs"),
+                list("[target.'cfg(unix)'.build]", "sources"),
+            ] {
                 let error = parse_with(&extra).unwrap_err().to_string();
                 assert!(error.contains(reason) && error.contains("line "), "{error}");
             }

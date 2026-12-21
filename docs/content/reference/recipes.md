@@ -22,7 +22,7 @@ strip-prefix = "tiny-1.0"
 - `strip-prefix` names the leading directory to remove. Without it, a single wrapping directory is removed. With it, every file must lie below that directory.
 - Links to files inside the archive become copies. Other links and special files are left out.
 - The code is unpacked once into `~/.fracht/src/upstream/` and never changed.
-- A [mirror]({{< relref "reference/configuration.md" >}}) may rewrite the URL. `file://` URLs work.
+- A [mirror]({{< relref "reference/configuration.md" >}}) may rewrite the URL. `file://` URLs and paths work, but not in a recipe that comes from a registry on the network: its code comes from the network too. Such a recipe stops with an error that names the URL and the registry.
 - If a directory `upstream/` sits next to the recipe's `Fracht.toml`, fracht uses it instead of downloading. Keep the `[source]` table. Use this while writing a recipe. `upstream/` is never part of a published archive.
 
 The published archive of a recipe holds only its `Fracht.toml` and the top-level `LICENSE*`, `COPYING*`, `NOTICE*` and `README*` files. Recipes cannot patch the upstream code.
@@ -64,7 +64,7 @@ sources = ["src/**/*.c"]
 exclude = ["src/win32/*.c"]
 ```
 
-`include-dirs` are the directories dependents get on their include path. The default is `include`. `private-include-dirs` are used only to build the recipe. Both are relative to the unpacked code, and `"."` is its root. `defines`, `flags` and `link-flags` work as in [the manifest]({{< relref "reference/manifest.md" >}}).
+`include-dirs` are the directories dependents get on their include path. The default is `include`. `private-include-dirs` are used only to build the recipe. Both are relative to the unpacked code, and `"."` is its root. Like `sources`, they must lie inside it: an absolute path or `..` is an error. `defines`, `flags` and `link-flags` work as in [the manifest]({{< relref "reference/manifest.md" >}}).
 
 `c-std` is required if the recipe compiles C, `cxx-std` if it compiles C++. `cxx-std` is the oldest standard the upstream code builds with. It is a minimum: the recipe is compiled with the standard of the package you build, which must be at least this one. A recipe without `sources` and without `system = "cmake"` provides headers only. Nothing of it is compiled, so `defines`, `flags`, `link-flags` and `private-include-dirs` under `[build]` would have no effect and are an error; put what users need into `[exports]`. A recipe has no programs, so `[build] link-flags` is an error in any recipe.
 

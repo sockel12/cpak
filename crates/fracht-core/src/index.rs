@@ -11,8 +11,7 @@ use crate::feature::{FeatureSet, Features};
 use crate::language;
 use crate::layout::{self, Sources};
 use crate::manifest::{DependencySource, Manifest};
-use crate::name::PackageName;
-use crate::settings::DEFAULT_REGISTRY;
+use crate::name::{PackageName, RegistryName};
 use crate::version::{Version, VersionReq};
 
 /// `config.json` at the index root.
@@ -116,7 +115,7 @@ pub struct IndexDependency {
     pub req: VersionReq,
     /// Name of another registry; absent means the one this entry is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registry: Option<String>,
+    pub registry: Option<RegistryName>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
     #[serde(default, skip_serializing_if = "FeatureSet::is_empty")]
@@ -194,10 +193,10 @@ impl IndexEntry {
     /// registry of its own comes from `default` for its author, but from
     /// `registry` for whoever reads the line, so it gets the name written out;
     /// a dependency from `registry` itself names none.
-    pub fn published_to(mut self, registry: &str) -> Self {
+    pub fn published_to(mut self, registry: &RegistryName) -> Self {
         for dependency in &mut self.deps {
-            let source = dependency.registry.take().unwrap_or_else(|| DEFAULT_REGISTRY.to_owned());
-            dependency.registry = (source != registry).then_some(source);
+            let source = dependency.registry.take().unwrap_or_else(RegistryName::default_registry);
+            dependency.registry = (source != *registry).then_some(source);
         }
         self
     }
@@ -643,15 +642,19 @@ mod tests {
         .unwrap();
         let entry = IndexEntry::from_manifest(&manifest, &[], Sha256::of(b"x")).unwrap();
         let registries = |entry: &IndexEntry| -> Vec<Option<String>> {
-            entry.deps.iter().map(|dependency| dependency.registry.clone()).collect()
+            entry
+                .deps
+                .iter()
+                .map(|dependency| dependency.registry.clone().map(String::from))
+                .collect()
         };
 
-        let company = entry.clone().published_to("company");
+        let company = entry.clone().published_to(&"company".parse().unwrap());
         assert_eq!(
             registries(&company),
             [Some("default".to_owned()), Some("vendor".to_owned()), None]
         );
-        let default = entry.published_to("default");
+        let default = entry.published_to(&RegistryName::default_registry());
         assert_eq!(
             registries(&default),
             [None, Some("vendor".to_owned()), Some("company".to_owned())]
@@ -741,6 +744,20 @@ mod tests {
         assert_eq!(
             file.to_text(),
             format!("{}\n{newer}\n{}\n{}\n", yanked.to_line(), last.to_line(), added.to_line())
+        );
+    }
+
+    #[test]
+    fn a_line_whose_dependency_names_an_invalid_registry_is_invalid() {
+        let line = format!(
+            "{{\"name\":\"a\",\"vers\":\"1.0.0\",\"sha256\":\"{}\",\
+             \"deps\":[{{\"name\":\"b\",\"req\":\"^1\",\"registry\":\"../x\"}}]}}\n",
+            "a".repeat(64)
+        );
+        let error = parse_index(&line).unwrap_err().to_string();
+        assert!(
+            error.contains("line 1") && error.contains("invalid registry name `../x`"),
+            "{error}"
         );
     }
 

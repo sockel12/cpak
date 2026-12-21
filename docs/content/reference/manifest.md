@@ -107,7 +107,7 @@ Controls how a package is compiled. Every key is optional.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `system` | `"native"` or `"cmake"` | `"native"` | `"cmake"` builds the package with CMake. |
-| `sources` | list of strings | none | Source files, relative to the package or, for a recipe, to the downloaded code. Entries may contain `*` and `**`. Setting it ends the fixed layout. |
+| `sources` | list of strings | none | Source files, relative to the package or, for a recipe, to the downloaded code. Entries may contain `*` and `**`. Setting it ends the fixed layout. An empty entry, an absolute path, a path with `\` or one that leaves the package through `..` is an error, here and in `exclude`, `include-dirs` and `private-include-dirs`. |
 | `exclude` | list of strings | `[]` | Source files not to compile, as paths or patterns like those of `sources`. Applies to the fixed layout and to `sources`. Not for `system = "cmake"`. |
 | `include-dirs` | list of strings | `["include"]` | Public include directories that dependents get. Only for a package that names its `sources`, and for a recipe. |
 | `private-include-dirs` | list of strings | `[]` | Include directories used only to compile this package. Only for a package that names its `sources`, and for a recipe that does. |
@@ -319,8 +319,8 @@ What dependents get besides headers and library.
 | `flags` | list of strings | `[]` | Compiler flags for this package and everything that depends on it, directly or through other packages. Takes placeholders. |
 | `link-flags` | list of strings | `[]` | Linker flags for every program and test program that contains this package. Takes placeholders. |
 | `system-libs` | list of strings | `[]` | System libraries to link, as `-l<name>`. `"pthread"` becomes `-pthread` for compiling and linking. |
-| `libs` | list of strings | `[]` | CMake builds only, an error otherwise. The static libraries the build installs into `lib/`, without `lib` and `.a`, in link order. |
-| `include-dirs` | list of strings | `["include"]` | CMake builds only, an error otherwise. Include directories below the install prefix. |
+| `libs` | list of strings | `[]` | CMake builds only, an error otherwise. The static libraries the build installs into `lib/`, without `lib` and `.a`, in link order. A name that is empty, starts with `-`, or contains whitespace, `/`, `\` or `..` is an error. |
+| `include-dirs` | list of strings | `["include"]` | CMake builds only, an error otherwise. Include directories below the install prefix. They must lie below it, as paths in `[build]` must lie inside the package. |
 
 ```toml
 [exports]

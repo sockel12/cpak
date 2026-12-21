@@ -6,7 +6,7 @@ use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{
     self, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
 };
-use fracht_core::name::{PackageName, package_id};
+use fracht_core::name::{PackageName, RegistryName, package_id};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
 use fracht_ops::fsx;
@@ -48,7 +48,7 @@ pub struct AddArgs {
     dev: bool,
     /// Take the package from this registry instead of the default one
     #[arg(long, value_name = "NAME")]
-    registry: Option<String>,
+    registry: Option<RegistryName>,
     /// Take the package from a directory
     #[arg(long, value_name = "DIR", conflicts_with_all = ["git", "url", "registry"])]
     path: Option<String>,
@@ -217,10 +217,11 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
             let requirement = match requirement {
                 Some(requirement) => requirement,
                 None => {
-                    let session = workspace::open_session(Some(&root.root), &args.network)?;
+                    let session =
+                        workspace::open_session(context, Some(&root.root), &args.network)?;
                     workspace::warn_about_withheld_credentials(context, &session);
                     let standard = root.manifest.package.cxx_std.map(|std| std.level);
-                    let offered = graph::offered(&session, &name, args.registry.as_deref())?;
+                    let offered = graph::offered(&session, &name, args.registry.as_ref())?;
                     let usable = offered.iter().filter(|candidate| {
                         !candidate.yanked
                             && fracht_core::resolve::fits(candidate.cxx_std, standard)
@@ -228,7 +229,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
                     });
                     let newest: Option<&Version> = usable.map(|candidate| &candidate.version).max();
                     let unconfigured = (args.registry.is_none()
-                        && session.registry(DEFAULT_REGISTRY).is_none())
+                        && session.registry(&RegistryName::default_registry()).is_none())
                     .then(|| session.home.settings_file());
                     newest.map(Version::to_string).ok_or_else(|| {
                         no_version(&name, offered.len(), standard, unconfigured.as_deref())
@@ -238,7 +239,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
             match &args.registry {
                 Some(registry) => NewDependency::Table(vec![
                     ("version", requirement.into()),
-                    ("registry", registry.clone().into()),
+                    ("registry", registry.to_string().into()),
                 ]),
                 None => NewDependency::Requirement(requirement),
             }
@@ -364,7 +365,7 @@ struct Locked {
 impl Locked {
     fn new(name: &PackageName, version: &Version, source: Option<&LockedSource>) -> Self {
         let source = match source {
-            Some(LockedSource::Git(git)) => git.commit.chars().take(7).collect(),
+            Some(LockedSource::Git(git)) => git.commit.abbreviated(7).to_owned(),
             Some(source) => source.to_string(),
             None => "path".to_owned(),
         };
@@ -449,7 +450,7 @@ fn render(graph: &Graph) -> String {
             Origin::Registry(registry) => format!(" ({registry})"),
             Origin::Url(url) => format!(" ({url})"),
             Origin::Git(GitSource { url, commit, .. }) => {
-                format!(" ({url}#{})", &commit[..commit.len().min(10)])
+                format!(" ({url}#{})", commit.abbreviated(10))
             }
             Origin::Vendored(_) => format!(" ({VENDOR_DIR})"),
         };

@@ -40,24 +40,28 @@ impl FromStr for PackageName {
     type Err = InvalidName;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        let reason = if name.is_empty() {
-            Some("it is empty")
-        } else if name.len() > MAX_LENGTH {
-            Some("it is longer than 64 characters")
-        } else if !name.starts_with(|first: char| first.is_ascii_lowercase()) {
-            Some("it must start with a lowercase letter from `a` to `z`")
-        } else if !name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c))
-        {
-            Some("only lowercase ASCII letters, digits, `-` and `_` are allowed")
-        } else {
-            None
-        };
-        match reason {
+        match problem(name) {
             Some(reason) => Err(InvalidName { name: name.to_owned(), reason }),
             None => Ok(Self(name.to_owned())),
         }
+    }
+}
+
+/// Why `name` is no package or registry name, if it is none.
+fn problem(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("it is empty")
+    } else if name.len() > MAX_LENGTH {
+        Some("it is longer than 64 characters")
+    } else if !name.starts_with(|first: char| first.is_ascii_lowercase()) {
+        Some("it must start with a lowercase letter from `a` to `z`")
+    } else if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c))
+    {
+        Some("only lowercase ASCII letters, digits, `-` and `_` are allowed")
+    } else {
+        None
     }
 }
 
@@ -76,6 +80,73 @@ impl From<PackageName> for String {
 }
 
 impl fmt::Display for PackageName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The name of a registry, as `[registries.NAME]` and `registry = "NAME"`
+/// spell it, with the rules of package names: it names directories in the home.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RegistryName(String);
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("invalid registry name `{name}`: {reason}")]
+pub struct InvalidRegistryName {
+    name: String,
+    reason: &'static str,
+}
+
+impl RegistryName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The registry of a dependency that names none.
+    pub fn default_registry() -> Self {
+        Self(crate::settings::DEFAULT_REGISTRY.to_owned())
+    }
+}
+
+impl FromStr for RegistryName {
+    type Err = InvalidRegistryName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match problem(name) {
+            Some(reason) => Err(InvalidRegistryName { name: name.to_owned(), reason }),
+            None => Ok(Self(name.to_owned())),
+        }
+    }
+}
+
+impl TryFrom<String> for RegistryName {
+    type Error = InvalidRegistryName;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        name.parse()
+    }
+}
+
+impl From<RegistryName> for String {
+    fn from(name: RegistryName) -> Self {
+        name.0
+    }
+}
+
+impl std::borrow::Borrow<str> for RegistryName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<&str> for RegistryName {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl fmt::Display for RegistryName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -125,6 +196,48 @@ impl TryFrom<String> for SystemLib {
     }
 }
 
+/// A library that a CMake build installs, as `[exports] libs` names it:
+/// `greet` for `libgreet.a` in the install prefix.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct LibName(String);
+
+impl LibName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<&str> for LibName {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl TryFrom<String> for LibName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let problem = if name.is_empty() {
+            "is empty"
+        } else if name.chars().any(char::is_whitespace) {
+            "contains whitespace"
+        } else if name.starts_with('-') {
+            "starts with `-`"
+        } else if name.contains(['/', '\\']) {
+            "contains a path separator"
+        } else if name.contains("..") {
+            "contains `..`"
+        } else {
+            return Ok(Self(name));
+        };
+        Err(format!(
+            "the entry {name:?} of `exports.libs` {problem}; it takes the names of the libraries \
+             that the CMake build installs, such as \"greet\" for libgreet.a"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,9 +267,50 @@ mod tests {
     }
 
     #[test]
+    fn registry_names_follow_the_rules_of_package_names() {
+        for name in ["default", "company", "my-corp", "corp_2"] {
+            assert_eq!(name.parse::<RegistryName>().unwrap().as_str(), name);
+        }
+        for name in ["", "Company", "../x", "a/b", "a.b", "-x", &"a".repeat(65)] {
+            assert!(name.parse::<RegistryName>().is_err(), "{name}");
+        }
+        assert_eq!(
+            "../x".parse::<RegistryName>().unwrap_err().to_string(),
+            "invalid registry name `../x`: it must start with a lowercase letter from `a` to `z`"
+        );
+        assert_eq!(RegistryName::default_registry().as_str(), "default");
+    }
+
+    #[test]
     fn identifier_is_valid_in_cxx() {
         let name: PackageName = "yaml-cpp".parse().unwrap();
         assert_eq!(name.identifier(), "yaml_cpp");
+    }
+
+    #[test]
+    fn libs_are_library_names_and_neither_paths_nor_options() {
+        for (entry, problem) in [
+            ("", "is empty"),
+            ("-Wl,--wrap=x", "starts with `-`"),
+            ("../../lib/evil", "contains a path separator"),
+            ("a\\b", "contains a path separator"),
+            ("a..b", "contains `..`"),
+            ("lib greet", "contains whitespace"),
+        ] {
+            for table in ["[exports]", "[target.'cfg(unix)'.exports]"] {
+                let toml = format!("{table}\nlibs = [\"greet\", {entry:?}]\n");
+                let error = parse_with(&toml).unwrap_err().to_string();
+                let expected = format!("the entry {entry:?} of `exports.libs` {problem}");
+                assert!(error.contains(&expected), "{error}");
+                assert!(error.contains("line 6"), "{error}");
+            }
+        }
+        let manifest = parse_with(
+            "[build]\nsystem = \"cmake\"\n[exports]\nlibs = [\"greet\", \"stdc++fs\"]\n",
+        )
+        .unwrap();
+        let libs: Vec<&str> = manifest.exports.libs.iter().map(LibName::as_str).collect();
+        assert_eq!(libs, ["greet", "stdc++fs"]);
     }
 
     #[test]
