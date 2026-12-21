@@ -103,7 +103,7 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
         }
     };
     workspace.build(context, &plan)?;
-    let environment = workspace.run_environment()?;
+    let environment = workspace.run_environment(false)?;
     hand_over(context, workspace.target(), &environment, &program.path, &args.args)
 }
 
@@ -135,7 +135,7 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         test_args.push(filter_arg(&package.manifest, filter));
     }
     test_args.extend(args.args.iter().cloned());
-    let environment = workspace.run_environment()?;
+    let environment = workspace.run_environment(true)?;
     if let [only] = selected {
         return hand_over(context, workspace.target(), &environment, &only.path, &test_args);
     }

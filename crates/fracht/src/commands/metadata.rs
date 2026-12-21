@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
+
 use fracht_core::brand;
 use fracht_core::manifest::ProfileKind;
 use fracht_core::metadata::{self, Input};
+use fracht_core::run_env::{self, Merged, VariableName};
 use fracht_core::target::{Target, TargetName};
 use fracht_ops::package::{self, Package};
 use fracht_ops::{conan, graph, pkg_config, script_env};
@@ -38,13 +41,27 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         Some(_) => conan::generators_dir(&package.root).into_iter().collect(),
         None => Vec::new(),
     };
-    let run_environment = match manifest.conan {
+    let conan_environment = match manifest.conan {
         Some(_) => conan::run_environment(&package.root).unwrap_or_else(|error| {
             context.shell.warn(format!("{error}\n  the output leaves out `run-environment`"));
             Vec::new()
         }),
         None => Vec::new(),
     };
+    // Only the root's [run.env]: this command reads no dependency.
+    let dir = package.root.to_string_lossy();
+    let declared: BTreeMap<VariableName, Merged<String>> = manifest
+        .run
+        .env
+        .iter()
+        .map(|(name, value)| {
+            let package = manifest.package.name.to_string();
+            let merged = Merged { value: value.expand(&dir), package };
+            (name.clone(), merged)
+        })
+        .collect();
+    let is_set = |name: &str| std::env::var_os(name).is_some();
+    let run_environment = run_env::program_environment(&declared, &conan_environment, is_set);
     let run_environment: Vec<(String, String)> =
         run_environment.iter().map(script_env::lossy).collect();
     let mut finder = pkg_config::finder(&target, &generated);
