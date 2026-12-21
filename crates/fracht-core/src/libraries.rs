@@ -299,11 +299,11 @@ pub fn duplicated(nodes: &[Node<'_>], program: &[usize]) -> Option<Duplicate> {
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LibrariesError {
     #[error(
-        "package `{package}` is a static library that both {images} would link in, \
-         so its code and its global variables would exist twice in one running program\n  \
+        "package `{package}` is a static library that {images} would link in, \
+         so its code and its global variables would exist {times} in one running program\n  \
          build `{package}` as a shared library too: {advice}"
     )]
-    Duplicated { package: String, images: String, advice: String },
+    Duplicated { package: String, images: String, times: &'static str, advice: String },
     #[error(
         "package `{package}` is built as a shared library ({decision}), but [profile.{profile}] \
          has `link = \"static\"`, and a fully static program loads no shared library\n  \
@@ -389,7 +389,8 @@ pub fn duplication_error(
         })
         .collect();
     let images = match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, [first])) => format!("both {first} and {last}"),
+        Some((last, rest)) if !rest.is_empty() => format!("each of {} and {last}", rest.join(", ")),
         _ => names.concat(),
     };
     let package = duplicate.package.parse::<PackageName>().ok();
@@ -397,7 +398,8 @@ pub fn duplication_error(
         Some(name) => table.how_to_make_shared(name),
         None => "add it to `shared` under [libraries]".to_owned(),
     };
-    LibrariesError::Duplicated { package: duplicate.package.clone(), images, advice }
+    let times = if names.len() > 2 { "more than once" } else { "twice" };
+    LibrariesError::Duplicated { package: duplicate.package.clone(), images, times, advice }
 }
 
 #[cfg(test)]
@@ -622,6 +624,22 @@ mod tests {
         );
         let tests = duplication_error(&listed, &duplicate, "app", true).to_string();
         assert!(tests.contains("both the test programs of `app` and"), "{tests}");
+        let three = Duplicate {
+            images: vec![
+                Image::Program,
+                Image::Library("geometry".to_owned()),
+                Image::Library("render".to_owned()),
+            ],
+            ..duplicate.clone()
+        };
+        assert_eq!(
+            duplication_error(&listed, &three, "app", false).to_string(),
+            "package `zlib` is a static library that each of the programs of `app`, the shared \
+             library of `geometry` and the shared library of `render` would link in, so its code and its \
+             global variables would exist more than once in one running program\n  \
+             build `zlib` as a shared library too: add it to `shared` under [libraries]: \
+             shared = [\"geometry\", \"zlib\"]"
+        );
         let excepted = table("default = \"shared\"\nstatic = [\"zlib\"]\n");
         let error = duplication_error(&excepted, &duplicate, "app", false).to_string();
         assert!(error.ends_with("remove `zlib` from `static` under [libraries]"), "{error}");
