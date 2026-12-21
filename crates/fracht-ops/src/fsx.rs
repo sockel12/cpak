@@ -2,8 +2,9 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, thiserror::Error)]
 #[error("cannot {action} {}: {source}", path.display())]
@@ -31,6 +32,64 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), IoError> {
         create_dir_all(parent)?;
     }
     fs::write(path, contents).map_err(error("write", path))
+}
+
+/// Replaces the file at `path` as a whole, so that an interruption or a full
+/// disk leaves the file as it was: the contents go to a new file next to it,
+/// which then takes its place. Keeps the permissions of the file it
+/// replaces and refuses one that may not be written. A symbolic link at
+/// `path` stays, and the file it leads to is replaced. Creates missing
+/// parent directories.
+pub fn replace(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), IoError> {
+    let failed = error("write", path);
+    let is_link = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink());
+    let target = match is_link.then(|| fs::canonicalize(path)) {
+        Some(Ok(target)) => target,
+        _ => path.to_owned(),
+    };
+    if let Some(parent) = target.parent() {
+        create_dir_all(parent)?;
+    }
+    let permissions = match fs::metadata(&target) {
+        Ok(metadata) if metadata.permissions().readonly() => {
+            return Err(failed(io::Error::from(io::ErrorKind::PermissionDenied)));
+        }
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => return Err(error("inspect", path)(source)),
+    };
+    let (temporary, mut file) = create_temporary(&target).map_err(error("write", path))?;
+    let written = file
+        .write_all(contents.as_ref())
+        .and_then(|()| permissions.map_or(Ok(()), |permissions| file.set_permissions(permissions)))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temporary, &target));
+    if let Err(source) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(failed(source));
+    }
+    Ok(())
+}
+
+static TEMPORARIES: AtomicUsize = AtomicUsize::new(0);
+
+/// A new file next to `target`, created exclusively so that nothing found
+/// under its name, a symbolic link included, is written through.
+fn create_temporary(target: &Path) -> io::Result<(PathBuf, File)> {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let mut attempts = 0;
+    loop {
+        let number = TEMPORARIES.fetch_add(1, Ordering::Relaxed);
+        let temporary =
+            target.with_file_name(format!(".{name}.{}-{number}.tmp", std::process::id()));
+        match File::create_new(&temporary) {
+            Ok(file) => return Ok((temporary, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempts < 100 => {
+                attempts += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 pub fn create_dir_all(path: &Path) -> Result<(), IoError> {
@@ -507,6 +566,61 @@ mod tests {
         let link = from.join("src/up");
         assert!(error.starts_with(&format!("cannot copy {}: ", link.display())), "{error}");
         assert!(!root.join("to/src/up/src").exists());
+    }
+
+    #[test]
+    fn replace_puts_a_whole_new_file_in_place_and_keeps_permissions_and_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TestDir::new("fsx-replace");
+        let path = root.join("below/Fracht.toml");
+        replace(&path, "new\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let other_name = root.join("hard-link");
+        fs::hard_link(&path, &other_name).unwrap();
+        replace(&path, "newer\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "newer\n");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(fs::read_to_string(&other_name).unwrap(), "new\n", "a new file, not rewritten");
+
+        let link = root.join("link.toml");
+        symlink("below/Fracht.toml", &link).unwrap();
+        replace(&link, "through the link\n").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "through the link\n");
+        assert_eq!(crate::testdir::names(&root.join("below")), ["Fracht.toml"]);
+    }
+
+    #[test]
+    fn replace_writes_through_no_link_in_its_way_and_leaves_the_file_when_it_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TestDir::new("fsx-replace-fails");
+        let path = root.join("Fracht.lock");
+        write(&path, "old\n").unwrap();
+        let victim = root.join("victim");
+        write(&victim, "mine\n").unwrap();
+        let next = TEMPORARIES.load(Ordering::Relaxed);
+        for number in next..next + 20 {
+            let name = format!(".Fracht.lock.{}-{number}.tmp", std::process::id());
+            symlink(&victim, root.join(name)).unwrap();
+        }
+        replace(&path, "new\n").unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "mine\n");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new\n");
+
+        let read_only = root.join("read-only");
+        write(&read_only, "old\n").unwrap();
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o444)).unwrap();
+        let error = replace(&read_only, "new\n").unwrap_err().to_string();
+        assert!(error.starts_with(&format!("cannot write {}: ", read_only.display())), "{error}");
+        assert_eq!(fs::read_to_string(&read_only).unwrap(), "old\n");
+
+        let directory = root.join("dir");
+        write(&directory.join("inside"), "").unwrap();
+        assert!(replace(&directory, "new\n").is_err());
+        let temporaries = crate::testdir::names(&root).into_iter().filter(|n| n.ends_with(".tmp"));
+        assert_eq!(temporaries.count(), 20, "only the links put in the way");
     }
 
     #[test]

@@ -89,7 +89,7 @@ pub fn record(dir: &Path, locked: &LockedPackage) -> Result<(), IoError> {
     };
     // Two optional strings and a digest always serialize.
     let text = toml::to_string(&record).unwrap_or_default();
-    fsx::write(&dir.join(RECORD_FILE), format!("{RECORD_HEADER}{text}"))
+    fsx::replace(&dir.join(RECORD_FILE), format!("{RECORD_HEADER}{text}"))
 }
 
 /// The copies a session has checked. Their files are read in full, so each

@@ -306,6 +306,37 @@ fn add_and_remove_edit_the_manifest_and_the_lockfile() {
 }
 
 #[test]
+fn add_and_remove_replace_the_manifest_and_the_lockfile_as_whole_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = app("").build();
+    fmt_and_friends().publish(&p);
+    p.fracht("add zlib").assert().success();
+    // A second name for each file keeps what it had if fracht writes a new file in its place.
+    let copies = p.root().join("copies");
+    fs::create_dir(&copies).unwrap();
+    for name in ["Fracht.toml", "Fracht.lock"] {
+        fs::hard_link(p.root().join(name), copies.join(name)).unwrap();
+    }
+    let manifest = p.root().join("Fracht.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+    let (manifest_before, lock_before) = (p.read("Fracht.toml"), p.read("Fracht.lock"));
+
+    p.fracht("add fmt").assert().success();
+    assert!(p.read("Fracht.toml").contains("fmt = "));
+    assert_eq!(fs::read_to_string(copies.join("Fracht.toml")).unwrap(), manifest_before);
+    assert_eq!(fs::read_to_string(copies.join("Fracht.lock")).unwrap(), lock_before);
+    assert_eq!(fs::metadata(&manifest).unwrap().permissions().mode() & 0o777, 0o600);
+
+    p.fracht("remove fmt").assert().success();
+    let names: Vec<String> = fs::read_dir(p.root())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+}
+
+#[test]
 fn package_and_publish_to_a_directory_registry() {
     let lib = package("mylib").build();
     let reg = registry().package("zlib", "1.3.1").publish(&lib);

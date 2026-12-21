@@ -310,7 +310,7 @@ impl Workspace {
         let contents = compdb::compile_commands(&self.plan(true));
         // Rewriting an unchanged file would make editors reload it for nothing.
         if fsx::read_to_string(&path).ok().as_ref() != Some(&contents) {
-            fsx::write(&path, contents)?;
+            fsx::replace(&path, contents)?;
         }
         Ok(path)
     }

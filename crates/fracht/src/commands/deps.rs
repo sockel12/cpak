@@ -286,7 +286,8 @@ pub fn remove(context: &Context, args: &RemoveArgs) -> crate::Result<()> {
 }
 
 /// Writes the edited manifest and resolves with it. If that fails, the
-/// manifest is put back, so a mistyped requirement leaves no damage.
+/// manifest is put back, so a mistyped requirement leaves no damage. Each
+/// write replaces the file as a whole: it is either as before or as edited.
 fn rewrite_manifest(
     context: &Context,
     network: &NetworkOptions,
@@ -295,7 +296,7 @@ fn rewrite_manifest(
     edited: &str,
 ) -> crate::Result<()> {
     let before = workspace::load_graph(context, network, &Locking::Keep, None).ok();
-    fsx::write(path, edited)?;
+    fsx::replace(path, edited)?;
     match workspace::load_graph(context, network, &Locking::Keep, None) {
         Ok((after, _)) => {
             if let Some((before, _)) = before {
@@ -303,10 +304,14 @@ fn rewrite_manifest(
             }
             Ok(())
         }
-        Err(error) => {
-            fsx::write(path, original)?;
-            Err(error)
-        }
+        Err(error) => match fsx::replace(path, original) {
+            Ok(()) => Err(error),
+            Err(restoring) => Err(format!(
+                "{error}\n{restoring}\n  {} keeps the change; undo it by hand",
+                path.display()
+            )
+            .into()),
+        },
     }
 }
 

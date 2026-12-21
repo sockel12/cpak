@@ -201,7 +201,7 @@ fn extend_gitignore(dir: &Path, wanted: &[u8]) -> crate::Result<Option<String>> 
         extended.push_str(line);
         extended.push('\n');
     }
-    fsx::write(&path, extended)?;
+    fsx::replace(&path, extended)?;
     Ok(Some(missing.join(", ")))
 }
 

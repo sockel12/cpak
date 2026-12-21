@@ -156,7 +156,7 @@ impl Http {
     ) -> Result<(), HttpError> {
         let target = self.settings.mirrored(url);
         if let Some(path) = local_path(&target) {
-            return fsx::write(&path, body).map_err(HttpError::Write);
+            return fsx::replace(&path, body).map_err(HttpError::Write);
         }
         let response = self.request(method, url, &target, auth, Some(body), headers)?;
         if matches!(response.status, 200 | 201 | 204) {
