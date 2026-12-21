@@ -1,0 +1,323 @@
+//! `[conan]`: fracht runs `conan install` when what it reads has changed,
+//! searches the `.pc` files it generated first, and starts programs and
+//! test programs with the run environment it generated.
+
+use fracht_testkit::fakecc::{self, Conan, Invocation, SHOWN_VARIABLES, Toolchain};
+use fracht_testkit::{Cmd, Project, project};
+
+const PACKAGE: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n";
+const CONAN_1: &str = "1.66.0";
+const CONAN_2: &str = "2.35.0";
+
+fn joined(call: &Invocation) -> String {
+    call.args.join(" ")
+}
+
+/// A package with `[conan]` and `tables`, whose conanfile requires zlib.
+fn app(tables: &str, conanfile: &str) -> Project {
+    project()
+        .file("Fracht.toml", &format!("{PACKAGE}{tables}"))
+        .file("conanfile.txt", conanfile)
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("src/main.cpp", "int main() {}\n")
+        .file("tests/app_test.cpp", "int main() {}\n")
+        .build()
+}
+
+const WITH_ZLIB: &str = "[conan]\nconanfile = \"conanfile.txt\"\n\n\
+                         [system-dependencies]\nzlib = \">=1.3\"\n";
+const ZLIB: &str = "[requires]\nzlib/1.3.1\n";
+
+/// Searches nothing of the machine besides what Conan generated.
+fn isolated(p: &Project, command: &str, gcc: &Toolchain, conan: &Conan) -> Cmd {
+    p.fracht(command)
+        .toolchain(gcc)
+        .conan(conan)
+        .env("PKG_CONFIG_PATH", "")
+        .env("PKG_CONFIG_LIBDIR", "")
+}
+
+#[test]
+fn each_major_version_gets_its_command_line_and_its_files_are_used() {
+    for (version, output_option, generators) in [
+        (CONAN_1, "-if", "-g pkg_config -g virtualenv -g VirtualRunEnv"),
+        (CONAN_2, "-of", "-g PkgConfigDeps -g VirtualRunEnv"),
+    ] {
+        let tables = "[conan]\nconanfile = \"conanfile.txt\"\nprofile = \"gcc11\"\n\n\
+                      [system-dependencies]\nzlib = \">=1.3\"\n";
+        let p = app(tables, ZLIB);
+        let gcc = p.install(fakecc::gcc("13.2.0"));
+        let conan = p.install_conan(fakecc::conan(version));
+        let built = isolated(&p, "build", &gcc, &conan)
+            .assert()
+            .success()
+            .stderr_has(&format!("Installing conanfile.txt with profile gcc11 (Conan {version})"))
+            .stderr_has("Install finished successfully");
+        assert!(!built.stdout().contains("Install finished"), "Conan's output goes to stderr");
+
+        let installs = conan.installs();
+        assert_eq!(installs.len(), 1, "{version}");
+        let out = p.root().join("build/conan");
+        assert_eq!(
+            joined(&installs[0]),
+            format!(
+                "install conanfile.txt {output_option} {} {generators} -pr gcc11",
+                out.display()
+            )
+        );
+        assert_eq!(installs[0].cwd, p.root());
+
+        let zlib = conan.package_dir("zlib").display().to_string();
+        let compile = joined(&gcc.compilation_of("src/main.cpp"));
+        assert!(compile.contains(&format!("-isystem {zlib}/include")), "{compile}");
+        let link = joined(&gcc.link_of("bin/app"));
+        assert!(link.contains(&format!("-L{zlib}/lib -lzlib -Wl,-rpath,{zlib}/lib -o ")), "{link}");
+    }
+}
+
+#[test]
+fn conan_runs_again_only_when_what_it_reads_changes() {
+    let p = app(WITH_ZLIB, ZLIB);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1);
+
+    conan.clear_invocations();
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    isolated(&p, "test", &gcc, &conan).assert().success();
+    isolated(&p, "build --release", &gcc, &conan).assert().success();
+    assert_eq!(conan.calls(), 0, "Conan is not started when nothing changed");
+
+    let changes = [
+        ("conanfile.txt", "[requires]\nzlib/1.3.1\n\n"),
+        ("conan.lock", "{}\n"),
+        ("../home/.conan2/profiles/default", "[settings]\nos=Linux\n"),
+        ("../home/.conan2/profiles/default", "[settings]\nos=Macos\n"),
+    ];
+    for (what, contents) in changes {
+        p.write(what, contents);
+        conan.clear_invocations();
+        isolated(&p, "build", &gcc, &conan).assert().success();
+        assert_eq!(conan.installs().len(), 1, "after a change of {what}");
+    }
+
+    p.write(
+        "Fracht.toml",
+        &format!(
+            "{PACKAGE}{}",
+            WITH_ZLIB.replace("\"conanfile.txt\"\n", "\"conanfile.txt\"\nprofile = \"gcc11\"\n")
+        ),
+    );
+    conan.clear_invocations();
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert!(joined(&conan.installs()[0]).ends_with(" -pr gcc11"));
+    p.write("gcc11", "[settings]\ncompiler.version=11\n");
+    conan.clear_invocations();
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1, "a profile file of that name appeared in the package");
+
+    p.fracht("clean").assert().success();
+    conan.clear_invocations();
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1, "fracht clean removes the install");
+}
+
+#[test]
+fn a_failing_install_shows_conan_s_message_and_the_command_and_compiles_nothing() {
+    let p = app(
+        WITH_ZLIB,
+        "[requires]\nzlib/1.3.1\n# fails: Missing prebuilt package for 'zlib/1.3.1'\n",
+    );
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    let out = p.root().join("build/conan");
+    isolated(&p, "build", &gcc, &conan)
+        .assert()
+        .failure()
+        .stderr_has("ERROR: Missing prebuilt package for 'zlib/1.3.1'")
+        .stderr_has("error: conan install failed (exit status: 1); its messages are above")
+        .stderr_has(&format!(
+            "  the command was, in {}: {} install conanfile.txt -of {} -g PkgConfigDeps -g VirtualRunEnv",
+            p.root().display(),
+            conan.program().display(),
+            out.display()
+        ))
+        .stderr_has("  if Conan names a missing binary, build it once with that command and `--build=missing`; Conan keeps it in its cache");
+    assert!(gcc.compilations().is_empty());
+
+    conan.clear_invocations();
+    isolated(&p, "build", &gcc, &conan).assert().failure();
+    assert_eq!(conan.installs().len(), 1, "a failed install is tried again");
+}
+
+#[test]
+fn conan_must_be_there_be_known_and_have_a_conanfile() {
+    let p = app(WITH_ZLIB, ZLIB);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let empty = p.root().with_file_name("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    p.fracht("build")
+        .toolchain(&gcc)
+        .env("PATH", &empty)
+        .assert()
+        .failure()
+        .stderr_has("error: package `app` has [conan], but conan not found")
+        .stderr_has("  looked for `conan` in PATH; set CONAN to point to it");
+
+    let future = p.install_conan(fakecc::conan("3.0.0"));
+    isolated(&p, "build", &gcc, &future)
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: {} is Conan 3.0.0, which fracht cannot drive",
+            future.program().display()
+        ))
+        .stderr_has("  fracht drives Conan 1.x and 2.x; install one of them, or set CONAN to one");
+    assert!(future.installs().is_empty());
+
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    p.write(
+        "Fracht.toml",
+        &format!("{PACKAGE}{}", WITH_ZLIB.replace("conanfile.txt", "deps/conanfile.py")),
+    );
+    isolated(&p, "build", &gcc, &conan)
+        .assert()
+        .failure()
+        .stderr_has("error: `conanfile` under [conan] is `deps/conanfile.py`, which does not exist")
+        .stderr_has(&format!(
+            "  looked for {}; create it, or correct the path, which is relative to the package root",
+            p.root().join("deps/conanfile.py").display()
+        ));
+}
+
+#[test]
+fn conan_s_files_come_before_pkg_config_path() {
+    let p = app(WITH_ZLIB, ZLIB);
+    p.write("../other/zlib.pc", "Name: zlib\nVersion: 1.2.11\nLibs: -L/other/lib -lz\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    let other = p.root().with_file_name("other");
+    isolated(&p, "build", &gcc, &conan).env("PKG_CONFIG_PATH", &other).assert().success();
+    let link = joined(&gcc.link_of("bin/app"));
+    assert!(link.contains(" -lzlib ") && !link.contains("/other/lib"), "{link}");
+}
+
+#[test]
+fn a_layout_moves_the_generated_files_of_conan_2() {
+    let p = app(
+        WITH_ZLIB,
+        "[requires]\nzlib/1.3.1\n# layout: build/Release/generators\n# runenv: OUR_MODULE_PATH=/opt/modules\n",
+    );
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "run", &gcc, &conan)
+        .env(SHOWN_VARIABLES, "OUR_MODULE_PATH")
+        .assert()
+        .success()
+        .stdout_has("fake program sees OUR_MODULE_PATH=/opt/modules");
+}
+
+#[test]
+fn programs_and_tests_get_the_run_environment_and_the_build_does_not_need_it() {
+    let conanfile = "[requires]\nzlib/1.3.1\n\
+                     # runenv: OUR_MODULE_PATH=/opt/modules\n# env: OUR_OLD_PATH=/opt/old\n";
+    for (version, old_style) in [(CONAN_1, "/opt/old"), (CONAN_2, "<unset>")] {
+        let p = app(WITH_ZLIB, conanfile);
+        let gcc = p.install(fakecc::gcc("13.2.0"));
+        let conan = p.install_conan(fakecc::conan(version));
+        let lib = conan.package_dir("zlib").join("lib").display().to_string();
+        let shown = "OUR_MODULE_PATH,OUR_OLD_PATH,LD_LIBRARY_PATH";
+        for command in ["run", "test"] {
+            isolated(&p, command, &gcc, &conan)
+                .env(SHOWN_VARIABLES, shown)
+                .env("LD_LIBRARY_PATH", "/mine")
+                .assert()
+                .success()
+                .stdout_has("fake program sees OUR_MODULE_PATH=/opt/modules")
+                .stdout_has(&format!("fake program sees OUR_OLD_PATH={old_style}"))
+                .stdout_has(&format!("fake program sees LD_LIBRARY_PATH={lib}:/mine"));
+        }
+    }
+}
+
+#[test]
+fn offline_runs_no_conan_and_fetch_does() {
+    let p = app(WITH_ZLIB, ZLIB);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "build --offline", &gcc, &conan)
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: what Conan installed in {} is out of date, and --offline runs nothing that may download",
+            p.root().join("build/conan").display()
+        ))
+        .stderr_has("  run `fracht fetch`, or the command without --offline, where the network is available");
+    assert!(conan.installs().is_empty());
+
+    isolated(&p, "fetch", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1);
+    isolated(&p, "build --offline", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1);
+}
+
+#[test]
+fn doctor_and_metadata_show_the_install_and_the_run_environment() {
+    let p = app(WITH_ZLIB, "[requires]\nzlib/1.3.1\n# runenv: QT_PLUGIN_PATH=/qt/plugins\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "doctor", &gcc, &conan)
+        .assert()
+        .failure()
+        .stdout_has(&format!(
+            "  conan                     {CONAN_2}  {}",
+            conan.program().display()
+        ))
+        .stdout_has(
+            "  conan    conanfile.txt: not installed yet; `fracht build` runs conan install",
+        )
+        .stdout_has("  system dependency `zlib` of package `app` was not found");
+    assert!(conan.installs().is_empty(), "doctor does not install");
+
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    let out = p.root().join("build/conan");
+    isolated(&p, "doctor", &gcc, &conan)
+        .assert()
+        .success()
+        .stdout_has(&format!(
+            "  conan    conanfile.txt: installed and current in {}",
+            out.display()
+        ))
+        .stdout_has(&format!("  system   zlib >=1.3: found 1.3.1 at {}/zlib.pc", out.display()));
+
+    let json = isolated(&p, "metadata", &gcc, &conan).assert().success().stdout_json();
+    assert_eq!(json["run-environment"]["QT_PLUGIN_PATH"], "/qt/plugins");
+    assert_eq!(json["system-dependencies"][0]["found"]["version"], "1.3.1");
+
+    p.write("conanfile.txt", "[requires]\nzlib/1.3.1\n\n");
+    isolated(&p, "doctor", &gcc, &conan).assert().success().stdout_has(
+        "  conan    conanfile.txt: out of date; `fracht build` runs conan install again",
+    );
+}
+
+#[test]
+fn the_conan_table_of_a_path_dependency_is_noted_and_not_used() {
+    let p = app("[dependencies]\nlow = { path = \"../low\" }\n", ZLIB);
+    p.write(
+        "../low/Fracht.toml",
+        "[package]\nname = \"low\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+         [conan]\nconanfile = \"conanfile.txt\"\n",
+    );
+    p.write("../low/conanfile.txt", ZLIB);
+    p.write("../low/include/low/low.hpp", "#pragma once\n");
+    p.write("../low/src/low.cpp", "\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "build", &gcc, &conan)
+        .assert()
+        .success()
+        .stderr_has("note: [conan] of package `low` is not used: only the [conan] of the package that a command runs in installs anything")
+        .stderr_has("  have the [conan] of `app` install what `low` needs under [system-dependencies]");
+    assert!(conan.installs().is_empty());
+}

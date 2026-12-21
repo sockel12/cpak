@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::fakecc::{CMake, ClangTools, Toolchain};
+use crate::fakecc::{CMake, ClangTools, Conan, Toolchain};
 use crate::pattern;
 
 pub struct Cmd {
@@ -61,6 +61,10 @@ impl Cmd {
 
     pub fn cmake(self, cmake: &CMake) -> Self {
         self.env("CMAKE", cmake.program())
+    }
+
+    pub fn conan(self, conan: &Conan) -> Self {
+        self.env("CONAN", conan.program())
     }
 
     pub fn clang_tools(self, tools: &ClangTools) -> Self {

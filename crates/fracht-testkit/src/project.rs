@@ -9,7 +9,9 @@ use fracht_core::checksum::Sha256;
 
 use crate::bins;
 use crate::cmd::Cmd;
-use crate::fakecc::{CMake, CMakeIdentity, ClangTools, Identity, Toolchain, ToolsIdentity};
+use crate::fakecc::{
+    CMake, CMakeIdentity, ClangTools, Conan, ConanIdentity, Identity, Toolchain, ToolsIdentity,
+};
 use crate::sandbox::Sandbox;
 
 pub fn project() -> ProjectBuilder {
@@ -158,6 +160,12 @@ impl Project {
     pub fn install_cmake(&self, cmake: CMakeIdentity) -> CMake {
         let dir = self.sandbox.path().join("toolchains").join(cmake.dir_name());
         CMake::install(dir, &cmake)
+    }
+
+    /// Puts a fake Conan into the sandbox. Pass the result to [`Cmd::conan`].
+    pub fn install_conan(&self, conan: ConanIdentity) -> Conan {
+        let dir = self.sandbox.path().join("toolchains").join(conan.dir_name());
+        Conan::install(dir, &conan)
     }
 
     /// Puts fake clang tools into the sandbox. Pass the result to [`Cmd::clang_tools`].
