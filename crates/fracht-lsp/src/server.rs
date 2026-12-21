@@ -427,3 +427,90 @@ fn apply(text: &mut String, change: &Value, encoding: Encoding) {
         _ => new.clone_into(text),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit(start: (u32, u32), end: (u32, u32), text: &str) -> Value {
+        json!({
+            "range": {
+                "start": { "line": start.0, "character": start.1 },
+                "end": { "line": end.0, "character": end.1 },
+            },
+            "text": text,
+        })
+    }
+
+    fn applied(text: &str, changes: &[Value], encoding: Encoding) -> String {
+        let mut text = text.to_owned();
+        for change in changes {
+            apply(&mut text, change, encoding);
+        }
+        text
+    }
+
+    fn utf16(text: &str, changes: &[Value]) -> String {
+        applied(text, changes, Encoding::Utf16)
+    }
+
+    #[test]
+    fn a_range_is_replaced_inside_a_line() {
+        assert_eq!(utf16("name = \"a\"\n", &[edit((0, 8), (0, 9), "bc")]), "name = \"bc\"\n");
+        assert_eq!(utf16("ab\n", &[edit((0, 1), (0, 1), "x")]), "axb\n");
+        assert_eq!(utf16("abc\n", &[edit((0, 1), (0, 2), "")]), "ac\n");
+    }
+
+    #[test]
+    fn characters_count_in_utf16_units_unless_utf8_was_agreed() {
+        let text = "a = \"ä😀x\"\n";
+        let change = edit((0, 8), (0, 9), "y");
+        assert_eq!(utf16(text, &[change]), "a = \"ä😀y\"\n");
+        let change = edit((0, 11), (0, 12), "y");
+        assert_eq!(applied(text, &[change], Encoding::Utf8), "a = \"ä😀y\"\n");
+        assert_eq!(utf16("😀\n", &[edit((0, 2), (0, 2), "z")]), "😀z\n");
+    }
+
+    #[test]
+    fn an_edit_may_span_lines() {
+        let text = "[a]\nx = 1\n[b]\ny = 2\n";
+        assert_eq!(utf16(text, &[edit((0, 2), (3, 1), "")]), "[a = 2\n");
+        assert_eq!(utf16(text, &[edit((1, 0), (2, 0), "")]), "[a]\n[b]\ny = 2\n");
+        assert_eq!(utf16("a\nb\n", &[edit((0, 1), (0, 1), "\nz")]), "a\nz\nb\n");
+    }
+
+    #[test]
+    fn carriage_returns_stay_where_they_are() {
+        let text = "a = 1\r\nb = 2\r\n";
+        assert_eq!(utf16(text, &[edit((0, 5), (0, 5), "0")]), "a = 10\r\nb = 2\r\n");
+        assert_eq!(utf16(text, &[edit((1, 4), (1, 5), "3")]), "a = 1\r\nb = 3\r\n");
+        assert_eq!(utf16(text, &[edit((0, 5), (1, 0), "")]), "a = 1b = 2\r\n");
+        assert_eq!(utf16(text, &[edit((0, 99), (0, 99), "0")]), "a = 10\r\nb = 2\r\n");
+        assert_eq!(utf16(text, &[edit((1, 5), (2, 0), "\r\nc")]), "a = 1\r\nb = 2\r\nc");
+    }
+
+    #[test]
+    fn an_edit_at_the_very_end_appends() {
+        assert_eq!(utf16("a\n", &[edit((1, 0), (1, 0), "b\n")]), "a\nb\n");
+        assert_eq!(utf16("a", &[edit((0, 1), (0, 1), "b")]), "ab");
+        assert_eq!(utf16("a\n", &[edit((5, 5), (9, 9), "b")]), "a\nb");
+        assert_eq!(utf16("", &[edit((0, 0), (0, 0), "x")]), "x");
+    }
+
+    #[test]
+    fn changes_in_one_notification_apply_in_order() {
+        let changes =
+            [edit((0, 0), (0, 1), "abc"), edit((0, 3), (0, 3), "!"), edit((0, 0), (0, 0), ">")];
+        assert_eq!(utf16("x\n", &changes), ">abc!\n");
+    }
+
+    #[test]
+    fn a_change_without_a_range_replaces_the_text_after_incremental_ones() {
+        let changes = [
+            edit((0, 0), (0, 1), "abc"),
+            json!({ "text": "[package]\n" }),
+            edit((0, 1), (0, 8), "x"),
+        ];
+        assert_eq!(utf16("x\n", &changes), "[x]\n");
+    }
+}
