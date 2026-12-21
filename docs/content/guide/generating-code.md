@@ -97,7 +97,7 @@ with open(source, "w") as out:
 
 ## What fracht does with generated files
 
-- `fracht build`, `run` and `test` run the steps first. `fracht compdb` and `fracht tidy` run them as well, so that `compile_commands.json` lists the generated sources and the files exist when an editor or clang-tidy reads them.
+- `fracht build`, `run`, `test` and `bundle` run the steps first. `fracht compdb` and `fracht tidy` run them as well, so that `compile_commands.json` lists the generated sources and the files exist when an editor or clang-tidy reads them.
 - `fracht fmt` and `fracht tidy --fix` never change them.
 - `fracht clean` removes them with the rest of `build/`.
 - `fracht metadata` lists each step with its tool and directory, and `fracht doctor` shows where each tool was found.
