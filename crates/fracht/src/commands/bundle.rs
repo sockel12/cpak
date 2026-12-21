@@ -46,8 +46,23 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     }
     let defaults = Defaults::for_host(&workspace.toolchain.target.target());
     let is_system_dir = |dir: &Path| defaults.is_lib_dir(dir);
+    let declared = workspace.declared_run_env(false)?;
+    let generated = workspace.generated_run_env()?;
+    let mut variables: BTreeMap<String, String> = generated
+        .iter()
+        .map(|(name, value)| {
+            (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())
+        })
+        .collect();
+    for (name, merged) in &declared {
+        variables.insert(name.to_string(), merged.value.clone());
+    }
+    let shell = std::env::var(bundle::LIBRARY_PATH).ok();
+    let library_path = variables.get(bundle::LIBRARY_PATH).map(String::as_str);
+    let dirs =
+        bundle::library_dirs(&plan.run_paths, library_path, shell.as_deref(), &is_system_dir);
     let mut walk = Walk::default();
-    walk.add(&starts, &plan.run_paths, &is_system_dir, &mut MachineFiles);
+    walk.add(&starts, &dirs, &is_system_dir, &mut MachineFiles);
 
     let relink = !starts.is_empty() && (!plan.run_paths.is_empty() || !walk.libraries.is_empty());
     let programs = if relink {
@@ -75,17 +90,6 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     }
     let found_by_programs = walk.libraries.len();
 
-    let declared = workspace.declared_run_env(false)?;
-    let generated = workspace.generated_run_env()?;
-    let mut variables: BTreeMap<String, String> = generated
-        .iter()
-        .map(|(name, value)| {
-            (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())
-        })
-        .collect();
-    for (name, merged) in &declared {
-        variables.insert(name.to_string(), merged.value.clone());
-    }
     let mut copied = 0;
     let mut copied_objects = Vec::new();
     for package in workspace.packages(false) {
@@ -118,7 +122,7 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
             }
         }
     }
-    walk.add(&copied_objects, &plan.run_paths, &is_system_dir, &mut MachineFiles);
+    walk.add(&copied_objects, &dirs, &is_system_dir, &mut MachineFiles);
     let for_copies = &walk.libraries[found_by_programs..];
     for library in for_copies {
         contents.library(&library.file_name, &library.path)?;

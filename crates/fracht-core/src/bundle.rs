@@ -207,6 +207,37 @@ fn shell_value(value: &BundleValue) -> String {
     if words.is_empty() { "''".to_owned() } else { words.concat() }
 }
 
+/// The variable that the loader searches before any run path of a library.
+pub const LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
+
+/// Where the libraries of a bundle are looked for: the run paths the
+/// programs are linked with, then the library path of the run environment,
+/// `library_path`. Entries of `shell`, the library path fracht itself was
+/// started with, are left out, since a run environment's scripts append it
+/// to their own directories; so are relative and system directories.
+pub fn library_dirs(
+    run_paths: &[PathBuf],
+    library_path: Option<&str>,
+    shell: Option<&str>,
+    is_system_dir: &dyn Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    let shell: Vec<&str> = shell.map(|value| value.split(':').collect()).unwrap_or_default();
+    let mut dirs = run_paths.to_vec();
+    for entry in library_path.into_iter().flat_map(|value| value.split(':')) {
+        let dir = PathBuf::from(entry);
+        if entry.is_empty()
+            || shell.contains(&entry)
+            || !dir.is_absolute()
+            || is_system_dir(&dir)
+            || dirs.contains(&dir)
+        {
+            continue;
+        }
+        dirs.push(dir);
+    }
+    dirs
+}
+
 /// `text` in single quotes, each `'` in it as `'\''`.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
@@ -219,6 +250,21 @@ mod tests {
 
     fn source(text: &str) -> Result<CopySource, String> {
         CopySource::try_from(text.to_owned())
+    }
+
+    #[test]
+    fn libraries_are_looked_for_in_the_run_paths_then_in_the_library_path_of_the_run_environment() {
+        let system = |dir: &Path| dir == Path::new("/usr/lib");
+        let run_paths = [PathBuf::from("/conan/a/lib")];
+        let dirs = library_dirs(
+            &run_paths,
+            Some("/conan/b/lib::/conan/a/lib:rel/lib:/usr/lib:/home/me/lib:/conan/c/lib"),
+            Some("/home/me/lib"),
+            &system,
+        );
+        let expected = ["/conan/a/lib", "/conan/b/lib", "/conan/c/lib"].map(PathBuf::from);
+        assert_eq!(dirs, expected);
+        assert_eq!(library_dirs(&run_paths, None, None, &system), run_paths);
     }
 
     #[test]

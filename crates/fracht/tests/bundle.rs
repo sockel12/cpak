@@ -432,3 +432,65 @@ fn a_package_without_programs_has_nothing_to_bundle() {
         "error: package `app` has no program to bundle\n  add src/main.cpp or src/bin/<name>.cpp to get one",
     );
 }
+
+/// `png` needs `hidden`, which neither the link nor a run path reaches, only
+/// the library path of the run environment that Conan generated, as `fracht
+/// run` finds it; and `onlyshell`, which only the shell's library path has.
+#[test]
+fn libraries_only_the_library_path_of_the_run_environment_reaches_are_bundled() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app("[conan]\nconanfile = \"conanfile.txt\"\n\n[system-dependencies]\npng = \"1\"\n");
+    p.write("conanfile.txt", "[requires]\nhidden/1.0\n");
+    let sys = sys(&p);
+    p.write(
+        "../sys/pc/png.pc",
+        "prefix=${pcfiledir}/../png\nName: png\nVersion: 1.6.43\nLibs: -L${prefix}/lib -lpng\n",
+    );
+    let png = elf::shared_library("libpng16.so.16", &["libhidden.so.1", "libonlyshell.so.2"], None);
+    p.write_bytes("../sys/png/lib/libpng.so", &png);
+    p.write_bytes("../sys/png/lib/libpng16.so.16", &png);
+    p.write_bytes(
+        "../sys/shell/libonlyshell.so.2",
+        &elf::shared_library("libonlyshell.so.2", &[], None),
+    );
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    gcc.link_elf();
+    let conan = p.install_conan(fakecc::conan("2.35.0"));
+    let hidden = conan.package_dir("hidden").join("lib");
+    let bundle = |p: &Project| {
+        p.fracht("bundle")
+            .toolchain(&gcc)
+            .conan(&conan)
+            .env("PKG_CONFIG_PATH", format!("{sys}/pc"))
+            .env("PKG_CONFIG_LIBDIR", "")
+            .env("LD_LIBRARY_PATH", format!("{sys}/shell"))
+    };
+    bundle(&p).assert().success();
+    p.write_bytes(hidden.join("libhidden.so.1"), &elf::shared_library("libhidden.so.1", &[], None));
+
+    gcc.clear_invocations();
+    bundle(&p)
+        .assert()
+        .success()
+        .stderr_has("     Linking app for the bundle")
+        .stderr_has("     Bundled build/dev/bundle: 1 program, 2 shared libraries")
+        .stderr_has("note: the bundle leaves these libraries to the machine it runs on: libonlyshell.so.2\n");
+    let bundle_dir = p.root().join("build/dev/bundle");
+    assert_eq!(files(&bundle_dir), ["bin/app", "lib/libhidden.so.1", "lib/libpng16.so.16"]);
+    let link = joined(&gcc.link_of("bundle-bin/app"));
+    let png_dir = format!("{sys}/pc/../png/lib");
+    assert!(
+        link.ends_with(&format!(
+            "-Wl,-rpath,$ORIGIN/../lib -Wl,-rpath-link,{png_dir} -Wl,--no-as-needed \
+             {png_dir}/libpng16.so.16 {}/libhidden.so.1 -o {}",
+            hidden.display(),
+            bundle_dir.with_file_name("bundle-bin").join("app").display()
+        )),
+        "{link}"
+    );
+    let bundled =
+        fracht_core::elf::read(&std::fs::read(bundle_dir.join("bin/app")).unwrap()).unwrap();
+    assert_eq!(bundled.needed, ["libpng16.so.16", "libhidden.so.1"]);
+}
