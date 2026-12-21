@@ -200,6 +200,26 @@ fn compiler_error_fails_the_build_and_shows_the_diagnostic() {
 }
 
 #[test]
+fn compiler_error_is_shown_also_when_another_step_cannot_write_its_files() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let fingerprint = p.root().join("build/dev/fingerprint/obj/app/src/main.cpp.o");
+    std::fs::remove_file(&fingerprint).unwrap();
+    p.write(fingerprint.join("in-the-way"), "");
+    p.write("src/main.cpp", "int main() { return 1; }\n");
+    p.write("src/app.cpp", "#error this cannot work\n");
+
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("src/app.cpp:1:2: error: this cannot work")
+        .stderr_has("error: Compiling app src/app.cpp failed (exit status: 1)")
+        .stderr_has("cannot remove [..]main.cpp.o: [..]");
+}
+
+#[test]
 fn compiler_warning_is_shown_and_verbose_shows_commands() {
     let p = package("app").file("src/main.cpp", "#warning be careful\nint main() {}\n").build();
     let gcc = p.install(fakecc::gcc("13.2.0"));

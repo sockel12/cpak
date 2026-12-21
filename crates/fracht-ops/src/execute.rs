@@ -53,8 +53,17 @@ pub struct Failure {
 pub enum ExecuteError {
     #[error("{}", summarize(.0))]
     Failed(Vec<Failure>),
-    #[error(transparent)]
-    Io(#[from] IoError),
+    /// With the actions that failed while others still ran.
+    #[error("{}", with_failures(.error, .failures))]
+    Io { error: IoError, failures: Vec<Failure> },
+}
+
+impl ExecuteError {
+    pub fn failures(&self) -> &[Failure] {
+        match self {
+            Self::Failed(failures) | Self::Io { failures, .. } => failures,
+        }
+    }
 }
 
 fn summarize(failures: &[Failure]) -> String {
@@ -63,6 +72,13 @@ fn summarize(failures: &[Failure]) -> String {
         .map(|failure| format!("{} failed ({})", failure.title, failure.reason))
         .collect();
     lines.join("\n")
+}
+
+fn with_failures(error: &IoError, failures: &[Failure]) -> String {
+    if failures.is_empty() {
+        return error.to_string();
+    }
+    format!("{}\n{error}", summarize(failures))
 }
 
 /// Held while a build directory is in use, so two builds cannot interleave.
@@ -261,7 +277,7 @@ pub fn execute(
         progress.repeated(&actions[*index], printed);
     }
     if let Some(error) = queue.error {
-        return Err(error.into());
+        return Err(ExecuteError::Io { error, failures: queue.failures });
     }
     if !queue.failures.is_empty() {
         return Err(ExecuteError::Failed(queue.failures));
@@ -527,6 +543,31 @@ mod tests {
     }
 
     #[test]
+    fn an_error_of_the_file_system_is_reported_with_the_failures_of_the_actions_still_running() {
+        let dir = TestDir::new("execute-both");
+        let mut plan = plan(2);
+        plan.actions[0].command = CommandSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "sleep 0.5; echo broken >&2; exit 1".into()],
+            cwd: std::env::temp_dir(),
+        };
+        plan.actions[0].fingerprint = dir.join("0.fingerprint");
+        let blocked = dir.join("1.fingerprint");
+        fsx::write(&blocked.join("in-the-way"), "").unwrap();
+        plan.actions[1].fingerprint = blocked;
+
+        let result = execute(&plan, &Options { jobs: 2, salt: "" }, &Quiet);
+
+        let Err(error) = result else { panic!("{result:?}") };
+        assert!(matches!(error, ExecuteError::Io { .. }), "{error:?}");
+        assert_eq!(error.failures().len(), 1, "{error:?}");
+        assert_eq!(error.failures()[0].output, "broken\n");
+        let message = error.to_string();
+        assert!(message.starts_with("Archiving action 0 failed ("), "{message}");
+        assert!(message.contains("\ncannot remove "), "{message}");
+    }
+
+    #[test]
     fn a_fingerprint_that_cannot_be_removed_stops_the_build() {
         let dir = TestDir::new("execute");
         let mut plan = plan(1);
@@ -536,7 +577,7 @@ mod tests {
 
         let result = execute(&plan, &Options { jobs: 1, salt: "" }, &Quiet);
 
-        let Err(ExecuteError::Io(error)) = result else { panic!("{result:?}") };
+        let Err(ExecuteError::Io { error, .. }) = result else { panic!("{result:?}") };
         assert!(error.to_string().starts_with("cannot remove "), "{error}");
     }
 }
