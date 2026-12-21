@@ -93,6 +93,19 @@ An explanation of more than 256 requirements in a row is not written out. fracht
 Because p10000 1.0.0 depends on nope ^1 and nope was not found in any source, the dependencies of app cannot be satisfied through a chain of more than 256 requirements, too long to explain here.
 ```
 
+Of an explanation of more than 50 steps, fracht prints the first 40, where the conflict starts, and the last 10, how it reaches the project, with a line in between that says how many steps it leaves out:
+
+```text
+(1270 more steps of this explanation are left out here.)
+```
+
+A search that takes far more work than any real dependency graph needs is given up. A registry anyone can publish to could otherwise make fracht use all memory and time:
+
+```text
+error: gave up looking for a combination of versions after 1762 steps
+  the versions on offer leave more combinations than fracht tries; require narrower versions in Fracht.toml (for example `=1.2.3`), update one package at a time with `fracht update <package>`, or report the packages that make the search this long to the registry's operators
+```
+
 To resolve a conflict, change a requirement, use another version of a dependency, or point to your own copy with `path`. fracht has no `[patch]` table.
 
 ## Which registry

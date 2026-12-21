@@ -1,10 +1,39 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use pubgrub::VersionSet;
 
 use crate::version::Version;
+
+/// Every published version of a package, oldest first, and how much work
+/// the search has done with sets of them.
+#[derive(Debug, Default)]
+pub(super) struct Published {
+    versions: Vec<Version>,
+    work: AtomicU64,
+}
+
+impl Published {
+    pub(super) fn new(versions: Vec<Version>) -> Arc<Self> {
+        Arc::new(Self { versions, work: AtomicU64::new(0) })
+    }
+
+    pub(super) fn versions(&self) -> &[Version] {
+        &self.versions
+    }
+
+    /// One unit per word of a set handled: a set operation costs time and,
+    /// as pubgrub keeps many of its results, memory in proportion to it.
+    pub(super) fn work(&self) -> u64 {
+        self.work.load(AtomicOrdering::Relaxed)
+    }
+
+    fn worked(&self, words: usize) {
+        self.work.fetch_add(words as u64 + 1, AtomicOrdering::Relaxed);
+    }
+}
 
 /// A published version of a package, as pubgrub handles it: with the list of
 /// every published version of the package, so that the sets pubgrub builds
@@ -12,14 +41,14 @@ use crate::version::Version;
 #[derive(Clone, Debug)]
 pub(super) struct Pick {
     pub(super) version: Version,
-    published: Arc<[Version]>,
+    published: Arc<Published>,
     at: usize,
 }
 
 impl Pick {
     /// The version at `at` of `published`; `None` past its end.
-    pub(super) fn new(published: &Arc<[Version]>, at: usize) -> Option<Self> {
-        let version = published.get(at)?.clone();
+    pub(super) fn new(published: &Arc<Published>, at: usize) -> Option<Self> {
+        let version = published.versions.get(at)?.clone();
         Some(Self { version, published: Arc::clone(published), at })
     }
 }
@@ -61,7 +90,7 @@ impl fmt::Display for Pick {
 pub(super) struct Versions {
     /// `None` only in the empty and the full set, which pubgrub builds
     /// without a package.
-    published: Option<Arc<[Version]>>,
+    published: Option<Arc<Published>>,
     /// Bits past the end of `published` are 0.
     bits: Vec<u64>,
     /// Whether the set holds the versions that are not published.
@@ -72,9 +101,11 @@ const BITS: usize = u64::BITS as usize;
 
 impl Versions {
     /// Of `published`, oldest first, those `member` accepts by position.
-    pub(super) fn of(published: &Arc<[Version]>, member: impl Fn(usize) -> bool) -> Self {
-        let mut bits = vec![0; published.len().div_ceil(BITS)];
-        for at in (0..published.len()).filter(|at| member(*at)) {
+    pub(super) fn of(published: &Arc<Published>, member: impl Fn(usize) -> bool) -> Self {
+        let len = published.versions.len();
+        published.worked(len.div_ceil(BITS));
+        let mut bits = vec![0; len.div_ceil(BITS)];
+        for at in (0..len).filter(|at| member(*at)) {
             bits[at / BITS] |= 1 << (at % BITS);
         }
         Self { published: Some(Arc::clone(published)), bits, others: false }
@@ -90,7 +121,7 @@ impl Versions {
     }
 
     pub(super) fn holds(&self, version: &Version) -> bool {
-        match self.published.as_deref().map(|published| published.binary_search(version)) {
+        match self.published.as_deref().map(|published| published.versions.binary_search(version)) {
             Some(Ok(at)) => self.has(at),
             _ => self.others,
         }
@@ -101,12 +132,13 @@ impl Versions {
     }
 
     /// The bits of the set over `published`.
-    fn over(&self, published: &[Version]) -> Vec<u64> {
+    fn over(&self, published: &Published) -> Vec<u64> {
         if self.published.is_some() {
             return self.bits.clone();
         }
-        let mut bits = vec![if self.others { u64::MAX } else { 0 }; published.len().div_ceil(BITS)];
-        clear_tail(&mut bits, published.len());
+        let len = published.versions.len();
+        let mut bits = vec![if self.others { u64::MAX } else { 0 }; len.div_ceil(BITS)];
+        clear_tail(&mut bits, len);
         bits
     }
 
@@ -123,10 +155,11 @@ impl Versions {
             return Self { published: None, bits: Vec::new(), others };
         };
         let mut bits = self.over(published);
+        published.worked(bits.len());
         for (mine, theirs) in bits.iter_mut().zip(other.over(published)) {
             *mine = word(*mine, theirs);
         }
-        clear_tail(&mut bits, published.len());
+        clear_tail(&mut bits, published.versions.len());
         Self { published: Some(Arc::clone(published)), bits, others }
     }
 }
@@ -143,6 +176,7 @@ impl PartialEq for Versions {
     fn eq(&self, other: &Self) -> bool {
         match self.published.as_ref().or(other.published.as_ref()) {
             Some(published) => {
+                published.worked(self.bits.len().max(other.bits.len()));
                 self.others == other.others && self.over(published) == other.over(published)
             }
             None => self.others == other.others,
@@ -170,7 +204,8 @@ impl VersionSet for Versions {
     fn complement(&self) -> Self {
         let mut bits: Vec<u64> = self.bits.iter().map(|word| !word).collect();
         if let Some(published) = &self.published {
-            clear_tail(&mut bits, published.len());
+            published.worked(bits.len());
+            clear_tail(&mut bits, published.versions.len());
         }
         Self { published: self.published.clone(), bits, others: !self.others }
     }
@@ -190,7 +225,7 @@ impl VersionSet for Versions {
 
 impl fmt::Display for Versions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let published = self.published.as_deref().unwrap_or_default();
+        let published = self.published.as_deref().map(Published::versions).unwrap_or_default();
         let listed = published
             .iter()
             .enumerate()
@@ -211,12 +246,12 @@ impl fmt::Display for Versions {
 mod tests {
     use super::*;
 
-    fn published() -> Arc<[Version]> {
-        (0..70).map(|minor| Version::new(1, minor, 0)).collect()
+    fn published() -> Arc<Published> {
+        Published::new((0..70).map(|minor| Version::new(1, minor, 0)).collect())
     }
 
-    fn set(published: &Arc<[Version]>, minors: &[u64]) -> Versions {
-        Versions::of(published, |at| minors.contains(&published[at].minor))
+    fn set(published: &Arc<Published>, minors: &[u64]) -> Versions {
+        Versions::of(published, |at| minors.contains(&published.versions[at].minor))
     }
 
     #[test]

@@ -17,7 +17,7 @@ mod explain;
 mod tests;
 mod versions;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -28,7 +28,8 @@ use pubgrub::{
     Dependencies, DependencyProvider, PackageResolutionStatistics, PubGrubError, VersionSet,
 };
 
-use self::versions::{Pick, Versions};
+use self::versions::{Pick, Published, Versions};
+use crate::brand;
 use crate::cxx_std::CxxStd;
 use crate::feature::{self, FeatureEntry, FeatureName, FeatureSet, Features};
 use crate::manifest::Dependency;
@@ -106,11 +107,25 @@ pub struct Resolution {
     pub candidates: BTreeMap<PackageName, Candidate>,
 }
 
+/// What the search may cost, in the units of [`Published::work`]. Measured
+/// with release builds: synthetic registries of up to 1000 packages with 100
+/// versions each that need backtracking took at most 0.5 million units, and
+/// 100 million take about two seconds and 450 MB in the costliest shape found.
+const MAX_WORK: u64 = 100_000_000;
+
 /// `E` is the error of the [`PackageSource`].
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ResolveError<E: std::error::Error + 'static> {
     #[error("no combination of versions satisfies every requirement\n{explanation}")]
     NoSolution { explanation: String },
+    #[error(
+        "gave up looking for a combination of versions after {steps} steps\n  \
+         the versions on offer leave more combinations than fracht tries; require narrower versions \
+         in {manifest} (for example `=1.2.3`), update one package at a time with `fracht update <package>`, \
+         or report the packages that make the search this long to the registry's operators",
+        manifest = brand::MANIFEST_FILE
+    )]
+    GaveUp { steps: u64 },
     #[error("cannot look up the versions of `{package}`: {source}")]
     Source { package: PackageName, source: E },
 }
@@ -175,11 +190,26 @@ pub fn resolve<E: std::error::Error + 'static>(
     request: &Request<'_>,
     source: &dyn PackageSource<Error = E>,
 ) -> Result<Resolution, ResolveError<E>> {
-    let catalog = Catalog { request, source, listings: RefCell::new(BTreeMap::new()) };
+    resolve_within(request, source, MAX_WORK)
+}
+
+fn resolve_within<E: std::error::Error + 'static>(
+    request: &Request<'_>,
+    source: &dyn PackageSource<Error = E>,
+    budget: u64,
+) -> Result<Resolution, ResolveError<E>> {
+    let catalog = Catalog {
+        request,
+        source,
+        listings: RefCell::new(BTreeMap::new()),
+        steps: Cell::new(0),
+        budget,
+    };
     let root = Node::package(request.root.clone());
     let root_version = catalog.listing(request.root)?.pick(request.root_version);
     let Some(root_version) = root_version else { return Ok(Resolution::default()) };
-    match pubgrub::resolve(&catalog, root, root_version) {
+    let outcome = pubgrub::resolve(&catalog, root, root_version);
+    match outcome {
         Ok(selected) => {
             let packages: BTreeMap<PackageName, Version> = selected
                 .into_iter()
@@ -210,6 +240,9 @@ struct Catalog<'a, E> {
     request: &'a Request<'a>,
     source: &'a dyn PackageSource<Error = E>,
     listings: RefCell<BTreeMap<PackageName, Rc<Listing>>>,
+    /// How often the search has asked whether to go on.
+    steps: Cell<u64>,
+    budget: u64,
 }
 
 struct Listing {
@@ -218,7 +251,7 @@ struct Listing {
     /// Newest first.
     rejected: Vec<(Version, Rejection)>,
     /// Every version, oldest first.
-    published: Arc<[Version]>,
+    published: Arc<Published>,
     /// The place in `published` of each of `usable`.
     usable_at: Vec<usize>,
 }
@@ -255,7 +288,7 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         let mut listing = Listing {
             usable: Vec::new(),
             rejected: Vec::new(),
-            published: Arc::from([]),
+            published: Arc::default(),
             usable_at: Vec::new(),
         };
         for candidate in candidates {
@@ -275,11 +308,15 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         published.sort();
         let at = |version: &Version| published.binary_search(version).unwrap_or_default();
         listing.usable_at = listing.usable.iter().map(|candidate| at(&candidate.version)).collect();
-        listing.published = published.into();
+        listing.published = Published::new(published);
 
         let listing = Rc::new(listing);
         self.listings.borrow_mut().insert(name.clone(), Rc::clone(&listing));
         Ok(listing)
+    }
+
+    fn work(&self) -> u64 {
+        self.listings.borrow().values().map(|listing| listing.published.work()).sum()
     }
 
     fn fetched(&self, name: &PackageName) -> Option<Rc<Listing>> {
@@ -378,7 +415,7 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
         constraint: &Constraint,
     ) -> Result<Versions, ResolveError<E>> {
         let listing = self.listing(name)?;
-        let mut member = vec![false; listing.published.len()];
+        let mut member = vec![false; listing.published.versions().len()];
         for (candidate, at) in listing.usable.iter().zip(&listing.usable_at) {
             member[*at] = constraint.allows(&candidate.version);
         }
@@ -394,7 +431,7 @@ impl Listing {
     }
 
     fn pick(&self, version: &Version) -> Option<Pick> {
-        Pick::new(&self.published, self.published.binary_search(version).ok()?)
+        Pick::new(&self.published, self.published.versions().binary_search(version).ok()?)
     }
 }
 
@@ -420,6 +457,15 @@ impl<E: std::error::Error + 'static> DependencyProvider for Catalog<'_, E> {
             .fetched(&package.name)
             .map_or(0, |listing| listing.usable_at.iter().filter(|at| range.has(**at)).count());
         (statistics.conflict_count(), Reverse(choices))
+    }
+
+    fn should_cancel(&self) -> Result<(), ResolveError<E>> {
+        let steps = self.steps.get() + 1;
+        self.steps.set(steps);
+        if self.work() > self.budget {
+            return Err(ResolveError::GaveUp { steps });
+        }
+        Ok(())
     }
 
     fn choose_version(

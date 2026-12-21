@@ -908,3 +908,32 @@ fn a_long_explanation_keeps_its_beginning_and_end_and_counts_what_it_leaves_out(
         "{left_out}"
     );
 }
+
+#[test]
+fn a_search_past_its_budget_gives_up_and_says_what_to_do() {
+    let (registry, project) = chain_to_nowhere(8, 20);
+    let request = Request {
+        root: &ROOT.parse().unwrap(),
+        root_version: &Version::new(0, 1, 0),
+        cxx_std: project.cxx_std,
+        dependencies: &project.dependencies,
+        features: &project.features,
+        locked: &project.locked,
+    };
+
+    let error = resolve_within(&request, &registry, 10_000).unwrap_err();
+
+    let ResolveError::GaveUp { steps } = error else { panic!("{error}") };
+    assert!(steps > 1 && steps < 276, "{steps}");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "gave up looking for a combination of versions after {steps} steps\n  \
+             the versions on offer leave more combinations than fracht tries; require narrower \
+             versions in Fracht.toml (for example `=1.2.3`), update one package at a time with \
+             `fracht update <package>`, or report the packages that make the search this long \
+             to the registry's operators"
+        )
+    );
+    assert!(matches!(project.resolve(&registry), Err(ResolveError::NoSolution { .. })));
+}

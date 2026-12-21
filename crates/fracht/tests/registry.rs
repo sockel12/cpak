@@ -793,3 +793,76 @@ fn refusal_after_a_redirect_to_another_origin_names_where_it_came_from() {
             "  the credentials of registry `default` are sent only to {url}, where its index is"
         ));
 }
+
+/// The index line of `name` `version` with `dependencies`, written as the
+/// resolver reads it; no archive is behind it.
+fn index_line(name: &str, version: &str, dependencies: &[(&str, &str)]) -> String {
+    let deps: Vec<String> = dependencies
+        .iter()
+        .map(|(name, req)| format!(r#"{{"name":"{name}","req":"{req}"}}"#))
+        .collect();
+    format!(
+        r#"{{"name":"{name}","vers":"{version}","deps":[{}],"sha256":"{}"}}"#,
+        deps.join(","),
+        "0".repeat(64)
+    ) + "\n"
+}
+
+fn index_file(name: &str) -> String {
+    fracht_core::index::index_path(&name.parse().unwrap_or_else(|_| unreachable!()))
+}
+
+#[test]
+fn a_long_conflict_explanation_shows_its_ends_and_counts_the_rest() {
+    let p = app("chain0 = \"*\"\n").build();
+    let registry = registry().package("zlib", "1.3.1").publish(&p);
+    for at in 0..8 {
+        let name = format!("chain{at}");
+        let next = format!("chain{}", at + 1);
+        let lines: String = (0..20)
+            .map(|version| {
+                let requirement = format!(">={version}.0.0");
+                let dependency =
+                    if at == 7 { ("nowhere", "*") } else { (next.as_str(), requirement.as_str()) };
+                index_line(&name, &format!("{version}.0.0"), &[dependency])
+            })
+            .collect();
+        let path = registry.dir().join(index_file(&name));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, lines).unwrap();
+    }
+
+    let output = p.fracht("tree").assert().failure().stderr_has("error: no combination of versions satisfies every requirement")
+        .stderr_has("Because chain7 0.0.0 to 19.0.0 depend on any version of nowhere and nowhere was not found in any source")
+        .stderr_has("more steps of this explanation are left out here.)")
+        .stderr_has("And because app depends on any version of chain0, the dependencies of app cannot be satisfied.");
+    assert!(output.stderr().len() < 20_000, "{}", output.stderr().len());
+}
+
+#[test]
+fn a_search_that_would_take_too_long_is_given_up() {
+    let p = app("left = \"*\"\nright = \"*\"\n").build();
+    let registry = registry().package("zlib", "1.3.1").publish(&p);
+    let versions = 2000;
+    let mut files = [String::new(), String::new(), String::new()];
+    for version in 0..versions {
+        let left = format!("={version}.0.0");
+        let right = format!("={}.0.0", version + versions);
+        files[0] += &index_line("left", &format!("{version}.0.0"), &[("shared", &left)]);
+        files[1] += &index_line("right", &format!("{version}.0.0"), &[("shared", &right)]);
+    }
+    for version in 0..2 * versions {
+        files[2] += &index_line("shared", &format!("{version}.0.0"), &[]);
+    }
+    for (name, lines) in ["left", "right", "shared"].iter().zip(files) {
+        let path = registry.dir().join(index_file(name));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, lines).unwrap();
+    }
+
+    p.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has("error: gave up looking for a combination of versions after [..] steps")
+        .stderr_has("update one package at a time with `fracht update <package>`");
+}
