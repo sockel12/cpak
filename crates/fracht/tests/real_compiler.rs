@@ -794,7 +794,7 @@ fn a_bundle_starts_elsewhere_without_the_libraries_it_was_built_with() {
     std::os::unix::fs::symlink("libB.so.1", b.join("libB.so")).unwrap();
     p.command(&cxx)
         .dir(sys.join("a"))
-        .args("-shared -fPIC -Wl,-soname,libA.so.1 -Wl,--enable-new-dtags -o libA.so.1 a.cpp -L../b -lB")
+        .args("-shared -fPIC -Wl,-soname,libA.so.1 -Wl,--enable-new-dtags -Iinclude -o libA.so.1 a.cpp -L../b -lB")
         .arg(format!("-Wl,-rpath,{}", b.display()))
         .assert()
         .success();
