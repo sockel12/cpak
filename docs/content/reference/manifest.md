@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
+Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
 
 ## [package]
 
@@ -578,6 +578,107 @@ A `[[test]]`:
 A `[[bin]]` may have the package's name if there is no `src/main.cpp`. A `[[test]]` may not: `fracht test --test <package>` selects the default test program.
 
 Only the programs and test programs of the package you build are built. Those of dependencies are not, whether they come from `src/main.cpp`, `src/bin/` or `[[bin]]`. `fracht package` packs the files a `[[bin]]` names, also those outside `include/`, `src/` and `tests/`, of any kind: write `tools/pack/**` rather than `tools/pack/*.cpp` to pack the headers next to the sources too.
+
+## [[generate]]
+
+A step that runs a program to write sources or headers before the package is compiled, such as Qt's `moc` and `rcc` or `protoc`. The guide page [Generating code]({{< relref "guide/generating-code.md" >}}) shows whole examples.
+
+```toml
+# runs once per matching file
+[[generate]]
+name = "moc"
+tool = "${pkg-config:Qt6Core:libexecdir}/moc"   # or a plain name found in PATH: "moc"
+for-each = "include/**/*.hpp"
+containing = ["Q_OBJECT", "Q_GADGET"]
+args = ["${input}", "-o", "${output}"]
+outputs = ["moc_${stem}.cpp"]
+
+# runs once
+[[generate]]
+name = "resources"
+tool = "rcc"
+inputs = ["resources/app.qrc", "resources/**"]
+args = ["resources/app.qrc", "-o", "${output}"]
+outputs = ["qrc_app.cpp"]
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `name` | string | Required. The rules of a package name apply. Unique among the `[[generate]]` tables. Names the step in messages and its directory. |
+| `tool` | string | Required. The program that runs. A plain name, such as `"moc"`, is searched for in `PATH`. A value with a `/` or a placeholder is a file, relative to the package directory unless it is absolute. |
+| `for-each` | string | A pattern relative to the package directory, like those of `exclude` in [`[build]`](#build). The tool runs once for each file it matches. |
+| `containing` | list of strings | With `for-each` only. The tool runs only for the files that hold one of these words as a whole identifier, such as `Q_OBJECT`; a comment or a string counts too. |
+| `inputs` | list of strings | Paths or patterns relative to the package directory. The tool runs once for all of them. |
+| `args` | list of strings | The arguments, one per entry. There is no shell: no quoting, no `*`, no `>` and no `&&`. |
+| `outputs` | list of strings | Required, at least one entry. The files the tool writes, relative to the step's directory. |
+
+A step has either `for-each` or `inputs`; the key tells the two forms apart. With `for-each`, a pattern that matches no file is an error, but `containing` may choose none of them, and then the step does not run. With `inputs`, each entry must match at least one file; `inputs = []` is allowed for a tool that reads nothing of the package.
+
+### Placeholders of [[generate]]
+
+| Placeholder | In | Stands for |
+|---|---|---|
+| `${input}` | `args`, with `for-each` | The file of the run, relative to the package directory, such as `include/app/window.hpp`. |
+| `${stem}` | `args`, `outputs`, with `for-each` | The file name of the run without its last extension, such as `window`. |
+| `${output}` | `args` | The absolute path of the first output. |
+| `${output:<n>}` | `args` | The absolute path of output `<n>`, counted from 1. |
+| `${output-dir}` | `args` | The absolute path of the step's directory, for tools that are told a directory, such as `protoc --cpp_out`. |
+| `${package-dir}` | `tool`, `args` | The absolute path of the package directory. |
+| `${pkg-config:<module>:<variable>}` | `tool` | A variable of the module's `.pc` file, such as `libexecdir` of `Qt6Core`. The module must be a key of `[system-dependencies]`, or of a `[target.'cfg(…)'.system-dependencies]` table; fracht reads the `.pc` file it found for it. |
+
+`$$` stands for a `$` of its own. A placeholder that is unknown or not allowed where it stands is an error that names it and the line.
+
+### Where outputs go
+
+The outputs of a step go to `build/<profile>/generated/<package>/<name>/`, the step's directory; those of a dependency go to its directory below `build/<profile>/deps/`. With `for-each`, the outputs of a file are in the directory of that file, relative to the package: `include/app/window.hpp` gives `generated/app/moc/include/app/moc_window.cpp`. That is where `protoc` writes with `--cpp_out=${output-dir}`.
+
+- An output that ends like a source, `.cpp`, `.cc`, `.c` and the others of the [package layout]({{< relref "guide/package-layout.md" >}}), is compiled into the package's library with the flags of `src/`. A package of headers only gets a library this way.
+- Any other output is a header. The step's directory and the directory of the header are on the package's own include path, after `include/` and `src/`, so `#include "resources.hpp"` and `#include "app/window.pb.h"` find it. Generated headers are the package's own: packages that depend on it do not see them.
+- `fracht package` leaves the outputs out, packs the files that `for-each` and `inputs` match, and the tool's file if it lies in the package. The step runs again where the package is built.
+
+### When a step runs
+
+The steps run before anything is compiled, also for `fracht compdb` and `fracht tidy`, so that `compile_commands.json` names files that exist. A step runs again when one of these changes:
+
+- the tool: its path, size or modification time.
+- the arguments, with the placeholders filled in.
+- the inputs: the file of a `for-each` run, or the files `inputs` match, by size and modification time, and the set of files a pattern matches.
+
+A file that `for-each` no longer chooses, and a step that is removed, take their outputs with them. A source that includes a generated header is compiled again when the header changes. A tool that also reads files it is not told about, such as a header that a `.proto` file imports, does not run again when they change: list them in `inputs`, or use `inputs` instead of `for-each`.
+
+The tool runs in the package directory, with the variables that compilers get (see [Passed to a build]({{< relref "reference/environment-variables.md#passed-to-a-build" >}})). It must write every output; a step whose tool fails, or does not write an output, stops the build. A tool that is not found is an error before anything runs.
+
+All packages run their steps, dependencies from a registry or git included; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
+
+### Errors of [[generate]]
+
+| Error | Example |
+|---|---|
+| Both forms or neither | ``[[generate]] `moc` has both `for-each` and `inputs` `` |
+| `containing` without `for-each` | `` `containing` of [[generate]] `resources` chooses among the files of `for-each`, but the step has `inputs` `` |
+| No outputs | ``[[generate]] `moc` lists no `outputs` `` |
+| `${input}` or `${stem}` with `inputs` | ``"${input}" in `args` of [[generate]] `resources` stands for the file of one run, but the step has `inputs` and runs once for all of them`` |
+| An output beyond the list | ``"${output:3}" in `args` of [[generate]] `protoc` names output 3, but `outputs` lists 2`` |
+| An unknown placeholder | ``unknown placeholder `${file}` in "${file}"; the placeholders of `args` are …`` |
+| An output that leaves the directory | ``the output `../x.cpp` leaves the step's own directory or has an empty part`` |
+| Two tables with one name | ``two [[generate]] tables are named `moc` `` |
+| A module that is not declared | `` `tool` of [[generate]] `moc` reads pkg-config module `Qt6Core`, which is not under [system-dependencies] `` |
+| A package that CMake builds | ``[[generate]] `moc` is in a package that CMake builds`` |
+| A pattern without a file | `` `for-each` of [[generate]] `moc` in package `app` is `inlude/**/*.hpp`, which matches no file `` |
+| An entry of `inputs` without a file | `` `inputs` of [[generate]] `resources` in package `app` has the entry `resources/app.qrc`, which matches no file `` |
+| Two runs with one output | ``[[generate]] `moc` in package `app` would write include/moc_a.cpp for include/a.hpp and again for include/a.hxx`` |
+| A tool not in `PATH` | ``tool `moc` of [[generate]] `moc` in package `app` was not found`` |
+| A tool file that does not exist | ``tool of [[generate]] `moc` in package `app` was not found: /usr/lib/qt6/libexec/moc does not exist`` |
+| A variable the `.pc` file does not set | `` `tool` of [[generate]] `moc` in package `app` reads the variable `libexecdir` of /usr/lib/pkgconfig/Qt6Core.pc, which does not set it `` |
+
+A failing tool stops the build. fracht shows what the tool printed, a note with the command line and the directory, and an error that names the package, the step and the file:
+
+```text
+note: Generating app moc include/app/window.hpp ran `/usr/bin/moc include/app/window.hpp -o /home/me/app/build/dev/generated/app/moc/include/app/moc_window.cpp` in /home/me/app
+error: Generating app moc include/app/window.hpp failed (exit status: 1)
+```
+
+`[[generate]]` needs a package that fracht builds: in a package with `system = "cmake"` it is an error, since CMake's own build runs the generators there.
 
 ## [exports]
 

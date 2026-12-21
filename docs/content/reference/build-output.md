@@ -20,6 +20,7 @@ build/
 │   ├── obj/         # <package>/<path>.o and .d files
 │   ├── cmake/       # <package>/: build tree and install prefix of a CMake package
 │   ├── fingerprint/
+│   ├── generated/   # <package>/<step>/: what [[generate]] steps wrote
 │   ├── deps/        # <name>-<version>-<hash>/, one per dependency and set of features
 │   └── test/        # lib/, obj/, cmake/, fingerprint/ of what the tests need in another form
 ├── target/
@@ -32,6 +33,7 @@ build/
 |---|---|
 | `bin/` | The programs: `<name>` of `src/main.cpp`, and one named after each program of `src/bin/` and each `[[bin]]`. The test programs: `<name>-tests` of the tests that no `[[test]]` claims, and `<name>-<test>-tests` for each `[[test]]`. |
 | `lib/`, `obj/`, `cmake/`, `fingerprint/` | The output of the package itself, of path dependencies and of vendored packages. An object file is named after its source, `obj/<package>/<path>.o`, so two programs with a `util.cpp` each in their own directory get two objects. |
+| `generated/<package>/<step>/` | The outputs of a [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) step. A file that the step no longer writes is removed on the next build. |
 | `deps/<name>-<version>-<hash>/` | The output of one dependency whose source cannot change, with its own `lib/`, `obj/`, `cmake/` and `fingerprint/`. |
 | `test/` | The package itself and path dependencies as the tests need them where that differs from the build; see [Features](#features). Laid out like `lib/`, `obj/`, `cmake/` and `fingerprint/` above. |
 

@@ -27,7 +27,7 @@ cxx-std = "17"
 googletest = "1"
 ```
 
-A package with `.c` files also needs `c-std`, such as `c-std = "11"`. See [Package layout]({{< relref "guide/package-layout.md" >}}) and [the manifest]({{< relref "reference/manifest.md" >}}).
+A package with `.c` files also needs `c-std`, such as `c-std = "11"`. Code that a program writes, such as Qt's `moc` or `protoc`, comes from a [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) table; fracht runs it before compiling and writes its output into `build/<profile>/generated/`. See [Package layout]({{< relref "guide/package-layout.md" >}}) and [the manifest]({{< relref "reference/manifest.md" >}}).
 
 ## A working session
 
@@ -69,6 +69,7 @@ Programs go to `build/dev/bin/<name>`, the test program to `build/dev/bin/<name>
 - Do not edit files in `vendor/`. `fracht vendor` writes them; a changed copy is not used, and the build warns and takes the package from its source.
 - Do not run `conan install` for a package with `[conan]`; `fracht build` runs it when the conanfile or the profile changed. Only a binary that Conan reports as missing needs `--build=missing` once, with the command fracht shows.
 - Do not run `fracht publish` or `fracht yank` unless asked. They change a shared registry.
+- Do not edit or commit files in `build/<profile>/generated/`, and do not copy them into `src/`: a `[[generate]]` step writes them again. Change its input, its `args` or its tool instead.
 - Do not keep a copy such as `src/app_old.cpp` next to the original: every source in `src/` is compiled. `exclude` under `[build]` leaves a file out.
 
 ## First errors
@@ -103,6 +104,13 @@ Two dependencies that need different versions of a third. fracht uses one versio
 error: no combination of versions satisfies every requirement
 Because c 1.0.0 depends on a ^2 and b 1.0.0 depends on a ^1, b 1.0.0 is incompatible with c 1.0.0.
 And because app depends on b ^1.0.0 and c ^1.0.0, the dependencies of app cannot be satisfied.
+```
+
+A tool of `[[generate]]` that is not installed. Install it, put its directory into `PATH`, or name its file in `tool`:
+
+```text
+error: tool `moc` of [[generate]] `moc` in package `app` was not found
+  looked for it in PATH, which is /usr/local/bin:/usr/bin:/bin; install it, put its directory into PATH, or name its file in `tool`
 ```
 
 No compiler. Install GCC or Clang, or set `CXX`:

@@ -28,13 +28,18 @@ This page lists what fracht does not do.
 - **Only the root package's `[conan]` counts.** A `[conan]` table in a dependency is not used; a path dependency's gets a note. The root's conanfile has to require what the dependencies list under `[system-dependencies]`.
 - **`[conan]` reruns Conan when the conanfile, the profile or `conan.lock` changes, not when Conan does.** After upgrading Conan, changing its remotes or removing packages from its cache, run `fracht clean`. A profile that `include()`s another is not followed, and the profile of the build machine (`-pr:b`) is not watched.
 - **`--target` does not change what Conan installs.** The Conan profile decides the architecture; for a cross build, name a profile for the target in `[conan]`.
-- **Qt's code generators are not run.** `moc`, `uic` and `rcc` from a Conan Qt package need the code generation step of a later version.
 - **Conan 1 with a `conanfile.py` that has `layout()`:** Conan 1 writes the files of `VirtualRunEnv` into the package's source tree, where fracht does not look; the variables recipes set with `env_info` still arrive, those set with `runenv_info` do not.
 - **CMake projects get search paths, not flags.** The flags of system dependencies do not reach a CMake project's own compile lines; see [Recipes]({{< relref "reference/recipes.md#system-dependencies" >}}).
 - **No workspaces.** One `Fracht.toml` is one package.
 - **No examples, benchmarks or build scripts.** A package has programs (`src/main.cpp`, `src/bin/`, `[[bin]]`) and test programs (`tests/`, `[[test]]`), nothing else.
 - **No dependencies per program.** Every program links the whole library and all `[dependencies]`; every test program also all `[dev-dependencies]`.
-- **No generated headers.** There is no `configure_file`: a package learns its name, version and directory only through the [placeholders]({{< relref "reference/manifest.md#placeholders" >}}) in its defines and flags.
+- **No `configure_file`.** fracht fills in no template of its own: a package learns its name, version and directory only through the [placeholders]({{< relref "reference/manifest.md#placeholders" >}}) in its defines and flags.
+- **Generated headers are private.** The headers a [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) step writes are on the include path of its own package only. A package cannot export them to the packages that use it.
+- **`[[generate]]` steps do not feed each other.** A step reads files of the package, not the outputs of another step, and steps run in no order among themselves.
+- **No conditional `[[generate]]`.** A step cannot be limited to a system or a feature with `cfg(…)`; it runs on every system the package is built on.
+- **A tool of `[[generate]]` cannot be built by fracht.** It must already be on the machine: in `PATH`, a file that the manifest names, or one that a pkg-config variable points to. A program of a fracht package, of the package itself or of a dependency, cannot be the tool.
+- **fracht knows only the files a step is told about.** A tool that reads more files, such as the `.proto` files that another one imports or the files a `.qrc` names, does not run again when they change unless `for-each` or `inputs` lists them. fracht reads no dependency file that a tool writes.
+- **`moc`, `uic` and `rcc` are not set up for you.** Each needs a `[[generate]]` table; `uic` is not tested.
 - **The tests of a test program share one process.** fracht runs each test program once; googletest runs its tests one after the other in that process.
 - **Tests cannot find a built program.** fracht tells a test program nothing about where the package's programs are. A test that runs one has to know the path `build/<profile>/bin/<name>` itself.
 - **No C++20 modules.** Only `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` and `.CPP` files are compiled.

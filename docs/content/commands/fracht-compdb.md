@@ -17,6 +17,8 @@ fracht compdb [OPTIONS]
 
 `build`, `run`, `test` and `tidy` write the file too.
 
+A package with [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) steps has their sources in the file, below `build/<profile>/generated/`. `fracht compdb` runs the steps, of the package and its dependencies, so that those files and the generated headers exist when clangd reads them; it compiles nothing. A tool that is not found is an error, and the file is not written.
+
 ## Options
 
 | Option | Description |
