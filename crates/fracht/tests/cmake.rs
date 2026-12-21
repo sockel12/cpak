@@ -268,6 +268,14 @@ fn problems_with_cmake_are_explained() {
     p.fracht("build").toolchain(&gcc).cmake(&old).assert().failure().stderr_has(
         "error: package `greet` is built with CMake and needs version 3.20 or newer, but [..]/cmake is 3.10.2",
     );
+    p.write("../greet/Fracht.toml", &with_minimum.replace("3.20", "3.x"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&old)
+        .assert()
+        .failure()
+        .stderr_has("`3.x` is not a CMake version[..]such as \"3.10\"");
+    p.write("../greet/Fracht.toml", &with_minimum);
 
     let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
     let pinned = format!("{}\n[tools]\ncmake = \">=3.30\"\n", p.read("Fracht.toml"));

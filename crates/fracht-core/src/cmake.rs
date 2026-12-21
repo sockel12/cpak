@@ -2,11 +2,15 @@
 //! file carrying the compiler and the profile, and package files through
 //! which `find_package` finds what fracht built itself.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
 
 use crate::cxx_std::CxxStd;
 use crate::layout;
 use crate::toolchain::{Driver, StdFlag, Toolchain};
+use crate::version::Version;
 
 pub const PROGRAM: &str = "cmake";
 pub const LISTS_FILE: &str = "CMakeLists.txt";
@@ -199,16 +203,48 @@ fn quoted(text: &str) -> String {
     quoted
 }
 
-/// Compares dotted numbers, e.g. `3.28.1` against `3.8`.
-pub fn version_at_least(found: &str, minimum: &str) -> bool {
-    let numbers = |version: &str| {
-        version.split('.').map(|part| part.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>()
-    };
-    let (mut found, mut minimum) = (numbers(found), numbers(minimum));
-    let length = found.len().max(minimum.len());
-    found.resize(length, 0);
-    minimum.resize(length, 0);
-    found >= minimum
+/// A CMake version as a manifest names it: one to three numbers separated
+/// by dots, such as `3.10`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct CMakeVersion {
+    text: String,
+    numbers: [u64; 3],
+}
+
+impl CMakeVersion {
+    /// Whether `found`, the version of a cmake program, is this one or newer.
+    pub fn is_met_by(&self, found: &Version) -> bool {
+        [found.major, found.minor, found.patch] >= self.numbers
+    }
+}
+
+impl TryFrom<String> for CMakeVersion {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let parts: Vec<&str> = text.split('.').collect();
+        let number = |part: &&str| {
+            let digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+            digits.then(|| part.parse::<u64>().ok()).flatten()
+        };
+        let parsed: Vec<u64> = parts.iter().filter_map(number).collect();
+        if parts.len() > 3 || parsed.len() != parts.len() {
+            return Err(format!(
+                "`{text}` is not a CMake version; write one to three numbers separated by dots, \
+                 such as \"3.10\""
+            ));
+        }
+        let mut numbers = [0; 3];
+        numbers[..parsed.len()].copy_from_slice(&parsed);
+        Ok(Self { text, numbers })
+    }
+}
+
+impl fmt::Display for CMakeVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 #[cfg(test)]
@@ -419,9 +455,18 @@ mod tests {
     }
 
     #[test]
-    fn versions_are_compared_by_number() {
-        assert!(version_at_least("3.28.1", "3.8"));
-        assert!(version_at_least("3.8", "3.8.0"));
-        assert!(!version_at_least("2.8.12", "3.0"));
+    fn versions_are_parsed_and_compared_by_number() {
+        let minimum = |text: &str| CMakeVersion::try_from(text.to_owned());
+        let found = |text: &str| Version::parse(text).unwrap();
+        assert!(minimum("3.8").unwrap().is_met_by(&found("3.28.1")));
+        assert!(minimum("3.8.0").unwrap().is_met_by(&found("3.8.0")));
+        assert!(minimum("3").unwrap().is_met_by(&found("3.0.0")));
+        assert!(!minimum("3.0").unwrap().is_met_by(&found("2.8.12")));
+        assert!(!minimum("3.28.2").unwrap().is_met_by(&found("3.28.1")));
+        assert_eq!(minimum("3.10").unwrap().to_string(), "3.10");
+        for wrong in ["", "3.x", "3..1", "v3.10", "3.10.1.2", "3.10-rc1", " 3.10", "+3"] {
+            let error = minimum(wrong).unwrap_err();
+            assert!(error.starts_with(&format!("`{wrong}` is not a CMake version")), "{error}");
+        }
     }
 }
