@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use fracht_core::brand;
-use fracht_core::feature::{FeatureEntry, FeatureName, FeatureSet, Selection};
+use fracht_core::feature::{self, FeatureEntry, FeatureName, FeatureSet, Selection};
 use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{
     self, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
@@ -279,9 +279,19 @@ pub fn remove(context: &Context, args: &RemoveArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
-    let edited = manifest_edit::remove(&original, &args.package)?;
-    rewrite_manifest(context, &args.network, &manifest_path, &original, &edited)?;
+    let removal = manifest_edit::remove(&original, &args.package)?;
+    rewrite_manifest(context, &args.network, &manifest_path, &original, &removal.text)?;
     context.shell.status("Removed", format!("{} from the dependencies", args.package));
+    if !removal.features.is_empty() {
+        let (noun, listed) = match removal.features.as_slice() {
+            [one] => ("feature", format!("`{one}`")),
+            many => ("features", feature::listed(many.iter().map(String::as_str))),
+        };
+        context.shell.note(format!(
+            "removed the entries for `{}` from the {noun} {listed} under [features]",
+            args.package
+        ));
+    }
     Ok(())
 }
 

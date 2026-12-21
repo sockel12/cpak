@@ -147,8 +147,17 @@ pub fn set_package_value(
     Ok(document.to_string())
 }
 
-/// Removes a dependency from whichever table holds it.
-pub fn remove(manifest: &str, name: &PackageName) -> Result<String, EditError> {
+/// The manifest without a dependency, and the features that listed it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Removal {
+    pub text: String,
+    /// The features that lost an entry, sorted.
+    pub features: Vec<String>,
+}
+
+/// Removes a dependency from whichever table holds it, and the entries of
+/// `[features]` that name it. A feature left empty stays.
+pub fn remove(manifest: &str, name: &PackageName) -> Result<Removal, EditError> {
     let mut document: DocumentMut = manifest.parse()?;
     let mut removed = false;
     for table in [DEPENDENCIES, DEV_DEPENDENCIES] {
@@ -156,7 +165,27 @@ pub fn remove(manifest: &str, name: &PackageName) -> Result<String, EditError> {
             removed |= entries.remove(name.as_str()).is_some();
         }
     }
-    if removed { Ok(document.to_string()) } else { Err(EditError::NotADependency(name.clone())) }
+    if !removed {
+        return Err(EditError::NotADependency(name.clone()));
+    }
+    let mut features = Vec::new();
+    if let Some(table) = document.get_mut(FEATURES).and_then(Item::as_table_mut) {
+        let prefix = format!("{name}/");
+        let switch = format!("dep:{name}");
+        for (feature, item) in table.iter_mut() {
+            let Some(list) = item.as_array_mut() else { continue };
+            let before = list.len();
+            list.retain(|entry| {
+                entry.as_str().is_none_or(|entry| entry != switch && !entry.starts_with(&prefix))
+            });
+            if list.len() != before {
+                list.fmt();
+                features.push(feature.get().to_owned());
+            }
+        }
+    }
+    features.sort();
+    Ok(Removal { text: document.to_string(), features })
 }
 
 #[cfg(test)]
@@ -247,8 +276,24 @@ mod tests {
 
     #[test]
     fn removing_deletes_the_entry_or_says_it_is_absent() {
-        let removed = remove(MANIFEST, &name("spdlog")).unwrap();
+        let removed = remove(MANIFEST, &name("spdlog")).unwrap().text;
         assert!(!removed.contains("spdlog") && removed.contains("[dependencies]"), "{removed}");
         assert!(matches!(remove(MANIFEST, &name("fmt")), Err(EditError::NotADependency(_))));
+    }
+
+    #[test]
+    fn removing_also_drops_the_entries_of_the_features() {
+        let manifest = "[features]\ntls = [\"dep:ssl\", \"zip/fast\", \"zipper/x\"]\nssl = [\"dep:ssl\"]\nother = [\"tls\"]\n\n[dependencies]\nssl = \"1\"\nzip = \"1\"\n[dev-dependencies]\nzipper = \"1\"\n";
+        let without_ssl = remove(manifest, &name("ssl")).unwrap();
+        assert_eq!(without_ssl.features, ["ssl", "tls"]);
+        assert!(
+            without_ssl.text.contains("tls = [\"zip/fast\", \"zipper/x\"]"),
+            "{}",
+            without_ssl.text
+        );
+        assert!(without_ssl.text.contains("ssl = []"), "{}", without_ssl.text);
+        let without_zip = remove(&without_ssl.text, &name("zip")).unwrap();
+        assert_eq!(without_zip.features, ["tls"]);
+        assert!(without_zip.text.contains("tls = [\"zipper/x\"]"), "{}", without_zip.text);
     }
 }
