@@ -10,7 +10,7 @@ use crate::brand;
 use crate::checksum::Sha256;
 use crate::commit::{CommitId, InvalidCommit};
 use crate::manifest::GitReference;
-use crate::name::PackageName;
+use crate::name::{InvalidRegistryName, PackageName, RegistryName};
 use crate::version::Version;
 
 const FORMAT: u32 = 1;
@@ -93,8 +93,7 @@ impl Lockfile {
 pub enum LockedSource {
     /// Shipped inside the executable: `builtin`.
     Builtin,
-    /// The name of the registry.
-    Registry(String),
+    Registry(RegistryName),
     /// `url+<url>`.
     Url(String),
     Git(GitSource),
@@ -108,15 +107,22 @@ const BUILTIN: &str = "builtin";
 const URL_PREFIX: &str = "url+";
 const GIT_PREFIX: &str = "git+";
 
-/// A git source whose commit is not a commit id.
+/// A `source` that names something that cannot be.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "the git source records the commit `{}`, which is not a commit id of 40 or 64 lowercase \
-     hexadecimal digits\n  delete the [[package]] entry that holds it; the next build records \
-     the commit of the reference again",
-    .0.0
-)]
-pub struct InvalidSource(InvalidCommit);
+pub enum InvalidSource {
+    #[error(
+        "the git source records the commit `{}`, which is not a commit id of 40 or 64 lowercase \
+         hexadecimal digits\n  delete the [[package]] entry that holds it; the next build records \
+         the commit of the reference again",
+        .0.0
+    )]
+    Commit(InvalidCommit),
+    #[error(
+        "{0}\n  a `source` is `builtin`, the name of a registry, `url+<url>` or `git+<url>`; \
+         delete the [[package]] entry that holds it, and the next build records it again"
+    )]
+    Registry(InvalidRegistryName),
+}
 
 impl TryFrom<String> for LockedSource {
     type Error = InvalidSource;
@@ -128,11 +134,11 @@ impl TryFrom<String> for LockedSource {
             Self::Url(url.to_owned())
         } else if source.starts_with(GIT_PREFIX) {
             match GitSource::parse(&source) {
-                Some(git) => Self::Git(git.map_err(InvalidSource)?),
+                Some(git) => Self::Git(git.map_err(InvalidSource::Commit)?),
                 None => Self::Unreadable(source),
             }
         } else {
-            Self::Registry(source)
+            Self::Registry(source.parse().map_err(InvalidSource::Registry)?)
         })
     }
 }
@@ -147,7 +153,7 @@ impl fmt::Display for LockedSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Builtin => f.write_str(BUILTIN),
-            Self::Registry(registry) => f.write_str(registry),
+            Self::Registry(registry) => f.write_str(registry.as_str()),
             Self::Url(url) => write!(f, "{URL_PREFIX}{url}"),
             Self::Git(git) => f.write_str(&git.render()),
             Self::Unreadable(source) => f.write_str(source),
@@ -284,7 +290,7 @@ mod tests {
         };
         for (text, source) in [
             ("builtin", LockedSource::Builtin),
-            ("default", LockedSource::Registry("default".to_owned())),
+            ("default", LockedSource::Registry(RegistryName::default_registry())),
             (
                 "url+https://example.com/a.tar.gz",
                 LockedSource::Url("https://example.com/a.tar.gz".to_owned()),

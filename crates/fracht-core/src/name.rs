@@ -40,24 +40,28 @@ impl FromStr for PackageName {
     type Err = InvalidName;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        let reason = if name.is_empty() {
-            Some("it is empty")
-        } else if name.len() > MAX_LENGTH {
-            Some("it is longer than 64 characters")
-        } else if !name.starts_with(|first: char| first.is_ascii_lowercase()) {
-            Some("it must start with a lowercase letter from `a` to `z`")
-        } else if !name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c))
-        {
-            Some("only lowercase ASCII letters, digits, `-` and `_` are allowed")
-        } else {
-            None
-        };
-        match reason {
+        match problem(name) {
             Some(reason) => Err(InvalidName { name: name.to_owned(), reason }),
             None => Ok(Self(name.to_owned())),
         }
+    }
+}
+
+/// Why `name` is no package or registry name, if it is none.
+fn problem(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("it is empty")
+    } else if name.len() > MAX_LENGTH {
+        Some("it is longer than 64 characters")
+    } else if !name.starts_with(|first: char| first.is_ascii_lowercase()) {
+        Some("it must start with a lowercase letter from `a` to `z`")
+    } else if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c))
+    {
+        Some("only lowercase ASCII letters, digits, `-` and `_` are allowed")
+    } else {
+        None
     }
 }
 
@@ -76,6 +80,73 @@ impl From<PackageName> for String {
 }
 
 impl fmt::Display for PackageName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The name of a registry, as `[registries.NAME]` and `registry = "NAME"`
+/// spell it, with the rules of package names: it names directories in the home.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RegistryName(String);
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("invalid registry name `{name}`: {reason}")]
+pub struct InvalidRegistryName {
+    name: String,
+    reason: &'static str,
+}
+
+impl RegistryName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The registry of a dependency that names none.
+    pub fn default_registry() -> Self {
+        Self(crate::settings::DEFAULT_REGISTRY.to_owned())
+    }
+}
+
+impl FromStr for RegistryName {
+    type Err = InvalidRegistryName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match problem(name) {
+            Some(reason) => Err(InvalidRegistryName { name: name.to_owned(), reason }),
+            None => Ok(Self(name.to_owned())),
+        }
+    }
+}
+
+impl TryFrom<String> for RegistryName {
+    type Error = InvalidRegistryName;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        name.parse()
+    }
+}
+
+impl From<RegistryName> for String {
+    fn from(name: RegistryName) -> Self {
+        name.0
+    }
+}
+
+impl std::borrow::Borrow<str> for RegistryName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<&str> for RegistryName {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl fmt::Display for RegistryName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -193,6 +264,21 @@ mod tests {
         for name in ["", "Fmt", "2fast", "a/b", "a b", "-x", &"a".repeat(65)] {
             assert!(name.parse::<PackageName>().is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn registry_names_follow_the_rules_of_package_names() {
+        for name in ["default", "company", "my-corp", "corp_2"] {
+            assert_eq!(name.parse::<RegistryName>().unwrap().as_str(), name);
+        }
+        for name in ["", "Company", "../x", "a/b", "a.b", "-x", &"a".repeat(65)] {
+            assert!(name.parse::<RegistryName>().is_err(), "{name}");
+        }
+        assert_eq!(
+            "../x".parse::<RegistryName>().unwrap_err().to_string(),
+            "invalid registry name `../x`: it must start with a lowercase letter from `a` to `z`"
+        );
+        assert_eq!(RegistryName::default_registry().as_str(), "default");
     }
 
     #[test]

@@ -8,6 +8,7 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 
 use crate::checksum::Sha256;
 use crate::feature::{FeatureName, FeatureSet};
+use crate::name::RegistryName;
 use crate::version::VersionReq;
 
 /// A dependency: where it comes from and which of its features are asked for.
@@ -22,7 +23,7 @@ pub struct Dependency {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DependencySource {
-    Registry { req: VersionReq, registry: Option<String> },
+    Registry { req: VersionReq, registry: Option<RegistryName> },
     Path { path: String, req: Option<VersionReq> },
     Git { url: String, reference: GitReference, req: Option<VersionReq> },
     Url { url: String, sha256: Sha256 },
@@ -65,7 +66,7 @@ pub enum GitReference {
 #[serde(deny_unknown_fields)]
 struct DependencyTable {
     version: Option<VersionReq>,
-    registry: Option<String>,
+    registry: Option<RegistryName>,
     path: Option<String>,
     git: Option<String>,
     tag: Option<String>,

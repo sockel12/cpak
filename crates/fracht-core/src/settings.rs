@@ -5,13 +5,15 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::name::RegistryName;
+
 /// The registry a dependency uses when it names none.
 pub const DEFAULT_REGISTRY: &str = "default";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Settings {
-    pub registries: BTreeMap<String, RegistrySettings>,
+    pub registries: BTreeMap<RegistryName, RegistrySettings>,
     /// URL prefixes and what to fetch instead, for machines that reach the
     /// outside world only through an internal copy.
     pub mirrors: BTreeMap<String, String>,

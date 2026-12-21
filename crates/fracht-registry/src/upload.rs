@@ -88,8 +88,11 @@ mod tests {
         assert_eq!(entry.vers.to_string(), "1.2.3");
         assert_eq!(entry.sha256, Sha256::of(&bytes));
         assert!(!entry.yanked);
-        let deps: Vec<_> =
-            entry.deps.iter().map(|dep| (dep.name.as_str(), dep.registry.as_deref())).collect();
+        let deps: Vec<_> = entry
+            .deps
+            .iter()
+            .map(|dep| (dep.name.as_str(), dep.registry.as_ref().map(|registry| registry.as_str())))
+            .collect();
         assert_eq!(deps, [("fmt", None), ("zlib", Some("other"))]);
     }
 

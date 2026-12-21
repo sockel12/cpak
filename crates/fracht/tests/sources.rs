@@ -392,3 +392,36 @@ fn a_locked_git_commit_must_be_a_commit_id() {
     p.fracht("tree").assert().success();
     assert!(!p.home().join("escaped").exists() && !p.root().with_file_name("escaped").exists());
 }
+
+/// A registry's name becomes the name of its directories in the home.
+#[test]
+fn a_registry_name_follows_the_rules_of_package_names() {
+    let p = app("lib = { version = \"1\", registry = \"../../escaped\" }\n").build();
+    let reg = registry().package("lib", "1.0.0").publish(&p);
+    p.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has("error: [..]/project/Fracht.toml: TOML parse error at line 7, column 35")
+        .stderr_has(
+            "invalid registry name `../../escaped`: it must start with a lowercase letter from `a` to `z`",
+        );
+
+    p.write("Fracht.toml", &p.read("Fracht.toml").replace("../../escaped", "company"));
+    let index = format!("index = \"{}\"\n", reg.dir().display());
+    for name in ["\"../../escaped\"", "Company"] {
+        p.write(".fracht/config.toml", &format!("[registries.{name}]\n{index}"));
+        p.fracht("tree")
+            .assert()
+            .failure()
+            .stderr_has(
+                "error: [..]/project/.fracht/config.toml: TOML parse error at line 1, column [..]",
+            )
+            .stderr_has(&format!(
+                "invalid registry name `{}`: it must start with a lowercase letter[..]",
+                name.trim_matches('"')
+            ));
+    }
+    p.write(".fracht/config.toml", &format!("[registries.company]\n{index}"));
+    p.fracht("tree").assert().success().stdout_has("└── lib 1.0.0 (company)");
+    assert!(!p.home().join("escaped").exists());
+}
