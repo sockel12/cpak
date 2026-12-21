@@ -1,7 +1,7 @@
 //! The steps most commands share: load the package and its dependencies,
 //! find the compiler, plan, write the compilation database, build.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -15,6 +15,7 @@ use fracht_core::manifest::{LinkMode, ManifestError, Profile, ProfileKind};
 use fracht_core::message;
 use fracht_core::name::package_id;
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
+use fracht_core::run_env::{self, BundleValue, Declared, Merged, VariableName};
 use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
@@ -140,6 +141,15 @@ pub fn load_graph(
         ));
     }
     Ok((graph, session))
+}
+
+/// The graph as Fracht.lock and the sources already on this machine have
+/// it, without touching the network or changing Fracht.lock.
+pub fn load_graph_offline(context: &Context, features: &FeatureOptions) -> crate::Result<Graph> {
+    let network = NetworkOptions { offline: true };
+    let (graph, _) =
+        load_graph_ignoring_vendor_state(context, &network, &Locking::Frozen, Some(features))?;
+    Ok(graph)
 }
 
 /// Like [`load_graph`], but says nothing about a `vendor/` that is out of
@@ -306,7 +316,17 @@ impl Workspace {
     }
 
     pub fn plan(&self, with_tests: bool) -> BuildPlan {
-        plan::plan(&PlanInput {
+        plan::plan(&self.plan_input(with_tests))
+    }
+
+    /// The plan that links each program for a bundle, naming `libraries`
+    /// of it, by the program's file name.
+    pub fn bundle_plan(&self, libraries: &BTreeMap<String, Vec<PathBuf>>) -> BuildPlan {
+        plan::bundle(&self.plan_input(false), libraries)
+    }
+
+    fn plan_input(&self, with_tests: bool) -> PlanInput<'_> {
+        PlanInput {
             units: &self.units,
             root: 0,
             test_root: self.test_root,
@@ -316,7 +336,11 @@ impl Workspace {
             profile: &self.profile,
             out_dir: &self.out_dir,
             with_tests,
-        })
+        }
+    }
+
+    pub fn out_dir(&self) -> &Path {
+        &self.out_dir
     }
 
     /// Writes `build/compile_commands.json`, covering the tests as well so
@@ -331,15 +355,48 @@ impl Workspace {
         Ok(path)
     }
 
-    /// The variables that programs and test programs of the package are
-    /// started with besides fracht's own: the run environment that Conan
-    /// generated for `[conan]`.
-    pub fn run_environment(&self) -> crate::Result<Vec<(OsString, OsString)>> {
+    /// The variables that programs, or with `tests` test programs, of the
+    /// package are started with besides fracht's own: `[run.env]` of the
+    /// packages they are built from over the run environment that Conan
+    /// generated for `[conan]`. A variable of `[run.env]` already set in
+    /// fracht's environment keeps its value.
+    pub fn run_environment(&self, tests: bool) -> crate::Result<Vec<(OsString, OsString)>> {
+        let declared = self.declared_run_env(tests)?;
+        let generated = self.generated_run_env()?;
+        let is_set = |name: &str| std::env::var_os(name).is_some();
+        Ok(run_env::program_environment(&declared, &generated, is_set))
+    }
+
+    /// `[run.env]` of the packages the programs, or with `tests` the test
+    /// programs, are built from, merged.
+    pub fn declared_run_env(
+        &self,
+        tests: bool,
+    ) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
+        declared_run_env(&self.graph, tests)
+    }
+
+    /// The run environment that Conan generated for `[conan]` of the root.
+    pub fn generated_run_env(&self) -> crate::Result<Vec<(OsString, OsString)>> {
         let root = self.root();
         if root.manifest.conan.is_none() {
             return Ok(Vec::new());
         }
         Ok(conan::run_environment(&root.root)?)
+    }
+
+    /// `[bundle.env]` of the packages the programs are built from, merged.
+    pub fn bundle_env(&self) -> crate::Result<BTreeMap<VariableName, Merged<BundleValue>>> {
+        let declared = declared(&self.graph, false, |package| package.manifest.bundle.env.clone());
+        Ok(run_env::merge(&declared, "[bundle.env]", |value| value.as_str().to_owned())?)
+    }
+
+    /// The packages the programs, or with `tests` the test programs, are
+    /// built from, in the order of the graph's nodes.
+    pub fn packages(&self, tests: bool) -> impl Iterator<Item = &Package> {
+        let set = if tests { &self.graph.test } else { &self.graph.build };
+        let members = set.members.iter().zip(&self.graph.nodes);
+        members.filter(|(member, _)| member.is_some()).map(|(_, node)| &node.package)
     }
 
     /// Waits until no other command uses the build directory.
@@ -349,10 +406,25 @@ impl Workspace {
 
     pub fn build(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
         let started = Instant::now();
-        let shell = &context.shell;
         let _lock = self.lock(context)?;
         self.write_compile_commands()?;
+        self.execute(context, plan)?;
+        self.finished(context, started);
+        Ok(())
+    }
 
+    /// Says that the build of the profile is done, after `started`.
+    pub fn finished(&self, context: &Context, started: Instant) {
+        let seconds = started.elapsed().as_secs_f64();
+        let profile = self.profile_kind.dir_name();
+        let target = self.target.as_ref().map(|target| format!(" for {target}"));
+        let target = target.unwrap_or_default();
+        context.shell.status("Finished", format!("{profile} profile{target} in {seconds:.2}s"));
+    }
+
+    /// Runs what of `plan` is not up to date; the caller holds the lock.
+    pub fn execute(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
+        let shell = &context.shell;
         let identity = self.toolchain.identity();
         let options = Options { jobs: self.jobs, salt: &identity };
         let progress = Watching { shell, cmake_builds: Mutex::new(Vec::new()) };
@@ -375,12 +447,6 @@ impl Workspace {
             }
         }
         executed?;
-
-        let seconds = started.elapsed().as_secs_f64();
-        let profile = self.profile_kind.dir_name();
-        let target = self.target.as_ref().map(|target| format!(" for {target}"));
-        let target = target.unwrap_or_default();
-        shell.status("Finished", format!("{profile} profile{target} in {seconds:.2}s"));
         Ok(())
     }
 }
@@ -614,4 +680,46 @@ pub fn missing_target(package: &Package, what: &str, file: &str) -> String {
         package.manifest.package.name,
         brand::MANIFEST_FILE
     )
+}
+
+/// `[run.env]` of the packages of `graph` that the programs, or with `tests`
+/// the test programs, are built from, merged.
+pub fn declared_run_env(
+    graph: &Graph,
+    tests: bool,
+) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
+    let declared = declared(graph, tests, |package| {
+        let dir = package.root.to_string_lossy();
+        let env = &package.manifest.run.env;
+        env.iter().map(|(name, value)| (name.clone(), value.expand(&dir))).collect()
+    });
+    Ok(run_env::merge(&declared, "[run.env]", Clone::clone)?)
+}
+
+fn declared<T>(
+    graph: &Graph,
+    tests: bool,
+    values: impl Fn(&Package) -> BTreeMap<VariableName, T>,
+) -> Vec<Declared<'_, T>> {
+    let set = if tests { &graph.test } else { &graph.build };
+    let nodes = set.members.iter().zip(&graph.nodes);
+    nodes
+        .map(|(member, node)| {
+            let package = &node.package;
+            let Some(member) = member else {
+                let name = package.manifest.package.name.as_str();
+                return Declared {
+                    package: name,
+                    values: BTreeMap::new(),
+                    dependencies: Vec::new(),
+                };
+            };
+            let dev = if tests { member.dev_dependencies.as_slice() } else { &[] };
+            Declared {
+                package: package.manifest.package.name.as_str(),
+                values: values(package),
+                dependencies: member.dependencies.iter().chain(dev).copied().collect(),
+            }
+        })
+        .collect()
 }

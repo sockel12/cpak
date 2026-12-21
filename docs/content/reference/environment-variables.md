@@ -47,6 +47,7 @@ fracht sets these for the programs it starts.
 | `GIT_TERMINAL_PROMPT` | `git` | `0`. git never asks for credentials during a build. |
 | `PKG_CONFIG_PATH` | CMake steps | The directories of the `.pc` files fracht read, in the toolchain file. |
 | What Conan's run environment sets, such as `LD_LIBRARY_PATH`, `PATH` or `QT_PLUGIN_PATH` | Programs and test programs that `fracht run` and `fracht test` start, in a package with `[conan]` | The values after sourcing the run environment Conan generated; see [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}). |
+| What `[run.env]` of the packages sets | Programs and test programs that `fracht run` and `fracht test` start | The values of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}), unless the variable is already set in fracht's own environment; they win over Conan's run environment. |
 | `LC_MESSAGES` | Compilers, linkers, CMake, clang-tidy and the other clang tools | `C`, so that their messages are in English, which fracht reads and keeps. If `LC_ALL` is set to something other than `C` or `POSIX`, fracht removes it and gives its value to every other category (`LC_CTYPE`, `LC_COLLATE`, …), so only the language of messages changes; `LANGUAGE` is then ignored by GNU gettext. |
 
 ## Passed to a build

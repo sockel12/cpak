@@ -45,6 +45,8 @@ enum Command {
     Run(build::RunArgs),
     /// Build and run the package's tests
     Test(build::TestArgs),
+    /// Build the programs and write them with the shared libraries they load into build/<profile>/bundle
+    Bundle(commands::bundle::BundleArgs),
     /// Remove the build output in build/
     Clean,
     /// Write build/compile_commands.json without compiling
@@ -134,6 +136,7 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
         Command::Build(args) => build::build(&context, &args)?,
         Command::Run(args) => return build::run(&context, &args),
         Command::Test(args) => return build::test(&context, &args),
+        Command::Bundle(args) => commands::bundle::bundle(&context, &args)?,
         Command::Clean => build::clean(&context)?,
         Command::Compdb(args) => build::compdb(&context, &args)?,
         Command::Metadata(args) => commands::metadata::metadata(&context, &args)?,

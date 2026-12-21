@@ -80,6 +80,7 @@ impl Unit {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct PlanInput<'a> {
     pub units: &'a [Unit],
     pub root: usize,
@@ -181,6 +182,9 @@ pub struct BuildPlan {
     pub programs: Vec<Executable>,
     /// The default test program first, then the others in the order of the unit.
     pub tests: Vec<Executable>,
+    /// The directories of the shared libraries that the programs are linked
+    /// with run paths for; none for programs linked statically.
+    pub run_paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,6 +206,8 @@ const CMAKE_BUILD_DIR: &str = "build";
 const CMAKE_PREFIX_DIR: &str = "prefix";
 /// Holds the descriptions of the dependencies that CMake did not build.
 const CMAKE_DESCRIBED_DIR: &str = "deps";
+/// Below the plan's output directory: the programs as linked for the bundle.
+pub const BUNDLE_LINK_DIR: &str = "bundle-bin";
 
 /// The output directory, below the plan's, of a dependency whose source
 /// cannot change. `built_from` is everything that makes two builds of that
@@ -230,8 +236,27 @@ struct Built {
 }
 
 pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
-    let mut planner =
-        Planner { input, plan: BuildPlan::default(), built: vec![None; input.units.len()] };
+    plan_with(input, None)
+}
+
+/// The plan of [`plan`] without tests, but with each program linked for a
+/// bundle: into [`BUNDLE_LINK_DIR`], with a run path relative to the
+/// program instead of the absolute ones, and with `libraries`, by program
+/// name, named on the link line, so that each is loaded as the program's
+/// own. A library that only another library needs would otherwise be
+/// searched for in that library's run path, which may lead to where it
+/// was built. The other actions are those of the build and are fresh after it.
+pub fn bundle(input: &PlanInput<'_>, libraries: &BTreeMap<String, Vec<PathBuf>>) -> BuildPlan {
+    plan_with(&PlanInput { with_tests: false, ..*input }, Some(libraries))
+}
+
+fn plan_with(input: &PlanInput<'_>, bundled: Option<&BTreeMap<String, Vec<PathBuf>>>) -> BuildPlan {
+    let mut planner = Planner {
+        input,
+        plan: BuildPlan::default(),
+        built: vec![None; input.units.len()],
+        bundled,
+    };
     let root = &input.units[input.root];
     let tested = &input.units[input.test_root];
     let with_dev =
@@ -248,6 +273,9 @@ pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
         }
     }
 
+    if input.profile.link != LinkMode::Static {
+        planner.plan.run_paths = planner.system(&linked).run_paths;
+    }
     let package = root.label();
     for program in layout::programs(package, root.main.as_ref(), &root.programs) {
         let executable = planner.executable(input.root, &program, Role::Main, &linked);
@@ -292,6 +320,8 @@ struct Planner<'a> {
     input: &'a PlanInput<'a>,
     plan: BuildPlan,
     built: Vec<Option<Built>>,
+    /// The libraries each program names when it is linked for a bundle.
+    bundled: Option<&'a BTreeMap<String, Vec<PathBuf>>>,
 }
 
 impl Planner<'_> {
@@ -544,7 +574,10 @@ impl Planner<'_> {
     ) -> Executable {
         let objects: Vec<usize> =
             linked.sources.iter().map(|source| self.compile(root, source, role)).collect();
-        let path = layout::executable_path(self.input.out_dir, &linked.file);
+        let path = match self.bundled {
+            Some(_) => self.input.out_dir.join(BUNDLE_LINK_DIR).join(&linked.file),
+            None => layout::executable_path(self.input.out_dir, &linked.file),
+        };
         let c_only = linked.sources.iter().all(|source| layout::is_c_source(source))
             && units.iter().all(|&unit| is_c_only(&self.input.units[unit]));
         self.link(&objects, units, &path, c_only);
@@ -580,18 +613,28 @@ impl Planner<'_> {
         }
         args.extend(system.link_args());
         args.extend(system_lib_flags(input.units, units));
+        let file_name = output.file_name().unwrap_or_default().to_string_lossy();
         // A fully static program loads no library, so it needs no run path.
         if input.profile.link != LinkMode::Static {
-            args.extend(system.run_path_args());
+            match self.bundled {
+                None => args.extend(system.run_path_args()),
+                Some(bundled) => {
+                    let libraries = bundled.get(file_name.as_ref()).map_or(&[][..], Vec::as_slice);
+                    args.extend(bundle_link_args(&system.run_paths, libraries));
+                }
+            }
         }
         args.extend(["-o".to_owned(), path_arg(output)]);
+        let (bin_dir, subject) = match self.bundled {
+            Some(_) => (BUNDLE_LINK_DIR, format!("{file_name} for the bundle")),
+            None => (layout::BIN_DIR, file_name.to_string()),
+        };
 
-        let file_name = output.file_name().unwrap_or_default().to_string_lossy();
         let driver = input.toolchain.driver(c_only);
         self.push(Action {
             step: Step::Link,
             package: root.label().to_owned(),
-            subject: file_name.to_string(),
+            subject,
             command: CommandSpec {
                 program: driver.program.clone(),
                 args: driver.args.iter().cloned().chain(args).collect(),
@@ -600,11 +643,7 @@ impl Planner<'_> {
             inputs,
             output: output.to_owned(),
             depfile: None,
-            fingerprint: input
-                .out_dir
-                .join(FINGERPRINT_DIR)
-                .join(layout::BIN_DIR)
-                .join(file_name.as_ref()),
+            fingerprint: input.out_dir.join(FINGERPRINT_DIR).join(bin_dir).join(file_name.as_ref()),
             needs,
             after: Vec::new(),
         });
@@ -663,6 +702,19 @@ impl Planner<'_> {
         self.plan.actions.push(action);
         self.plan.actions.len() - 1
     }
+}
+
+/// The run path of a program in a bundle, the directories the linker finds
+/// what the libraries need in, and the libraries, kept even where the
+/// toolchain links only what is needed.
+fn bundle_link_args(run_paths: &[PathBuf], libraries: &[PathBuf]) -> Vec<String> {
+    let mut args = vec![format!("-Wl,-rpath,{}", crate::bundle::RUN_PATH)];
+    args.extend(run_paths.iter().map(|dir| format!("-Wl,-rpath-link,{}", path_arg(dir))));
+    if !libraries.is_empty() {
+        args.push("-Wl,--no-as-needed".to_owned());
+        args.extend(libraries.iter().map(|library| path_arg(library)));
+    }
+    args
 }
 
 fn is_gnu(unit: &Unit) -> bool {
@@ -1084,6 +1136,58 @@ mod tests {
         });
         let args = joined(static_plan.actions.last().unwrap());
         assert!(args.contains("-static -L/opt/png/lib") && !args.contains("rpath"), "{args}");
+    }
+
+    #[test]
+    fn programs_linked_for_a_bundle_find_their_libraries_beside_themselves() {
+        let app =
+            Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+        let low = Unit { system: system("z", "-DZ", "z"), ..native("low") };
+        let units = [app, low];
+        let build = planned(&units, false);
+        assert_eq!(build.run_paths, [PathBuf::from("/opt/z/lib")]);
+
+        let toolchain = toolchain();
+        let dev = profile(ProfileKind::Dev);
+        let input = PlanInput {
+            units: &units,
+            root: 0,
+            test_root: 0,
+            toolchain: &toolchain,
+            cxx_std: Some(CxxStd::Cxx17),
+            cmake: Path::new("/tc/cmake"),
+            profile: &dev,
+            out_dir: Path::new("/work/app/build/dev"),
+            with_tests: true,
+        };
+        let libraries: BTreeMap<String, Vec<PathBuf>> = [(
+            "app".to_owned(),
+            vec!["/opt/z/lib/libz.so.1".into(), "/opt/z/lib/libzdep.so.2".into()],
+        )]
+        .into();
+        let bundle = bundle(&input, &libraries);
+        let (link, others) = bundle.actions.split_last().unwrap();
+        assert_eq!(others, &build.actions[..build.actions.len() - 1], "the build's own actions");
+        assert!(bundle.tests.is_empty());
+        assert_eq!(link.title(), "Linking app for the bundle");
+        assert!(
+            joined(link).ends_with(
+                "-lz -lm -Wl,-rpath,$ORIGIN/../lib -Wl,-rpath-link,/opt/z/lib \
+                 -Wl,--no-as-needed /opt/z/lib/libz.so.1 /opt/z/lib/libzdep.so.2 \
+                 -o /work/app/build/dev/bundle-bin/app"
+            ),
+            "{}",
+            joined(link)
+        );
+        assert_eq!(link.fingerprint, Path::new("/work/app/build/dev/fingerprint/bundle-bin/app"));
+        assert_eq!(bundle.programs[0].path, Path::new("/work/app/build/dev/bundle-bin/app"));
+
+        let nothing = super::bundle(&input, &BTreeMap::new());
+        let args = joined(nothing.actions.last().unwrap());
+        assert!(
+            args.ends_with("-Wl,-rpath-link,/opt/z/lib -o /work/app/build/dev/bundle-bin/app"),
+            "{args}"
+        );
     }
 
     #[test]

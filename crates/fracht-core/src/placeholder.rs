@@ -77,40 +77,63 @@ impl TryFrom<String> for Expandable {
     type Error = String;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        let mut pieces = Vec::new();
-        let mut plain = String::new();
-        let mut rest = text.as_str();
-        // A `$` followed by anything but `{` or `$` is kept, as in `-Wl,-rpath,$ORIGIN`.
-        while let Some(position) = rest.find('$') {
-            plain.push_str(&rest[..position]);
-            let after = &rest[position + 1..];
-            if let Some(after) = after.strip_prefix('$') {
-                plain.push('$');
-                rest = after;
-            } else if let Some(inside) = after.strip_prefix('{') {
-                let Some(end) = inside.find('}') else {
-                    return Err(format!("`${{` without a closing `}}` in {text:?}; {KNOWN}"));
-                };
-                let name = &inside[..end];
-                let Some((_, fact)) = FACTS.iter().find(|(known, _)| *known == name) else {
-                    return Err(format!("unknown placeholder `${{{name}}}` in {text:?}; {KNOWN}"));
-                };
-                if !plain.is_empty() {
-                    pieces.push(Piece::Text(std::mem::take(&mut plain)));
-                }
-                pieces.push(Piece::Fact(*fact));
-                rest = &inside[end + 1..];
-            } else {
-                plain.push('$');
-                rest = after;
-            }
-        }
-        plain.push_str(rest);
-        if !plain.is_empty() {
-            pieces.push(Piece::Text(plain));
-        }
+        let names = FACTS.map(|(name, _)| name);
+        let pieces = parts(&text, &names, KNOWN)?
+            .into_iter()
+            .map(|part| match part {
+                Part::Text(text) => Piece::Text(text),
+                Part::Placeholder(index) => Piece::Fact(FACTS[index].1),
+            })
+            .collect();
         Ok(Self { text, pieces })
     }
+}
+
+/// A piece of text with placeholders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Text(String),
+    /// The placeholder of that index among those known.
+    Placeholder(usize),
+}
+
+/// Splits `text` at its placeholders, each of which must be one of `known`
+/// as written between `${` and `}`. `$$` is a `$` of its own; a `$`
+/// followed by anything but `{` or `$` is kept, as in `-Wl,-rpath,$ORIGIN`.
+/// `advice` ends the message about a placeholder that is not known.
+pub(crate) fn parts(text: &str, known: &[&str], advice: &str) -> Result<Vec<Part>, String> {
+    let mut parts = Vec::new();
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some(position) = rest.find('$') {
+        plain.push_str(&rest[..position]);
+        let after = &rest[position + 1..];
+        if let Some(after) = after.strip_prefix('$') {
+            plain.push('$');
+            rest = after;
+        } else if let Some(inside) = after.strip_prefix('{') {
+            let Some(end) = inside.find('}') else {
+                return Err(format!("`${{` without a closing `}}` in {text:?}; {advice}"));
+            };
+            let name = &inside[..end];
+            let Some(index) = known.iter().position(|known| *known == name) else {
+                return Err(format!("unknown placeholder `${{{name}}}` in {text:?}; {advice}"));
+            };
+            if !plain.is_empty() {
+                parts.push(Part::Text(std::mem::take(&mut plain)));
+            }
+            parts.push(Part::Placeholder(index));
+            rest = &inside[end + 1..];
+        } else {
+            plain.push('$');
+            rest = after;
+        }
+    }
+    plain.push_str(rest);
+    if !plain.is_empty() {
+        parts.push(Part::Text(plain));
+    }
+    Ok(parts)
 }
 
 #[cfg(test)]

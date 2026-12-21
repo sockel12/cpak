@@ -10,8 +10,8 @@ use std::process::Command;
 pub const REQUIRE_ENV: &str = "FRACHT_TEST_REQUIRE";
 
 /// What `FRACHT_TEST_REQUIRE` may name.
-pub const REQUIREMENTS: [&str; 7] =
-    ["clang-format", "cmake", "cross-compiler", "cxx", "env", "git", "sh"];
+pub const REQUIREMENTS: [&str; 8] =
+    ["clang-format", "cmake", "cross-compiler", "cxx", "env", "git", "linux", "sh"];
 
 const TOOL_DIRS: [&str; 3] = ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
 
@@ -43,6 +43,16 @@ pub fn git() -> Option<PathBuf> {
 /// Requirement `sh`; the kernel-smoke guest has none.
 pub fn shell() -> bool {
     present("sh", Path::new("/bin/sh"), "no /bin/sh")
+}
+
+/// Requirement `linux`: the system runs ELF programs with a dynamic loader
+/// that reads run paths, as Linux does.
+pub fn linux() -> bool {
+    let linux = cfg!(target_os = "linux");
+    if !linux {
+        skip("linux", "this is not Linux");
+    }
+    linux
 }
 
 /// Requirement `env`; the kernel-smoke guest has none.

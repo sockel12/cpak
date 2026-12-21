@@ -138,8 +138,9 @@ fn fake_compiler_records_what_it_was_asked() {
   directory registry and makes it the project's default.
 - `tests/real_compiler.rs` runs with the compiler, CMake and clang-format of
   the machine. `fracht_testkit::machine` finds them and git, `/bin/sh` and
-  `/usr/bin/env`; a test without one prints `SKIPPED <test>: <reason>`, or
-  fails if `FRACHT_TEST_REQUIRE` names the requirement (see the testing page).
+  `/usr/bin/env`, and says whether the system is Linux; a test without what
+  it needs prints `SKIPPED <test>: <reason>`, or fails if
+  `FRACHT_TEST_REQUIRE` names the requirement (see the testing page).
 - Run `cargo test -p fracht`, not a single `--test`: only the former rebuilds
   the fake tools, which are an example program of the `fracht` crate.
 - Helpers in a test file must not panic (the lints only allow it inside

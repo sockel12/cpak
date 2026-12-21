@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
+Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
 
 ## [package]
 
@@ -186,6 +186,8 @@ Run paths in the file (`-Wl,-rpath,…`, `-Wl,-R…`, `-R…`, `-Wl,-rpath -Wl,<
 
 For every program and test program that it links, fracht adds one `-Wl,-rpath,<dir>` for each directory that is not a default linker directory and holds a shared library that the link uses: one found for a `-l`, or given as a path to a `.so` or `.dylib`. `fracht run`, `fracht test` and a debugger then start the program without `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`, on macOS too. A fully static link (`link = "static"`) gets none.
 
+`fracht bundle` links the program in the bundle with a run path relative to the program instead; see [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}).
+
 The run paths are absolute paths of the build machine. See [Portable binaries]({{< relref "guide/portable-binaries.md#libraries-of-the-system" >}}).
 
 ### Rebuilds
@@ -319,6 +321,8 @@ error: what Conan installed in /home/me/app/build/conan is out of date, and --of
 
 Conan's `VirtualRunEnv` (and in Conan 1 `virtualenv`) write what the installed packages need at run time: `PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH` and what recipes set, such as `QT_PLUGIN_PATH`. When `fracht run` or `fracht test` is about to start a program, `/bin/sh` sources those files and fracht takes every variable that they set or change. The programs and test programs get these variables on top of fracht's own environment; `PATH`-like values then include the current value, as after `source conanrun.sh`. Variables the files remove are not removed. fracht drops empty entries from `PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `DYLD_FALLBACK_LIBRARY_PATH` and `DYLD_FRAMEWORK_PATH`, because an empty entry means the current directory, and leaves out one of them that is left empty and was not set before; Conan 1 leaves such an entry when `LD_LIBRARY_PATH` was not set. Compilers, CMake and other build steps never get them.
 
+[`[run.env]`](#runenv) combines with them: a variable that is set in fracht's own environment, the shell's, keeps its value, and neither `[run.env]` nor Conan's run environment changes it. Otherwise a variable of `[run.env]` wins over a variable of the same name in Conan's run environment. A variable that only Conan sets is as described above.
+
 [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) lists them under `run-environment`, for a debugger that starts a program itself. A file that cannot be sourced is an error:
 
 ```text
@@ -326,6 +330,118 @@ error: cannot read the run environment that Conan generated: /bin/sh could not s
 …
   run `fracht clean` to have Conan generate it again
 ```
+
+## [run.env]
+
+Environment variables for the programs that [`fracht run`]({{< relref "commands/fracht-run.md" >}}) starts and the test programs that [`fracht test`]({{< relref "commands/fracht-test.md" >}}) starts. Compilers, linkers, CMake and other build steps never get them; they get only the variables listed in [Environment variables]({{< relref "reference/environment-variables.md#passed-to-a-build" >}}). Any package may declare the table.
+
+```toml
+[run.env]
+OUR_MODULE_PATH = "${package-dir}/modules"
+```
+
+A key is the name of an environment variable: letters, digits and `_`, not starting with a digit. Anything else is an error when the manifest is read, with the message:
+
+```text
+`MY-VAR` is not the name of an environment variable; use letters, digits and `_`, not starting with a digit, such as `MY_DATA_DIR`
+```
+
+A value is text. Its only placeholder is `${package-dir}`, the absolute directory of the package that declares the table; for a registry or git dependency that is where fracht keeps its sources. `$$` is a `$` of its own, and a `$` that is not followed by `{` or `$` stays as it is. There is no other expansion: `$HOME` in a value is the text `$HOME`. Any other `${…}` is an error when the manifest is read:
+
+```text
+unknown placeholder `${HOME}` in "${HOME}"; the only placeholder under [run.env] is `${package-dir}`, the directory of the package that declares it; write `$$` for a `$` of its own
+```
+
+The tables of the packages that a program is built from are merged. `fracht run` merges those of the packages of the build; `fracht test` those of the tests, dev-dependencies included. The value of a package wins over the values of the packages it depends on, directly or not. Two packages of which neither depends on the other may set a variable only to the same value; otherwise:
+
+```text
+error: packages `mod` and `other` both set `MOD_LEVEL` under [run.env], to different values, and neither depends on the other
+  `mod` sets "3", `other` sets "4"; set `MOD_LEVEL` under [run.env] of a package that depends on both, whose value wins
+```
+
+When a program starts, a variable that is already set in fracht's own environment keeps its value. Otherwise `[run.env]` wins over a variable of the same name in [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}) that Conan generated.
+
+[`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) lists the variables under `run-environment`, with the same rule that a variable set in the environment `fracht metadata` runs in is left out. It merges the `[run.env]` of the dependencies as `fracht run` does if their sources are on the machine; otherwise it lists the root's alone and warns.
+
+## [bundle]
+
+What [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) adds to the bundle besides the programs and their libraries. Any package may declare `[[bundle.copy]]` and `[bundle.env]`.
+
+### [[bundle.copy]]
+
+An array of tables, each copying a file or directory into the bundle. The entries of every package of the build are copied, those of the root package first and then the others in the order of the dependency graph.
+
+```toml
+[[bundle.copy]]
+from = "config"
+to = "share/our-module/config"
+
+[[bundle.copy]]
+from = "${env:QT_PLUGIN_PATH}/platforms"
+to = "plugins/platforms"
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `from` | string | A path inside the declaring package: relative, with `/`, without `..`. Or `${env:NAME}` at its very start, optionally followed by `/` and a relative path. |
+| `to` | string | The path of the copy in the bundle: relative, without `..`, and not the bundle itself. For a file it is the path of the file, for a directory the directory whose contents are those of `from`. |
+
+`NAME` must be a variable of the run environment that fracht computed for `fracht run`: the merged [`[run.env]`](#runenv) and the run environment that Conan generated. A variable of the user's shell does not count, so that a dependency cannot copy `$HOME` into something that gets shipped. If the variable holds a list of directories separated by `:`, the first non-empty one is used and `fracht bundle` says so.
+
+These errors are found when the manifest is read:
+
+```text
+`a/${env:X}` has a placeholder that is not at its start; `from` is a path inside the package, or starts with `${env:NAME}`, a variable of the run environment
+```
+
+```text
+in `${env:X}y`, `${env:X}` must be followed by `/` and a path, or by nothing
+```
+
+```text
+`.` is the bundle itself; name a file or directory inside it, such as `share/app`
+```
+
+```text
+`../y` leaves the bundle through `..`
+```
+
+A path in `from` that leaves the package is an error as for other relative paths, such as `` `../x` leaves the package through `..` ``. More than one placeholder is an error too.
+
+A directory is copied whole, hidden files included, in sorted order. A symbolic link inside it is copied as the file or directory it leads to, if that is inside the copied directory; one that leads out is an error. Files keep whether they are executable. Errors that [`fracht bundle`]({{< relref "commands/fracht-bundle.md#errors-of-copying" >}}) finds after the build are a source that does not exist, a link that leads out, and two entries that would write different things to one path.
+
+### [bundle.env]
+
+Variables that the bundled program needs, relative to wherever the bundle is.
+
+```toml
+[bundle.env]
+OUR_MODULE_PATH = "${bundle-dir}/share/our-module"
+QT_PLUGIN_PATH = "${bundle-dir}/plugins"
+```
+
+Keys are as for [`[run.env]`](#runenv). A value is text with the placeholder `${bundle-dir}`, the directory of the bundle when the start script runs, and `$$` for a `$`. The tables of the packages are merged as for `[run.env]`, and a conflict gives the same message with `[bundle.env]`.
+
+If any package of the build has `[bundle.env]`, the bundle gets one start script per program at its root, named as the program. It is a POSIX `sh` script, which runs under dash, under bash as `sh` and under the `sh` of CentOS 6. It finds the directory of the bundle even when it is started through a symbolic link, sets the variables, and replaces itself with `bin/<program>` and its arguments, so the exit status and the signals are those of the program. The values are set as written, whatever the environment had; unlike `[run.env]`, the value of the shell does not win. They are single-quoted in the script, so no value can run code. For `app` with `APP_DATA = "${bundle-dir}/share/app"` the script is:
+
+```sh
+#!/bin/sh
+fracht_self=$0
+while [ -h "$fracht_self" ]; do
+  fracht_link=$(readlink "$fracht_self") || exit 1
+  case $fracht_link in
+    /*) fracht_self=$fracht_link ;;
+    *) fracht_self=$(dirname "$fracht_self")/$fracht_link ;;
+  esac
+done
+fracht_bundle_dir=$(cd -P "$(dirname "$fracht_self")" && pwd) || exit 1
+set -- "$fracht_bundle_dir"/'bin/app' "$@"
+export \
+  APP_DATA="$fracht_bundle_dir"'/share/app'
+exec "$@"
+```
+
+The script never sets `LD_LIBRARY_PATH` on its own. A program finds its libraries through its run path, but not those that only a library opened later, such as a plugin, needs; set `LD_LIBRARY_PATH = "${bundle-dir}/lib"` here for them. Without `[bundle.env]` there is no script, and `bin/<program>` is started directly.
 
 ## [profile.dev] and [profile.release]
 

@@ -23,7 +23,7 @@ for test in /fracht/tests/*; do "$test"; done"#;
 const GCC_SCRIPT: &str = r#"set -e
 g++ --version | head -n 1
 failed=
-for test in /fracht/tests/*; do FRACHT_TEST_REQUIRE=cxx,env,sh "$test" || failed="$failed ${test##*/}"; done
+for test in /fracht/tests/*; do FRACHT_TEST_REQUIRE=cxx,env,sh,linux "$test" || failed="$failed ${test##*/}"; done
 test -z "$failed" || { echo "failed with GCC 4.4.7:$failed"; exit 1; }
 export HOME=/tmp/home
 mkdir -p /tmp/work
