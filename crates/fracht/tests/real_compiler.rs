@@ -873,3 +873,100 @@ fn a_bundle_starts_elsewhere_without_the_libraries_it_was_built_with() {
         .stdout_has(&format!("from a, from b, data in {}/share/app", moved.display()));
     assert_eq!(std::fs::read_to_string(moved.join("share/app/greeting.txt")).unwrap(), "hello\n");
 }
+
+/// `app` uses `geometry` and `counter`; `geometry` uses `counter` too.
+/// Both are shared libraries, so the counter that both bump exists once.
+fn app_with_shared_packages() -> fracht_testkit::Project {
+    project()
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
+             [dependencies]\ngeometry = { path = \"../geometry\" }\ncounter = { path = \"../counter\" }\n\n\
+             [libraries]\nshared = [\"geometry\", \"counter\"]\n",
+        )
+        .file(
+            "src/main.cpp",
+            "#include <counter/counter.hpp>\n#include <geometry/geometry.hpp>\n#include <cstdio>\n\
+             int main() { bump(); int area = square_area(3); std::printf(\"area %d, counted %d\\n\", area, counted()); }\n",
+        )
+        .file(
+            "tests/app_test.cpp",
+            "#include <counter/counter.hpp>\n#include <geometry/geometry.hpp>\n\
+             int main() { bump(); square_area(2); return counted() == 2 ? 0 : 1; }\n",
+        )
+        .file("include/app/.keep", "")
+        .file(
+            "../geometry/Fracht.toml",
+            "[package]\nname = \"geometry\"\nversion = \"1.4.0\"\ncxx-std = \"11\"\n\n\
+             [dependencies]\ncounter = { path = \"../counter\" }\n",
+        )
+        .file("../geometry/include/geometry/geometry.hpp", "#pragma once\nint square_area(int side);\n")
+        .file(
+            "../geometry/src/geometry.cpp",
+            "#include \"geometry/geometry.hpp\"\n#include <counter/counter.hpp>\n\
+             int square_area(int side) { bump(); return side * side; }\n",
+        )
+        .file(
+            "../counter/Fracht.toml",
+            "[package]\nname = \"counter\"\nversion = \"0.2.0\"\ncxx-std = \"11\"\n",
+        )
+        .file(
+            "../counter/include/counter/counter.hpp",
+            "#pragma once\nvoid bump();\nint counted();\n",
+        )
+        .file(
+            "../counter/src/counter.cpp",
+            "#include \"counter/counter.hpp\"\nstatic int count = 0;\n\
+             void bump() { ++count; }\nint counted() { return count; }\n",
+        )
+        .build()
+}
+
+/// The programs find both libraries through their run paths alone, and
+/// the counter that the program and `geometry` bump is one.
+#[test]
+fn programs_and_tests_load_shared_packages_that_need_each_other_and_share_their_globals() {
+    if machine::cxx().is_none() {
+        return;
+    }
+    let p = app_with_shared_packages();
+    let (geometry, counter) = if cfg!(target_os = "macos") {
+        ("libgeometry.1.dylib", "libcounter.0.2.dylib")
+    } else {
+        ("libgeometry.so.1", "libcounter.so.0.2")
+    };
+    p.fracht("run")
+        .assert()
+        .success()
+        .stderr_has(&format!("Linking {geometry}"))
+        .stderr_has(&format!("Linking {counter}"))
+        .stdout_has("area 9, counted 2");
+    p.fracht("test").assert().success();
+    assert!(p.root().join("build/dev/lib").join(geometry).is_file());
+    assert!(!p.root().join("build/dev/lib/libcounter.a").exists());
+}
+
+/// The bundle of a program with two shared packages starts once it is
+/// moved and the build directory is gone, with the environment cleared.
+#[test]
+fn a_bundle_carries_the_shared_packages_of_its_program() {
+    if !machine::linux() || !machine::env() || machine::cxx().is_none() {
+        return;
+    }
+    let p = app_with_shared_packages();
+    p.fracht("bundle")
+        .assert()
+        .success()
+        .stderr_has("Bundled build/dev/bundle: 1 program, [..] shared libraries");
+    let moved = p.root().with_file_name("moved");
+    std::fs::rename(p.root().join("build/dev/bundle"), &moved).unwrap();
+    std::fs::remove_dir_all(p.root().join("build")).unwrap();
+    assert!(moved.join("lib/libgeometry.so.1").is_file());
+    assert!(moved.join("lib/libcounter.so.0.2").is_file());
+    p.command("/usr/bin/env")
+        .arg("-i")
+        .arg(std::fs::canonicalize(&moved).unwrap().join("bin/app"))
+        .assert()
+        .success()
+        .stdout_has("area 9, counted 2");
+}
