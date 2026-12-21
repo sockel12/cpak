@@ -657,8 +657,6 @@ fn only_two_uploads_are_taken_in_at_a_time() {
 }
 
 #[test]
-#[ignore = "needs the depth limit for `cfg(…)` in fracht-core; without it the parser \
-            overflows its stack and aborts the whole test program"]
 fn manifest_with_a_deeply_nested_condition_is_refused_and_the_server_lives_on() {
     let server = TestServer::start();
     let depth = 100_000;
