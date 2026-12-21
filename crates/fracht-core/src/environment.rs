@@ -13,6 +13,10 @@ use std::ffi::OsString;
 const PASSED: [&str; 8] =
     ["PATH", "LD_LIBRARY_PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LLVM_PROFILE_FILE"];
 
+/// The time that `__DATE__` and `__TIME__` give in a reproducible build: it
+/// says what time it is, not how to build, so a change of it rebuilds nothing.
+const SOURCE_DATE_EPOCH: &str = "SOURCE_DATE_EPOCH";
+
 /// The locale categories, and the compiler launchers that `CC` and `CXX` can
 /// name, which promise the compiler's output.
 const PASSED_PREFIXES: [&str; 4] = ["LC_", "CCACHE_", "SCCACHE_", "DISTCC_"];
@@ -33,6 +37,7 @@ fn is_passed(name: &str) -> bool {
     // Windows spells its variables in any case.
     let name = name.to_ascii_uppercase();
     PASSED.contains(&name.as_str())
+        || name == SOURCE_DATE_EPOCH
         || PASSED_FOR_THE_SYSTEM.contains(&name.as_str())
         || PASSED_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
@@ -66,6 +71,7 @@ mod tests {
             ("CCACHE_DIR", "/cache"),
             ("LD_LIBRARY_PATH", "/opt/rh/lib"),
             ("SystemRoot", "C:\\Windows"),
+            ("SOURCE_DATE_EPOCH", "1700000000"),
         ];
         let passed = for_build_steps(
             environment.iter().map(|(name, value)| (OsString::from(name), OsString::from(value))),
@@ -82,7 +88,8 @@ mod tests {
                 "LANG",
                 "CCACHE_DIR",
                 "LD_LIBRARY_PATH",
-                "SystemRoot"
+                "SystemRoot",
+                "SOURCE_DATE_EPOCH"
             ]
         );
         assert_eq!(passed[0].1, "/usr/bin");
