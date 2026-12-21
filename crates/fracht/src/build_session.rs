@@ -462,9 +462,7 @@ impl Builds {
             load_graphs(context, &scope, &options.network, &locking, Some(&options.features))?;
         check_build_dir(&scope.dir.join(layout::BUILD_DIR))?;
         let env = Env::from_process().with_target(options.target.clone());
-        for graph in &graphs {
-            note_unused_conan(context, graph, &scope);
-        }
+        note_unused_conan(context, &graphs, &scope);
         crate::libraries::warn(context, &graphs, &scope);
         let generated = install_conan(context, &scope, &env, session.http.offline())?;
         let sessions = graphs
@@ -1010,19 +1008,34 @@ static NO_TOOLS: BTreeMap<String, fracht_core::version::VersionReq> = BTreeMap::
 /// Only the root manifest's `[conan]` installs anything. A path dependency
 /// is the user's own, so the user can act on the note; a member of the
 /// workspace was warned about already.
-fn note_unused_conan(context: &Context, graph: &Graph, scope: &Scope) {
-    let root = &graph.root().manifest.package.name;
+fn note_unused_conan(context: &Context, graphs: &[Graph], scope: &Scope) {
     let is_member =
         |package: &Package| scope.members.iter().any(|member| member.root == package.root);
-    let with_conan = graph.nodes.iter().skip(1).filter(|node| node.origin == Origin::Path);
-    let with_conan = with_conan.filter(|node| !is_member(&node.package));
-    for node in with_conan.filter(|node| node.package.manifest.conan.is_some()) {
-        context.shell.note(format!(
-            "[conan] of package `{}` is not used: only the [conan] of the package that a command \
-             runs in installs anything\n  \
-             have the [conan] of `{root}` install what `{}` needs under [system-dependencies]",
-            node.package.manifest.package.name, node.package.manifest.package.name
-        ));
+    let mut noted = BTreeSet::new();
+    for graph in graphs {
+        let with_conan = graph.nodes.iter().skip(1).filter(|node| node.origin == Origin::Path);
+        let with_conan = with_conan.filter(|node| !is_member(&node.package));
+        for node in with_conan.filter(|node| node.package.manifest.conan.is_some()) {
+            let name = &node.package.manifest.package.name;
+            if !noted.insert(name.clone()) {
+                continue;
+            }
+            let (decides, root) = match &scope.workspace {
+                Some(workspace) => (
+                    "at the top of the workspace".to_owned(),
+                    workspace.manifest_path().display().to_string(),
+                ),
+                None => (
+                    "of the package that a command runs in".to_owned(),
+                    format!("`{}`", graph.root().manifest.package.name),
+                ),
+            };
+            context.shell.note(format!(
+                "[conan] of package `{name}` is not used: only the [conan] {decides} installs \
+                 anything\n  have the [conan] of {root} install what `{name}` needs under \
+                 [system-dependencies]"
+            ));
+        }
     }
 }
 
