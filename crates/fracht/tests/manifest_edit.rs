@@ -78,3 +78,20 @@ fn add_optional_refuses_to_change_a_feature_of_the_same_name() {
         .stderr_has("  adding `dep:ssl` would change what it does; to switch the dependency on, add `dep:ssl` by hand to a feature of your choice");
     assert_eq!(p.read("Fracht.toml"), format!("{HEAD}{tables}"));
 }
+
+#[test]
+fn editing_keeps_the_line_endings_of_the_file() {
+    let tables = "\n[dependencies]\nzip = { path = \"../zip\" }\n";
+    let crlf = format!("{HEAD}{tables}").replace('\n', "\r\n");
+    let p = app("").file("Fracht.toml", &crlf).build();
+    p.fracht("add ssl --path ../ssl").assert().success();
+    let manifest = p.read("Fracht.toml");
+    assert!(manifest.ends_with("ssl = { path = \"../ssl\" }\r\n"), "{manifest:?}");
+    assert_eq!(manifest.matches('\n').count(), manifest.matches("\r\n").count(), "{manifest:?}");
+    p.fracht("remove ssl").assert().success();
+    assert_eq!(p.read("Fracht.toml"), crlf);
+
+    let p = app(tables).build();
+    p.fracht("add ssl --path ../ssl").assert().success();
+    assert!(!p.read("Fracht.toml").contains('\r'));
+}

@@ -4,6 +4,12 @@ use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, Table, value};
 
 use crate::name::PackageName;
 
+/// The document as text, with the line ending that `original` uses.
+fn written(original: &str, document: &DocumentMut) -> String {
+    let text = document.to_string();
+    if original.contains("\r\n") { text.replace("\r\n", "\n").replace('\n', "\r\n") } else { text }
+}
+
 pub const DEPENDENCIES: &str = "dependencies";
 pub const DEV_DEPENDENCIES: &str = "dev-dependencies";
 
@@ -107,7 +113,7 @@ pub fn add(
         Some(existing) => update(existing, dependency, &format!("{table}.{name}"))?,
         None => entries[name.as_str()] = fresh(dependency),
     }
-    Ok(Addition { text: document.to_string(), existed })
+    Ok(Addition { text: written(manifest, &document), existed })
 }
 
 fn toml_value(entry: &Value) -> toml_edit::Value {
@@ -213,7 +219,7 @@ pub fn add_feature_entry(manifest: &str, feature: &str, entry: &str) -> Result<S
         }
         None => features[feature] = value(Array::from_iter([entry])),
     }
-    Ok(document.to_string())
+    Ok(written(manifest, &document))
 }
 
 pub const PACKAGE: &str = "package";
@@ -240,7 +246,7 @@ pub fn set_package_value(
         };
         package.sort_values_by(|a, _, b, _| rank(a.get()).cmp(&rank(b.get())));
     }
-    Ok(document.to_string())
+    Ok(written(manifest, &document))
 }
 
 /// The manifest without a dependency, and the features that listed it.
@@ -281,7 +287,7 @@ pub fn remove(manifest: &str, name: &PackageName) -> Result<Removal, EditError> 
         }
     }
     features.sort();
-    Ok(Removal { text: document.to_string(), features })
+    Ok(Removal { text: written(manifest, &document), features })
 }
 
 #[cfg(test)]
@@ -408,6 +414,20 @@ mod tests {
             swapped.text,
             "[dependencies]\nzip = { optional = true, git = \"https://x/zip.git\", tag = \"v1\" }\n"
         );
+    }
+
+    #[test]
+    fn crlf_files_stay_crlf() {
+        let manifest = MANIFEST.replace('\n', "\r\n");
+        let dependency = NewDependency::Requirement("10.2.1".to_owned());
+        let added = add(&manifest, DEPENDENCIES, &name("fmt"), &dependency).unwrap().text;
+        assert_eq!(added, format!("{manifest}fmt = \"10.2.1\"\r\n"));
+        let removed = remove(&added, &name("fmt")).unwrap().text;
+        assert_eq!(removed, manifest);
+        let switched = add_feature_entry(&manifest, "fmt", "dep:fmt").unwrap();
+        assert!(switched.ends_with("\r\n[features]\r\nfmt = [\"dep:fmt\"]\r\n"), "{switched:?}");
+        let set = set_package_value(&manifest, "c-std", "11", "cxx-std").unwrap();
+        assert!(!set.replace("\r\n", "").contains('\n'), "{set:?}");
     }
 
     #[test]
