@@ -351,11 +351,24 @@ impl Workspace {
         Ok(execute::lock_build_dir(&self.build_dir(), || waiting(context))?)
     }
 
+    /// Where each package's steps write, whether it has any or not.
+    fn generated_dirs(&self) -> Vec<PathBuf> {
+        let units = self.units.iter().filter_map(|unit| Some((unit.name.as_ref()?, unit)));
+        let dirs = units.map(|(name, unit)| {
+            let out_dir = unit.out_dir.as_deref().unwrap_or(&self.out_dir);
+            out_dir.join(generate::GENERATED_DIR).join(name.as_str())
+        });
+        let mut dirs: Vec<PathBuf> = dirs.collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
     /// Runs the `[[generate]]` steps alone, under the lock the caller holds,
     /// so that clangd and clang-tidy find the files they write.
     pub fn generate(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
         let alone = generate::only_generation(plan);
-        generators::remove_stale(plan)?;
+        generators::remove_stale(plan, &self.generated_dirs())?;
         if alone.actions.is_empty() {
             return Ok(());
         }
@@ -368,7 +381,7 @@ impl Workspace {
         let shell = &context.shell;
         let _lock = self.lock(context)?;
         self.write_compile_commands()?;
-        generators::remove_stale(plan)?;
+        generators::remove_stale(plan, &self.generated_dirs())?;
         self.execute(context, plan)?;
 
         let seconds = started.elapsed().as_secs_f64();

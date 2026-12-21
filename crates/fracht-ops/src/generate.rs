@@ -146,21 +146,24 @@ pub fn locate_tools(search: &mut ToolSearch<'_>, units: &mut [Unit]) -> Result<(
     Ok(())
 }
 
-/// Removes the files in the directories of the plan's steps that no step
-/// writes any more, such as the output of an input that was removed.
-pub fn remove_stale(plan: &BuildPlan) -> Result<(), IoError> {
-    let mut written: BTreeMap<&Path, BTreeSet<&Path>> = BTreeMap::new();
-    for action in &plan.actions {
-        if let Step::Generate { dir, outputs } = &action.step {
-            // The directory of the package holds those of its steps, and of steps that are gone.
-            let package_dir = dir.parent().unwrap_or(dir);
-            written.entry(package_dir).or_default().extend(outputs.iter().map(PathBuf::as_path));
-        }
-    }
-    for (dir, outputs) in written {
+/// Removes what earlier runs wrote into `dirs`, the directories of the
+/// packages below `generated/`, that no step of the plan writes any more:
+/// the outputs of an input that was removed or is no longer chosen, and of a
+/// step that is gone.
+pub fn remove_stale(plan: &BuildPlan, dirs: &[PathBuf]) -> Result<(), IoError> {
+    let written: BTreeSet<&Path> = plan
+        .actions
+        .iter()
+        .flat_map(|action| match &action.step {
+            Step::Generate { outputs, .. } => outputs.as_slice(),
+            _ => &[],
+        })
+        .map(PathBuf::as_path)
+        .collect();
+    for dir in dirs {
         for file in fsx::files_below(dir)? {
             let path = dir.join(file);
-            if !outputs.contains(path.as_path()) {
+            if !written.contains(path.as_path()) {
                 fsx::remove_file(&path)?;
             }
         }
