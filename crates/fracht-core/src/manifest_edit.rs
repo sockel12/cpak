@@ -1,6 +1,6 @@
 //! Changes to the text of a manifest that keep its comments and layout.
 
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
+use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, Table, value};
 
 use crate::name::PackageName;
 
@@ -70,38 +70,118 @@ pub enum EditError {
     Syntax(#[from] toml_edit::TomlError),
     #[error("`{0}` is not a table")]
     NotATable(&'static str),
+    #[error("`{key}` must be {expected}, found {found}\n  write {example}")]
+    Unexpected { key: String, expected: &'static str, found: &'static str, example: String },
     #[error("`{0}` is not among the dependencies")]
     NotADependency(PackageName),
 }
 
-/// Adds or replaces a dependency in the named table.
+/// The manifest after `add`, and whether the dependency was already there.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Addition {
+    pub text: String,
+    pub existed: bool,
+}
+
+/// The keys that say where a dependency comes from.
+const SOURCE_KEYS: [&str; 7] = ["path", "git", "tag", "rev", "branch", "url", "sha256"];
+
+/// Adds a dependency to the named table. If it is there, only the keys that
+/// `dependency` names change; a new source replaces the old one.
 pub fn add(
     manifest: &str,
     table: &'static str,
     name: &PackageName,
     dependency: &NewDependency,
-) -> Result<String, EditError> {
+) -> Result<Addition, EditError> {
     let mut document: DocumentMut = manifest.parse()?;
     let item = document.entry(table).or_insert(Item::Table(Table::new()));
     let entries = item.as_table_mut().ok_or(EditError::NotATable(table))?;
-    entries[name.as_str()] = match dependency {
+    let existed = entries.contains_key(name.as_str());
+    match entries.get_mut(name.as_str()) {
+        Some(existing) => update(existing, dependency, &format!("{table}.{name}"))?,
+        None => entries[name.as_str()] = fresh(dependency),
+    }
+    Ok(Addition { text: document.to_string(), existed })
+}
+
+fn toml_value(entry: &Value) -> toml_edit::Value {
+    match entry {
+        Value::Text(text) => text.as_str().into(),
+        Value::Bool(flag) => (*flag).into(),
+        Value::List(items) => items.iter().map(String::as_str).collect::<Array>().into(),
+    }
+}
+
+fn fresh(dependency: &NewDependency) -> Item {
+    match dependency {
         NewDependency::Requirement(requirement) => value(requirement),
         NewDependency::Table(pairs) => {
             let mut inline = InlineTable::new();
             for (key, entry) in pairs {
-                let entry: toml_edit::Value = match entry {
-                    Value::Text(text) => text.as_str().into(),
-                    Value::Bool(flag) => (*flag).into(),
-                    Value::List(items) => {
-                        items.iter().map(String::as_str).collect::<Array>().into()
-                    }
-                };
-                inline.insert(*key, entry);
+                inline.insert(*key, toml_value(entry));
             }
             value(inline)
         }
+    }
+}
+
+fn update(existing: &mut Item, dependency: &NewDependency, key: &str) -> Result<(), EditError> {
+    let pairs = match dependency {
+        NewDependency::Requirement(requirement) => {
+            if let Some(old) = existing.as_value_mut().filter(|old| old.is_str()) {
+                let decor = old.decor().clone();
+                *old = requirement.as_str().into();
+                *old.decor_mut() = decor;
+                return Ok(());
+            }
+            &[("version", Value::Text(requirement.clone()))][..]
+        }
+        NewDependency::Table(pairs) => pairs,
     };
-    Ok(document.to_string())
+    if let Some(old) = existing.as_value_mut().filter(|old| old.is_str()) {
+        let mut inline = InlineTable::new();
+        let mut version = old.clone();
+        *version.decor_mut() = Decor::default();
+        inline.insert("version", version);
+        let mut converted: toml_edit::Value = inline.into();
+        *converted.decor_mut() = old.decor().clone();
+        *old = converted;
+    }
+    let found = existing.type_name();
+    let entry = existing.as_table_like_mut().ok_or_else(|| EditError::Unexpected {
+        key: key.to_owned(),
+        expected: "a requirement string or a table",
+        found,
+        example: format!("`{key} = \"1.2\"` or `{key} = {{ version = \"1.2\" }}`"),
+    })?;
+    if pairs.iter().any(|(key, _)| SOURCE_KEYS.contains(key) || *key == "registry") {
+        for key in SOURCE_KEYS {
+            if !pairs.iter().any(|(named, _)| *named == key) {
+                entry.remove(key);
+            }
+        }
+    }
+    for (key, new) in pairs {
+        let mut new = toml_value(new);
+        match entry.get_mut(key) {
+            Some(old) => {
+                if let Some(old) = old.as_value() {
+                    *new.decor_mut() = old.decor().clone();
+                }
+                *old = Item::Value(new);
+            }
+            None => {
+                entry.insert(key, Item::Value(new));
+            }
+        }
+    }
+    if let Some(inline) = existing.as_inline_table_mut() {
+        let decor = inline.decor().clone();
+        inline.fmt();
+        *inline.decor_mut() = decor;
+    }
+    Ok(())
 }
 
 pub const FEATURES: &str = "features";
@@ -207,14 +287,15 @@ mod tests {
             &name("fmt"),
             &NewDependency::Requirement("10.2.1".to_owned()),
         )
-        .unwrap();
+        .unwrap()
+        .text;
         assert_eq!(with_fmt, format!("{MANIFEST}fmt = \"10.2.1\"\n"));
 
         let dependency = NewDependency::Table(vec![
             ("path", "../mock".to_owned().into()),
             ("version", "^1".to_owned().into()),
         ]);
-        let with_dev = add(&with_fmt, DEV_DEPENDENCIES, &name("mock"), &dependency).unwrap();
+        let with_dev = add(&with_fmt, DEV_DEPENDENCIES, &name("mock"), &dependency).unwrap().text;
         assert!(
             with_dev.ends_with(
                 "\n[dev-dependencies]\nmock = { path = \"../mock\", version = \"^1\" }\n"
@@ -231,7 +312,7 @@ mod tests {
             optional: true,
         };
         let dependency = NewDependency::Requirement("3".to_owned()).with(&choices);
-        let added = add(MANIFEST, DEPENDENCIES, &name("ssl"), &dependency).unwrap();
+        let added = add(MANIFEST, DEPENDENCIES, &name("ssl"), &dependency).unwrap().text;
         assert!(
             added.ends_with(
                 "ssl = { version = \"3\", optional = true, features = [\"tls\", \"zip\"], default-features = false }\n"
@@ -257,7 +338,70 @@ mod tests {
             &NewDependency::Requirement("2".to_owned()),
         )
         .unwrap();
-        assert!(updated.contains("# logging\nspdlog = \"2\"\n"), "{updated}");
+        assert!(updated.existed);
+        assert!(updated.text.contains("# logging\nspdlog = \"2\"\n"), "{}", updated.text);
+    }
+
+    fn readd(manifest: &str, dependency: &NewDependency) -> Addition {
+        add(manifest, DEPENDENCIES, &name("zip"), dependency).unwrap()
+    }
+
+    #[test]
+    fn adding_again_keeps_the_other_keys_of_an_inline_table() {
+        let manifest = "[dependencies]\nzip = { version = \"1\", registry = \"corp\", optional = true, features = [\"a\"] } # ours\n";
+        let features = FeatureChoices { features: vec!["b".to_owned()], ..Default::default() };
+        let dependency = NewDependency::Requirement("2".to_owned()).with(&features);
+        let updated = readd(manifest, &dependency);
+        assert_eq!(
+            updated.text,
+            "[dependencies]\nzip = { version = \"2\", registry = \"corp\", optional = true, features = [\"b\"] } # ours\n"
+        );
+
+        let plain = readd(manifest, &NewDependency::Requirement("3".to_owned()));
+        assert!(plain.text.contains("version = \"3\", registry = \"corp\", optional = true"));
+
+        let kept = readd("[dependencies]\nzip = \"1\" # old\n", &dependency);
+        assert_eq!(
+            kept.text,
+            "[dependencies]\nzip = { version = \"2\", features = [\"b\"] } # old\n"
+        );
+    }
+
+    #[test]
+    fn adding_again_keeps_the_sub_table_form_and_swaps_the_source() {
+        let manifest = "[dependencies.zip]\n# where\npath = \"../zip\"\noptional = true\n";
+        let features = FeatureChoices { features: vec!["b".to_owned()], ..Default::default() };
+        let dependency = NewDependency::Table(vec![("path", "../other".to_owned().into())]);
+        let updated = readd(manifest, &dependency.with(&features));
+        assert_eq!(
+            updated.text,
+            "[dependencies.zip]\n# where\npath = \"../other\"\noptional = true\nfeatures = [\"b\"]\n"
+        );
+
+        let git = NewDependency::Table(vec![
+            ("git", "https://x/zip.git".to_owned().into()),
+            ("tag", "v1".to_owned().into()),
+        ]);
+        let swapped = readd("[dependencies]\nzip = { path = \"../zip\", optional = true }\n", &git);
+        assert_eq!(
+            swapped.text,
+            "[dependencies]\nzip = { optional = true, git = \"https://x/zip.git\", tag = \"v1\" }\n"
+        );
+    }
+
+    #[test]
+    fn adding_over_an_unexpected_form_says_what_to_write() {
+        let error = add(
+            "[dependencies]\nzip = 3\n",
+            DEPENDENCIES,
+            &name("zip"),
+            &NewDependency::Requirement("1".to_owned()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "`dependencies.zip` must be a requirement string or a table, found integer\n  write `dependencies.zip = \"1.2\"` or `dependencies.zip = { version = \"1.2\" }`"
+        );
     }
 
     #[test]

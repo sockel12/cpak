@@ -38,3 +38,31 @@ fn remove_takes_the_dependency_out_of_the_features_too() {
     assert!(manifest.contains("tls = []"), "{manifest}");
     assert!(!manifest.contains("zip"), "{manifest}");
 }
+
+#[test]
+fn add_changes_only_what_it_names_of_a_dependency_that_is_there() {
+    let tables = "\n[features]\nzipped = [\"dep:zip\"]\n\n[dependencies]\n# fast\nzip = { path = \"../zip\", optional = true, features = [\"fast\"] } # ours\n";
+    let p = app(tables).build();
+    p.fracht("add zip --path ../zip")
+        .assert()
+        .success()
+        .stderr_has("Updated zip in [dependencies]")
+        .stderr_lacks("Added");
+    assert_eq!(
+        p.read("Fracht.toml"),
+        format!("{HEAD}{tables}"),
+        "naming the same path changes nothing"
+    );
+
+    let sub = "\n[features]\nzipped = [\"dep:zip\"]\n\n[dependencies.zip]\n# fast\npath = \"../zip\"\noptional = true\n";
+    let p = app(sub).build();
+    p.fracht("add zip --path ../zip --features fast")
+        .assert()
+        .success()
+        .stderr_has("Updated zip in [dependencies]");
+    assert_eq!(
+        p.read("Fracht.toml"),
+        format!("{HEAD}{sub}features = [\"fast\"]\n"),
+        "the sub-table stays a sub-table"
+    );
+}

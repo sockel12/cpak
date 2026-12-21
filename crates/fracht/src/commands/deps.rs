@@ -231,7 +231,8 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
     let table = if args.dev { DEV_DEPENDENCIES } else { DEPENDENCIES };
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
-    let mut edited = manifest_edit::add(&original, table, &name, &dependency)?;
+    let addition = manifest_edit::add(&original, table, &name, &dependency)?;
+    let mut edited = addition.text;
     let switched_on = args.optional
         && !root
             .manifest
@@ -242,7 +243,11 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         edited = manifest_edit::add_feature_entry(&edited, name.as_str(), &format!("dep:{name}"))?;
     }
     rewrite_manifest(context, &args.network, &manifest_path, &original, &edited)?;
-    context.shell.status("Added", format!("{name} to [{table}]"));
+    if addition.existed {
+        context.shell.status("Updated", format!("{name} in [{table}]"));
+    } else {
+        context.shell.status("Added", format!("{name} to [{table}]"));
+    }
     if switched_on {
         context.shell.note(format!(
             "the feature `{name}` under [features] switches it on: `{} build --features {name}`",
