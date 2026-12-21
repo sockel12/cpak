@@ -15,11 +15,13 @@ fracht add [OPTIONS] <PACKAGE>
 
 `fracht add` adds a dependency to `[dependencies]`, or to `[dev-dependencies]` with `--dev`, resolves the dependencies and writes `Fracht.lock`. If resolution fails, the manifest is restored.
 
+If the dependency is already there, fracht says `Updated` and changes only the keys the command line names: `features`, `registry`, `optional` and `default-features` that it does not name stay, in the inline form and in a `[dependencies.<name>]` table. The file's comments, layout and line endings (LF or CRLF) are kept. A new `--path`, `--git`, `--url` or `--registry` replaces the old source.
+
 `PACKAGE` is a name or `name@requirement`. Without a requirement, fracht writes the newest version that is not yanked, not a pre-release and does not need a newer C++ standard than your package.
 
 `--path`, `--git` and `--url` select another source. They exclude each other, and `--registry` combines with none of them. `--git` needs exactly one of `--tag`, `--rev` or `--branch`. `--url` needs `--sha256`.
 
-`--features` and `--no-default-features` write [`features` and `default-features = false`]({{< relref "reference/manifest.md#features-of-dependencies" >}}); a feature the package does not declare fails the resolution, and the manifest is restored. `--optional` makes the dependency [optional]({{< relref "reference/manifest.md#optional-dependencies" >}}) and, unless a feature already lists `dep:<name>`, adds a feature named after it that switches it on.
+`--features` and `--no-default-features` write [`features` and `default-features = false`]({{< relref "reference/manifest.md#features-of-dependencies" >}}); a feature the package does not declare fails the resolution, and the manifest is restored. `--optional` makes the dependency [optional]({{< relref "reference/manifest.md#optional-dependencies" >}}) and, unless a feature already lists `dep:<name>`, adds a feature named after it that switches it on. If a feature of that name already exists, `--optional` refuses and changes nothing: add `dep:<name>` to a feature of your choice by hand.
 
 ## Options
 

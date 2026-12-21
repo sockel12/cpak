@@ -307,7 +307,7 @@ impl Workspace {
     /// that editors understand every file of the package.
     pub fn write_compile_commands(&self) -> crate::Result<PathBuf> {
         let path = layout::compile_commands_file(&self.root().root);
-        let contents = compdb::compile_commands(&self.plan(true));
+        let contents = compdb::database(&self.plan(true))?;
         // Rewriting an unchanged file would make editors reload it for nothing.
         if fsx::read_to_string(&path).ok().as_ref() != Some(&contents) {
             fsx::replace(&path, contents)?;
