@@ -41,8 +41,9 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
         entropy_bits: entropy_bits(),
         compiler: compiler.as_ref().ok(),
     });
-    let (workspace, package_dir) = workspace(inputs.start);
-    let package = package_dir.and_then(|dir| package(&dir, &env, compiler.as_ref().ok()));
+    let (workspace, package_dir, top) = workspace(inputs.start);
+    let package =
+        package_dir.and_then(|dir| package(&dir, top.as_ref(), &env, compiler.as_ref().ok()));
     Report {
         tool_version: inputs.tool_version.to_owned(),
         platform: inputs.platform,
@@ -93,9 +94,17 @@ fn found(path: PathBuf) -> Lookup {
 
 /// The workspace around `start`, and the directory of the package to examine:
 /// none at the top of a workspace that is no package.
-fn workspace(start: &Path) -> (Option<Result<doctor::Workspace, String>>, Option<PathBuf>) {
+/// The top of a workspace with the `[conan]` that its builds use.
+struct Top {
+    dir: PathBuf,
+    conan: Option<ConanTable>,
+}
+
+fn workspace(
+    start: &Path,
+) -> (Option<Result<doctor::Workspace, String>>, Option<PathBuf>, Option<Top>) {
     match workspace::find(start) {
-        Ok(Found::Package(dir)) => (None, Some(dir)),
+        Ok(Found::Package(dir)) => (None, Some(dir), None),
         Ok(Found::Workspace { workspace, started_in }) => {
             let package_dir =
                 started_in.or(workspace.top_is_package.then(|| workspace.root.clone()));
@@ -109,17 +118,20 @@ fn workspace(start: &Path) -> (Option<Result<doctor::Workspace, String>>, Option
                 })
                 .collect();
             let facts = doctor::Workspace { manifest: workspace.manifest_path(), members };
-            (Some(Ok(facts)), package_dir)
+            let top =
+                Top { dir: workspace.root.clone(), conan: workspace.root_tables.conan.clone() };
+            (Some(Ok(facts)), package_dir, Some(top))
         }
         Err(error) => match package::locate(start) {
-            Ok(dir) => (Some(Err(error.to_string())), Some(dir)),
-            Err(_) => (None, None),
+            Ok(dir) => (Some(Err(error.to_string())), Some(dir), None),
+            Err(_) => (None, None, None),
         },
     }
 }
 
 fn package(
     start: &Path,
+    top: Option<&Top>,
     env: &Env,
     compiler: Option<&Compiler>,
 ) -> Option<Result<doctor::Package, String>> {
@@ -137,11 +149,16 @@ fn package(
             }
             None => (pkg_config::host(), package.manifest),
         };
-        let conan = manifest.conan.as_ref().map(|table| {
+        // In a workspace, a build uses the [conan] of the top and installs it there.
+        let (conan_dir, conan_table) = match top {
+            Some(top) => (&top.dir, top.conan.as_ref()),
+            None => (&package.root, manifest.conan.as_ref()),
+        };
+        let conan = conan_table.map(|table| {
             let name = manifest.package.name.as_str();
-            (table.to_string(), installed(&package.root, name, table, env))
+            (table.to_string(), installed(conan_dir, name, table, env))
         });
-        let generated: Vec<PathBuf> = conan::generators_dir(&package.root).into_iter().collect();
+        let generated: Vec<PathBuf> = conan::generators_dir(conan_dir).into_iter().collect();
         let mut finder = pkg_config::finder(&target, &generated);
         let name = manifest.package.name.clone();
         let system_dependencies = manifest
