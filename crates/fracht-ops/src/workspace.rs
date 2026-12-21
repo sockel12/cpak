@@ -115,6 +115,17 @@ fn table_in(dir: &Path) -> Result<Option<WorkspaceTable>, WorkspaceError> {
     WorkspaceTable::parse(&text).map_err(|source| WorkspaceError::Table { path, source })
 }
 
+/// How a package in `dir` stands to the nearest workspace above it: the top's
+/// directory, `dir` relative to it, and whether the top makes it a member.
+pub fn standing(dir: &Path) -> Result<Option<(PathBuf, String, Membership)>, WorkspaceError> {
+    let dir = canonical(dir);
+    let Some(parent) = dir.parent() else { return Ok(None) };
+    let Some((top, table)) = enclosing(parent)? else { return Ok(None) };
+    let Some(relative_dir) = relative(&dir, &top) else { return Ok(None) };
+    let membership = table.membership(&relative_dir);
+    Ok(Some((top, relative_dir, membership)))
+}
+
 /// The nearest workspace at or above `dir`: its top's directory and table.
 pub fn enclosing(dir: &Path) -> Result<Option<(PathBuf, WorkspaceTable)>, WorkspaceError> {
     let dir = canonical(dir);

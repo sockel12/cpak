@@ -7,12 +7,14 @@ use fracht_core::license::{self, License};
 use fracht_core::manifest::Manifest;
 use fracht_core::name::PackageName;
 use fracht_core::template::TemplateFile;
+use fracht_core::workspace::Membership;
 use fracht_core::{brand, layout, manifest_edit, template};
 use fracht_ops::detect::{self, Env};
 use fracht_ops::fsx;
 use fracht_ops::home::Home;
 use fracht_ops::scaffold::{self, Mode};
 use fracht_ops::vcs::{self, Repository};
+use fracht_ops::workspace;
 
 use crate::{Context, templates};
 
@@ -180,7 +182,27 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
             c_std.year.year()
         ));
     }
+    note_workspace(context, &dir, name.as_str());
     Ok(())
+}
+
+fn note_workspace(context: &Context, dir: &Path, name: &str) {
+    let top_manifest = |top: &Path| top.join(brand::MANIFEST_FILE).display().to_string();
+    match workspace::standing(dir) {
+        Ok(Some((top, _, Membership::Member))) => context.shell.note(format!(
+            "`{name}` is a member of the workspace in {}; it shares its {} and build/",
+            top.display(),
+            brand::LOCK_FILE
+        )),
+        Ok(Some((top, relative, Membership::Outside))) => context.shell.warn(format!(
+            "`{name}` is below the workspace in {} but not one of its members, so commands in it fail\n  \
+             add \"{relative}\" to `members` of [workspace] in {}, or to `exclude` to keep it apart",
+            top.display(),
+            top_manifest(&top)
+        )),
+        Ok(_) => {}
+        Err(error) => context.shell.warn(error.to_string()),
+    }
 }
 
 /// Appends what the template's `.gitignore` has and the user's lacks, such
