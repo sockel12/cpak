@@ -34,6 +34,22 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), IoError> {
     fs::write(path, contents).map_err(error("write", path))
 }
 
+/// Writes a new file at `path`, and returns false without writing if the
+/// name exists as anything, a symbolic link that leads nowhere included.
+/// Creates missing parent directories.
+pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> Result<bool, IoError> {
+    if let Some(parent) = path.parent() {
+        create_dir_all(parent)?;
+    }
+    let mut file = match File::create_new(path) {
+        Ok(file) => file,
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(source) => return Err(error("write", path)(source)),
+    };
+    file.write_all(contents.as_ref()).map_err(error("write", path))?;
+    Ok(true)
+}
+
 /// Replaces the file at `path` as a whole, so that an interruption or a full
 /// disk leaves the file as it was: the contents go to a new file next to it,
 /// which then takes its place. Keeps the permissions of the file it
