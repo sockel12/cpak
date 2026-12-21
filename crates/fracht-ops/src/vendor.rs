@@ -169,6 +169,48 @@ pub fn stale(project: &Path, checks: &Checks) -> Result<Vec<Stale>, IoError> {
     Ok(stale)
 }
 
+/// The directories below `vendor/` that the lockfile no longer names.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Pruned {
+    /// Copies `fracht vendor` made, now removed.
+    pub removed: Vec<String>,
+    /// Left in place: without a record, fracht did not make them.
+    pub foreign: Vec<String>,
+}
+
+/// Removes the copies in `vendor_dir` of packages that `lockfile` no
+/// longer has, as after an update. Sorted by name.
+pub fn prune(vendor_dir: &Path, lockfile: &Lockfile) -> Result<Pruned, IoError> {
+    let mut pruned = Pruned::default();
+    let Ok(entries) = std::fs::read_dir(vendor_dir) else { return Ok(pruned) };
+    let named: Vec<String> = lockfile
+        .packages
+        .iter()
+        .filter(|locked| !matches!(locked.source, None | Some(LockedSource::Builtin)))
+        .map(|locked| package_id(&locked.name, &locked.version))
+        .collect();
+    let mut names = Vec::new();
+    for entry in entries {
+        names.push(entry.map_err(fsx::error("list", vendor_dir))?.file_name());
+    }
+    names.sort();
+    for name in names {
+        let shown = name.to_string_lossy().into_owned();
+        let dir = vendor_dir.join(&name);
+        let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir());
+        if !is_dir || named.contains(&shown) {
+            continue;
+        }
+        if dir.join(RECORD_FILE).is_file() {
+            fsx::remove_dir_all(&dir)?;
+            pruned.removed.push(shown);
+        } else {
+            pruned.foreign.push(shown);
+        }
+    }
+    Ok(pruned)
+}
+
 /// A checksum of the paths, executable bits and contents of the files below
 /// `dir`, without hidden ones.
 fn files_checksum(dir: &Path) -> Result<Sha256, IoError> {
@@ -218,6 +260,31 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(check(&dir, &locked).unwrap(), Status::Missing);
+    }
+
+    #[test]
+    fn prune_removes_only_copies_it_made_that_the_lockfile_no_longer_names() {
+        let vendor = TestDir::new("vendor-prune");
+        let locked = |name: &str, version: &str| LockedPackage {
+            name: name.parse().unwrap(),
+            version: version.parse().unwrap(),
+            source: Some(LockedSource::Registry("default".to_owned())),
+            checksum: Some(Sha256::of(b"archive")),
+        };
+        for (name, version) in [("a", "1.2.0"), ("a", "1.3.0"), ("b", "1.0.0")] {
+            let dir = vendor.join(format!("{name}-{version}"));
+            fsx::write(&dir.join("Fracht.toml"), "[package]\n").unwrap();
+            record(&dir, &locked(name, version)).unwrap();
+        }
+        fsx::write(&vendor.join("mine/notes.txt"), "").unwrap();
+        fsx::write(&vendor.join("README"), "").unwrap();
+        let lockfile = Lockfile::new(vec![locked("a", "1.3.0")]);
+
+        let pruned = prune(&vendor, &lockfile).unwrap();
+
+        let removed = ["a-1.2.0", "b-1.0.0"].map(str::to_owned).to_vec();
+        assert_eq!(pruned, Pruned { removed, foreign: vec!["mine".to_owned()] });
+        assert_eq!(crate::testdir::names(&vendor), ["README", "a-1.3.0", "mine"]);
     }
 
     #[test]

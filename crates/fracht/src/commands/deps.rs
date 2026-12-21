@@ -113,8 +113,13 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let vendor_dir = graph.root().root.join(VENDOR_DIR);
     let lock_file = graph.root().root.join(brand::LOCK_FILE);
     let locked = Lockfile::parse(&fsx::read_to_string(&lock_file)?)?;
-    let mut copied = 0;
+    let (mut copied, mut already) = (0, 0);
     for node in &graph.nodes {
+        // A copy in vendor/ is used only while it matches what it was copied from.
+        if let Origin::Vendored(source) = &node.origin {
+            already += usize::from(!matches!(source, None | Some(LockedSource::Builtin)));
+            continue;
+        }
         // Built-in packages travel with the executable.
         let embedded = node.origin == Origin::Builtin;
         if !node.origin.is_immutable() || embedded {
@@ -133,7 +138,25 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
         context.shell.status("Vendored", format!("{} {}", package.name, package.version));
         copied += 1;
     }
-    if copied == 0 {
+    let pruned = vendor::prune(&vendor_dir, &locked)?;
+    for dir in &pruned.removed {
+        context.shell.status(
+            "Removed",
+            format!("{VENDOR_DIR}/{dir}, which {} no longer names", brand::LOCK_FILE),
+        );
+    }
+    for dir in &pruned.foreign {
+        context.shell.warn(format!(
+            "{VENDOR_DIR}/{dir} is not named by {}, but `{} vendor` did not copy it there, so it stays; remove it if nothing needs it",
+            brand::LOCK_FILE,
+            brand::TOOL_NAME
+        ));
+    }
+    if copied == 0 && already > 0 {
+        context.shell.note(format!(
+            "every dependency from a registry, a URL or git is already vendored in {VENDOR_DIR}/"
+        ));
+    } else if copied == 0 {
         context
             .shell
             .note("there is nothing to vendor: no dependency comes from a registry, a URL or git");
