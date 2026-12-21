@@ -531,3 +531,38 @@ fn the_outline_nests_keys_under_their_tables() {
         ])
     );
 }
+
+#[test]
+fn a_workspace_top_without_a_package_and_a_member_that_inherits_are_no_problems() {
+    let top = "[workspace]\nmembers = [\"app\"]\n\n[workspace.package]\nversion = \"0.3.0\"\ncxx-std = \"17\"\n\n[profile.dev]\nopt-level = 1\n";
+    let member = "[package]\nname = \"app\"\nversion = { workspace = true }\ncxx-std = { workspace = true }\n";
+    let p = project()
+        .file("Fracht.toml", top)
+        .file("app/Fracht.toml", member)
+        .file("app/include/app.hpp", "")
+        .file("app/src/app.cpp", "")
+        .file("app/tests/app_test.cpp", "")
+        .build();
+    let root = p.root().canonicalize().unwrap();
+    let top_uri = file_uri(&root.join("Fracht.toml"));
+    let member_uri = file_uri(&root.join("app/Fracht.toml"));
+    let session = [initialize(1), open(&top_uri, top), open(&member_uri, member)];
+    let found = messages(&run(&session, None).1);
+    assert!(diagnostics(&found, &top_uri).is_empty(), "{found:?}");
+    assert!(diagnostics(&found, &member_uri).is_empty(), "{found:?}");
+
+    let wrong = format!("{member}license = {{ workspace = true }}\n");
+    let found = messages(&run(&[initialize(1), open(&member_uri, &wrong)], None).1);
+    let problems = diagnostics(&found, &member_uri);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let message = problems[0]["message"].as_str().unwrap();
+    assert!(message.contains("license"), "{message}");
+    assert_eq!(problems[0]["range"]["start"]["line"], json!(4));
+
+    let stray = format!("{top}[build]\nflags = []\n");
+    let found = messages(&run(&[initialize(1), open(&top_uri, &stray)], None).1);
+    let problems = diagnostics(&found, &top_uri);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let message = problems[0]["message"].as_str().unwrap();
+    assert!(message.contains("unknown field `build`"), "{message}");
+}
