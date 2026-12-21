@@ -485,7 +485,9 @@ fn write_output(path: &Path, contents: impl AsRef<[u8]>) {
 
 fn archive(args: &[String]) -> Reply {
     if let Some(output) = args.get(1) {
-        write_output(Path::new(output), "fakecc archive\n");
+        // Like a real archive, it changes when its members do.
+        let members: String = args[2..].iter().map(|member| format!("{member}\n")).collect();
+        write_output(Path::new(output), format!("fakecc archive\n{members}"));
     }
     Reply::default()
 }
