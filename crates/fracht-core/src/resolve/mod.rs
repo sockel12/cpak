@@ -95,8 +95,11 @@ pub struct Request<'a> {
     /// the root counts as switched on.
     pub dependencies: &'a [Requirement],
     pub features: &'a Features,
-    /// Versions from the lockfile. Each is kept as long as it still satisfies
-    /// every requirement.
+    /// Versions from the lockfile. Each is tried before newer versions when
+    /// the search comes to its package, and so is kept while it satisfies
+    /// every requirement of what is chosen. Packages the search decides
+    /// earlier still take their newest versions, though: a locked version
+    /// that only an older version of its dependent allows gives way.
     pub locked: &'a BTreeMap<PackageName, Version>,
 }
 

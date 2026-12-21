@@ -57,7 +57,7 @@ The whole dependency graph uses one version of each package. fracht picks the ne
 - yanked versions, unless `Fracht.lock` already names them;
 - versions whose `cxx-std` is newer than the standard of your package.
 
-A locked version is kept as long as it satisfies every requirement, until `fracht update`.
+A locked version is kept as long as it satisfies every requirement, until `fracht update`. A package that is not locked, such as one just added or named to `fracht update`, takes its newest version that fits; if that rules out a locked version that an older one would have allowed, the locked version moves.
 
 Features do not choose versions. The graph is resolved as if every feature of your package were on, with the dev-dependencies, so `--features` never changes `Fracht.lock`. An optional dependency of a dependency takes part only if a feature that somebody asks for switches it on. A version that does not declare a feature its dependent asks for is passed over like a version that does not match. If no version that matches declares the feature, resolution fails and says so:
 
