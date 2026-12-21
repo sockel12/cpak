@@ -192,6 +192,23 @@ fn conan_must_be_there_be_known_and_have_a_conanfile() {
 }
 
 #[test]
+fn a_version_requirement_on_conan_is_checked_when_conan_runs() {
+    let p = app(&format!("{WITH_ZLIB}\n[tools]\nconan = \">=2\"\n"), ZLIB);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let old = p.install_conan(fakecc::conan(CONAN_1));
+    isolated(&p, "build", &gcc, &old)
+        .assert()
+        .failure()
+        .stderr_has("error: package `app` has [conan], but conan 1.66.0 does not satisfy the requirement `>=2` in Fracht.toml");
+    assert!(old.installs().is_empty());
+    let new = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "build", &gcc, &new).assert().success();
+    new.clear_invocations();
+    isolated(&p, "build", &gcc, &new).assert().success();
+    assert_eq!(new.calls(), 0, "a current install needs no version check");
+}
+
+#[test]
 fn conan_s_files_come_before_pkg_config_path() {
     let p = app(WITH_ZLIB, ZLIB);
     p.write("../other/zlib.pc", "Name: zlib\nVersion: 1.2.11\nLibs: -L/other/lib -lz\n");
@@ -256,6 +273,8 @@ fn offline_runs_no_conan_and_fetch_does() {
         .stderr_has("  run `fracht fetch`, or the command without --offline, where the network is available");
     assert!(conan.installs().is_empty());
 
+    isolated(&p, "build", &gcc, &conan).env("FRACHT_OFFLINE", "1").assert().failure();
+    assert!(conan.installs().is_empty());
     isolated(&p, "fetch", &gcc, &conan).assert().success();
     assert_eq!(conan.installs().len(), 1);
     isolated(&p, "build --offline", &gcc, &conan).assert().success();

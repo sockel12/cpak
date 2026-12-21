@@ -76,7 +76,7 @@ impl FeatureOptions {
 pub struct NetworkOptions {
     /// Use only what is already on this machine; never touch the network
     #[arg(long)]
-    pub offline: bool,
+    offline: bool,
 }
 
 pub struct Workspace {
@@ -223,14 +223,15 @@ pub fn place_of(error: &(dyn std::error::Error + 'static)) -> Option<Place> {
 impl Workspace {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
-        let (graph, _) = load_graph(context, &options.network, &locking, Some(&options.features))?;
+        let (graph, session) =
+            load_graph(context, &options.network, &locking, Some(&options.features))?;
         check_build_dir(&graph.root().root.join(layout::BUILD_DIR))?;
         let manifest = &graph.root().manifest;
 
         let level = manifest.package.cxx_std.map(|std| std.level);
         let env = Env::from_process().with_target(options.target.clone());
         note_unused_conan(context, &graph);
-        let generated = install_conan(context, graph.root(), &env, options.network.offline)?;
+        let generated = install_conan(context, graph.root(), &env, session.http.offline())?;
         // Which languages are compiled is known only once the target is, so a
         // missing C++ compiler is an error only if the graph turns out to need one.
         let (mut toolchain, missing_cxx) = match detect::detect(&env, level) {
@@ -564,12 +565,12 @@ pub fn install_conan(
     let Some(table) = &package.manifest.conan else { return Ok(Vec::new()) };
     let root = &package.root;
     let name = package.manifest.package.name.as_str();
-    let program = conan::locate(name, env, &package.manifest.tools)?;
+    let program = conan::locate(name, env)?;
     if !conan::is_current(root, table, &program)? {
         if offline {
             return Err(Box::new(ConanError::Offline { dir: conan::output_dir(root) }));
         }
-        let conan = conan::identify(&program)?;
+        let conan = conan::require(name, env, &package.manifest.tools)?;
         let install = conan::Install::new(&conan, root, table)?;
         let build_dir = root.join(layout::BUILD_DIR);
         fsx::create_dir_all(&build_dir)?;

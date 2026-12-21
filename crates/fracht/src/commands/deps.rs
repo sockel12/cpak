@@ -100,9 +100,9 @@ pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
 }
 
 pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
-    let (graph, _) = workspace::load_graph(context, &args.network, &Locking::Keep, None)?;
+    let (graph, session) = workspace::load_graph(context, &args.network, &Locking::Keep, None)?;
     let env = Env::from_process();
-    workspace::install_conan(context, graph.root(), &env, args.network.offline)?;
+    workspace::install_conan(context, graph.root(), &env, session.http.offline())?;
     context.shell.status(
         "Fetched",
         format!("{}; the build now works with --offline", counted(graph.nodes.len() - 1)),

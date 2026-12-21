@@ -29,7 +29,8 @@ pub enum ConanError {
     Tool { package: String, source: ToolError },
     #[error(
         "{} does not tell its version, so fracht cannot tell how to drive it\n  \
-         `{} --version` should print `Conan version <version>`; install Conan {}, or set CONAN to it",
+         `{} --version` should print `Conan version <version>`; fracht drives Conan {}, \
+         set CONAN to one of them",
         program.display(), program.display(), conan::supported()
     )]
     NoVersion { program: PathBuf },
@@ -80,16 +81,20 @@ pub fn output_dir(root: &Path) -> PathBuf {
 }
 
 /// The program that CONAN or PATH names, without starting it.
-pub fn locate(
+pub fn locate(package: &str, env: &Env) -> Result<PathBuf, ConanError> {
+    tools::find(&CONAN, env)
+        .map_err(|source| ConanError::Tool { package: package.to_owned(), source })
+}
+
+/// The program that CONAN or PATH names, in a version that `[tools]` accepts.
+pub fn require(
     package: &str,
     env: &Env,
     requirements: &BTreeMap<String, VersionReq>,
-) -> Result<PathBuf, ConanError> {
-    let located = match requirements.contains_key(CONAN.program) {
-        true => tools::require(&CONAN, env, requirements),
-        false => tools::find(&CONAN, env),
-    };
-    located.map_err(|source| ConanError::Tool { package: package.to_owned(), source })
+) -> Result<Conan, ConanError> {
+    let program = tools::require(&CONAN, env, requirements)
+        .map_err(|source| ConanError::Tool { package: package.to_owned(), source })?;
+    identify(&program)
 }
 
 /// Asks the program for its version.

@@ -1,7 +1,6 @@
 //! Gathers what `doctor` reports. Nothing here fails: what cannot be found
 //! or read is itself a finding.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +11,6 @@ use fracht_core::doctor::{
 };
 use fracht_core::target::{CfgFacts, CompilerKind, TargetName};
 use fracht_core::tools::{self as tool, Tool};
-use fracht_core::version::VersionReq;
 
 use crate::detect::{self, DetectError, Env, Support};
 use crate::home::Home;
@@ -108,7 +106,7 @@ fn package(
         };
         let conan = manifest.conan.as_ref().map(|table| {
             let name = manifest.package.name.as_str();
-            (table.to_string(), installed(&package.root, name, table, env, &manifest.tools))
+            (table.to_string(), installed(&package.root, name, table, env))
         });
         let generated: Vec<PathBuf> = conan::generators_dir(&package.root).into_iter().collect();
         let mut finder = pkg_config::finder(&target, &generated);
@@ -138,14 +136,8 @@ fn package(
 }
 
 /// Judged without starting Conan, as a build does.
-fn installed(
-    root: &Path,
-    name: &str,
-    table: &ConanTable,
-    env: &Env,
-    requirements: &BTreeMap<String, VersionReq>,
-) -> Result<Installed, String> {
-    let program = conan::locate(name, env, requirements).map_err(|error| error.to_string())?;
+fn installed(root: &Path, name: &str, table: &ConanTable, env: &Env) -> Result<Installed, String> {
+    let program = conan::locate(name, env).map_err(|error| error.to_string())?;
     if conan::recorded(root).is_none() {
         return Ok(Installed::Nothing);
     }
