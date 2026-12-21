@@ -112,6 +112,10 @@ fn fake_compiler_records_what_it_was_asked() {
   A program it "links" prints its name and arguments when run, and exits with
   3 if its name is in `FAKECC_FAILING_PROGRAMS` (`fakecc::FAILING_PROGRAMS`), and aborts
   if it is in `FAKECC_ABORTING_PROGRAMS` (`fakecc::ABORTING_PROGRAMS`).
+  Installing a fake tool hard-links the built program on Linux, so that no test
+  process holds it open for writing (`exec` would fail with "Text file busy");
+  where that fails, the program is started with `FAKECC_COPY_TO=<path>`, copies
+  itself there and exits.
 - `p.install_tools(fakecc::clang_tools(version))` does the same for
   clang-format, clang-tidy and clang-apply-replacements, which react to marker
   words such as `UNFORMATTED` and `TIDY_WARNING` in the files they are given.

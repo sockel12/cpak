@@ -585,6 +585,16 @@ fn collect_headers(file: &Path, search_dirs: &[PathBuf], found: &mut BTreeSet<Pa
 
 /// Entry point of the fake compiler executable.
 pub fn main() -> ExitCode {
+    if let Some(destination) = std::env::var_os(bins::COPY_TO) {
+        let copied = std::env::current_exe().and_then(|myself| fs::copy(myself, destination));
+        return match copied {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("fakecc: cannot copy itself: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let executable = std::env::current_exe().expect("locate fake compiler");
     let dir = executable.parent().expect("fake compiler has a parent directory");
     let program = executable.file_name().unwrap_or_default().to_string_lossy().into_owned();

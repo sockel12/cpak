@@ -42,6 +42,10 @@ fn existing(path: PathBuf) -> PathBuf {
 /// tests), so it keeps the copy.
 const LINKS_ARE_SAFE: bool = cfg!(target_os = "linux");
 
+/// When this variable names a path, the fake program copies its own executable
+/// there, keeping the executable bit, and exits.
+pub const COPY_TO: &str = "FAKECC_COPY_TO";
+
 /// Puts the fake program at `destination` without opening any file for writing
 /// in this process. A test thread that writes a copy leaves its descriptor in
 /// every child that another thread forks meanwhile, and `exec` of the copy
@@ -49,8 +53,9 @@ const LINKS_ARE_SAFE: bool = cfg!(target_os = "linux");
 /// link has no such window. It also keeps the path the program is started by as
 /// its own path, which the program reads its identity from; a symbolic link
 /// would not, since the system resolves it. If the sandbox is on another file
-/// system, `cp` makes the copy: the write descriptor exists only in that child,
-/// which no thread of this process forked from.
+/// system, the built program copies itself (see [`COPY_TO`]): the write descriptor
+/// exists only in that child, which no thread of this process forked from. The
+/// guests of the kernel tests have no `cp`.
 pub(crate) fn install_fakecc(destination: &Path) {
     let built = fakecc();
     if !LINKS_ARE_SAFE {
@@ -60,15 +65,15 @@ pub(crate) fn install_fakecc(destination: &Path) {
     if fs::hard_link(&built, destination).is_ok() {
         return;
     }
-    let status = Command::new("cp").arg("--").arg(&built).arg(destination).status();
+    let status = Command::new(&built).env(COPY_TO, destination).status();
     match status {
         Ok(status) if status.success() => {}
         Ok(status) => panic!(
-            "cannot copy {} to {}: cp exited with {status}",
+            "cannot copy {} to {}: it exited with {status}",
             built.display(),
             destination.display()
         ),
-        Err(error) => panic!("cannot run cp to copy the fake program: {error}"),
+        Err(error) => panic!("cannot run {} to copy it: {error}", built.display()),
     }
 }
 
