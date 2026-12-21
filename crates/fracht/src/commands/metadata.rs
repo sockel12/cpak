@@ -1,14 +1,17 @@
 use std::collections::BTreeMap;
 
 use fracht_core::brand;
+use fracht_core::libraries::Decision;
 use fracht_core::manifest::ProfileKind;
 use fracht_core::metadata::{self, Input};
 use fracht_core::run_env::{self, Merged, VariableName};
 use fracht_core::target::{Target, TargetName};
 use fracht_ops::generate::{Asker, ToolSearch};
+use fracht_ops::graph::Graph;
 use fracht_ops::package::{self, Package};
 use fracht_ops::{conan, graph, pkg_config, script_env};
 
+use crate::libraries::Libraries;
 use crate::workspace::{self, FeatureOptions};
 use crate::{Context, shell};
 
@@ -49,12 +52,20 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         }),
         None => Vec::new(),
     };
-    let declared = declared_run_env(
-        context,
-        &package,
-        package.root.join(brand::LOCK_FILE).is_file(),
-        &args.features,
-    )?;
+    let locked = package.root.join(brand::LOCK_FILE).is_file();
+    let graph = match (manifest.dependencies.is_empty(), locked) {
+        (true, _) => Ok(None),
+        (false, false) => Err(format!("{} is missing", brand::LOCK_FILE)),
+        (false, true) => match workspace::load_graph_offline(context, &args.features) {
+            Ok(graph) => Ok(Some(graph)),
+            Err(error) => Err(error.to_string()),
+        },
+    };
+    let declared = declared_run_env(context, &package, &graph)?;
+    let libraries = match &graph {
+        Ok(Some(graph)) => dependency_libraries(graph),
+        _ => BTreeMap::new(),
+    };
     let is_set = |name: &str| std::env::var_os(name).is_some();
     let run_environment = run_env::program_environment(&declared, &conan_environment, is_set);
     let run_environment: Vec<(String, String)> =
@@ -96,29 +107,39 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         system_dependencies: &system_dependencies,
         run_environment: &run_environment,
         generate: &generate,
+        os: target.os,
+        libraries: &libraries,
     })?;
     shell::stdout(&metadata.render());
     Ok(())
 }
 
+/// How the dependencies with code of their own are built, by name.
+fn dependency_libraries(graph: &Graph) -> BTreeMap<String, Decision> {
+    let libraries = Libraries::new(graph);
+    let with_code = graph.nodes.iter().skip(1).map(|node| &node.package);
+    with_code
+        .filter(|package| package.may_have_code())
+        .filter_map(|package| {
+            let name = &package.manifest.package.name;
+            Some((name.to_string(), libraries.decision(name)?))
+        })
+        .collect()
+}
+
 /// `[run.env]` as `fracht run` merges it, if the graph loads from Fracht.lock
-/// and the sources on this machine; otherwise the root's alone, with a warning.
+/// and the sources on this machine; otherwise the root's alone, with a
+/// warning that names why `graph` is not there.
 fn declared_run_env(
     context: &Context,
     package: &Package,
-    locked: bool,
-    features: &FeatureOptions,
+    graph: &Result<Option<Graph>, String>,
 ) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
     let manifest = &package.manifest;
-    let reason = if manifest.dependencies.is_empty() {
-        None
-    } else if !locked {
-        Some(format!("{} is missing", brand::LOCK_FILE))
-    } else {
-        match workspace::load_graph_offline(context, features) {
-            Ok(graph) => return workspace::declared_run_env(&graph, false),
-            Err(error) => Some(error.to_string()),
-        }
+    let reason = match graph {
+        Ok(None) => None,
+        Ok(Some(graph)) => return workspace::declared_run_env(graph, false),
+        Err(reason) => Some(reason),
     };
     if let Some(reason) = reason {
         context.shell.warn(format!(

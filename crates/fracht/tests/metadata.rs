@@ -59,6 +59,11 @@ fn metadata_names_what_build_and_test_build_and_where_they_put_it() {
                 "directory": root,
                 "manifest": format!("{root}/Fracht.toml"),
                 "cxx-std": "17",
+                "library": {
+                    "kind": "static",
+                    "reason": "unset",
+                    "path": format!("{out_dir}/lib/libapp.a"),
+                },
             })
         );
         let mut build = json!({
