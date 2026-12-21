@@ -480,7 +480,7 @@ fn reported_inputs(action: &Action) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::sync::{Barrier, mpsc};
     use std::time::Duration;
 
     use super::*;
@@ -499,6 +499,19 @@ mod tests {
     }
 
     struct Quiet;
+
+    /// Each action starts only when the other has, so neither is skipped.
+    struct BothStarted(Barrier);
+
+    impl Progress for BothStarted {
+        fn started(&self, _: &Action) {
+            self.0.wait();
+        }
+
+        fn diagnostics(&self, _: &Action, _: &str) {}
+
+        fn repeated(&self, _: &Action, _: &str) {}
+    }
 
     impl Progress for Quiet {
         fn started(&self, _: &Action) {}
@@ -546,22 +559,17 @@ mod tests {
     fn an_error_of_the_file_system_is_reported_with_the_failures_of_the_actions_still_running() {
         let dir = TestDir::new("execute-both");
         let mut plan = plan(2);
-        plan.actions[0].command = CommandSpec {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), "sleep 0.5; echo broken >&2; exit 1".into()],
-            cwd: std::env::temp_dir(),
-        };
         plan.actions[0].fingerprint = dir.join("0.fingerprint");
         let blocked = dir.join("1.fingerprint");
         fsx::write(&blocked.join("in-the-way"), "").unwrap();
         plan.actions[1].fingerprint = blocked;
 
-        let result = execute(&plan, &Options { jobs: 2, salt: "" }, &Quiet);
+        let result = execute(&plan, &Options { jobs: 2, salt: "" }, &BothStarted(Barrier::new(2)));
 
         let Err(error) = result else { panic!("{result:?}") };
         assert!(matches!(error, ExecuteError::Io { .. }), "{error:?}");
         assert_eq!(error.failures().len(), 1, "{error:?}");
-        assert_eq!(error.failures()[0].output, "broken\n");
+        assert!(error.failures()[0].reason.starts_with("cannot run "), "{error:?}");
         let message = error.to_string();
         assert!(message.starts_with("Archiving action 0 failed ("), "{message}");
         assert!(message.contains("\ncannot remove "), "{message}");

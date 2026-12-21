@@ -210,7 +210,8 @@ fn compiler_error_is_shown_also_when_another_step_cannot_write_its_files() {
     p.write("src/main.cpp", "int main() { return 1; }\n");
     p.write("src/app.cpp", "#error this cannot work\n");
 
-    p.fracht("build")
+    // Two jobs, so that main.cpp starts while app.cpp, which comes first, is compiled.
+    p.fracht("build -j 2")
         .toolchain(&gcc)
         .assert()
         .failure()
