@@ -7,7 +7,8 @@ use std::process::Command;
 use crate::shell::{self, Result};
 use crate::{dist, docker};
 
-const IMAGE: &str = "i386/centos:6";
+const IMAGE: &str =
+    "i386/centos:6@sha256:498c1320b2574fc5bbf897768ffd2c510edf0af3bc4c561aa1836f64845c1c27";
 const PLATFORM: &str = "linux/386";
 
 const SCRIPT: &str = r#"set -e

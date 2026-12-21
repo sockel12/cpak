@@ -391,7 +391,15 @@ pub enum CfgError {
     UnknownWord { word: String },
     #[error("`not` takes exactly one condition, found {0}")]
     NotArity(usize),
+    #[error(
+        "conditions are nested more than {MAX_DEPTH} deep; \
+         write the condition with fewer levels of `all`, `any` and `not`"
+    )]
+    TooDeep,
 }
+
+/// Parsing and evaluating recurse once per level, so the depth bounds the stack.
+const MAX_DEPTH: usize = 64;
 
 fn example(key: &str) -> &'static str {
     match key {
@@ -438,7 +446,7 @@ impl FromStr for Cfg {
 
     fn from_str(text: &str) -> Result<Self, CfgError> {
         let tokens = tokenize(text)?;
-        let mut parser = Parser { tokens: &tokens, at: 0 };
+        let mut parser = Parser { tokens: &tokens, at: 0, depth: 0 };
         let starts_with_cfg = matches!(parser.peek(), Some(Token::Word("cfg")))
             && matches!(tokens.get(1), Some(Token::Open));
         if !starts_with_cfg {
@@ -512,6 +520,7 @@ fn tokenize(text: &str) -> Result<Vec<Token<'_>>, CfgError> {
 struct Parser<'t, 'a> {
     tokens: &'t [Token<'a>],
     at: usize,
+    depth: usize,
 }
 
 const END: &str = "the end";
@@ -548,7 +557,12 @@ impl<'a> Parser<'_, 'a> {
         match word {
             "all" | "any" | "not" => {
                 self.expect(&Token::Open, "`(` after the operator")?;
+                if self.depth == MAX_DEPTH {
+                    return Err(CfgError::TooDeep);
+                }
+                self.depth += 1;
                 let list = self.list()?;
+                self.depth -= 1;
                 match word {
                     "all" => Ok(Expression::All(list)),
                     "any" => Ok(Expression::Any(list)),
@@ -902,5 +916,23 @@ mod tests {
             let found = error(text);
             assert!(found.starts_with(message), "{text}: {found}");
         }
+    }
+
+    fn nested(depth: usize) -> String {
+        format!("cfg({}unix{})", "not(".repeat(depth), ")".repeat(depth))
+    }
+
+    #[test]
+    fn nesting_is_limited_instead_of_overflowing_the_stack() {
+        assert!(holds(&nested(64), "x86_64-pc-linux-gnu", CompilerKind::Gcc));
+        for depth in [65, 20_000] {
+            assert_eq!(
+                error(&nested(depth)),
+                "conditions are nested more than 64 deep; \
+                 write the condition with fewer levels of `all`, `any` and `not`"
+            );
+        }
+        let wide = format!("cfg(all({}))", "all(),".repeat(20_000));
+        assert!(wide.parse::<Cfg>().is_ok());
     }
 }

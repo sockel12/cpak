@@ -16,3 +16,19 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # The base images of docker/*.Dockerfile, pinned by digest.
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ["*"]
+  # cargo-zigbuild and zig in docker/dist-requirements.txt, pinned by hash.
+  - package-ecosystem: pip
+    directory: /docker
+    schedule:
+      interval: weekly
+    groups:
+      zig:
+        patterns: ["*"]

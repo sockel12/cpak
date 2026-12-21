@@ -51,12 +51,19 @@ The workflows in `.github/workflows/` call the same commands as above.
 | `windows.yml` | push to a branch `windows/**`, by hand | Builds on Windows and runs the `fracht-core` tests, which may fail, and a lab of experiments; nothing in it blocks a merge |
 | `release.yml` | a tag `v<version>` | All checks, then archives for Linux (i686, x86_64, arm64) and macOS (Apple silicon, Intel) with checksums and a build attestation, as a draft release |
 
-To release: set the version in `Cargo.toml`, merge, then tag that commit
-`v<version>` and push the tag. The workflow refuses a tag that does not match
-the version. Publish the draft by hand once it looks right.
+To release: set the version in `Cargo.toml`, merge, then tag that commit on
+`main` `v<version>` and push the tag. The workflow refuses a tag on a commit
+that is not on `main`, and a tag that does not match the version. Publish the draft by hand once it looks right.
 
-Dependabot proposes updates of crates and actions every week. After a crate
-update, run `cargo xtask third-party` on its branch.
+Dependabot proposes updates of crates and actions every week, and of the
+build environment of the static binaries: the base images in `docker/`, pinned
+by digest, and `cargo-zigbuild` and `ziglang` in
+`docker/dist-requirements.txt`, pinned by version and hash. The Rust version
+of that build comes from `rust-toolchain.toml`, not from the image. After a
+crate update, run `cargo xtask third-party` on its branch. Images named in
+xtask's code, such as `i386/centos:6` in `xtask/src/centos6.rs`, are updated
+by hand. Builds and tests run with `--locked`: after changing a dependency,
+update `Cargo.lock` with a plain `cargo build` before `cargo xtask`.
 
 ## Rules
 
@@ -112,6 +119,9 @@ fn fake_compiler_records_what_it_was_asked() {
   A program it "links" prints its name and arguments when run, and exits with
   3 if its name is in `FAKECC_FAILING_PROGRAMS` (`fakecc::FAILING_PROGRAMS`), and aborts
   if it is in `FAKECC_ABORTING_PROGRAMS` (`fakecc::ABORTING_PROGRAMS`).
+  Each compilation appends a line to the file named by
+  `FAKECC_EDIT_WHILE_COMPILING` (`fakecc::EDIT_WHILE_COMPILING`), as an
+  edit saved during the build would.
   Installing a fake tool hard-links the built program on Linux, so that no test
   process holds it open for writing (`exec` would fail with "Text file busy");
   where that fails, the program is started with `FAKECC_COPY_TO=<path>`, copies

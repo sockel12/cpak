@@ -173,6 +173,7 @@ fn collect(
                 BadLink::Dangling(_) => "does not exist",
                 BadLink::LeadsOutside => "lies outside the package",
                 BadLink::LeadsBack => "contains the link itself",
+                BadLink::Repeated => "another link already leads to",
             };
             let target = fs::read_link(&entry.path).unwrap_or_default();
             return Err(PackError::Link { link: entry.relative, target, why });

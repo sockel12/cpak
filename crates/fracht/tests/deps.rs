@@ -161,3 +161,77 @@ fn lockfile_keeps_versions_until_update_and_locked_refuses_changes() {
         .stderr_has("note: every dependency is already at the newest version");
     assert!(p.read("Fracht.lock").contains("version = \"1.18.0\""));
 }
+
+fn library(name: &str, dependencies: &[&str]) -> (String, String) {
+    let paths: String =
+        dependencies.iter().map(|dep| format!("{dep} = {{ path = \"../{dep}\" }}\n")).collect();
+    let table = if paths.is_empty() { String::new() } else { format!("\n[dependencies]\n{paths}") };
+    (
+        format!("../{name}/Fracht.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\ncxx-std = \"14\"\n{table}"),
+    )
+}
+
+#[test]
+fn tree_prints_a_shared_subtree_once() {
+    let app = manifest(
+        "17",
+        "\n[dependencies]\nleft = { path = \"../left\" }\nright = { path = \"../right\" }\n",
+    );
+    let mut builder = package("app").file("Fracht.toml", &app);
+    for (name, dependencies) in
+        [("left", &["base"][..]), ("right", &["base"]), ("base", &["leaf"]), ("leaf", &[])]
+    {
+        let (path, text) = library(name, dependencies);
+        builder = builder.file(&path, &text);
+    }
+    let p = builder.build();
+    let output = p.fracht("tree").assert().success();
+    let lines: Vec<&str> = output.stdout().lines().collect();
+    let expected = [
+        "app 0.1.0",
+        "├── left 1.0.0 (",
+        "│   └── base 1.0.0 (",
+        "│       └── leaf 1.0.0 (",
+        "└── right 1.0.0 (",
+        "    └── base 1.0.0 (",
+        "",
+        "(*) the dependencies of this package are listed above",
+    ];
+    assert_eq!(lines.len(), expected.len(), "{lines:#?}");
+    for (line, start) in lines.iter().zip(expected) {
+        assert!(line.starts_with(start), "{line} does not start with {start}");
+    }
+    assert!(lines[5].ends_with("/base) (*)") && !lines[2].contains("(*)"), "{lines:#?}");
+    let no_repeat =
+        app_beside_mathlib("[dependencies]\nmathlib = { path = \"../mathlib\" }\n").build();
+    no_repeat.fracht("tree").assert().success().stdout_lacks("(*)");
+}
+
+#[test]
+fn tree_stays_small_where_diamonds_are_stacked() {
+    let layers = 14;
+    let name = |layer: usize, side: char| format!("l{layer}{side}");
+    let top: String = ['a', 'b']
+        .iter()
+        .map(|side| format!("{0} = {{ path = \"../{0}\" }}\n", name(0, *side)))
+        .collect();
+    let mut builder =
+        package("app").file("Fracht.toml", &manifest("17", &format!("\n[dependencies]\n{top}")));
+    for layer in 0..layers {
+        let below = [name(layer + 1, 'a'), name(layer + 1, 'b')];
+        let below: Vec<&str> = if layer + 1 == layers {
+            Vec::new()
+        } else {
+            below.iter().map(String::as_str).collect()
+        };
+        for side in ['a', 'b'] {
+            let (path, text) = library(&name(layer, side), &below);
+            builder = builder.file(&path, &text);
+        }
+    }
+    let p = builder.build();
+    let output = p.fracht("tree").assert().success();
+    let lines = output.stdout().lines().count();
+    assert!(lines < 4 * layers + 8, "{lines} lines");
+}

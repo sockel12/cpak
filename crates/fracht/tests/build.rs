@@ -117,6 +117,61 @@ fn second_build_does_nothing_and_a_changed_header_rebuilds_its_users() {
     assert_eq!(gcc.compiled_sources(), ["app.cpp", "main.cpp"]);
 }
 
+fn edited_while_compiling() -> fracht_testkit::Project {
+    project()
+        .file("Fracht.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n")
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("src/main.cpp", "#include \"app/app.hpp\"\nint main() {}\n")
+        .file("tests/.keep", "")
+        .build()
+}
+
+#[test]
+fn a_source_edited_while_it_is_compiled_is_compiled_again() {
+    let p = edited_while_compiling();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let source = p.root().join("src/main.cpp");
+    p.fracht("build").toolchain(&gcc).env(fakecc::EDIT_WHILE_COMPILING, &source).assert().success();
+
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_has("Compiling app");
+    assert_eq!(gcc.compiled_sources(), ["main.cpp"]);
+
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert!(gcc.compilations().is_empty());
+}
+
+#[test]
+fn a_header_edited_while_its_user_is_compiled_compiles_the_user_again() {
+    let header = |p: &fracht_testkit::Project| p.root().join("include/app/app.hpp");
+    // The first build learns of the header only from the compiler; the second knows it already.
+    let p = edited_while_compiling();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .env(fakecc::EDIT_WHILE_COMPILING, header(&p))
+        .assert()
+        .success();
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert_eq!(gcc.compiled_sources(), ["main.cpp"], "a header the build did not know");
+
+    p.write("src/main.cpp", "#include \"app/app.hpp\"\nint main() { return 0; }\n");
+    p.fracht("build")
+        .toolchain(&gcc)
+        .env(fakecc::EDIT_WHILE_COMPILING, header(&p))
+        .assert()
+        .success();
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert_eq!(gcc.compiled_sources(), ["main.cpp"], "a header the build knew");
+
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert!(gcc.compilations().is_empty());
+}
+
 #[test]
 fn deleted_source_leaves_the_library() {
     let p = package("app").file("src/extra.cpp", "int extra() { return 1; }\n").build();
@@ -530,18 +585,29 @@ fn clean_and_compdb_wait_for_a_build_that_uses_the_directory() {
     for command in ["compdb", "clean"] {
         let lock = std::fs::File::open(p.root().join("build/.lock")).unwrap();
         lock.lock().unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            drop(lock);
-        });
-        p.fracht(command)
-            .toolchain(&gcc)
-            .assert()
-            .success()
-            .stderr_has("Blocking waiting for another build of this directory");
-        release.join().unwrap();
+        let mut waiting = p.fracht(command).toolchain(&gcc).spawn();
+        waiting.wait_for_stderr("Blocking waiting for another build of this directory");
+        drop(lock);
+        waiting.finish().success();
     }
     assert!(!p.root().join("build").exists());
+}
+
+#[test]
+fn a_build_that_waited_while_clean_removed_the_lock_file_locks_the_new_one() {
+    let p = package("app").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let lock_path = p.root().join("build/.lock");
+    let lock = std::fs::File::open(&lock_path).unwrap();
+    lock.lock().unwrap();
+    let mut waiting = p.fracht("build").toolchain(&gcc).spawn();
+    waiting.wait_for_stderr("Blocking waiting for another build of this directory");
+    // What `fracht clean` does while it holds the lock.
+    std::fs::remove_file(&lock_path).unwrap();
+    drop(lock);
+    waiting.finish().success();
+    assert!(lock_path.is_file(), "the build locked a file that no other build can see");
 }
 
 #[test]
@@ -657,4 +723,26 @@ fn test_refuses_a_filter_given_twice() {
             .stderr_has("error: the test filter was given twice: as `Greeting` and as --gtest_filter after `--`")
             .stderr_lacks("Compiling");
     }
+}
+
+#[test]
+fn links_that_multiply_the_sources_are_followed_once_per_directory() {
+    let p = package("app").file("n6/deep.cpp", "int deep() { return 0; }\n").build();
+    for level in 0..6 {
+        let dir =
+            if level == 0 { p.root().join("src") } else { p.root().join(format!("n{level}")) };
+        std::fs::create_dir_all(&dir).unwrap();
+        for link in 0..10 {
+            let target = p.root().join(format!("n{}", level + 1));
+            std::os::unix::fs::symlink(target, dir.join(format!("l{link}"))).unwrap();
+        }
+    }
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("Compiling app src/l0/l0/l0/l0/l0/l0/deep.cpp")
+        .stderr_lacks("src/l1");
 }
