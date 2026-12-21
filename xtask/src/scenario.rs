@@ -298,7 +298,10 @@ impl Fracht {
         let mut command = Command::new(&self.program);
         for (name, _) in std::env::vars_os() {
             let name_text = name.to_string_lossy();
-            if name_text.starts_with("FRACHT_") || name_text == "SSL_CERT_FILE" {
+            if name_text.starts_with("FRACHT_")
+                || name_text.starts_with("CONAN")
+                || name_text == "SSL_CERT_FILE"
+            {
                 command.env_remove(name);
             }
         }

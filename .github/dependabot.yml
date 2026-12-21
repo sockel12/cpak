@@ -36,3 +36,21 @@ updates:
     groups:
       zig:
         patterns: ["*"]
+  # Conan 1 and Conan 2 of the `conan` job, pinned by hash. Conan 1 stays on 1.x.
+  - package-ecosystem: pip
+    directory: /xtask/conan/conan1
+    schedule:
+      interval: weekly
+    groups:
+      conan:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "conan"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: pip
+    directory: /xtask/conan/conan2
+    schedule:
+      interval: weekly
+    groups:
+      conan:
+        patterns: ["*"]
