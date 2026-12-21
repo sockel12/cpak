@@ -5,6 +5,7 @@ pub mod detect;
 pub mod doctor;
 pub mod execute;
 pub mod fsx;
+pub mod generate;
 pub mod git;
 pub mod graph;
 pub mod home;

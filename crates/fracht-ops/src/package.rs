@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use fracht_core::generate::{GenerateError, Generator};
 use fracht_core::layout::{self, AngleInclude, LayoutError, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError, Table};
 use fracht_core::path::RelativePath;
@@ -34,6 +35,8 @@ pub struct Package {
     pub sources: Sources,
     /// The files that the `sources` of each target table name, in the order of the tables.
     conditional_sources: Vec<Vec<String>>,
+    /// The `[[generate]]` steps with the files they read; their tools are not looked for yet.
+    pub generators: Vec<Generator>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +73,8 @@ pub enum PackageError {
     UnmatchedConditionalSource { cfg: String, name: String, entry: String, root: PathBuf },
     #[error("{}", describe(.0))]
     AngleIncludes(Vec<OwnHeaderInAngles>),
+    #[error(transparent)]
+    Generate(#[from] GenerateError),
     #[error(transparent)]
     Io(#[from] IoError),
 }
@@ -148,6 +153,7 @@ impl Package {
             manifest,
             sources,
             conditional_sources: Vec::new(),
+            generators: Vec::new(),
         };
         // The sources of a recipe are known once its code has been fetched.
         if package.manifest.source.is_some() { Ok(package) } else { package.with_source(root) }
@@ -156,6 +162,7 @@ impl Package {
     /// Points a package that does not follow the fixed layout to its code.
     pub fn with_source(mut self, source_root: &Path) -> Result<Self, PackageError> {
         self.source_root = source_root.to_owned();
+        self.generators = self.match_generators()?;
         // A package in the fixed layout was arranged when it was loaded.
         if self.manifest.uses_fixed_layout() {
             return Ok(self);
@@ -213,6 +220,39 @@ impl Package {
         Ok(self)
     }
 
+    /// Finds the files that each `[[generate]]` step reads.
+    fn match_generators(&self) -> Result<Vec<Generator>, PackageError> {
+        let manifest = &self.manifest;
+        if manifest.generate.is_empty() {
+            return Ok(Vec::new());
+        }
+        // What fracht writes into a package of the user is never an input.
+        let skipped: &[&str] = if manifest.source.is_none() { &OWN_DIRS } else { &[] };
+        let mut dirs: Vec<String> =
+            manifest.generate.iter().flat_map(|step| step.searched_dirs()).collect();
+        dirs.sort();
+        dirs.dedup();
+        let mut files = Vec::new();
+        for dir in dirs.iter().filter(|dir| !dirs.iter().any(|other| is_below(dir, other))) {
+            if dir.is_empty() {
+                files.extend(fsx::files_below_except(&self.source_root, skipped)?);
+            } else if !skipped.contains(&dir.split('/').next().unwrap_or_default()) {
+                let below = fsx::files_below(&self.source_root.join(dir))?;
+                files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
+            }
+        }
+        files.sort();
+        let read = |file: &str| fsx::read(&self.source_root.join(file)).map_err(PackageError::Io);
+        manifest
+            .generate
+            .iter()
+            .map(|step| {
+                let runs = step.runs(&manifest.package.name, &files, read)?;
+                Ok(Generator::new(step, &self.root, runs))
+            })
+            .collect()
+    }
+
     /// The package as it is built where `facts` hold: with the settings and
     /// sources of the target tables that apply.
     pub fn for_target(&self, facts: &CfgFacts<'_>) -> Self {
@@ -233,6 +273,7 @@ impl Package {
             manifest,
             sources,
             conditional_sources: Vec::new(),
+            generators: self.generators.clone(),
         }
     }
 
@@ -390,8 +431,15 @@ impl Package {
             dev_dependencies: Vec::new(),
             c_std: self.manifest.package.c_std,
             cxx_std: self.manifest.package.cxx_std,
+            generate: self.generators.clone(),
         }
     }
+}
+
+/// Whether `dir` lies below `other`, which is not the same directory; `` is the root.
+fn is_below(dir: &str, other: &str) -> bool {
+    dir != other
+        && (other.is_empty() || dir.strip_prefix(other).is_some_and(|rest| rest.starts_with('/')))
 }
 
 #[cfg(test)]
@@ -405,7 +453,14 @@ mod tests {
         .unwrap();
         let root = PathBuf::from("/p");
         let (source_root, sources) = (root.clone(), Sources::default());
-        Package { root, source_root, manifest, sources, conditional_sources: Vec::new() }
+        Package {
+            root,
+            source_root,
+            manifest,
+            sources,
+            conditional_sources: Vec::new(),
+            generators: Vec::new(),
+        }
     }
 
     #[test]
