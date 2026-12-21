@@ -2,6 +2,7 @@
 //! Helpers panic on failure, since a panic is how a test reports one.
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+pub mod elf;
 pub mod fakecc;
 #[cfg(feature = "lsp")]
 pub mod lsp;

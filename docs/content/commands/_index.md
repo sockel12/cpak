@@ -48,6 +48,7 @@ A closed standard output or standard error, as in `fracht build 2>&1 | head`, do
 | [`fracht build`]({{< relref "commands/fracht-build.md" >}}) | Compile the package and its dependencies |
 | [`fracht run`]({{< relref "commands/fracht-run.md" >}}) | Build and run the package's program |
 | [`fracht test`]({{< relref "commands/fracht-test.md" >}}) | Build and run the package's tests |
+| [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) | Build the programs and write them with the shared libraries they load into `build/<profile>/bundle` |
 | [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}) | Remove the build output |
 | [`fracht compdb`]({{< relref "commands/fracht-compdb.md" >}}) | Write `build/compile_commands.json` without compiling |
 | [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) | Print the package, its programs and its test programs as JSON |

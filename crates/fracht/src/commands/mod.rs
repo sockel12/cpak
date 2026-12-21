@@ -1,4 +1,5 @@
 pub mod build;
+pub mod bundle;
 pub mod cache;
 pub mod deps;
 pub mod doctor;

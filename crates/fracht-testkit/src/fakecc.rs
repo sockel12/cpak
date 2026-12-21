@@ -13,7 +13,10 @@
 //! which prints its name, arguments and directory when run, and fails if its name is
 //! in the comma-separated list of [`FAILING_PROGRAMS`] and aborts if it is
 //! in [`ABORTING_PROGRAMS`]. A compiler made with [`Identity::foreign`]
-//! "links" a program that no system can execute instead.
+//! "links" a program that no system can execute instead. After
+//! [`Toolchain::link_elf`], a linked program is an ELF file that needs the
+//! shared libraries named on the link line, as a real linker writes it, and
+//! cannot run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -48,6 +51,8 @@ const LOG_FILE: &str = "invocations.jsonl";
 /// Holds the path of the file that every compilation edits. A file and no
 /// environment variable, because fracht passes few of those to a compiler.
 const EDITED_FILE: &str = "edit-while-compiling";
+/// Present while linked programs are ELF files with a dynamic section.
+const LINK_ELF_FILE: &str = "link-elf";
 const ARCHIVER: &str = "ar";
 const STDERR: &str = "// fakecc stderr:";
 const LINK_ERROR: &str = "// fakecc link error:";
@@ -235,6 +240,14 @@ impl Toolchain {
     pub fn edit_while_compiling(&self, file: &Path) {
         fs::write(self.dir.join(EDITED_FILE), file.to_string_lossy().as_bytes())
             .expect("name the file to edit");
+    }
+
+    /// From now on a linked program is an ELF file that needs the shared
+    /// libraries of its link line: each `-l<name>` that a `-L` directory has
+    /// as `lib<name>.so`, and each shared library named by path, by their
+    /// `DT_SONAME`; with the run paths of `-Wl,-rpath,<dir>` as `DT_RUNPATH`.
+    pub fn link_elf(&self) {
+        fs::write(self.dir.join(LINK_ELF_FILE), "").expect("switch to ELF programs");
     }
 
     pub fn stop_editing(&self) {
@@ -495,8 +508,55 @@ fn link(args: &[String], output: &Path) -> Reply {
         fs::create_dir_all(parent).expect("create output directory");
     }
     let myself = std::env::current_exe().expect("locate fake compiler");
+    if myself.parent().is_some_and(|dir| dir.join(LINK_ELF_FILE).is_file()) {
+        write_output(output, linked_elf(args));
+        make_executable(output);
+        return Reply::default();
+    }
     bins::link_fakecc(&myself, output);
     Reply::default()
+}
+
+/// The ELF program a linker would write for `args`; see [`Toolchain::link_elf`].
+fn linked_elf(args: &[String]) -> Vec<u8> {
+    let dirs: Vec<&str> = args.iter().filter_map(|arg| arg.strip_prefix("-L")).collect();
+    let soname = |path: &Path| {
+        let bytes = fs::read(path).ok()?;
+        fracht_core::elf::read(&bytes).ok()?.soname
+    };
+    let mut needed: Vec<String> = Vec::new();
+    let mut run_paths = Vec::new();
+    for arg in args {
+        let found = if let Some(name) = arg.strip_prefix("-l") {
+            dirs.iter().find_map(|dir| soname(&Path::new(dir).join(format!("lib{name}.so"))))
+        } else if let Some(dir) = arg.strip_prefix("-Wl,-rpath,") {
+            run_paths.push(dir.to_owned());
+            None
+        } else if !arg.starts_with('-') && (arg.ends_with(".so") || arg.contains(".so.")) {
+            soname(Path::new(arg))
+        } else {
+            None
+        };
+        if let Some(name) = found.filter(|name| !needed.contains(name)) {
+            needed.push(name);
+        }
+    }
+    if args.iter().any(|arg| arg == "-static") {
+        return crate::elf::program(&[], None);
+    }
+    let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
+    let run_path = run_paths.join(":");
+    crate::elf::program(&needed, (!run_path.is_empty()).then_some(run_path.as_str()))
+}
+
+fn make_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make executable");
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// The ELF header of an executable for machine 0xbeef, which is no processor.

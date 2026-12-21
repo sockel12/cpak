@@ -43,14 +43,14 @@ Run `cargo test -p fracht`, not a single `--test`. Only the former rebuilds the 
 
 Helpers in a test file must not panic, because the lints allow that only inside `#[test]` functions. Put such helpers into the test kit.
 
-`tests/real_compiler.rs` and the tests named `a_real_compilers_…` in `message_format.rs` run with the compiler, CMake and clang-format of the machine. Other tests need git, `/bin/sh` or `/usr/bin/env`. The module `machine` of the test kit finds these programs. A test without one skips: it returns early and writes `SKIPPED <test>: <reason>` to the real standard error, which `cargo test` shows also for tests that pass. If the comma-separated list in `FRACHT_TEST_REQUIRE` names the requirement, the test fails instead. The requirements are `cxx` (a C++ compiler and `ar` in `/usr/bin`), `cross-compiler`, `cmake`, `clang-format`, `git`, `sh` and `env`.
+`tests/real_compiler.rs` and the tests named `a_real_compilers_…` in `message_format.rs` run with the compiler, CMake and clang-format of the machine. Other tests need git, `/bin/sh` or `/usr/bin/env`. The module `machine` of the test kit finds these programs. A test without one skips: it returns early and writes `SKIPPED <test>: <reason>` to the real standard error, which `cargo test` shows also for tests that pass. If the comma-separated list in `FRACHT_TEST_REQUIRE` names the requirement, the test fails instead. The requirements are `cxx` (a C++ compiler and `ar` in `/usr/bin`), `cross-compiler`, `cmake`, `clang-format`, `git`, `sh`, `env` and `linux` (the system is Linux; the real-compiler test of `fracht bundle` needs it).
 
 | Where | `FRACHT_TEST_REQUIRE` |
 |---|---|
-| CI, Ubuntu 24.04 on x86_64, which installs `g++-aarch64-linux-gnu` | `clang-format,cmake,cross-compiler,cxx,env,git,sh` |
-| CI, Ubuntu 26.04 and Ubuntu 24.04 on arm64 | `clang-format,cmake,cxx,env,git,sh` |
+| CI, Ubuntu 24.04 on x86_64, which installs `g++-aarch64-linux-gnu` | `clang-format,cmake,cross-compiler,cxx,env,git,linux,sh` |
+| CI, Ubuntu 26.04 and Ubuntu 24.04 on arm64 | `clang-format,cmake,cxx,env,git,linux,sh` |
 | CI, macOS | `cmake,cxx,env,git,sh` |
-| `cargo xtask centos6`, in the container with GCC 4.4.7 | `cxx,env,sh` |
+| `cargo xtask centos6`, in the container with GCC 4.4.7 | `cxx,env,linux,sh` |
 | Elsewhere | not set |
 
 Set `FRACHT_TEST_KEEP=1` to keep the sandbox directories. `FRACHT_TEST_BIN_DIR` points the tests to prebuilt binaries; `cargo xtask centos6` uses it.

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::bundle::BundleTable;
 use crate::c_std::CStd;
 use crate::checksum::Sha256;
 use crate::conan::ConanTable;
@@ -14,6 +15,7 @@ use crate::generate::GenerateTable;
 use crate::layout;
 use crate::name::PackageName;
 use crate::pkg_config::{ModuleName, SystemDependency};
+use crate::run_env::RunTable;
 use crate::version::{Version, VersionReq};
 
 mod check;
@@ -70,6 +72,12 @@ pub struct Manifest {
     pub target: Targets,
     #[serde(default)]
     pub features: Features,
+    /// What the programs that fracht starts get, such as variables.
+    #[serde(default)]
+    pub run: RunTable,
+    /// What `fracht bundle` copies and sets besides the programs and their libraries.
+    #[serde(default)]
+    pub bundle: BundleTable,
 }
 
 #[derive(Debug, thiserror::Error)]

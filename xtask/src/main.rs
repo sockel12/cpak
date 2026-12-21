@@ -1,6 +1,7 @@
 mod artifactory;
 mod centos6;
 mod ci;
+mod conan;
 mod cpio;
 mod dist;
 mod docker;
@@ -25,6 +26,8 @@ usage: cargo xtask <command>
                 the x86_64 binaries on kernel 3.10
   gitea         publish to and consume from a registry hosted on Gitea (in Docker)
   artifactory   publish to and consume from a registry hosted on Artifactory OSS (in Docker)
+  conan [--conan1 <conan>] [--conan2 <conan>] [--cache <dir>] [--fracht <fracht>]
+                run [conan] against real Conan 1 and Conan 2 (needs network and a C++ compiler)
   vendor-googletest <version>
                 rebuild an embedded googletest archive from the upstream release
   third-party [--check]
@@ -39,6 +42,7 @@ fn main() -> ExitCode {
         Some("kernel-smoke") => kernel_smoke::run(&args[1..]),
         Some("gitea") => gitea::run(),
         Some("artifactory") => artifactory::run(),
+        Some("conan") => conan::run(&args[1..]),
         Some("vendor-googletest") => vendor_googletest::run(&args[1..]),
         Some("third-party") => third_party::run(&args[1..]),
         _ => {

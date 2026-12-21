@@ -54,6 +54,10 @@ Programs go to `build/dev/bin/<name>`, the test program to `build/dev/bin/<name>
 
 `fracht add` without a source needs a configured registry; fracht has none built in. Only the built-in googletest is available without one. See [Configuration]({{< relref "reference/configuration.md" >}}).
 
+## Shipping a program
+
+`fracht bundle --release` writes `build/release/bundle/` with the programs in `bin/` and the shared libraries they load in `lib/`, which is what one copies to another machine. `[run.env]` in `Fracht.toml` sets variables for the programs `fracht run` and `fracht test` start, with `${package-dir}`; `[[bundle.copy]]` and `[bundle.env]` say what else goes into the bundle and which variables its start scripts set. See [Shipping a program]({{< relref "guide/shipping.md" >}}) and [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}).
+
 ## Machine-readable output
 
 - `build/compile_commands.json` describes the most recent build, for clangd and other tools. `fracht compdb` writes it without compiling.

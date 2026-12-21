@@ -1,4 +1,5 @@
 pub mod builtin;
+pub mod bundle;
 pub mod cache;
 pub mod conan;
 pub mod detect;

@@ -794,3 +794,82 @@ fn a_shell_script_of_the_package_generates_a_header_and_a_source_from_an_input()
         .stderr_has("Compiling greeter generated/greeting/greeting.cpp")
         .stdout_has("Changed on the way");
 }
+
+/// Library A needs library B, which A finds through its own absolute run
+/// path, as libraries built by package managers do; the program needs only
+/// A. The bundle still starts once it is moved and both libraries are gone
+/// from where they were built, with the environment cleared, directly and
+/// through its start script.
+#[test]
+fn a_bundle_starts_elsewhere_without_the_libraries_it_was_built_with() {
+    if !machine::linux() || !machine::env() {
+        return;
+    }
+    let Some(cxx) = machine::cxx() else { return };
+    let p = project()
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
+             [system-dependencies]\na = \"1\"\n\n\
+             [[bundle.copy]]\nfrom = \"data\"\nto = \"share/app\"\n\n\
+             [bundle.env]\nAPP_DATA = \"${bundle-dir}/share/app\"\n",
+        )
+        .file(
+            "src/main.cpp",
+            "#include <a.h>\n#include <cstdio>\n#include <cstdlib>\n\
+             int main() { const char *data = std::getenv(\"APP_DATA\");\n\
+             std::printf(\"%s, data in %s\\n\", a(), data ? data : \"(unset)\"); }\n",
+        )
+        .file("tests/app_test.cpp", "int main() {}\n")
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("data/greeting.txt", "hello\n")
+        .file("../sys/a/include/a.h", "#pragma once\nconst char *a();\n")
+        .file("../sys/a/a.cpp", "#include \"a.h\"\n#include <string>\nconst char *b();\n\
+             const char *a() { static std::string text = std::string(\"from a, \") + b(); return text.c_str(); }\n")
+        .file("../sys/b/b.cpp", "const char *b() { return \"from b\"; }\n")
+        .build();
+    let sys = p.root().with_file_name("sys");
+    let b = sys.join("b");
+    p.command(&cxx)
+        .dir(&b)
+        .args("-shared -fPIC -Wl,-soname,libB.so.1 -o libB.so.1 b.cpp")
+        .assert()
+        .success();
+    std::os::unix::fs::symlink("libB.so.1", b.join("libB.so")).unwrap();
+    p.command(&cxx)
+        .dir(sys.join("a"))
+        .args("-shared -fPIC -Wl,-soname,libA.so.1 -Wl,--enable-new-dtags -Iinclude -o libA.so.1 a.cpp -L../b -lB")
+        .arg(format!("-Wl,-rpath,{}", b.display()))
+        .assert()
+        .success();
+    std::os::unix::fs::symlink("libA.so.1", sys.join("a/libA.so")).unwrap();
+    p.write(
+        "../sys/pkgconfig/a.pc",
+        &format!("prefix={}/a\nName: a\nVersion: 1.0\nCflags: -I${{prefix}}/include\nLibs: -L${{prefix}} -lA\n", sys.display()),
+    );
+    let run = |command: &str| {
+        p.fracht(command).env("PKG_CONFIG_PATH", sys.join("pkgconfig")).env("PKG_CONFIG_LIBDIR", "")
+    };
+    run("run").assert().success().stdout_has("from a, from b, data in (unset)");
+    run("bundle").assert().success().stderr_has(
+        "Bundled build/dev/bundle: 1 program, 2 shared libraries, 1 copied file, 1 start script",
+    );
+
+    let moved = p.root().with_file_name("moved");
+    std::fs::rename(p.root().join("build/dev/bundle"), &moved).unwrap();
+    std::fs::remove_dir_all(&sys).unwrap();
+    let moved = std::fs::canonicalize(&moved).unwrap();
+    p.command("/usr/bin/env")
+        .arg("-i")
+        .arg(moved.join("bin/app"))
+        .assert()
+        .success()
+        .stdout_has("from a, from b, data in (unset)");
+    p.command("/usr/bin/env")
+        .arg("-i")
+        .arg(moved.join("app"))
+        .assert()
+        .success()
+        .stdout_has(&format!("from a, from b, data in {}/share/app", moved.display()));
+    assert_eq!(std::fs::read_to_string(moved.join("share/app/greeting.txt")).unwrap(), "hello\n");
+}

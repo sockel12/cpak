@@ -28,6 +28,7 @@ Dependencies point inward: `fracht` uses `fracht-ops` and `fracht-core`; `fracht
 | `cargo xtask kernel-smoke 3.10` | Runs the x86_64 binaries and tests, the language server's included, on kernel 3.10 (CentOS 7) in QEMU | Docker or QEMU, `dist` |
 | `cargo xtask gitea` | Publishes to and consumes from a registry hosted on a Gitea in a throwaway container, as the registry hosting documentation describes, and removes the container again | Docker, git, curl, a C++ compiler |
 | `cargo xtask artifactory` | The same against Artifactory OSS in a throwaway container: `fracht publish` and `fracht yank` write the registry there | Docker, curl, a C++ compiler |
+| `cargo xtask conan --conan1 <conan> --conan2 <conan>` | Runs `[conan]` against real Conan 1 and Conan 2: a local recipe with `conan create`, a package with two libraries from ConanCenter, `fracht run` and `fracht test` with nothing activated, and `fracht doctor`. The Conan homes are in a temporary directory, or in `--cache <directory>` to keep downloads between runs | Network, a C++ compiler, the two `conan` programs |
 | `cargo xtask vendor-googletest <version>` | Adds a googletest release to the built-in packages | Network |
 | `cargo xtask third-party` | Rewrites `LICENSE_THIRD_PARTY.txt` from the dependencies; run it after changing them | Rust |
 
@@ -45,7 +46,7 @@ The workflows in `.github/workflows/` call the same commands as above.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6`, `kernel-smoke` and `kernel-smoke 3.10`; the static arm64 binaries on an arm64 machine; the documentation build and the check of its Markdown; `gitea` and `artifactory`; test coverage, which a push to `main` publishes to the `badges` branch |
+| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6`, `kernel-smoke` and `kernel-smoke 3.10`; the static arm64 binaries on an arm64 machine; the documentation build and the check of its Markdown; `gitea` and `artifactory`; the optional `conan` job (not a required check); test coverage, which a push to `main` publishes to the `badges` branch |
 | `docs.yml` | push to `main` that changes `docs/` | Publishes the documentation to GitHub Pages |
 | `audit.yml` | weekly | `cargo deny check advisories` |
 | `windows.yml` | push to a branch `windows/**`, by hand | Builds on Windows and runs the `fracht-core` tests, which may fail, and a lab of experiments; nothing in it blocks a merge |
@@ -54,6 +55,8 @@ The workflows in `.github/workflows/` call the same commands as above.
 To release: set the version in `Cargo.toml`, merge, then tag that commit on
 `main` `v<version>` and push the tag. The workflow refuses a tag on a commit
 that is not on `main`, and a tag that does not match the version. Publish the draft by hand once it looks right.
+
+The `conan` job in `ci.yml` runs on every pull request but is not a required check, so that an outage of ConanCenter does not block a merge. It installs Conan 1 and 2 into two virtualenvs from `xtask/conan/conan1/requirements.txt` and `xtask/conan/conan2/requirements.txt`, pinned by hash for Python 3.12 of `ubuntu-24.04` (write them again with `pip-compile --generate-hashes` in a container of that system), and caches the Conan homes keyed on `xtask/conan/`. Dependabot updates both files; Conan 1 stays on 1.x. Conan 1 gets the profile `gcc11` because ConanCenter's binaries for it stop at GCC 11; if a new runner image ships a GCC that Conan 2's binaries do not cover, the job fails until ConanCenter does.
 
 Dependabot proposes updates of crates and actions every week, and of the
 build environment of the static binaries: the base images in `docker/`, pinned
@@ -138,8 +141,9 @@ fn fake_compiler_records_what_it_was_asked() {
   directory registry and makes it the project's default.
 - `tests/real_compiler.rs` runs with the compiler, CMake and clang-format of
   the machine. `fracht_testkit::machine` finds them and git, `/bin/sh` and
-  `/usr/bin/env`; a test without one prints `SKIPPED <test>: <reason>`, or
-  fails if `FRACHT_TEST_REQUIRE` names the requirement (see the testing page).
+  `/usr/bin/env`, and says whether the system is Linux; a test without what
+  it needs prints `SKIPPED <test>: <reason>`, or fails if
+  `FRACHT_TEST_REQUIRE` names the requirement (see the testing page).
 - Run `cargo test -p fracht`, not a single `--test`: only the former rebuilds
   the fake tools, which are an example program of the `fracht` crate.
 - Helpers in a test file must not panic (the lints only allow it inside

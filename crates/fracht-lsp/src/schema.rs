@@ -162,6 +162,8 @@ const MANIFEST_TOP: &[KeyDoc] = &[
     key("source", "Makes the package a recipe for code downloaded from elsewhere."),
     key("profile", "Settings of the `dev` and `release` build profiles."),
     key("tools", "Version requirements for external programs such as clang-format."),
+    key("run", "What the programs and test programs that fracht starts get, as `[run.env]`."),
+    key("bundle", "What `fracht bundle` copies and sets besides the programs and their libraries."),
     key("bin", "A program besides `src/main.cpp` and `src/bin/`, as `[[bin]]`."),
     key("test", "A test program besides the default one, as `[[test]]`."),
     key(
@@ -228,6 +230,21 @@ const CONAN: &[KeyDoc] = &[
         "The `conanfile.txt` or `conanfile.py` that `conan install` reads, relative to the package root. Required.",
     ),
     key("profile", "A Conan profile, by name or path, passed to Conan as `-pr`."),
+];
+const RUN: &[KeyDoc] = &[key(
+    "env",
+    "Variables for the programs and test programs that `fracht run` and `fracht test` start.",
+)];
+const BUNDLE: &[KeyDoc] = &[
+    key("copy", "A file or directory to copy into the bundle, as `[[bundle.copy]]`."),
+    key("env", "Variables that the start script of each program in the bundle sets."),
+];
+const BUNDLE_COPY: &[KeyDoc] = &[
+    key(
+        "from",
+        "A path inside the package, or `${env:NAME}` with an optional path after it: a variable of the run environment. Required.",
+    ),
+    key("to", "Where it goes, relative to the bundle. Required."),
 ];
 const PROFILE: &[KeyDoc] = &[
     choice(
@@ -554,6 +571,39 @@ static TABLES: &[TableDoc] = &[
         Keys::Fixed(CONAN),
     ),
     manifest(
+        &["run"],
+        "runenv",
+        "What the programs and test programs that fracht starts get.",
+        Keys::Fixed(RUN),
+    ),
+    manifest(
+        &["run", "env"],
+        "runenv",
+        "Variables for the programs and test programs that fracht starts; `${package-dir}` is this package's directory. A value already set in the environment wins.",
+        Keys::Free("an environment variable"),
+    ),
+    manifest(
+        &["bundle"],
+        "bundle",
+        "What `fracht bundle` copies and sets besides the programs and their libraries.",
+        Keys::Fixed(BUNDLE),
+    ),
+    manifest(
+        &["bundle", "env"],
+        "bundleenv",
+        "Variables that the start scripts of the bundle set; `${bundle-dir}` is the bundle's directory wherever it is.",
+        Keys::Free("an environment variable"),
+    ),
+    TableDoc {
+        kind: FileKind::Manifest,
+        path: &["bundle", "copy"],
+        array: true,
+        about: "A file or directory that `fracht bundle` copies into the bundle.",
+        page: Page::Manifest,
+        anchor: "bundlecopy",
+        keys: Keys::Fixed(BUNDLE_COPY),
+    },
+    manifest(
         &["features"],
         "features",
         "Each feature with the features it switches on as well; `default` is on unless switched off.",
@@ -825,7 +875,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 28);
+        assert_eq!(probed, 31);
     }
 
     #[test]
@@ -841,7 +891,11 @@ mod tests {
                 ["features"] => "[]",
                 _ => "\"v\"",
             };
-            let key = if table.path == ["target"] { "'cfg(unix)'" } else { "any-key" };
+            let key = match table.path {
+                ["target"] => "'cfg(unix)'",
+                [.., "env"] => "ANY_KEY",
+                _ => "any-key",
+            };
             let cmake = if table.path.ends_with(&["options"]) { CMAKE_SYSTEM } else { "" };
             let text = format!("{cmake}{}{key} = {value}\n", header(table));
             parse(table.kind, &text).unwrap_or_else(|error| panic!("{text}: {error}"));

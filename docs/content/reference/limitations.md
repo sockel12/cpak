@@ -20,6 +20,18 @@ This page lists what fracht does not do.
 - **macOS release binaries are not notarized.**
 - **The language server needs a 64-bit build and, on Linux, CentOS 7 or newer.** [`fracht lsp`]({{< relref "commands/fracht-lsp.md#where-it-is-available" >}}) is left out of the i686 binary. On x86_64 it is tested on the CentOS 7 kernel, 3.10; on older 64-bit systems it is not supported, and arm64 is not tested on an old kernel.
 
+## Bundles
+
+- **Shared libraries are bundled on Linux only.** [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) reads ELF files; there is no Mach-O support. On macOS only programs that load no shared library outside the system can be bundled. There is no bundle for Windows.
+- **The libraries of glibc, musl and the system are never bundled.** Build the bundle on the oldest system it must run on.
+- **Libraries opened with `dlopen` are bundled only if their files are copied** with [`[[bundle.copy]]`]({{< relref "reference/manifest.md#bundlecopy" >}}). The program finds a library that only such a file needs only through `LD_LIBRARY_PATH`, which `[bundle.env]` has to set.
+- **The variables of Conan's run environment are not carried into the bundle by themselves.** They point into Conan's cache; copy what they name and set them under [`[bundle.env]`]({{< relref "reference/manifest.md#bundleenv" >}}).
+- **A `${env:NAME}` that holds several directories copies from the first only.**
+- **A library that only the shell's `LD_LIBRARY_PATH` finds is not bundled.** [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) looks in the run paths of the link, in `LD_LIBRARY_PATH` of the run environment that fracht computes and in the run paths of the libraries; a library found nowhere else is left to the machine and listed.
+- **The start script follows symbolic links with `readlink`,** which every Linux has but POSIX does not require.
+- **No `[target.'cfg(…)']` form of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) or [`[bundle]`]({{< relref "reference/manifest.md#bundle" >}}).**
+- **The licenses of bundled libraries are not checked.** Shipping a library such as Qt (LGPL) carries obligations that fracht does not check.
+
 ## Manifest
 
 - **Features only add, one set per package per build.** [Features]({{< relref "reference/manifest.md#features" >}}) cannot exclude each other, and a package cannot be built with two sets of features in one program. There are no weak dependency features (`dep?/feature`), no implicit features named after optional dependencies, no `required-features` for programs, and `--features` names features of the package you build only, not `<dependency>/<feature>`.

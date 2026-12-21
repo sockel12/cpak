@@ -77,6 +77,11 @@ impl Project {
 
     /// Writes a file below the project directory, creating directories as needed.
     pub fn write(&self, path: impl AsRef<Path>, contents: &str) {
+        self.write_bytes(path, contents.as_bytes());
+    }
+
+    /// [`Project::write`] for contents that are not text, such as an ELF file.
+    pub fn write_bytes(&self, path: impl AsRef<Path>, contents: &[u8]) {
         let path = self.root().join(path);
         fs::create_dir_all(path.parent().expect("file path has a parent"))
             .expect("create project directory");
