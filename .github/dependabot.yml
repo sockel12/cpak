@@ -36,7 +36,8 @@ updates:
     groups:
       zig:
         patterns: ["*"]
-  # Conan 1 and Conan 2 of the `conan` job, pinned by hash. Conan 1 stays on 1.x.
+  # Conan 1 and Conan 2 of the `conan` job: requirements.in names Conan, requirements.txt
+  # is compiled from it by pip-compile and pinned by hash. Conan 1 stays on 1.x.
   - package-ecosystem: pip
     directory: /xtask/conan/conan1
     schedule:

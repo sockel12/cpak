@@ -1,0 +1,7 @@
+# Conan 2. Only Conan is named here; pip-compile adds every package it needs, in
+# requirements.txt, with the hashes of all their release files, so that Dependabot
+# updates those inside what Conan itself allows. Write requirements.txt again with
+#   pip-compile --generate-hashes requirements.in
+# in this directory, with Python 3.12, the Python of ubuntu-24.04. The `conan` job
+# of ci.yml installs it with `pip install --require-hashes`.
+conan==2.35.0
