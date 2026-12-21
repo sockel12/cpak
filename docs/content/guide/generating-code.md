@@ -33,7 +33,7 @@ outputs = ["moc_${stem}.cpp"]
 name = "resources"
 tool = "${pkg-config:Qt6Core:libexecdir}/rcc"
 inputs = ["resources/app.qrc", "resources/**"]
-args = ["resources/app.qrc", "-o", "${output}"]
+args = ["--name", "app", "resources/app.qrc", "-o", "${output}"]
 outputs = ["qrc_app.cpp"]
 ```
 
@@ -41,7 +41,7 @@ outputs = ["qrc_app.cpp"]
 - `containing` chooses the headers that need `moc`. A header without the words is not passed to it, and adding `Q_OBJECT` to one later runs `moc` for it on the next build.
 - `moc_window.cpp` for `include/viewer/window.hpp` is in `build/dev/generated/viewer/moc/include/viewer/`, and it is compiled into the library with the package's flags.
 - `resources/**` lists the files that `app.qrc` names, so that a changed icon runs `rcc` again. fracht does not read the `.qrc` file.
-- The package's library is a static library, and the linker leaves out the resources unless something refers to them. Call `Q_INIT_RESOURCE(app);` in `main`, with the name of the `.qrc` file.
+- The package's library is a static library, and the linker leaves out the resources unless something refers to them. Call `Q_INIT_RESOURCE(app);` in `main`, with the name given to `rcc` with `--name`; without `--name`, `rcc` writes no function that `Q_INIT_RESOURCE` finds.
 
 ## Protocol Buffers: two outputs per file
 
