@@ -457,12 +457,18 @@ fn metadata_and_doctor_show_the_steps_and_their_tools() {
 }
 
 #[test]
-fn package_leaves_the_generated_files_out_and_keeps_the_steps() {
-    let p = app(MOC);
+fn package_leaves_the_generated_files_out_and_packs_what_the_steps_read() {
+    let p = app(&format!("{MOC}{RESOURCES}"));
+    p.write("notes/todo.txt", "later\n");
     let tools = tools(&p);
     build(&p, &tools).assert().success();
     fracht(&p, "package", &tools.gcc, &[&tools.moc, &tools.rcc]).assert().success();
-    let listed = fracht(&p, "package --list", &tools.gcc, &[&tools.moc]).assert().success();
-    assert!(!listed.stdout().contains("generated"), "{}", listed.stdout());
-    assert!(listed.stdout().contains("include/app/window.hpp"), "{}", listed.stdout());
+    let listed =
+        fracht(&p, "package --list", &tools.gcc, &[&tools.moc, &tools.rcc]).assert().success();
+    let out = listed.stdout();
+    assert!(!out.contains("generated"), "{out}");
+    for file in ["include/app/window.hpp", "resources/app.qrc", "resources/icon.png"] {
+        assert!(out.lines().any(|line| line.trim() == file), "{file} in {out}");
+    }
+    assert!(!out.contains("notes/todo.txt"), "{out}");
 }

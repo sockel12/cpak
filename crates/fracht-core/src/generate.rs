@@ -212,6 +212,33 @@ impl Tool {
         }
     }
 
+    /// The file of a tool that lies in the package, relative to its directory.
+    pub fn in_package(&self) -> Option<String> {
+        if let ToolKind::Program(_) = self.kind() {
+            return None;
+        }
+        const DIR: &str = "\0";
+        let text = self
+            .0
+            .expand(|piece| match piece {
+                Piece::PackageDir => Ok(DIR.to_owned()),
+                Piece::PkgConfig { .. } => Err(()),
+                _ => Ok(String::new()),
+            })
+            .ok()?;
+        let relative = match text.strip_prefix(DIR) {
+            Some(rest) => rest.trim_start_matches('/'),
+            None if text.starts_with('/') => return None,
+            None => &text,
+        };
+        let parts: Vec<&str> =
+            relative.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+        if parts.is_empty() || parts.iter().any(|part| *part == ".." || part.contains(DIR)) {
+            return None;
+        }
+        Some(parts.join("/"))
+    }
+
     /// The pkg-config modules and variables that the path reads.
     pub fn variables(&self) -> impl Iterator<Item = (&ModuleName, &str)> {
         self.0.pieces.iter().filter_map(|piece| match piece {
@@ -641,6 +668,18 @@ impl GenerateTable {
         }
     }
 
+    /// Whether the step needs `file`, relative to the package directory, to
+    /// run: as a file it may read or as its tool.
+    pub fn reads(&self, file: &str) -> bool {
+        let read = match &self.form {
+            Form::ForEach { pattern, .. } => pattern::fits(pattern.as_str(), file),
+            Form::Inputs(entries) => {
+                entries.iter().any(|entry| pattern::fits(entry.as_str(), file))
+            }
+        };
+        read || self.tool.in_package().is_some_and(|tool| tool == file)
+    }
+
     /// The directories below which the step's files can lie, relative to
     /// the package directory: `.` is the whole package.
     pub fn searched_dirs(&self) -> Vec<String> {
@@ -792,6 +831,32 @@ mod tests {
             table(&with(&[("tool", "\"./tools/gen\"")])).unwrap().tool.kind(),
             ToolKind::File
         );
+    }
+
+    #[test]
+    fn a_step_reads_the_files_it_matches_and_a_tool_file_of_the_package() {
+        let rcc = table(RCC).unwrap();
+        assert!(rcc.reads("resources/app.qrc"));
+        assert!(rcc.reads("resources/icons/a.png"));
+        assert!(!rcc.reads("src/main.cpp"));
+        for (tool, file) in [
+            ("./tools/gen.py", Some("tools/gen.py")),
+            ("tools//gen.py", Some("tools/gen.py")),
+            ("${package-dir}/tools/gen.py", Some("tools/gen.py")),
+            ("gen", None),
+            ("/usr/bin/gen", None),
+            ("../gen", None),
+            ("${pkg-config:Qt6Core:libexecdir}/moc", None),
+        ] {
+            let text = format!(
+                "{}[system-dependencies]\nQt6Core = \"6\"\n",
+                with(&[("tool", &format!("{tool:?}"))])
+            );
+            let step = table(&text).unwrap();
+            assert_eq!(step.tool.in_package().as_deref(), file, "{tool}");
+            assert_eq!(step.reads("tools/gen.py"), file.is_some(), "{tool}");
+        }
+        assert!(table(&with(&[])).unwrap().reads("a/b.h"));
     }
 
     #[test]

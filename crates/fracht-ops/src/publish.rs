@@ -60,6 +60,7 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
         } else if package.manifest.uses_fixed_layout() {
             in_dir(file, &layout::REQUIRED_DIRS)
                 || package.sources.elsewhere.iter().any(|elsewhere| elsewhere == file)
+                || package.manifest.generate.iter().any(|step| step.reads(file))
         } else {
             // A recipe travels alone; its code is fetched from where `[source]` points.
             package.manifest.source.is_none()
