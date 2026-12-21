@@ -19,10 +19,11 @@ use fracht_core::run_env::{self, BundleValue, Declared, Merged, VariableName};
 use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
-use fracht_core::{brand, cmake, compdb, language, layout};
+use fracht_core::{brand, cmake, compdb, generate, language, layout};
 use fracht_ops::conan::{self, ConanError};
 use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, Options, Progress};
+use fracht_ops::generate::{self as generators, ToolSearch};
 use fracht_ops::graph::{self, Graph, GraphError, Locking, Need, Origin};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package, PackageError, VENDOR_DIR};
@@ -272,6 +273,9 @@ impl Workspace {
         let link_static = profile.link == LinkMode::Static;
         let mut finder = pkg_config::finder(&target, &generated);
         pkg_config::resolve_units(&mut finder, &mut units, link_static)?;
+        let path = env.path.clone();
+        let mut search = ToolSearch { finder: &mut finder, path: path.as_deref() };
+        generators::locate_tools(&mut search, &mut units)?;
         language::check(&units, 0)?;
         let compiles_cxx =
             units.iter().enumerate().any(|(index, unit)| language::compiles_cxx(unit, index == 0));
@@ -404,6 +408,30 @@ impl Workspace {
         Ok(execute::lock_build_dir(&self.build_dir(), || waiting(context))?)
     }
 
+    /// Where each package's steps write, whether it has any or not.
+    fn generated_dirs(&self) -> Vec<PathBuf> {
+        let units = self.units.iter().filter_map(|unit| Some((unit.name.as_ref()?, unit)));
+        let dirs = units.map(|(name, unit)| {
+            let out_dir = unit.out_dir.as_deref().unwrap_or(&self.out_dir);
+            out_dir.join(generate::GENERATED_DIR).join(name.as_str())
+        });
+        let mut dirs: Vec<PathBuf> = dirs.collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    /// Runs the `[[generate]]` steps alone, under the lock the caller holds,
+    /// so that clangd and clang-tidy find the files they write.
+    pub fn generate(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
+        let alone = generate::only_generation(plan);
+        if alone.actions.is_empty() {
+            generators::remove_stale(plan, &self.generated_dirs())?;
+            return Ok(());
+        }
+        self.execute(context, &alone)
+    }
+
     pub fn build(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
         let started = Instant::now();
         let _lock = self.lock(context)?;
@@ -423,7 +451,9 @@ impl Workspace {
     }
 
     /// Runs what of `plan` is not up to date; the caller holds the lock.
+    /// What `[[generate]]` steps no longer write goes first.
     pub fn execute(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
+        generators::remove_stale(plan, &self.generated_dirs())?;
         let shell = &context.shell;
         let identity = self.toolchain.identity();
         let options = Options { jobs: self.jobs, salt: &identity };
@@ -431,8 +461,16 @@ impl Workspace {
         let executed = execute::execute(plan, &options, &progress);
         if let Err(error) = &executed {
             for failure in error.failures() {
-                if let Some(action) = plan.actions.get(failure.action) {
-                    shell.step_output(action, &failure.output);
+                let Some(action) = plan.actions.get(failure.action) else { continue };
+                shell.step_output(action, &failure.output);
+                // A generator is the package's choice: what ran is not as plain as a compiler's call.
+                if let Step::Generate { .. } = action.step {
+                    shell.note(format!(
+                        "{} ran `{}` in {}",
+                        action.title(),
+                        shell::display(&failure.command),
+                        failure.command.cwd.display()
+                    ));
                 }
             }
         }

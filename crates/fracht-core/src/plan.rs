@@ -9,6 +9,7 @@ use crate::c_std::CStd;
 use crate::checksum::Sha256;
 use crate::cmake::{self, ImportedPackage, ToolchainFile};
 use crate::cxx_std::{CxxStandard, CxxStd};
+use crate::generate::{self, GENERATED_DIR, Generator};
 use crate::layout::{self, Linked, Program};
 use crate::manifest::{LinkMode, Lists, OptLevel, Profile};
 use crate::name::PackageName;
@@ -58,6 +59,8 @@ pub struct Unit {
     /// The standard it names for C++. It is compiled with the level of the root,
     /// in this unit's dialect.
     pub cxx_std: Option<CxxStandard>,
+    /// Its `[[generate]]` steps, with their tools found.
+    pub generate: Vec<Generator>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -116,6 +119,13 @@ pub enum Step {
         /// Written into the directory before CMake runs.
         files: Vec<GeneratedFile>,
     },
+    /// Runs a `[[generate]]` step once.
+    Generate {
+        /// The step's own directory, which holds its outputs and nothing else.
+        dir: PathBuf,
+        /// Every file it writes; the action's `output` is the first.
+        outputs: Vec<PathBuf>,
+    },
     /// Builds and installs what was configured.
     CMakeBuild {
         /// Where the build installs to.
@@ -132,6 +142,7 @@ impl Step {
             Self::Archive => "Archiving",
             Self::Link => "Linking",
             Self::CMakeConfigure { .. } => "Configuring",
+            Self::Generate { .. } => "Generating",
             Self::CMakeBuild { .. } => "Building",
         }
     }
@@ -226,6 +237,17 @@ enum Role {
     Test,
 }
 
+/// What the `[[generate]]` steps of a unit leave for its own compilation.
+#[derive(Clone, Default)]
+struct Generated {
+    /// Each source with the name it is compiled under and the action that writes it.
+    sources: Vec<(PathBuf, String, usize)>,
+    /// The step directories and the directories of the other files they write.
+    include_dirs: Vec<PathBuf>,
+    /// The actions that write files other than sources, which any source may include.
+    other_files: Vec<usize>,
+}
+
 /// What a unit leaves for the units that depend on it.
 #[derive(Clone)]
 struct Built {
@@ -255,6 +277,7 @@ fn plan_with(input: &PlanInput<'_>, bundled: Option<&BTreeMap<String, Vec<PathBu
         input,
         plan: BuildPlan::default(),
         built: vec![None; input.units.len()],
+        generated: vec![None; input.units.len()],
         bundled,
     };
     let root = &input.units[input.root];
@@ -320,6 +343,7 @@ struct Planner<'a> {
     input: &'a PlanInput<'a>,
     plan: BuildPlan,
     built: Vec<Option<Built>>,
+    generated: Vec<Option<Generated>>,
     /// The libraries each program names when it is linked for a bundle.
     bundled: Option<&'a BTreeMap<String, Vec<PathBuf>>>,
 }
@@ -330,14 +354,18 @@ impl Planner<'_> {
         if unit.cmake.is_some() {
             return self.cmake(index);
         }
-        if unit.library_sources.is_empty() {
+        let generated = self.generated(index);
+        if unit.library_sources.is_empty() && generated.sources.is_empty() {
             return;
         }
-        let objects: Vec<usize> = unit
+        let mut objects: Vec<usize> = unit
             .library_sources
             .iter()
             .map(|source| self.compile(index, source, Role::Library))
             .collect();
+        for (source, name, writer) in generated.sources {
+            objects.push(self.compile_file(index, source, &name, Role::Library, Some(writer)));
+        }
         let file_name = layout::static_library(unit.label());
         let output = self.out_dir(index).join(LIB_DIR).join(&file_name);
         let inputs: Vec<PathBuf> =
@@ -453,7 +481,7 @@ impl Planner<'_> {
         let closure = link_order(units, index, false);
         let mut libraries =
             closure.iter().flat_map(|&unit| self.built[unit].iter().flat_map(|b| &b.libraries));
-        let own = if units[index].library_sources.is_empty() { None } else { libraries.next() };
+        let own = if has_library(&units[index]) { libraries.next() } else { None };
         let system = self.system(&closure);
         let mut links: Vec<String> = libraries.map(|library| path_arg(library)).collect();
         links.extend(system.link_args());
@@ -493,16 +521,93 @@ impl Planner<'_> {
         }
     }
 
+    /// Runs the unit's `[[generate]]` steps, once.
+    fn generated(&mut self, index: usize) -> Generated {
+        if let Some(generated) = &self.generated[index] {
+            return generated.clone();
+        }
+        let unit = &self.input.units[index];
+        let label = unit.label();
+        let mut generated = Generated::default();
+        for generator in &unit.generate {
+            let step = generator.name.as_str();
+            let dir = self.out_dir(index).join(GENERATED_DIR).join(label).join(step);
+            let mut include_dirs = Vec::new();
+            for invocation in generator.invocations(&unit.root, &dir) {
+                let (subject, run) = match &invocation.input {
+                    Some(input) => (format!("{label} {step} {input}"), format!("each/{input}")),
+                    None => (format!("{label} {step}"), "once".to_owned()),
+                };
+                let mut inputs = vec![generator.program.clone()];
+                inputs.extend(invocation.inputs);
+                let fingerprint = format!("{GENERATED_DIR}/{label}/{step}/{run}");
+                let action = self.push(Action {
+                    step: Step::Generate { dir: dir.clone(), outputs: invocation.outputs.clone() },
+                    package: label.to_owned(),
+                    subject,
+                    command: CommandSpec {
+                        program: generator.program.clone(),
+                        args: invocation.args,
+                        cwd: unit.root.clone(),
+                    },
+                    inputs,
+                    output: invocation.outputs.first().cloned().unwrap_or_else(|| dir.clone()),
+                    depfile: None,
+                    fingerprint: self.fingerprint(index, &fingerprint),
+                    needs: Vec::new(),
+                    after: Vec::new(),
+                });
+                for output in invocation.outputs {
+                    let relative = output.strip_prefix(&dir).unwrap_or(&output);
+                    let relative = relative.to_string_lossy().into_owned();
+                    if layout::is_source(&relative) {
+                        let name = format!("{GENERATED_DIR}/{step}/{relative}");
+                        generated.sources.push((output, name, action));
+                        continue;
+                    }
+                    if include_dirs.is_empty() {
+                        include_dirs.push(dir.clone());
+                    }
+                    if let Some(parent) = output.parent().map(Path::to_owned)
+                        && !include_dirs.contains(&parent)
+                    {
+                        include_dirs.push(parent);
+                    }
+                    if !generated.other_files.contains(&action) {
+                        generated.other_files.push(action);
+                    }
+                }
+            }
+            generated.include_dirs.extend(include_dirs);
+        }
+        self.generated[index] = Some(generated.clone());
+        generated
+    }
+
     fn compile(&mut self, index: usize, source: &str, role: Role) -> usize {
+        let source_path = self.input.units[index].root.join(source);
+        self.compile_file(index, source_path, source, role, None)
+    }
+
+    /// `name` is the source's path relative to the unit's root, or what
+    /// stands for it; `writer` is the action that writes a generated source.
+    fn compile_file(
+        &mut self,
+        index: usize,
+        source_path: PathBuf,
+        name: &str,
+        role: Role,
+        writer: Option<usize>,
+    ) -> usize {
+        let generated = self.generated(index);
         let input = self.input;
         let unit = &input.units[index];
         let toolchain = input.toolchain;
         let profile = input.profile;
         let is_root = index == input.root || index == input.test_root;
         let is_test = role == Role::Test;
-        let is_c = layout::is_c_source(source);
-        let source_path = unit.root.join(source);
-        let relative = format!("{OBJ_DIR}/{}/{source}.o", unit.label());
+        let is_c = layout::is_c_source(name);
+        let relative = format!("{OBJ_DIR}/{}/{name}.o", unit.label());
         let object = self.out_dir(index).join(&relative);
         let depfile = object.with_extension("d");
 
@@ -522,7 +627,7 @@ impl Planner<'_> {
         // Helpers of the tests, such as tests/support/temp_dir.hpp.
         let test_dir = is_test.then(|| unit.root.join(layout::TEST_DIR));
         let own_dirs = unit.include_dirs.iter().chain(&unit.private_include_dirs);
-        for dir in own_dirs.chain(&test_dir) {
+        for dir in own_dirs.chain(&generated.include_dirs).chain(&test_dir) {
             args.extend([own_flag.to_owned(), path_arg(dir)]);
         }
 
@@ -530,7 +635,12 @@ impl Planner<'_> {
         let dependencies = closure.iter().filter(|&&other| other != index);
         // Headers that CMake installs are not there before it has run. Which
         // of them the source reads, and whether they changed, the depfile says.
-        let mut after = Vec::new();
+        let mut after: Vec<usize> = generated
+            .other_files
+            .iter()
+            .copied()
+            .filter(|&action| Some(action) != writer)
+            .collect();
         for &dependency in dependencies {
             for dir in self.include_dirs(dependency) {
                 args.extend(["-isystem".to_owned(), path_arg(&dir)]);
@@ -554,13 +664,13 @@ impl Planner<'_> {
         self.push(Action {
             step: Step::Compile { source: source_path.clone() },
             package: unit.label().to_owned(),
-            subject: format!("{} {source}", unit.label()),
+            subject: format!("{} {name}", unit.label()),
             command: CommandSpec { program: driver.program.clone(), args, cwd: unit.root.clone() },
             inputs: vec![source_path],
             output: object,
             depfile: Some(depfile),
             fingerprint: self.fingerprint(index, &relative),
-            needs: Vec::new(),
+            needs: writer.into_iter().collect(),
             after,
         })
     }
@@ -723,7 +833,13 @@ fn is_gnu(unit: &Unit) -> bool {
 
 /// What CMake builds may be C++ even if its project declares only C.
 fn is_c_only(unit: &Unit) -> bool {
-    unit.cmake.is_none() && unit.library_sources.iter().all(|source| layout::is_c_source(source))
+    let mut sources = unit.library_sources.iter().chain(generate::sources(&unit.generate));
+    unit.cmake.is_none() && sources.all(|source| layout::is_c_source(source))
+}
+
+/// Whether the plan archives a library of the unit's own sources.
+fn has_library(unit: &Unit) -> bool {
+    !unit.library_sources.is_empty() || generate::sources(&unit.generate).next().is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1010,6 +1126,152 @@ mod tests {
         assert_eq!(
             plan.programs,
             [Executable { name: "app".to_owned(), path: "/work/app/build/dev/bin/app".into() }]
+        );
+    }
+
+    fn generator(step: &str, files: &[&str]) -> Generator {
+        let manifest = Manifest::parse(&format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n[[generate]]\n{step}"
+        ))
+        .unwrap();
+        let table = &manifest.generate[0];
+        let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+        let runs = table
+            .runs(&"app".parse().unwrap(), &files, |_| {
+                Ok::<_, crate::generate::GenerateError>(Vec::new())
+            })
+            .unwrap();
+        let program = PathBuf::from(format!("/tools/{}", table.tool));
+        Generator { program, ..Generator::new(table, Path::new("/work/app"), runs) }
+    }
+
+    fn moc() -> Generator {
+        generator(
+            "name = \"moc\"\ntool = \"moc\"\nfor-each = \"include/**/*.hpp\"\n\
+             args = [\"${input}\", \"-o\", \"${output}\"]\noutputs = [\"moc_${stem}.cpp\"]\n",
+            &["include/app/v.hpp", "include/app/w.hpp", "src/app.cpp"],
+        )
+    }
+
+    fn protoc() -> Generator {
+        generator(
+            "name = \"protoc\"\ntool = \"protoc\"\nfor-each = \"proto/*.proto\"\n\
+             args = [\"--cpp_out=${output-dir}\", \"${input}\"]\n\
+             outputs = [\"${stem}.pb.cc\", \"${stem}.pb.h\"]\n",
+            &["proto/m.proto"],
+        )
+    }
+
+    #[test]
+    fn generated_sources_are_compiled_into_the_library_and_generated_headers_come_first() {
+        let app = Unit {
+            main: Some("src/main.cpp".to_owned()),
+            generate: vec![moc(), protoc()],
+            ..native("app")
+        };
+        let plan = planned(&[app], false);
+
+        let titles: Vec<String> = plan.actions.iter().map(Action::title).collect();
+        assert_eq!(
+            titles,
+            [
+                "Generating app moc include/app/v.hpp",
+                "Generating app moc include/app/w.hpp",
+                "Generating app protoc proto/m.proto",
+                "Compiling app src/app.cpp",
+                "Compiling app generated/moc/include/app/moc_v.cpp",
+                "Compiling app generated/moc/include/app/moc_w.cpp",
+                "Compiling app generated/protoc/proto/m.pb.cc",
+                "Archiving libapp.a",
+                "Compiling app src/main.cpp",
+                "Linking app",
+            ]
+        );
+        let out = "/work/app/build/dev/generated/app";
+        let moc_v = &plan.actions[0];
+        assert_eq!(moc_v.command.program, Path::new("/tools/moc"));
+        assert_eq!(moc_v.command.cwd, Path::new("/work/app"));
+        assert_eq!(joined(moc_v), format!("include/app/v.hpp -o {out}/moc/include/app/moc_v.cpp"));
+        assert_eq!(
+            moc_v.inputs,
+            [PathBuf::from("/tools/moc"), PathBuf::from("/work/app/include/app/v.hpp")],
+            "the tool is an input: a replaced one runs the step again"
+        );
+        assert_eq!(
+            moc_v.fingerprint,
+            Path::new("/work/app/build/dev/fingerprint/generated/app/moc/each/include/app/v.hpp")
+        );
+        let protoc = &plan.actions[2];
+        assert_eq!(joined(protoc), format!("--cpp_out={out}/protoc proto/m.proto"));
+        assert_eq!(
+            protoc.step,
+            Step::Generate {
+                dir: format!("{out}/protoc").into(),
+                outputs: vec![
+                    format!("{out}/protoc/proto/m.pb.cc").into(),
+                    format!("{out}/protoc/proto/m.pb.h").into()
+                ],
+            }
+        );
+
+        let compile = |title: &str| plan.actions.iter().find(|a| a.title() == title).unwrap();
+        let headers = format!("-iquote {out}/protoc -iquote {out}/protoc/proto");
+        for title in ["Compiling app src/app.cpp", "Compiling app src/main.cpp"] {
+            let action = compile(title);
+            assert!(
+                joined(action).contains(&format!("-iquote /work/app/src {headers} -MD")),
+                "{}",
+                joined(action)
+            );
+            assert_eq!(action.after, [2], "{title} waits for the generated header");
+            assert!(action.needs.is_empty());
+        }
+        let generated = compile("Compiling app generated/moc/include/app/moc_v.cpp");
+        assert_eq!(
+            (generated.needs.as_slice(), generated.after.as_slice()),
+            ([0].as_slice(), [2].as_slice())
+        );
+        assert!(joined(generated).ends_with(&format!(
+            "-c {out}/moc/include/app/moc_v.cpp -o /work/app/build/dev/obj/app/generated/moc/include/app/moc_v.cpp.o"
+        )));
+        assert!(joined(generated).contains("-Wall -Wextra"), "with the package's own flags");
+        let pb = compile("Compiling app generated/protoc/proto/m.pb.cc");
+        assert_eq!((pb.needs.as_slice(), pb.after.as_slice()), ([2].as_slice(), [].as_slice()));
+        let archive = compile("Archiving libapp.a");
+        assert!(
+            joined(archive).contains("obj/app/generated/protoc/proto/m.pb.cc.o"),
+            "{}",
+            joined(archive)
+        );
+
+        let database = crate::compdb::compile_commands(&plan);
+        assert!(
+            database.contains(&format!("\"file\": \"{out}/moc/include/app/moc_w.cpp\"")),
+            "{database}"
+        );
+        let alone = generate::only_generation(&plan);
+        let titles: Vec<String> = alone.actions.iter().map(Action::title).collect();
+        assert_eq!(titles, plan.actions[..3].iter().map(Action::title).collect::<Vec<_>>());
+        assert!(
+            alone.actions.iter().all(|action| action.needs.is_empty() && action.after.is_empty())
+        );
+    }
+
+    #[test]
+    fn package_of_headers_with_generated_sources_has_a_library_that_its_users_link() {
+        let app =
+            Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+        let widgets =
+            Unit { library_sources: Vec::new(), generate: vec![moc()], ..native("widgets") };
+        let plan = planned(&[app, widgets], false);
+        let link = joined(plan.actions.last().unwrap());
+        assert!(link.contains("/work/app/build/dev/lib/libwidgets.a"), "{link}");
+        let app_cpp = plan.actions.iter().find(|a| a.subject == "app src/app.cpp").unwrap();
+        assert!(!joined(app_cpp).contains("generated"), "generated headers are the package's own");
+        let titles: Vec<String> = plan.actions.iter().map(Action::title).collect();
+        assert!(
+            titles.contains(&"Generating widgets moc include/app/v.hpp".to_owned()),
+            "{titles:?}"
         );
     }
 

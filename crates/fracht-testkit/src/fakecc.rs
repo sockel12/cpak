@@ -31,10 +31,12 @@ use crate::bins;
 mod clang_tools;
 mod cmake;
 mod conan;
+mod generator;
 
 pub use clang_tools::{ClangTools, ToolsIdentity, clang_tools};
 pub use cmake::{CMake, CMakeIdentity, cmake};
 pub use conan::{Conan, ConanIdentity, conan};
+pub use generator::{Generator, GeneratorIdentity, generator};
 
 /// The environment variable that names the "linked" programs that fail.
 pub const FAILING_PROGRAMS: &str = "FAKECC_FAILING_PROGRAMS";
@@ -483,7 +485,9 @@ fn write_output(path: &Path, contents: impl AsRef<[u8]>) {
 
 fn archive(args: &[String]) -> Reply {
     if let Some(output) = args.get(1) {
-        write_output(Path::new(output), "fakecc archive\n");
+        // Like a real archive, it changes when its members do.
+        let members: String = args[2..].iter().map(|member| format!("{member}\n")).collect();
+        write_output(Path::new(output), format!("fakecc archive\n{members}"));
     }
     Reply::default()
 }
@@ -695,7 +699,8 @@ pub fn main() -> ExitCode {
 
     let other_tool = clang_tools::run(dir, &program, &args)
         .or_else(|| cmake::run(dir, &program, &args))
-        .or_else(|| conan::run(dir, &program, &args));
+        .or_else(|| conan::run(dir, &program, &args))
+        .or_else(|| generator::run(dir, &program, &args));
     if let Some(exit_code) = other_tool {
         return exit_code;
     }

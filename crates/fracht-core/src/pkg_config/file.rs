@@ -23,6 +23,8 @@ pub struct PcFile {
     pub libs_private: Vec<String>,
     /// The variable `prefix`, where the library is installed, if the file sets it.
     pub prefix: Option<String>,
+    /// Every variable the file sets, expanded, such as `libexecdir`.
+    pub variables: BTreeMap<String, String>,
 }
 
 /// A module named under `Requires:`, with the versions it may have.
@@ -172,6 +174,7 @@ impl PcFile {
                 if key == "prefix" {
                     file.prefix = Some(value.clone());
                 }
+                file.variables.insert(key.to_owned(), value.clone());
                 variables.insert(key.to_owned(), value);
                 continue;
             }
@@ -392,6 +395,8 @@ mod tests {
                     URL: http://example.com/x#anchor";
         let file = PcFile::parse(Path::new("/usr/lib/pkgconfig/x.pc"), text).unwrap();
         assert_eq!(file.prefix.as_deref(), Some("/opt/x"));
+        assert_eq!(file.variables["libdir"], "/opt/x/lib");
+        assert!(!file.variables.contains_key("Name"));
         assert_eq!(file.cflags, ["-I/usr/lib/pkgconfig/../include", "-DX=$HOME"]);
         assert_eq!(file.libs, ["-L/opt/x/lib", "-lx"]);
         assert_eq!(file.libs_private, ["-lm"]);

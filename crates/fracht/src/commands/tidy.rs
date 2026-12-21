@@ -40,7 +40,9 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
 
     let database = {
         let _lock = workspace.lock(context)?;
-        workspace.write_compile_commands()?
+        let database = workspace.write_compile_commands()?;
+        workspace.generate(context, &workspace.plan(true))?;
+        database
     };
     let build_dir = database.parent().unwrap_or(&package.root);
     let units = tool::translation_units(&workspace.plan(true), &package.root);

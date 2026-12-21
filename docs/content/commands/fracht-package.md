@@ -15,7 +15,7 @@ fracht package [OPTIONS]
 
 `fracht package` writes `build/package/<name>-<version>.fracht`, the archive a registry stores. `--list` prints the files that would be packaged and writes nothing. `--index-line` also prints the line that describes the version in a registry's index.
 
-For a package in the fixed layout, the archive holds `Fracht.toml`, `include/`, `src/` (with `src/bin/`), `tests/`, the top-level `LICENSE`, `COPYING`, `NOTICE` and `README` files, and every file a `[[bin]]` pattern matches, also outside those directories. Files left out of the build with `exclude` in `[build]` are still packaged.
+For a package in the fixed layout, the archive holds `Fracht.toml`, `include/`, `src/` (with `src/bin/`), `tests/`, the top-level `LICENSE`, `COPYING`, `NOTICE` and `README` files, every file a `[[bin]]` pattern matches, and every file that the `for-each` or `inputs` of a [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) step matches, with the step's tool if it is a file of the package, also outside those directories. What the steps write is not packed; they run again where the package is built. Files left out of the build with `exclude` in `[build]` are still packaged.
 
 A package that CMake builds, or that names its `sources` under `[build]`, gets every file in its directory, apart from what the rules below leave out. A recipe, a package with `[source]`, gets only `Fracht.toml` and the documents named above; its code is downloaded from where `[source]` points.
 

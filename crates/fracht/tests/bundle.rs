@@ -148,6 +148,55 @@ fn programs_are_linked_again_with_every_library_they_load_beside_them() {
 }
 
 #[test]
+fn the_bundled_program_has_what_generate_steps_wrote_before_it_was_linked_again() {
+    let p = app("[system-dependencies]\npng = \"1\"\n\n\
+         [[generate]]\nname = \"moc\"\ntool = \"moc\"\nfor-each = \"include/**/*.hpp\"\n\
+         containing = [\"Q_OBJECT\"]\nargs = [\"${input}\", \"-o\", \"${output}\"]\n\
+         outputs = [\"moc_${stem}.cpp\"]\n");
+    p.write("include/app/window.hpp", "#pragma once\nclass Window { Q_OBJECT };\n");
+    install_libraries(&p);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    gcc.link_elf();
+    let moc = p.install_generator(fakecc::generator("moc"));
+    let bundle = |p: &Project| isolated(p, "bundle", &gcc).generators(&[&moc]);
+
+    bundle(&p)
+        .assert()
+        .success()
+        .stderr_has("  Generating app moc include/app/window.hpp")
+        .stderr_has("   Compiling app generated/moc/include/app/moc_window.cpp")
+        .stderr_has("     Linking app for the bundle")
+        .stderr_has("     Bundled build/dev/bundle: 1 program, 3 shared libraries");
+    let out = p.root().join("build/dev");
+    let object = out.join("obj/app/generated/moc/include/app/moc_window.cpp.o");
+    let archive = gcc.invocations().into_iter().find(|call| call.has("rcs")).unwrap();
+    assert!(archive.has(&object.display().to_string()), "{}", joined(&archive));
+    let library = out.join("lib/libapp.a").display().to_string();
+    let relink = gcc.link_of("bundle-bin/app");
+    assert!(relink.has(&library), "{}", joined(&relink));
+    assert!(files(&out.join("bundle")).contains(&"bin/app".to_owned()));
+
+    gcc.clear_invocations();
+    moc.clear_invocations();
+    p.write("include/app/dialog.hpp", "#pragma once\nclass Dialog { Q_OBJECT };\n");
+    bundle(&p)
+        .assert()
+        .success()
+        .stderr_has("  Generating app moc include/app/dialog.hpp")
+        .stderr_lacks("Generating app moc include/app/window.hpp")
+        .stderr_has("     Linking app for the bundle");
+    let archive = gcc.invocations().into_iter().find(|call| call.has("rcs")).unwrap();
+    let dialog = out.join("obj/app/generated/moc/include/app/moc_dialog.cpp.o");
+    assert!(archive.has(&dialog.display().to_string()), "{}", joined(&archive));
+    let generated = std::fs::metadata(out.join("generated/app/moc/include/app/moc_dialog.cpp"))
+        .and_then(|file| file.modified())
+        .unwrap();
+    let linked =
+        std::fs::metadata(out.join("bundle/bin/app")).and_then(|file| file.modified()).unwrap();
+    assert!(generated <= linked, "the step ran before the bundle's link");
+}
+
+#[test]
 fn a_static_program_is_bundled_alone() {
     let p = app("[system-dependencies]\npng = \"1\"\n\n[profile.release]\nlink = \"static\"\n");
     install_libraries(&p);

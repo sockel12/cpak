@@ -342,16 +342,19 @@ fn perform(
 ) -> Result<Performed, Stop> {
     let command = &action.command;
     let program = command.program.as_os_str().as_encoded_bytes();
-    let parts = [options.salt.as_bytes(), program, command.cwd.as_os_str().as_encoded_bytes()];
+    let generates = matches!(action.step, Step::Generate { .. });
+    // A generator does not depend on the compiler.
+    let salt = if generates { "" } else { options.salt };
+    let parts = [salt.as_bytes(), program, command.cwd.as_os_str().as_encoded_bytes()];
     // Files that an action writes for its command belong to the command.
     let written = match &action.step {
         Step::CMakeConfigure { files, .. } => files.as_slice(),
         _ => &[],
     };
     let written = written.iter().map(|file| file.contents.as_bytes());
-    // So are the files a CMake build watches, so that an added one calls for a build.
-    let watched: &[PathBuf] =
-        if matches!(action.step, Step::CMakeBuild { .. }) { &action.inputs } else { &[] };
+    // So are the files a CMake build or a generator watches, so that an added one calls for a run.
+    let watches = generates || matches!(action.step, Step::CMakeBuild { .. });
+    let watched: &[PathBuf] = if watches { &action.inputs } else { &[] };
     let watched = watched.iter().map(|path| path.as_os_str().as_encoded_bytes());
     let command_hash = fingerprint::command_hash(
         parts
@@ -362,8 +365,13 @@ fn perform(
     );
     let fingerprint_path = &action.fingerprint;
 
+    let outputs = match &action.step {
+        Step::Generate { outputs, .. } => outputs.as_slice(),
+        _ => std::slice::from_ref(&action.output),
+    };
+    let missing = || outputs.iter().find(|output| !output.exists());
     let recorded =
-        if forced || !action.output.exists() { None } else { Fingerprint::load(fingerprint_path) };
+        if forced || missing().is_some() { None } else { Fingerprint::load(fingerprint_path) };
     if let Some(recorded) = recorded {
         match recorded.verdict(&command_hash) {
             Verdict::Stale => {}
@@ -378,7 +386,7 @@ fn perform(
     progress.started(action);
     // Without its fingerprint, the output of an interrupted run is never taken for valid.
     fsx::remove_file(fingerprint_path)?;
-    for path in [Some(&action.output), action.depfile.as_ref()].into_iter().flatten() {
+    for path in outputs.iter().chain(&action.depfile) {
         if let Some(parent) = path.parent() {
             fsx::create_dir_all(parent)?;
         }
@@ -394,6 +402,12 @@ fn perform(
                 fsx::write(&file.path, &file.contents)?;
             }
             fsx::create_dir_all(&command.cwd)?;
+        }
+        // An output the tool fails to write must not be taken from the last run.
+        Step::Generate { outputs, .. } => {
+            for output in outputs {
+                fsx::remove_file(output)?;
+            }
         }
         _ => {}
     }
@@ -429,8 +443,8 @@ fn perform(
     if !output.status.success() {
         return Err(failure(text, output.status.to_string()));
     }
-    if !action.output.exists() {
-        let missing = format!("it did not produce {}", action.output.display());
+    if let Some(output) = missing() {
+        let missing = format!("it did not produce {}", output.display());
         return Err(failure(text, missing));
     }
     if !text.is_empty() {

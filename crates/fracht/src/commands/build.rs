@@ -354,6 +354,8 @@ pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
     let _lock = workspace.lock(context)?;
     let path = workspace.write_compile_commands()?;
     context.shell.status("Wrote", path.display());
+    // clangd cannot read a source whose generated header is not there yet.
+    workspace.generate(context, &workspace.plan(true))?;
     Ok(())
 }
 

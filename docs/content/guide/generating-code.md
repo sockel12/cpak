@@ -1,0 +1,110 @@
+---
+title: Generating code
+weight: 35
+summary: Run moc, rcc, protoc or a script of your own before the package is compiled.
+---
+Some libraries need a program to write C++ before the compiler runs: Qt's `moc` and `rcc`, `protoc` for Protocol Buffers, or a script that turns a table into code. A `[[generate]]` table in `Fracht.toml` names such a program. fracht runs it before it compiles the package, compiles the sources it writes into the package's library, and runs it again only when what it reads, its arguments or the program change. Every key is described in [the manifest]({{< relref "reference/manifest.md#generate" >}}).
+
+A step runs one program with its arguments, without a shell. It runs in the package directory and writes below `build/<profile>/generated/<package>/<name>/`, never into the package itself.
+
+## Qt: moc and rcc
+
+`moc` runs once for each header that declares a class with `Q_OBJECT` or `Q_GADGET`; `rcc` runs once for all resources.
+
+```toml
+[package]
+name = "viewer"
+version = "0.1.0"
+cxx-std = "17"
+
+[system-dependencies]
+Qt6Widgets = "6"
+Qt6Core = "6"
+
+[[generate]]
+name = "moc"
+tool = "${pkg-config:Qt6Core:libexecdir}/moc"
+for-each = "include/**/*.hpp"
+containing = ["Q_OBJECT", "Q_GADGET"]
+args = ["${input}", "-o", "${output}"]
+outputs = ["moc_${stem}.cpp"]
+
+[[generate]]
+name = "resources"
+tool = "${pkg-config:Qt6Core:libexecdir}/rcc"
+inputs = ["resources/app.qrc", "resources/**"]
+args = ["--name", "app", "resources/app.qrc", "-o", "${output}"]
+outputs = ["qrc_app.cpp"]
+```
+
+- Qt 6 installs `moc` and `rcc` outside `PATH`, in the directory that the variable `libexecdir` of `Qt6Core.pc` names. `${pkg-config:Qt6Core:libexecdir}` reads it from the `.pc` file that fracht found for `Qt6Core`, so the module must be under `[system-dependencies]`. Where `moc` is in `PATH`, as with Qt 5, `tool = "moc"` is enough.
+- `containing` chooses the headers that need `moc`. A header without the words is not passed to it, and adding `Q_OBJECT` to one later runs `moc` for it on the next build.
+- `moc_window.cpp` for `include/viewer/window.hpp` is in `build/dev/generated/viewer/moc/include/viewer/`, and it is compiled into the library with the package's flags.
+- `resources/**` lists the files that `app.qrc` names, so that a changed icon runs `rcc` again. fracht does not read the `.qrc` file.
+- The package's library is a static library, and the linker leaves out the resources unless something refers to them. Call `Q_INIT_RESOURCE(app);` in `main`, with the name given to `rcc` with `--name`; without `--name`, `rcc` writes no function that `Q_INIT_RESOURCE` finds.
+
+## Protocol Buffers: two outputs per file
+
+`protoc` writes a source and a header for each `.proto` file and is told a directory, not the files.
+
+```toml
+[system-dependencies]
+protobuf = "*"
+
+[[generate]]
+name = "protoc"
+tool = "protoc"
+for-each = "proto/**/*.proto"
+args = ["--cpp_out=${output-dir}", "${input}"]
+outputs = ["${stem}.pb.cc", "${stem}.pb.h"]
+```
+
+- `${output-dir}` is the step's directory. `protoc` writes `proto/app/message.pb.cc` and `.pb.h` there for `proto/app/message.proto`, the place fracht expects, because the outputs of a file mirror its directory.
+- The `.pb.cc` files are compiled into the library. The `.pb.h` files are headers: the step's directory is on the package's own include path, so `#include "proto/app/message.pb.h"` finds one, and so does `#include "message.pb.h"` next to it.
+- `protobuf = "*"` links the protobuf library. Use the `protoc` of the same version.
+- A `.proto` file that imports another runs again only when it changes itself. If the files import each other, list them all with `inputs` and run `protoc` once: `inputs = ["proto/**/*.proto"]` with the files named in `args` and in `outputs` one by one.
+
+## A script of your own
+
+A Python script that turns a CSV file into a table:
+
+```toml
+[[generate]]
+name = "colors"
+tool = "python3"
+inputs = ["tools/make_colors.py", "data/colors.csv"]
+args = ["tools/make_colors.py", "data/colors.csv", "${output}", "${output:2}"]
+outputs = ["colors.cpp", "colors.hpp"]
+```
+
+```python
+import csv, sys
+
+source, header = sys.argv[3], sys.argv[4]
+rows = list(csv.reader(open(sys.argv[2])))
+with open(header, "w") as out:
+    out.write("#pragma once\nextern const char* const color_names[%d];\n" % len(rows))
+with open(source, "w") as out:
+    out.write('#include "colors.hpp"\nconst char* const color_names[] = {\n')
+    out.writelines('    "%s",\n' % name for name, *_ in rows)
+    out.write("};\n")
+```
+
+- The script is in `inputs`, so editing it runs it again. fracht does not know what a tool reads unless `for-each` or `inputs` says so.
+- `${output}` and `${output:2}` are the absolute paths of the two outputs; the sources of the package include `"colors.hpp"`.
+- `tool = "python3"` is searched for in `PATH`. Name a file, such as `tool = "tools/make_colors.py"` with a `#!` line, to run the script itself.
+- `fracht package` packs the files that `inputs` and `for-each` match and a tool file in the package, even outside `include/`, `src/` and `tests/`, so the step runs where the package is built.
+
+## What fracht does with generated files
+
+- `fracht build`, `run`, `test` and `bundle` run the steps first. `fracht compdb` and `fracht tidy` run them as well, so that `compile_commands.json` lists the generated sources and the files exist when an editor or clang-tidy reads them.
+- `fracht fmt` and `fracht tidy --fix` never change them.
+- `fracht clean` removes them with the rest of `build/`.
+- `fracht metadata` lists each step with its tool and directory, and `fracht doctor` shows where each tool was found.
+- A dependency's steps run in the dependency's directory and write into its own build directory. Its generated headers are its own: a package that uses it cannot include them.
+
+## See also
+
+- [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}})
+- [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}})
+- [Limitations]({{< relref "reference/limitations.md" >}})

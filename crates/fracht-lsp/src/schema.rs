@@ -166,6 +166,10 @@ const MANIFEST_TOP: &[KeyDoc] = &[
     key("bundle", "What `fracht bundle` copies and sets besides the programs and their libraries."),
     key("bin", "A program besides `src/main.cpp` and `src/bin/`, as `[[bin]]`."),
     key("test", "A test program besides the default one, as `[[test]]`."),
+    key(
+        "generate",
+        "A program, such as moc or protoc, that writes sources before the package is compiled, as `[[generate]]`.",
+    ),
     key("target", "Settings for some systems only, as `[target.'cfg(…)'.build]`."),
     key(
         "features",
@@ -404,6 +408,36 @@ const PROGRAM: &[KeyDoc] = &[
     key(
         "sources",
         "Required. Paths or patterns relative to the package root, such as `\"tools/pack/**\"`.",
+    ),
+];
+const GENERATE: &[KeyDoc] = &[
+    key(
+        "name",
+        "Required. Names the step in messages and the directory of its outputs, `build/<profile>/generated/<package>/<name>/`.",
+    ),
+    key(
+        "tool",
+        "Required. A program found in `PATH`, such as `\"moc\"`, or a file, relative to the package unless absolute; takes `${pkg-config:<module>:<variable>}` and `${package-dir}`.",
+    ),
+    key(
+        "for-each",
+        "A pattern inside the package, such as `\"include/**/*.hpp\"`: the tool runs once for each matching file. Or `inputs`.",
+    ),
+    key(
+        "containing",
+        "With `for-each`: only the files that have one of these words as an identifier, such as `[\"Q_OBJECT\"]`.",
+    ),
+    key(
+        "inputs",
+        "Files and patterns inside the package that the tool reads: it runs once for all. Or `for-each`.",
+    ),
+    key(
+        "args",
+        "The arguments, one per entry, no shell. Takes `${input}`, `${stem}`, `${output}`, `${output:<n>}`, `${output-dir}` and `${package-dir}`.",
+    ),
+    key(
+        "outputs",
+        "Required. The files the tool writes, below the step's directory; takes `${stem}`. Sources are compiled into the package, other files' directories are include directories.",
     ),
 ];
 const SETTINGS_TOP: &[KeyDoc] = &[
@@ -704,6 +738,15 @@ static TABLES: &[TableDoc] = &[
         anchor: "bin-and-test",
         keys: Keys::Fixed(PROGRAM),
     },
+    TableDoc {
+        kind: FileKind::Manifest,
+        path: &["generate"],
+        array: true,
+        about: "A program that writes sources before the package is compiled, once per matching file or once for all inputs.",
+        page: Page::Manifest,
+        anchor: "generate",
+        keys: Keys::Fixed(GENERATE),
+    },
     configuration(
         FileKind::Settings,
         &[],
@@ -832,7 +875,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 30);
+        assert_eq!(probed, 31);
     }
 
     #[test]

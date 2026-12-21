@@ -3,6 +3,7 @@
 
 use crate::brand;
 use crate::cxx_std::{CxxStandard, CxxStd};
+use crate::generate;
 use crate::layout::{self, Sources};
 use crate::manifest::Manifest;
 use crate::plan::Unit;
@@ -102,7 +103,7 @@ fn compiled(unit: &Unit, is_root: bool) -> impl Iterator<Item = &String> + Clone
             .chain(&unit.test_sources)
             .chain(programs.flat_map(|program| &program.sources))
     });
-    unit.library_sources.iter().chain(programs)
+    unit.library_sources.iter().chain(generate::sources(&unit.generate)).chain(programs)
 }
 
 /// The C++ standard a package asks of the packages that depend on it, which

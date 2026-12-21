@@ -751,6 +751,50 @@ fn a_static_system_library_brings_its_private_libraries() {
     run("test").assert().success();
 }
 
+#[test]
+fn a_shell_script_of_the_package_generates_a_header_and_a_source_from_an_input() {
+    if machine::cxx().is_none() || !machine::shell() {
+        return;
+    }
+    let p = project()
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
+             [[generate]]\nname = \"greeting\"\ntool = \"sh\"\ninputs = [\"data/greeting.txt\"]\n\
+             args = [\"tools/greeting.sh\", \"data/greeting.txt\", \"${output}\", \"${output:2}\"]\n\
+             outputs = [\"greeting.hpp\", \"greeting.cpp\"]\n",
+        )
+        .file("data/greeting.txt", "Hello from the input\n")
+        .file(
+            "tools/greeting.sh",
+            "text=$(cat \"$1\")\n\
+             printf '#pragma once\\nconst char* greeting();\\n' > \"$2\"\n\
+             printf '#include \"greeting.hpp\"\\nconst char* greeting() { return \"%s\"; }\\n' \"$text\" > \"$3\"\n",
+        )
+        .file("include/greeter/.keep", "")
+        .file("src/main.cpp", "#include <cstdio>\n#include \"greeting.hpp\"\nint main() { std::puts(greeting()); }\n")
+        .file("tests/.keep", "")
+        .build();
+    p.fracht("run")
+        .assert()
+        .success()
+        .stderr_has("Generating greeter greeting")
+        .stdout_has("Hello from the input");
+    p.fracht("run")
+        .assert()
+        .success()
+        .stderr_lacks("Generating")
+        .stdout_has("Hello from the input");
+
+    p.write("data/greeting.txt", "Changed on the way\n");
+    p.fracht("run")
+        .assert()
+        .success()
+        .stderr_has("Generating greeter greeting")
+        .stderr_has("Compiling greeter generated/greeting/greeting.cpp")
+        .stdout_has("Changed on the way");
+}
+
 /// Library A needs library B, which A finds through its own absolute run
 /// path, as libraries built by package managers do; the program needs only
 /// A. The bundle still starts once it is moved and both libraries are gone

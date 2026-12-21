@@ -14,6 +14,7 @@ use fracht_core::target::{CfgFacts, CompilerKind, TargetName};
 use fracht_core::tools::{self as tool, Tool};
 
 use crate::detect::{self, DetectError, Env, Support};
+use crate::generate::{Asker, ToolSearch};
 use crate::home::Home;
 use crate::package::{self, Package};
 use crate::{conan, pkg_config, selftest, tools};
@@ -121,6 +122,22 @@ fn package(
                 (key.clone(), dependency.version.clone(), found)
             })
             .collect();
+        let path = env.path.clone();
+        let mut search = ToolSearch { finder: &mut finder, path: path.as_deref() };
+        let generate = package
+            .generators
+            .iter()
+            .map(|generator| {
+                let found = search.locate(&Asker {
+                    step: &generator.name,
+                    tool: &generator.tool,
+                    package: &name,
+                    package_dir: &generator.package_dir,
+                    system: &manifest.system_dependencies,
+                });
+                (generator.name.to_string(), found.map_err(|error| error.to_string()))
+            })
+            .collect();
         let requirement = |(program, versions): (String, _)| {
             let tool = tool::ALL.iter().find(|tool| tool.program == program)?;
             Some(Requirement { program, versions, lookup: lookup(tool, env) })
@@ -133,6 +150,7 @@ fn package(
             requirements: manifest.tools.into_iter().filter_map(requirement).collect(),
             system_dependencies,
             conan,
+            generate,
         }
     }))
 }

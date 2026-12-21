@@ -16,6 +16,7 @@ pub mod doctor;
 pub mod elf;
 pub mod environment;
 pub mod feature;
+pub mod generate;
 pub mod index;
 pub mod language;
 pub mod layout;

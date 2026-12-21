@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::de::{self, Deserialize, Deserializer};
 
-use crate::brand;
 use crate::plan::{BuildPlan, CommandSpec, Step};
 use crate::version::{Version, VersionReq};
+use crate::{brand, layout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tool {
@@ -165,6 +165,8 @@ pub fn translation_units(plan: &BuildPlan, package_root: &Path) -> Vec<PathBuf> 
             Step::Compile { source } => Some(source),
             _ => None,
         })
+        // What `[[generate]]` wrote is no one's to check or fix.
+        .filter(|source| !source.starts_with(package_root.join(layout::BUILD_DIR)))
         .collect();
     units.into_iter().cloned().collect()
 }

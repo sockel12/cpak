@@ -13,7 +13,7 @@ fracht tidy [OPTIONS] [FILES]...
 
 ## Description
 
-`fracht tidy` writes `build/compile_commands.json` and runs clang-tidy on every source file the package compiles, programs and test programs included, or on the files you name. Dependencies and files left out with `exclude` in `[build]` are not checked. The checks come from the package's `.clang-tidy`. Like `fracht test`, it first checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/`.
+`fracht tidy` writes `build/compile_commands.json` and runs clang-tidy on every source file the package compiles, programs and test programs included, or on the files you name. Dependencies, files left out with `exclude` in `[build]` and the sources that [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) steps write are not checked, and `--fix` never changes them. `fracht tidy` runs those steps first, so that the generated headers the package includes exist. The checks come from the package's `.clang-tidy`. Like `fracht test`, it first checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/`.
 
 With `--fix`, fracht applies the suggested fixes with `clang-apply-replacements`. It changes only files of the package: if the fixes for a source would change a file outside it, such as one that a symbolic link leads to or a header of a dependency, it applies none of the fixes for that source and says so:
 

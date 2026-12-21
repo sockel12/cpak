@@ -91,6 +91,9 @@ pub struct Package {
     pub system_dependencies: Vec<(ModuleName, VersionReq, Result<Found, String>)>,
     /// `[conan]` as written, with what Conan installed for it, if the package has the table.
     pub conan: Option<(String, Result<Installed, String>)>,
+    /// The name of each `[[generate]]` step with the program found for its tool,
+    /// or the message that says why none was.
+    pub generate: Vec<(String, Result<PathBuf, String>)>,
 }
 
 /// What Conan installed for `[conan]`.
@@ -205,6 +208,8 @@ impl Report {
                 }
                 let system = package.system_dependencies.iter();
                 problems.extend(system.filter_map(|(_, _, found)| found.as_ref().err().cloned()));
+                let generate = package.generate.iter();
+                problems.extend(generate.filter_map(|(_, found)| found.as_ref().err().cloned()));
             }
         }
         problems
@@ -471,6 +476,13 @@ fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<Strin
         };
         rows.push(row(["system", &format!("{key} {versions}: {finding}")]));
     }
+    for (name, found) in &package.generate {
+        let finding = match found {
+            Ok(program) => program.display().to_string(),
+            Err(_) => "not found; see Problems".to_owned(),
+        };
+        rows.push(row(["generate", &format!("{name}: {finding}")]));
+    }
     rows
 }
 
@@ -557,6 +569,7 @@ mod tests {
             requirements,
             system_dependencies: Vec::new(),
             conan: None,
+            generate: Vec::new(),
         }
     }
 
@@ -694,6 +707,28 @@ Problems
     looked for png.pc in:
       /usr/lib/pkgconfig
     install …
+";
+        let text = render(&report);
+        assert!(text.ends_with(expected), "{text}");
+        assert_eq!(report.problems().len(), 1);
+    }
+
+    #[test]
+    fn generate_steps_show_their_tools_found_or_not() {
+        let missing = "tool `rcc` of [[generate]] `resources` in package `app` was not found\n  looked for it …";
+        let mut package = package(CxxStd::Cxx98, Vec::new());
+        package.generate = vec![
+            ("moc".to_owned(), Ok("/opt/qt/libexec/moc".into())),
+            ("resources".to_owned(), Err(missing.to_owned())),
+        ];
+        let report = Report { package: Some(Ok(package)), ..report() };
+        let expected = "
+  generate  moc: /opt/qt/libexec/moc
+  generate  resources: not found; see Problems
+
+Problems
+  tool `rcc` of [[generate]] `resources` in package `app` was not found
+    looked for it …
 ";
         let text = render(&report);
         assert!(text.ends_with(expected), "{text}");

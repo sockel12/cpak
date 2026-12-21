@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 
+use fracht_core::generate::GenerateError;
 use fracht_core::language::StandardError;
 use fracht_core::layout::{LayoutError, Origin};
 use fracht_core::manifest::{ManifestError, Table};
@@ -151,6 +152,32 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
         ManifestError::UnknownDependencyEntry { feature, entry, .. } => {
             vec![Place::new(keys(&["features", feature]), Spot::Entry(entry.clone()))]
         }
+        ManifestError::DuplicateGenerate { name } => {
+            vec![Place::below(program(GENERATE, name, true), "name", Spot::Value)]
+        }
+        ManifestError::GenerateWithCMake { name } => {
+            vec![Place::below(program(GENERATE, name, false), "name", Spot::Value)]
+        }
+        ManifestError::GenerateModuleNotDeclared { name, .. } => {
+            vec![Place::below(program(GENERATE, name, false), "tool", Spot::Value)]
+        }
+    }
+}
+
+const GENERATE: &str = "[[generate]]";
+
+fn of_generate_error(error: &GenerateError) -> Vec<Place> {
+    match error {
+        GenerateError::NothingToEach { step, .. } => {
+            vec![Place::below(program(GENERATE, step.as_str(), false), "for-each", Spot::Value)]
+        }
+        GenerateError::UnmatchedInput { step, entry, .. } => {
+            let at = program(GENERATE, step.as_str(), false);
+            vec![Place::below(at, "inputs", Spot::Entry(entry.clone()))]
+        }
+        GenerateError::SameOutput { step, .. } => {
+            vec![Place::below(program(GENERATE, step.as_str(), false), "outputs", Spot::Value)]
+        }
     }
 }
 
@@ -172,6 +199,7 @@ pub fn of_package_error(error: &PackageError) -> Vec<Place> {
             vec![Place::below(table_path(table), "exclude", Spot::Entry(pattern.clone()))]
         }
         PackageError::Layout { source, .. } => of_layout_error(source),
+        PackageError::Generate(error) => of_generate_error(error),
         PackageError::UnmatchedConditionalSource { cfg, entry, .. } => {
             let path = keys(&["target", cfg, "build", "sources"]);
             vec![Place::new(path, Spot::Entry(entry.clone()))]

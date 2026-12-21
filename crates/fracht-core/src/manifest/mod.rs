@@ -11,6 +11,7 @@ use crate::checksum::Sha256;
 use crate::conan::ConanTable;
 use crate::cxx_std::CxxStandard;
 use crate::feature::{FeatureEntry, Features, listed};
+use crate::generate::GenerateTable;
 use crate::layout;
 use crate::name::PackageName;
 use crate::pkg_config::{ModuleName, SystemDependency};
@@ -64,6 +65,9 @@ pub struct Manifest {
     /// Test programs besides the default one, from `[[test]]`.
     #[serde(default, rename = "test")]
     pub test_programs: Vec<ProgramTable>,
+    /// Programs that write sources before the package is compiled, from `[[generate]]`.
+    #[serde(default)]
+    pub generate: Vec<GenerateTable>,
     #[serde(default)]
     pub target: Targets,
     #[serde(default)]
@@ -164,6 +168,20 @@ pub enum ManifestError {
          list `dep:{name}` in a feature under [features], or remove `optional = true`"
     )]
     UnreachableOptional { name: PackageName },
+    #[error("two [[generate]] tables are named `{name}`\n  every step needs a name of its own")]
+    DuplicateGenerate { name: String },
+    #[error(
+        "[[generate]] `{name}` is in a package that CMake builds\n  \
+         CMake's own build runs the generators of such a package; \
+         have its CMakeLists.txt run the tool, or remove `system = \"cmake\"` to build the package with fracht"
+    )]
+    GenerateWithCMake { name: String },
+    #[error(
+        "`tool` of [[generate]] `{name}` reads pkg-config module `{module}`, which is not under [system-dependencies]\n  \
+         add it there, such as {module} = \"*\" or with the versions that work, \
+         so that fracht finds it and checks its version"
+    )]
+    GenerateModuleNotDeclared { name: String, module: String },
 }
 
 impl Manifest {
@@ -211,7 +229,34 @@ impl Manifest {
         manifest.check_cfg_features()?;
         manifest.check_optional()?;
         manifest.check_empty_entries()?;
+        manifest.check_generate()?;
         Ok(manifest)
+    }
+
+    fn check_generate(&self) -> Result<(), ManifestError> {
+        for (at, step) in self.generate.iter().enumerate() {
+            let name = step.name.to_string();
+            if self.generate[..at].iter().any(|earlier| earlier.name == step.name) {
+                return Err(ManifestError::DuplicateGenerate { name });
+            }
+            if self.build.system == BuildSystem::Cmake {
+                return Err(ManifestError::GenerateWithCMake { name });
+            }
+            let declared = |module: &ModuleName| {
+                self.system_dependencies.contains_key(module)
+                    || self
+                        .target
+                        .iter()
+                        .any(|table| table.system_dependencies.contains_key(module))
+            };
+            if let Some((module, _)) = step.tool.variables().find(|(module, _)| !declared(module)) {
+                return Err(ManifestError::GenerateModuleNotDeclared {
+                    name,
+                    module: module.to_string(),
+                });
+            }
+        }
+        Ok(())
     }
 
     fn check_cfg_features(&self) -> Result<(), ManifestError> {
