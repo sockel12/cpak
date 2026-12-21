@@ -320,6 +320,8 @@ pub fn load(
         vendor_dir: root.root.join(VENDOR_DIR),
         recorded: recorded_packages,
         placed: BTreeMap::new(),
+        deferred: BTreeMap::new(),
+        asked: RefCell::new(BTreeSet::new()),
         pinned: BTreeMap::new(),
         registry_of: RefCell::new(BTreeMap::new()),
         listed_from: RefCell::new(BTreeMap::new()),
@@ -347,7 +349,16 @@ pub fn load(
         locked: &locked,
     };
     let resolution = loop {
-        let resolution = resolve::resolve(&request, &loader)?;
+        let resolution = resolve::resolve(&request, &loader);
+        // Whatever came of it, it saw no versions of a dependency it asked for.
+        let asked = loader.asked.take();
+        if !asked.is_empty() {
+            for name in &asked {
+                loader.place_deferred(name)?;
+            }
+            continue;
+        }
+        let resolution = resolution?;
         let moved = loader.settle(&root, &resolution)?;
         if moved.is_empty() {
             break resolution;
@@ -617,6 +628,8 @@ pub fn offered(
         vendor_dir: PathBuf::new(),
         recorded: BTreeMap::new(),
         placed: BTreeMap::new(),
+        deferred: BTreeMap::new(),
+        asked: RefCell::new(BTreeSet::new()),
         pinned: registry
             .map(|registry| {
                 let want = Want {
@@ -672,6 +685,12 @@ struct Placed {
     checksum: Option<Sha256>,
 }
 
+struct Deferred {
+    dependent: PackageName,
+    dependent_root: PathBuf,
+    dependency: Dependency,
+}
+
 /// One version a registry-like source offers.
 enum Listed {
     Registry { registry: String, entry: IndexEntry },
@@ -686,6 +705,11 @@ struct Loader<'a> {
     recorded: BTreeMap<PackageName, LockedPackage>,
     /// Packages that a manifest pins to a place: `path`, `url` and `git` dependencies.
     placed: BTreeMap<PackageName, Placed>,
+    /// Optional `git` and `url` dependencies of dependencies, fetched only
+    /// once the resolver asks for them.
+    deferred: BTreeMap<PackageName, Vec<Deferred>>,
+    /// Deferred packages the resolver asked for.
+    asked: RefCell<BTreeSet<PackageName>>,
     /// Registries the root's manifest names. They overrule what others imply.
     pinned: BTreeMap<PackageName, Want>,
     /// The registry to list a package from, as the first request for it said.
@@ -739,55 +763,86 @@ impl<'a> Loader<'a> {
                 }
                 continue;
             }
-            let locked_commit = match &dependency.source {
-                DependencySource::Git { url, reference, .. } => {
-                    self.locked_commit(name, url, reference)?
-                }
-                _ => None,
-            };
-            let vendored = match &dependency.source {
-                DependencySource::Git { .. } if locked_commit.is_none() => None,
-                _ => self.vendored(name),
-            };
-            let (dir, origin, checksum) = match (&dependency.source, vendored) {
-                (DependencySource::Registry { .. }, _) => continue,
-                (DependencySource::Path { path, .. }, _) => {
-                    (path_dependency_dir(&dependent.root, path), Origin::Path, None)
-                }
-                (_, Some((dir, locked))) => {
-                    (dir, Origin::Vendored(locked.source.clone()), locked.checksum.clone())
-                }
-                (DependencySource::Url { url, sha256 }, None) => {
-                    let dir = self
-                        .session
-                        .url_source(url, sha256)
-                        .map_err(|source| GraphError::Url { name: name.clone(), source })?;
-                    (dir, Origin::Url(url.clone()), Some(sha256.clone()))
-                }
-                (DependencySource::Git { url, reference, .. }, None) => {
-                    let checkout =
-                        git::checkout(self.session, url, reference, locked_commit.as_deref())
-                            .map_err(|source| GraphError::Git { name: name.clone(), source })?;
-                    let (url, reference) = (url.clone(), reference.clone());
-                    let git = GitSource { url, reference, commit: checkout.commit };
-                    (checkout.dir, Origin::Git(git), None)
-                }
-            };
-            if let Some(known) = self.placed.get(name) {
-                if known.package.root != dir {
-                    return Err(GraphError::TwoPlaces {
-                        name: name.clone(),
-                        first: known.package.root.clone(),
-                        second: dir,
-                    });
-                }
+            let fetched = matches!(
+                dependency.source,
+                DependencySource::Git { .. } | DependencySource::Url { .. }
+            );
+            if fetched && dependency.optional && !is_root {
+                self.deferred.entry(name.clone()).or_default().push(Deferred {
+                    dependent: manifest.package.name.clone(),
+                    dependent_root: dependent.root.clone(),
+                    dependency: dependency.clone(),
+                });
                 continue;
             }
-            let package = self.sourced(package_in(&manifest.package.name, name, dir)?)?;
-            self.placed.insert(name.clone(), Placed { package: package.clone(), origin, checksum });
-            self.collect_placed(&package, false)?;
+            self.place(&manifest.package.name, &dependent.root, name, dependency)?;
         }
         Ok(())
+    }
+
+    fn place_deferred(&mut self, name: &PackageName) -> Result<(), GraphError> {
+        for deferred in self.deferred.remove(name).unwrap_or_default() {
+            let Deferred { dependent, dependent_root, dependency } = deferred;
+            self.place(&dependent, &dependent_root, name, &dependency)?;
+        }
+        Ok(())
+    }
+
+    /// Makes a `path`, `url` or `git` dependency available, and with it those of its own.
+    fn place(
+        &mut self,
+        dependent: &PackageName,
+        dependent_root: &Path,
+        name: &PackageName,
+        dependency: &Dependency,
+    ) -> Result<(), GraphError> {
+        let locked_commit = match &dependency.source {
+            DependencySource::Git { url, reference, .. } => {
+                self.locked_commit(name, url, reference)?
+            }
+            _ => None,
+        };
+        let vendored = match &dependency.source {
+            DependencySource::Git { .. } if locked_commit.is_none() => None,
+            _ => self.vendored(name),
+        };
+        let (dir, origin, checksum) = match (&dependency.source, vendored) {
+            (DependencySource::Registry { .. }, _) => return Ok(()),
+            (DependencySource::Path { path, .. }, _) => {
+                (path_dependency_dir(dependent_root, path), Origin::Path, None)
+            }
+            (_, Some((dir, locked))) => {
+                (dir, Origin::Vendored(locked.source.clone()), locked.checksum.clone())
+            }
+            (DependencySource::Url { url, sha256 }, None) => {
+                let dir = self
+                    .session
+                    .url_source(url, sha256)
+                    .map_err(|source| GraphError::Url { name: name.clone(), source })?;
+                (dir, Origin::Url(url.clone()), Some(sha256.clone()))
+            }
+            (DependencySource::Git { url, reference, .. }, None) => {
+                let checkout =
+                    git::checkout(self.session, url, reference, locked_commit.as_deref())
+                        .map_err(|source| GraphError::Git { name: name.clone(), source })?;
+                let (url, reference) = (url.clone(), reference.clone());
+                let git = GitSource { url, reference, commit: checkout.commit };
+                (checkout.dir, Origin::Git(git), None)
+            }
+        };
+        if let Some(known) = self.placed.get(name) {
+            if known.package.root != dir {
+                return Err(GraphError::TwoPlaces {
+                    name: name.clone(),
+                    first: known.package.root.clone(),
+                    second: dir,
+                });
+            }
+            return Ok(());
+        }
+        let package = self.sourced(package_in(dependent, name, dir)?)?;
+        self.placed.insert(name.clone(), Placed { package: package.clone(), origin, checksum });
+        self.collect_placed(&package, false)
     }
 
     /// The commit that the lockfile records for a git dependency, as long as
@@ -1124,6 +1179,11 @@ impl PackageSource for Loader<'_> {
     type Error = Box<GraphError>;
 
     fn candidates(&self, name: &PackageName) -> Result<Vec<Candidate>, Box<GraphError>> {
+        // Before the placed ones: a deferred place may contradict another.
+        if self.deferred.contains_key(name) {
+            self.asked.borrow_mut().insert(name.clone());
+            return Ok(Vec::new());
+        }
         // A package pinned to a place replaces every other source of its name.
         if let Some(placed) = self.placed.get(name) {
             return Ok(vec![candidate_of(&placed.package)]);
