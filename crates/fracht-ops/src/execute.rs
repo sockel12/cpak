@@ -2,13 +2,13 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
 use fracht_core::{depfile, layout};
@@ -397,7 +397,14 @@ fn perform(
         }
         _ => {}
     }
-    let (started, _marker) = StartMarker::write(fingerprint_path)?;
+    // Only a dependency file reports inputs, which are compared with the start.
+    let (started, _marker) = match action.depfile {
+        Some(_) => {
+            let (started, marker) = StartMarker::write(fingerprint_path)?;
+            (started, Some(marker))
+        }
+        None => (SystemTime::now(), None),
+    };
     // The dependency file still names the headers of the last run.
     let snapshot = Snapshot::take(started, &action.inputs, &reported_inputs(action));
 
@@ -439,8 +446,12 @@ fn perform(
 
 /// A file next to the fingerprint while the action's command runs, whose
 /// time is when it started by the clock of the file system: that clock may
-/// run behind the system's, or count in whole seconds.
+/// run behind the system's, advance in ticks of some milliseconds, or count
+/// in whole seconds.
 struct StartMarker(PathBuf);
+
+/// The longest wait for the file system's clock to advance by one tick.
+const TICK_WAIT: Duration = Duration::from_millis(50);
 
 impl StartMarker {
     fn write(fingerprint: &Path) -> Result<(SystemTime, Self), IoError> {
@@ -452,10 +463,27 @@ impl StartMarker {
         }
         // A new file, as opening an empty one to truncate it may leave its time alone.
         fsx::remove_file(&path)?;
-        let file = fs::File::create_new(&path).map_err(fsx::error("write", &path))?;
+        let mut file = fs::File::create_new(&path).map_err(fsx::error("write", &path))?;
         let marker = Self(path);
-        let started = file.metadata().and_then(|metadata| metadata.modified());
-        Ok((started.map_err(fsx::error("inspect", &marker.0))?, marker))
+        let modified = |file: &fs::File| {
+            let time = file.metadata().and_then(|metadata| metadata.modified());
+            time.map_err(fsx::error("inspect", &marker.0))
+        };
+        let created = modified(&file)?;
+        // A header written in the same tick, such as one a CMake build just
+        // installed, cannot be told from one written after the start, so the
+        // start moves to the next tick. With whole seconds that would take too long.
+        let whole_seconds = created.duration_since(UNIX_EPOCH).is_ok_and(|t| t.subsec_nanos() == 0);
+        let deadline = Instant::now() + TICK_WAIT;
+        while !whole_seconds && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+            file.write_all(b".").map_err(fsx::error("write", &marker.0))?;
+            let now = modified(&file)?;
+            if now > created {
+                return Ok((now, marker));
+            }
+        }
+        Ok((created, marker))
     }
 }
 
