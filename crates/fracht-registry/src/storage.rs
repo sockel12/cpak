@@ -2,9 +2,9 @@
 //! `archives/{name}/{version}/{name}-{version}.fracht`.
 
 use std::collections::hash_map::RandomState;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -20,6 +20,8 @@ use fracht_core::version::Version;
 use crate::route::archive_file_name;
 
 const CONFIG_FILE: &str = "config.json";
+/// Locked while a server uses the data directory; holds that server's process id.
+const LOCK_FILE: &str = "fracht-registry.lock";
 
 pub struct Storage {
     index_dir: PathBuf,
@@ -27,6 +29,7 @@ pub struct Storage {
     /// Held for every change, so that reading an index file, deciding and
     /// replacing it is one step.
     write_lock: Mutex<()>,
+    _data_dir_lock: File,
 }
 
 #[derive(Debug)]
@@ -61,20 +64,28 @@ pub enum StorageError {
         path.display()
     )]
     WritableByOthers { path: PathBuf, mode: u32 },
+    #[error(
+        "the data directory `{}` is in use by another registry server{}; stop it, or give this \
+         one a directory of its own",
+        dir.display(),
+        holder.map(|pid| format!(" (process {pid})")).unwrap_or_default()
+    )]
+    InUse { dir: PathBuf, holder: Option<u32> },
 }
 
 impl Storage {
     /// Refuses a data directory that other users can write to, and removes
     /// what interrupted writes left behind.
     pub fn open(data_dir: &Path) -> Result<Self, StorageError> {
+        create_dir(data_dir)?;
+        let metadata = fs::metadata(data_dir).map_err(io_error("inspect", data_dir))?;
+        check_not_writable_by_others(data_dir, &metadata)?;
         let storage = Self {
             index_dir: data_dir.join("index"),
             archive_dir: data_dir.join("archives"),
             write_lock: Mutex::new(()),
+            _data_dir_lock: lock(data_dir)?,
         };
-        create_dir(data_dir)?;
-        let metadata = fs::metadata(data_dir).map_err(io_error("inspect", data_dir))?;
-        check_not_writable_by_others(data_dir, &metadata)?;
         create_dir(&storage.index_dir)?;
         create_dir(&storage.archive_dir)?;
         tidy(&storage.index_dir)?;
@@ -220,6 +231,33 @@ fn create_dir(dir: &Path) -> Result<(), StorageError> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
     builder.create(dir).map_err(io_error("create the directory", dir))
+}
+
+/// Writes are serialized only within one process, so a second server on
+/// the same directory would lose index lines.
+fn lock(data_dir: &Path) -> Result<File, StorageError> {
+    let path = data_dir.join(LOCK_FILE);
+    // Not truncated before it is locked: it names the process that holds it.
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(io_error("open", &path))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            let mut holder = String::new();
+            let _ = file.read_to_string(&mut holder);
+            let holder = holder.trim().parse().ok();
+            return Err(StorageError::InUse { dir: data_dir.to_owned(), holder });
+        }
+        Err(TryLockError::Error(error)) => return Err(io_error("lock", &path)(error)),
+    }
+    let noted = file.set_len(0).and_then(|()| writeln!(file, "{}", std::process::id()));
+    noted.map_err(io_error("write", &path))?;
+    Ok(file)
 }
 
 #[cfg(unix)]
@@ -520,6 +558,7 @@ mod tests {
             files,
             [
                 root.join("archives/demo/1.0.0/demo-1.0.0.fracht"),
+                root.join("fracht-registry.lock"),
                 root.join("index/config.json"),
                 root.join("index/de/mo/demo"),
             ]
@@ -606,6 +645,26 @@ mod tests {
         }
         fs::set_permissions(&deeper, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(Storage::open(&data).is_ok());
+    }
+
+    #[test]
+    fn data_directory_serves_one_storage_at_a_time() {
+        let dir = TestDir::new();
+        let storage = Storage::open(dir.path()).unwrap();
+
+        let error = Storage::open(dir.path()).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the data directory `{}` is in use by another registry server (process {}); \
+                 stop it, or give this one a directory of its own",
+                dir.path().display(),
+                std::process::id()
+            )
+        );
+
+        drop(storage);
+        assert!(Storage::open(dir.path()).is_ok());
     }
 
     #[test]

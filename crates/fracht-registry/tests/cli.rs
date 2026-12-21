@@ -212,3 +212,21 @@ fn data_directory_that_other_users_can_write_to_is_refused() {
         )
     );
 }
+
+#[test]
+fn second_server_on_the_same_data_directory_does_not_start() {
+    let dir = TempDir::new();
+    let first = Running::start(binary(&dir, &["--base-url", "http://registry.test"]));
+
+    let output = binary(&dir, &["--base-url", "http://registry.test"]).output().unwrap();
+    assert_eq!(
+        failure(&output),
+        format!(
+            "error: the data directory `{}` is in use by another registry server (process {}); \
+             stop it, or give this one a directory of its own\n",
+            dir.path().join("data").display(),
+            first.child.id()
+        )
+    );
+    assert_eq!(first.client.get("/index/config.json", None).status, 200);
+}

@@ -12,8 +12,7 @@ pub const DEFAULT_HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
-    /// Holds `index/` and `archives/`. Only one server may use it at a time:
-    /// writes are serialized within the process, not across processes.
+    /// Holds `index/` and `archives/`; locked while the server runs.
     pub data_dir: PathBuf,
     pub base_url: BaseUrl,
     /// Any of these authorizes a request. With none, the publish API is disabled.

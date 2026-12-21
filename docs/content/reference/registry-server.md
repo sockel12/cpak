@@ -17,7 +17,7 @@ serving `/var/lib/fracht-registry` on 127.0.0.1:8080 as https://registry.example
 
 | Option | Meaning |
 |---|---|
-| `--data <DIR>` | Directory for the index and the archives; created if it does not exist. Required. One server at a time may use a directory. |
+| `--data <DIR>` | Directory for the index and the archives; created if it does not exist. Required. One server at a time may use a directory: a second one refuses to start. |
 | `--listen <ADDR:PORT>` | Address to listen on, such as `127.0.0.1:8080`. Required. |
 | `--base-url <URL>` | The URL under which clients reach the server, `http://` or `https://`, without spaces, `?`, `#`, `{` or `}`. A trailing `/` is dropped. Required. |
 | `--token-file <PATH>` | File with the accepted tokens, one per line. Blank lines are ignored. |
@@ -54,6 +54,7 @@ Put a reverse proxy in front for what the server does not do:
 
 ```text
 data/
+├── fracht-registry.lock
 ├── index/
 │   ├── config.json
 │   └── ba/se/base
@@ -79,6 +80,14 @@ error: other users can write to `/var/lib/fracht-registry` (mode 775), so they c
 ```
 
 The directories the server creates itself are never writable by group or others, whatever the umask.
+
+While it runs, the server holds a lock on `fracht-registry.lock` in the data directory, which also holds its process id. A second server on the same directory would lose index lines, so it refuses to start:
+
+```console
+error: the data directory `/var/lib/fracht-registry` is in use by another registry server (process 4711); stop it, or give this one a directory of its own
+```
+
+The lock is released when the server ends, however it ends; the file stays.
 
 ## Use it
 
