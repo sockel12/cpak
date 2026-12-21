@@ -72,6 +72,38 @@ fn path_dependency_links_into_the_program() {
 }
 
 #[test]
+fn a_workspace_builds_and_runs_from_the_top_and_from_a_member() {
+    if machine::cxx().is_none() {
+        return;
+    }
+    let p = project().file("Fracht.toml", "[workspace]\nmembers = [\"*\"]\n").build();
+    p.fracht("new mathlib --lib")
+        .assert()
+        .success()
+        .stderr_has("note: `mathlib` is a member of the workspace in [..]; it shares its Fracht.lock and build/");
+    p.fracht("new app").assert().success();
+    let header = p.read("mathlib/include/mathlib/mathlib.hpp") + "int twice(int value);\n";
+    p.write("mathlib/include/mathlib/mathlib.hpp", &header);
+    let source = p.read("mathlib/src/mathlib.cpp") + "int twice(int value) { return 2 * value; }\n";
+    p.write("mathlib/src/mathlib.cpp", &source);
+    p.write(
+        "app/Fracht.toml",
+        &p.read("app/Fracht.toml")
+            .replace("[dependencies]\n", "[dependencies]\nmathlib = { path = \"../mathlib\" }\n"),
+    );
+    p.write("app/src/main.cpp", "#include <mathlib/mathlib.hpp>\n#include <iostream>\nint main() { std::cout << twice(21) << '\\n'; }\n");
+    p.fracht("run").assert().success().stdout_has("42");
+    p.fracht("-C app run").assert().success().stdout_has("42").stderr_lacks("Compiling");
+    p.fracht("test")
+        .assert()
+        .success()
+        .stdout_has("[  PASSED  ] 1 test.")
+        .stderr_has("[..]Testing member `mathlib`[..]");
+    assert!(p.root().join("build/dev/app/bin/app").is_file());
+    assert!(!p.root().join("app/build").exists() && !p.root().join("app/Fracht.lock").exists());
+}
+
+#[test]
 fn a_feature_adds_a_source_and_a_define_and_a_dependency_gets_its_defaults() {
     if machine::cxx().is_none() {
         return;
