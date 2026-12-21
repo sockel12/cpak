@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 use fracht_core::archive;
+use fracht_core::commit::CommitId;
 use fracht_core::manifest::GitReference;
 
 use crate::fsx::{self, IoError};
@@ -15,7 +16,7 @@ use crate::store;
 
 pub struct Checkout {
     pub dir: PathBuf,
-    pub commit: String,
+    pub commit: CommitId,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -26,8 +27,12 @@ pub enum GitError {
     Failed { url: String, command: String, output: String },
     #[error("{url} has not been fetched before and `--offline` forbids the network")]
     Offline { url: String },
+    #[error(
+        "`git rev-parse` named `{output}` as the commit of {reference} in {url}, which is not a commit id"
+    )]
+    NotACommit { url: String, reference: String, output: String },
     #[error("{url} at {commit}: {source}")]
-    Archive { url: String, commit: String, source: archive::ArchiveError },
+    Archive { url: String, commit: CommitId, source: archive::ArchiveError },
     #[error(transparent)]
     Io(#[from] IoError),
 }
@@ -38,14 +43,14 @@ pub fn checkout(
     session: &Session,
     url: &str,
     reference: &GitReference,
-    locked_commit: Option<&str>,
+    locked_commit: Option<&CommitId>,
 ) -> Result<Checkout, GitError> {
     let fetch_url = session.settings.mirrored(url);
     let key = store::key(url);
     let trees = session.home.sources()?.join("git");
-    let tree = |commit: &str| trees.join(format!("{key}-{commit}"));
+    let tree = |commit: &CommitId| trees.join(format!("{key}-{commit}"));
     if let Some(commit) = locked_commit.filter(|commit| tree(commit).is_dir()) {
-        return Ok(Checkout { dir: tree(commit), commit: commit.to_owned() });
+        return Ok(Checkout { dir: tree(commit), commit: commit.clone() });
     }
 
     let repository = session.home.git()?.join(&key);
@@ -78,28 +83,32 @@ pub fn checkout(
             return Err(error);
         }
     } else if !offline
-        && !locked_commit.is_some_and(|commit| git(&["cat-file", "-e", commit]).is_ok())
+        && !locked_commit.is_some_and(|commit| git(&["cat-file", "-e", commit.as_str()]).is_ok())
     {
         git(&["fetch", "--quiet", "--force", "--tags", &fetch_url, "+refs/heads/*:refs/heads/*"])?;
     }
 
     let commit = match locked_commit {
-        Some(commit) => commit.to_owned(),
+        Some(commit) => commit.clone(),
         None => {
             let name = match reference {
                 GitReference::Tag(tag) => format!("refs/tags/{tag}^{{commit}}"),
                 GitReference::Branch(branch) => format!("refs/heads/{branch}^{{commit}}"),
                 GitReference::Rev(rev) => format!("{rev}^{{commit}}"),
             };
-            String::from_utf8_lossy(&git(&["rev-parse", "--verify", "--quiet", &name])?)
-                .trim()
-                .to_owned()
+            let output = git(&["rev-parse", "--verify", "--quiet", &name])?;
+            let output = String::from_utf8_lossy(&output).trim().to_owned();
+            output.parse().map_err(|_| GitError::NotACommit {
+                url: url.to_owned(),
+                reference: fracht_core::lockfile::describe(reference),
+                output,
+            })?
         }
     };
     let destination = tree(&commit);
     if !destination.is_dir() {
         // Plain tar: git 1.7.1 on CentOS 6 cannot write compressed archives.
-        let tar = git(&["archive", "--format=tar", &commit])?;
+        let tar = git(&["archive", "--format=tar", commit.as_str()])?;
         let entries = archive::unpack_tar(&tar).map_err(|source| GitError::Archive {
             url: url.to_owned(),
             commit: commit.clone(),

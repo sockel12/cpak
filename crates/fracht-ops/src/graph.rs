@@ -9,6 +9,7 @@ use std::rc::Rc;
 use fracht_core::activate::{self, Activation, ActivationError};
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
+use fracht_core::commit::CommitId;
 use fracht_core::cycle;
 use fracht_core::feature::{FeatureName, FeatureSet};
 use fracht_core::index::{self, IndexEntry};
@@ -767,7 +768,7 @@ impl<'a> Loader<'a> {
                 }
                 (DependencySource::Git { url, reference, .. }, None) => {
                     let checkout =
-                        git::checkout(self.session, url, reference, locked_commit.as_deref())
+                        git::checkout(self.session, url, reference, locked_commit.as_ref())
                             .map_err(|source| GraphError::Git { name: name.clone(), source })?;
                     let (url, reference) = (url.clone(), reference.clone());
                     let git = GitSource { url, reference, commit: checkout.commit };
@@ -798,7 +799,7 @@ impl<'a> Loader<'a> {
         name: &PackageName,
         url: &str,
         reference: &GitReference,
-    ) -> Result<Option<String>, GraphError> {
+    ) -> Result<Option<CommitId>, GraphError> {
         let recorded = self.recorded.get(name).filter(|_| !self.locking.refreshes(name));
         let Some(LockedSource::Git(source)) = recorded.and_then(|locked| locked.source.clone())
         else {
@@ -1149,7 +1150,7 @@ mod tests {
         let git = GitSource {
             url: "https://example.com/fmt.git".to_owned(),
             reference: GitReference::Tag("10.2.1".to_owned()),
-            commit: "abc".to_owned(),
+            commit: "ab".repeat(20).parse().unwrap(),
         };
         let input = |origin| fixed_input(&name, &version, &origin, None);
         assert_eq!(input(Origin::Registry("default".to_owned())).unwrap(), "fmt 10.2.1 default\n");
@@ -1167,7 +1168,7 @@ mod tests {
         assert_eq!(input(Origin::Builtin).unwrap(), "fmt 10.2.1 builtin\n");
         assert_eq!(
             input(Origin::Git(git)).unwrap(),
-            "fmt 10.2.1 git+https://example.com/fmt.git?tag=10.2.1#abc\n"
+            format!("fmt 10.2.1 git+https://example.com/fmt.git?tag=10.2.1#{}\n", "ab".repeat(20))
         );
         let vendored = Origin::Vendored(Some(LockedSource::Registry("default".to_owned())));
         assert_eq!(input(vendored), None);

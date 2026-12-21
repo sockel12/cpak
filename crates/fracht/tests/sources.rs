@@ -357,3 +357,38 @@ fn edited_or_conflicted_lockfile_is_called_what_it_may_be() {
         .failure()
         .stderr_has("error: [..]Fracht.lock: line 4 is a merge conflict marker[..]");
 }
+
+/// The commit in the lockfile names a revision and a directory: `HEAD` would
+/// not pin anything, and `:/../..` would unpack a tree outside the home.
+#[test]
+fn a_locked_git_commit_must_be_a_commit_id() {
+    let p = app("").build();
+    let Some(_git) = git_repository(&p) else { return };
+    let url = p.root().with_file_name("g");
+    p.write(
+        "Fracht.toml",
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+             [dependencies]\ng = {{ git = \"{}\", branch = \"dev\" }}\n",
+            url.display()
+        ),
+    );
+    p.fracht("tree").assert().success().stdout_has("── g 3.0.0 (");
+    let locked = p.read("Fracht.lock");
+    let commit = locked_source(&p).rsplit('#').next().unwrap().trim_end_matches('"').to_owned();
+    for wrong in ["HEAD", ":/../../../../escaped", &commit[..12], &commit.to_uppercase()] {
+        p.write("Fracht.lock", &locked.replace(&commit, wrong));
+        p.fracht("tree")
+            .assert()
+            .failure()
+            .stderr_has("error: [..]Fracht.lock: TOML parse error at line [..]")
+            .stderr_has(&format!(
+                "the git source records the commit `{wrong}`, which is not a commit id \
+                 of 40 or 64 lowercase hexadecimal digits"
+            ))
+            .stderr_has("  delete the [[package]] entry that holds it; [..]");
+    }
+    p.write("Fracht.lock", &locked);
+    p.fracht("tree").assert().success();
+    assert!(!p.home().join("escaped").exists() && !p.root().with_file_name("escaped").exists());
+}

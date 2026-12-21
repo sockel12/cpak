@@ -322,7 +322,7 @@ struct Locked {
 impl Locked {
     fn new(name: &PackageName, version: &Version, source: Option<&LockedSource>) -> Self {
         let source = match source {
-            Some(LockedSource::Git(git)) => git.commit.chars().take(7).collect(),
+            Some(LockedSource::Git(git)) => git.commit.abbreviated(7).to_owned(),
             Some(source) => source.to_string(),
             None => "path".to_owned(),
         };
@@ -394,7 +394,7 @@ fn render(graph: &Graph) -> String {
             Origin::Registry(registry) => format!(" ({registry})"),
             Origin::Url(url) => format!(" ({url})"),
             Origin::Git(GitSource { url, commit, .. }) => {
-                format!(" ({url}#{})", &commit[..commit.len().min(10)])
+                format!(" ({url}#{})", commit.abbreviated(10))
             }
             Origin::Vendored(_) => format!(" ({VENDOR_DIR})"),
         };
