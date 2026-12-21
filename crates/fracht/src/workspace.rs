@@ -22,7 +22,7 @@ use fracht_core::{brand, cmake, compdb, generate, language, layout};
 use fracht_ops::conan::{self, ConanError};
 use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, Options, Progress};
-use fracht_ops::generate::{self as generators, Lookup};
+use fracht_ops::generate::{self as generators, ToolSearch};
 use fracht_ops::graph::{self, Graph, GraphError, Locking, Need, Origin};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package, PackageError, VENDOR_DIR};
@@ -264,8 +264,8 @@ impl Workspace {
         let mut finder = pkg_config::finder(&target, &generated);
         pkg_config::resolve_units(&mut finder, &mut units, link_static)?;
         let path = env.path.clone();
-        let mut lookup = Lookup { finder: &mut finder, path: path.as_deref() };
-        generators::locate_tools(&mut lookup, &mut units)?;
+        let mut search = ToolSearch { finder: &mut finder, path: path.as_deref() };
+        generators::locate_tools(&mut search, &mut units)?;
         language::check(&units, 0)?;
         let compiles_cxx =
             units.iter().enumerate().any(|(index, unit)| language::compiles_cxx(unit, index == 0));

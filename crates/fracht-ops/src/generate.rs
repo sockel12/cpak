@@ -50,7 +50,7 @@ pub enum ToolError {
 }
 
 /// What a tool is looked for with.
-pub struct Lookup<'a> {
+pub struct ToolSearch<'a> {
     pub finder: &'a mut Finder<Files>,
     /// `PATH` of the environment fracht runs in.
     pub path: Option<&'a OsStr>,
@@ -67,7 +67,7 @@ pub struct Asker<'a> {
     pub system: &'a BTreeMap<ModuleName, SystemDependency>,
 }
 
-impl Lookup<'_> {
+impl ToolSearch<'_> {
     /// The program that runs for the step: a plain name found in `PATH`, or the file `tool` names.
     pub fn locate(&mut self, asker: &Asker<'_>) -> Result<PathBuf, ToolError> {
         let tool = asker.tool;
@@ -130,11 +130,11 @@ impl Lookup<'_> {
 }
 
 /// Finds the tool of every step of the units, before anything runs.
-pub fn locate_tools(lookup: &mut Lookup<'_>, units: &mut [Unit]) -> Result<(), ToolError> {
+pub fn locate_tools(search: &mut ToolSearch<'_>, units: &mut [Unit]) -> Result<(), ToolError> {
     for unit in units {
         let Some(package) = &unit.name else { continue };
         for generator in &mut unit.generate {
-            generator.program = lookup.locate(&Asker {
+            generator.program = search.locate(&Asker {
                 step: &generator.name,
                 tool: &generator.tool,
                 package,

@@ -11,6 +11,7 @@ use crate::brand;
 use crate::c_std::CStd;
 use crate::cxx_std::CxxStandard;
 use crate::feature::{FeatureName, FeatureSet, Features};
+use crate::generate::{GENERATED_DIR, Generator};
 use crate::layout::{self, Linked, Sources};
 use crate::lockfile::Lockfile;
 use crate::manifest::{Dependency, DependencySource, Manifest, ProfileKind};
@@ -37,6 +38,26 @@ pub struct Metadata {
     /// test programs with besides their own.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub run_environment: BTreeMap<String, String>,
+    /// The `[[generate]]` steps, in the order of the manifest.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub generate: Vec<GenerateStep>,
+}
+
+/// A `[[generate]]` step, its tool and the files it writes in a build of the profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct GenerateStep {
+    pub name: String,
+    /// As written.
+    pub tool: String,
+    /// The program found for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// Why it cannot run, if it cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    pub directory: String,
+    pub outputs: Vec<String>,
 }
 
 /// An entry of `[system-dependencies]` and what this machine has for it.
@@ -174,6 +195,8 @@ pub struct Input<'a> {
     /// See [`system_dependencies`].
     pub system_dependencies: &'a [SystemDependency],
     pub run_environment: &'a [(String, String)],
+    /// The steps, each with the program found for it or why none was.
+    pub generate: &'a [(Generator, Result<PathBuf, String>)],
 }
 
 pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
@@ -187,6 +210,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         lockfile,
         system_dependencies,
         run_environment,
+        generate,
     } = *input;
     let declared = (!manifest.features.is_empty()).then_some(&manifest.features);
     let name = manifest.package.name.as_str();
@@ -238,6 +262,23 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         dependencies: dependencies(manifest, lockfile),
         system_dependencies: system_dependencies.to_vec(),
         run_environment: run_environment.iter().cloned().collect(),
+        generate: generate
+            .iter()
+            .map(|(generator, program)| {
+                let dir = out_dir.join(GENERATED_DIR).join(name).join(generator.name.as_str());
+                let outputs = generator.runs.iter().flat_map(|run| &run.outputs);
+                Ok(GenerateStep {
+                    name: generator.name.to_string(),
+                    tool: generator.tool.to_string(),
+                    program: program.as_ref().ok().map(|path| text(path)).transpose()?,
+                    problem: program.as_ref().err().cloned(),
+                    directory: text(&dir)?,
+                    outputs: outputs
+                        .map(|output| text(&dir.join(output)))
+                        .collect::<Result<_, _>>()?,
+                })
+            })
+            .collect::<Result<_, NotUtf8>>()?,
     })
 }
 
@@ -309,6 +350,7 @@ mod tests {
             lockfile: None,
             system_dependencies: &[],
             run_environment: &[],
+            generate: &[],
         }
     }
 
@@ -506,6 +548,49 @@ mod tests {
         );
         let plain = describe(&input(&manifest, &sources)).unwrap().render();
         assert!(!plain.contains("run-environment"), "left out when there is none");
+    }
+
+    #[test]
+    fn generate_steps_list_their_tool_and_the_files_they_write() {
+        let manifest = manifest(
+            "[[generate]]\nname = \"moc\"\ntool = \"moc\"\nfor-each = \"include/*.hpp\"\n\
+             outputs = [\"moc_${stem}.cpp\"]\n\
+             [[generate]]\nname = \"rcc\"\ntool = \"rcc\"\ninputs = [\"app.qrc\"]\n\
+             outputs = [\"qrc_app.cpp\"]\n",
+        );
+        let files = ["include/a.hpp".to_owned(), "app.qrc".to_owned()];
+        let generators: Vec<Generator> = manifest
+            .generate
+            .iter()
+            .map(|table| {
+                let runs = table.runs(&manifest.package.name, &files, |_| {
+                    Ok::<_, crate::generate::GenerateError>(Vec::new())
+                });
+                Generator::new(table, Path::new("/work/app"), runs.unwrap())
+            })
+            .collect();
+        let found = [
+            (generators[0].clone(), Ok(PathBuf::from("/usr/bin/moc"))),
+            (generators[1].clone(), Err("rcc was not found".to_owned())),
+        ];
+        let sources = Sources::default();
+        let metadata = describe(&Input { generate: &found, ..input(&manifest, &sources) }).unwrap();
+        let rendered = metadata.render();
+        assert!(
+            rendered.ends_with(
+                "  \"generate\": [\n    {\n      \"name\": \"moc\",\n      \"tool\": \"moc\",\n      \
+                 \"program\": \"/usr/bin/moc\",\n      \
+                 \"directory\": \"/work/app/build/dev/generated/app/moc\",\n      \
+                 \"outputs\": [\n        \"/work/app/build/dev/generated/app/moc/include/moc_a.cpp\"\n      ]\n    },\n    \
+                 {\n      \"name\": \"rcc\",\n      \"tool\": \"rcc\",\n      \
+                 \"problem\": \"rcc was not found\",\n      \
+                 \"directory\": \"/work/app/build/dev/generated/app/rcc\",\n      \
+                 \"outputs\": [\n        \"/work/app/build/dev/generated/app/rcc/qrc_app.cpp\"\n      ]\n    }\n  ]\n}\n"
+            ),
+            "{rendered}"
+        );
+        let plain = describe(&input(&manifest, &sources)).unwrap().render();
+        assert!(!plain.contains("\"generate\""), "left out when there are none");
     }
 
     #[test]
