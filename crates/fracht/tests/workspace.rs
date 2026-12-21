@@ -310,6 +310,26 @@ fn metadata_names_the_workspace() {
 }
 
 #[test]
+fn metadata_of_a_member_lists_only_what_its_own_graph_reaches() {
+    let (p, _registry) = shop();
+    p.fracht("fetch").assert().success();
+    let names = |dir: &str| {
+        let described =
+            p.fracht("metadata").dir(p.root().join(dir)).assert().success().stdout_json();
+        let listed = described["dependencies"].as_array().unwrap_or_else(|| panic!("{described}"));
+        listed
+            .iter()
+            .map(|dependency| dependency["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("app"), ["core", "fmt"]);
+    assert_eq!(names("libs/core"), ["fmt"]);
+    assert!(names("libs/text").is_empty());
+    let picked = p.fracht("metadata -p core").assert().success().stdout_json();
+    assert_eq!(picked["dependencies"].as_array().unwrap().len(), 1, "{picked}");
+}
+
+#[test]
 fn bundle_acts_on_one_member() {
     let (p, _registry) = shop();
     let gcc = gcc(&p);
@@ -369,4 +389,55 @@ fn conan_of_the_top_reaches_the_members() {
     assert_eq!(installs.len(), 1);
     assert_eq!(installs[0].cwd, p.root().canonicalize().unwrap());
     assert!(p.root().join("build/conan").is_dir());
+
+    let out = p.root().canonicalize().unwrap().join("build/conan");
+    p.fracht("doctor")
+        .dir(p.root().join("libs/text"))
+        .toolchain(&gcc)
+        .conan(&conan)
+        .env("PKG_CONFIG_PATH", "")
+        .env("PKG_CONFIG_LIBDIR", "")
+        .assert()
+        .success()
+        .stdout_has(&format!(
+            "  conan    conanfile.txt: installed and current in {}",
+            out.display()
+        ))
+        .stdout_has(&format!("  system   zlib >=1.3: found 1.3.1 at {}/zlib.pc", out.display()));
+}
+
+#[test]
+fn new_and_init_in_a_workspace_take_what_the_top_sets() {
+    let (p, _registry) = shop();
+    p.fracht("new libs/shapes --lib --vcs none").assert().success().stderr_has(
+        "note: `shapes` is a member of the workspace in [..]; it shares its Fracht.lock and build/",
+    );
+    let manifest = p.read("libs/shapes/Fracht.toml");
+    for line in [
+        "version = { workspace = true }\n",
+        "cxx-std = { workspace = true }\n",
+        "license = { workspace = true }\n",
+    ] {
+        assert!(manifest.contains(line), "{manifest}");
+    }
+    let gcc = gcc(&p);
+    p.fracht("build -p shapes").toolchain(&gcc).assert().success();
+    let described = p.fracht("metadata -p shapes").assert().success().stdout_json();
+    assert_eq!(described["package"]["version"], "0.4.0", "{described}");
+
+    p.fracht("new libs/old --lib --vcs none --cxx-std 14 --license Apache-2.0").assert().success();
+    let manifest = p.read("libs/old/Fracht.toml");
+    assert!(manifest.contains("version = { workspace = true }\n"), "{manifest}");
+    assert!(manifest.contains("cxx-std = \"14\"\n"), "{manifest}");
+    assert!(manifest.contains("license = \"Apache-2.0\"\n"), "{manifest}");
+
+    p.write("libs/plain/src/plain.cpp", "int plain() { return 1; }\n");
+    p.fracht("init libs/plain --vcs none").assert().success();
+    assert!(p.read("libs/plain/Fracht.toml").contains("version = { workspace = true }\n"));
+
+    p.fracht("new tools/gen --vcs none")
+        .assert()
+        .success()
+        .stderr_has("warning: `gen` is below the workspace in [..] but not one of its members, so commands in it fail");
+    assert!(p.read("tools/gen/Fracht.toml").contains("version = \"0.1.0\"\n"));
 }
