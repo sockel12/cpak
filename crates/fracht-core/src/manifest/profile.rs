@@ -166,9 +166,15 @@ keyed_table!(
 
 impl Manifest {
     pub fn profile(&self, kind: ProfileKind) -> Profile {
+        self.profile.profile(kind)
+    }
+}
+
+impl Profiles {
+    pub fn profile(&self, kind: ProfileKind) -> Profile {
         let (defaults, overrides) = match kind {
-            ProfileKind::Dev => (Profile::DEV, &self.profile.dev),
-            ProfileKind::Release => (Profile::RELEASE, &self.profile.release),
+            ProfileKind::Dev => (Profile::DEV, &self.dev),
+            ProfileKind::Release => (Profile::RELEASE, &self.release),
         };
         Profile {
             opt_level: overrides.opt_level.unwrap_or(defaults.opt_level),

@@ -74,6 +74,11 @@ pub enum PackageError {
     #[error("{}", describe(.0))]
     AngleIncludes(Vec<OwnHeaderInAngles>),
     #[error(transparent)]
+    Inherit(Box<crate::workspace::InheritFailure>),
+    /// Finding the workspace a member takes values from failed.
+    #[error("{0}")]
+    Workspace(String),
+    #[error(transparent)]
     Generate(#[from] GenerateError),
     #[error(transparent)]
     Io(#[from] IoError),
@@ -117,11 +122,18 @@ pub fn locate(start: &Path) -> Result<PathBuf, PackageError> {
         .ok_or_else(|| PackageError::NotFound { start: start.to_owned() })
 }
 
+/// The manifest in `dir` whose text is `text`, with what it takes from its
+/// workspace written out.
+pub fn manifest_of(dir: &Path, text: &str) -> Result<Manifest, PackageError> {
+    let text = crate::workspace::inherited_text(dir, text)?;
+    let path = dir.join(brand::MANIFEST_FILE);
+    Manifest::parse(&text).map_err(|source| PackageError::Manifest { path, source })
+}
+
 impl Package {
     pub fn load(root: &Path) -> Result<Self, PackageError> {
         let path = root.join(brand::MANIFEST_FILE);
-        let manifest = Manifest::parse(&fsx::read_to_string(&path)?)
-            .map_err(|source| PackageError::Manifest { path, source })?;
+        let manifest = manifest_of(root, &fsx::read_to_string(&path)?)?;
 
         let sources = if manifest.uses_fixed_layout() {
             let mut files = Vec::new();
