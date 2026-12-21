@@ -888,3 +888,23 @@ fn a_step_shared_by_several_conclusions_is_explained_once() {
         assert!(seen.insert(line), "explained twice: {line}\n\n{explanation}");
     }
 }
+
+#[test]
+fn a_long_explanation_keeps_its_beginning_and_end_and_counts_what_it_leaves_out() {
+    let (registry, project) = chain_to_nowhere(8, 20);
+
+    let explanation = project.explanation(&registry);
+
+    let steps = explanation.lines().filter(|line| !line.is_empty()).count();
+    assert!(steps <= 52, "{steps} lines:\n{explanation}");
+    assert!(explanation.starts_with("Because p7 "), "{explanation}");
+    assert!(
+        explanation.ends_with("the dependencies of myapp cannot be satisfied."),
+        "{explanation}"
+    );
+    let left_out = explanation.lines().find(|line| line.starts_with('(')).unwrap();
+    assert!(
+        left_out.ends_with(" more steps of this explanation are left out here.)"),
+        "{left_out}"
+    );
+}

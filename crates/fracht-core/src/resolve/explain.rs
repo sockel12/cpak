@@ -23,6 +23,10 @@ const LISTED_AVAILABLE_VERSIONS: usize = 5;
 /// registry decides how long a chain of requirements is.
 const MAX_EXPLAINED_DEPTH: usize = 256;
 const LISTED_DEAD_ENDS: usize = 5;
+/// Of a longer explanation, the first steps show where it starts to fail and
+/// the last how that reaches the project. Only the steps printed are worded.
+const PRINTED_FIRST_STEPS: usize = 40;
+const PRINTED_LAST_STEPS: usize = 10;
 
 /// The custom fact attached to a tree node is its finished wording.
 type Tree = DerivationTree<Node, Versions, String>;
@@ -54,7 +58,7 @@ pub(super) fn explain<E: std::error::Error + 'static>(
         DerivationTree::Derived(derived) => {
             let mut report = Report::new(derived);
             report.build(derived);
-            report.lines.iter().map(|line| wording.line(line)).collect::<Vec<_>>().join("\n")
+            wording.lines(&report.lines)
         }
     };
 
@@ -521,6 +525,32 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
         let all = Arc::new(all);
         self.requirements.borrow_mut().insert(package.clone(), Arc::clone(&all));
         all
+    }
+
+    fn lines(&self, lines: &[Line<'_>]) -> String {
+        let steps = lines.iter().filter(|line| matches!(line, Line::Step { .. })).count();
+        if steps <= PRINTED_FIRST_STEPS + PRINTED_LAST_STEPS {
+            return lines.iter().map(|line| self.line(line)).collect::<Vec<_>>().join("\n");
+        }
+        let left_out = steps - PRINTED_FIRST_STEPS - PRINTED_LAST_STEPS;
+        let mut text = Vec::new();
+        let mut step = 0;
+        for line in lines {
+            if matches!(line, Line::Step { .. }) {
+                step += 1;
+            }
+            if step <= PRINTED_FIRST_STEPS || step > PRINTED_FIRST_STEPS + left_out {
+                text.push(self.line(line));
+            } else if step == PRINTED_FIRST_STEPS + 1 && matches!(line, Line::Step { .. }) {
+                text.push(String::new());
+                text.push(format!(
+                    "({left_out} more steps of this explanation are left out here.)"
+                ));
+                text.push(String::new());
+            }
+        }
+        text.dedup_by(|later, earlier| later.is_empty() && earlier.is_empty());
+        text.join("\n")
     }
 
     fn line(&self, line: &Line<'_>) -> String {
