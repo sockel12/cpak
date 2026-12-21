@@ -210,6 +210,22 @@ impl<M: Machine> Finder<M> {
         })
     }
 
+    /// The file of the module that provides one system dependency, found and
+    /// checked as [`Finder::check`] does, to read its variables.
+    pub fn file(
+        &mut self,
+        package: &PackageName,
+        key: &ModuleName,
+        dependency: &SystemDependency,
+    ) -> Result<PcFile, SystemDependencyError> {
+        let found = self.check(package, key, dependency)?;
+        let file = self.files.get(&found.module).cloned().flatten();
+        Ok(file.map_or_else(
+            || PcFile { path: found.path, ..PcFile::default() },
+            |file| (*file).clone(),
+        ))
+    }
+
     /// The flags of the system dependencies of `package`. If `link_static`,
     /// the program is linked with `-static`, and every module needs its private libraries.
     pub fn resolve(
@@ -590,6 +606,27 @@ mod tests {
             files = files.with(&format!("/gen/{name}.pc"), text);
         }
         files
+    }
+
+    #[test]
+    fn the_file_of_the_module_found_gives_its_variables() {
+        let qt = "prefix=/opt/qt\nlibexecdir=${prefix}/libexec\nName: Qt6Core\nVersion: 6.12.1\n";
+        let mut finder = finder(Files::default().with("/gen/Qt6Core.pc", qt), &["/gen"]);
+        let wanted = wanted(&[("Qt6", "6", &["Qt6Core"])]);
+        let (key, dependency) = wanted.iter().next().unwrap();
+        let file = finder.file(&package(), key, dependency).unwrap();
+        assert_eq!(file.path, Path::new("/gen/Qt6Core.pc"));
+        assert_eq!(file.variables["libexecdir"], "/opt/qt/libexec");
+        let old = wanted_one("Qt6Core", ">=7");
+        let error = finder.file(&package(), &old.0, &old.1).unwrap_err().to_string();
+        assert!(error.contains("needs version >=7, but /gen/Qt6Core.pc"), "{error}");
+    }
+
+    fn wanted_one(key: &str, req: &str) -> (ModuleName, SystemDependency) {
+        (
+            key.parse().unwrap(),
+            SystemDependency { version: req.parse().unwrap(), pkg_config: Vec::new() },
+        )
     }
 
     #[test]
