@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fracht_core::brand;
+use fracht_core::lockfile::Lockfile;
 use fracht_core::manifest::ProfileKind;
 use fracht_core::metadata::{self, Input, WorkspaceInput, WorkspaceMetadata};
 use fracht_core::name::PackageName;
@@ -68,6 +69,23 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         context.shell.warn(format!("{error}\n  the output leaves out `dependencies`"));
         None
     });
+    // The lockfile of a workspace holds every member's packages; a member has those of its graph.
+    let lockfile = match (lockfile, &workspace) {
+        (Some(lockfile), Some(_)) => match reached(context, &package, &args.features) {
+            Ok(names) => Some(Lockfile::new(
+                lockfile
+                    .packages
+                    .into_iter()
+                    .filter(|locked| names.contains(&locked.name))
+                    .collect(),
+            )),
+            Err(error) => {
+                context.shell.warn(format!("{error}\n  the output leaves out `dependencies`"));
+                None
+            }
+        },
+        (lockfile, _) => lockfile,
+    };
     let manifest = &package.manifest;
     let features = manifest.features.select(&manifest.package.name, &args.features.selection())?;
     let profile = if args.release { ProfileKind::Release } else { ProfileKind::Dev };
@@ -177,6 +195,24 @@ fn declared_run_env(
             let merged = Merged { value: value.expand(&dir), package: package_name.clone() };
             (name.clone(), merged)
         })
+        .collect())
+}
+
+/// The packages that the graph of a member of a workspace reaches, other
+/// members among them, without the member itself.
+fn reached(
+    context: &Context,
+    package: &Package,
+    features: &FeatureOptions,
+) -> crate::Result<BTreeSet<PackageName>> {
+    let name = package.manifest.package.name.clone();
+    let selection = PackageSelection { packages: vec![name], workspace: false };
+    let scope = Scope::find(context, &selection)?;
+    let graphs = build_session::load_graphs_offline(context, &scope, features)?;
+    Ok(graphs
+        .iter()
+        .flat_map(|graph| graph.nodes.iter().skip(1))
+        .map(|node| node.package.manifest.package.name.clone())
         .collect())
 }
 
