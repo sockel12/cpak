@@ -14,6 +14,6 @@ RUN while read -r _ path; do \
     done < /centos6-gcc.sha256 \
  && sha256sum -c /centos6-gcc.sha256
 
-FROM i386/centos:6@sha256:498c1320b2574fc5bbf897768ffd2c510edf0af3bc4c561aa1836f64845c1c27
+FROM i386/centos:7@sha256:8faead07bd1d5fdd17414a1759eae004da5daa9575a846f4730f44dec0f47843
 COPY --from=packages /rpms /rpms
 RUN rpm -U /rpms/*/i386/Packages/*.rpm && rm -r /rpms
