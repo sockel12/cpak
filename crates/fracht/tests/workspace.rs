@@ -441,3 +441,117 @@ fn new_and_init_in_a_workspace_take_what_the_top_sets() {
         .stderr_has("warning: `gen` is below the workspace in [..] but not one of its members, so commands in it fail");
     assert!(p.read("tools/gen/Fracht.toml").contains("version = \"0.1.0\"\n"));
 }
+
+/// A virtual top with `tables` over `app`, which uses `core` by path, and
+/// the libraries `core` and `text`.
+fn with_libraries(tables: &str, core: &str) -> Project {
+    let top = format!(
+        "[workspace]\nmembers = [\"app\", \"libs/*\"]\n\n\
+         [workspace.package]\nversion = \"0.4.0\"\ncxx-std = \"17\"\n\n{tables}"
+    );
+    let app = "[package]\nname = \"app\"\nversion.workspace = true\ncxx-std.workspace = true\n\n\
+               [dependencies]\ncore = { path = \"../libs/core\" }\n";
+    let core = format!(
+        "[package]\nname = \"core\"\nversion.workspace = true\ncxx-std.workspace = true\n\n{core}"
+    );
+    let builder = project()
+        .file("Fracht.toml", &top)
+        .file("app/Fracht.toml", app)
+        .file("app/include/app/app.hpp", "#pragma once\n")
+        .file("app/src/main.cpp", "int main() {}\n")
+        .file("app/tests/app_test.cpp", "int main() {}\n");
+    let builder = library(builder, "libs/core", "core", &core);
+    library(builder, "libs/text", "text", TEXT).build()
+}
+
+const SHARED_CORE: &str = "[libraries]\nshared = [\"core\"]\n";
+
+#[test]
+fn the_libraries_of_the_top_decide_for_every_member() {
+    let p = with_libraries(SHARED_CORE, "");
+    let gcc = gcc(&p);
+    p.fracht("build").toolchain(&gcc).assert().success().stderr_has("     Linking libcore.so.0.4");
+    let app_lib = p.root().join("build/dev/app/lib");
+    let app_link = gcc.link_of("dev/app/bin/app").args.join(" ");
+    assert!(
+        app_link.contains(&format!(
+            "{}/libcore.so.0.4 -Wl,-rpath,{}",
+            app_lib.display(),
+            app_lib.display()
+        )),
+        "{app_link}"
+    );
+    let own = gcc.link_of("dev/core/lib/libcore.so.0.4").args.join(" ");
+    assert!(own.starts_with("-shared -Wl,-soname,libcore.so.0.4 "), "{own}");
+    let text = gcc.compilation_of("text.cpp");
+    assert!(!text.has("-fPIC"), "the graph of `text` has no shared package");
+
+    for (dir, command) in [(".", "build -p app"), ("app", "build")] {
+        gcc.clear_invocations();
+        std::fs::remove_dir_all(p.root().join("build")).unwrap();
+        p.fracht(command).dir(p.root().join(dir)).toolchain(&gcc).assert().success();
+        let link = gcc.link_of("dev/app/bin/app").args.join(" ");
+        assert_eq!(link, app_link, "{command} in {dir}");
+    }
+    gcc.clear_invocations();
+    p.fracht("build").dir(p.root().join("libs/core")).toolchain(&gcc).assert().success();
+    let own_again = gcc.link_of("dev/core/lib/libcore.so.0.4").args.join(" ");
+    assert_eq!(own_again, own, "in its own directory `core` is the shared root");
+
+    p.fracht("tree -p app")
+        .assert()
+        .success()
+        .stdout_has("└── core 0.4.0 ([..]) shared library: named in `shared` under [libraries]");
+    let app = p.fracht("metadata -p app").assert().success().stdout_json();
+    assert_eq!(app["dependencies"][0]["library"]["kind"], "shared", "{app}");
+    assert!(app["workspace"]["members"].is_array(), "{app}");
+    let core =
+        p.fracht("metadata").dir(p.root().join("libs/core")).assert().success().stdout_json();
+    assert_eq!(core["package"]["library"]["kind"], "shared", "{core}");
+    let file = if cfg!(target_os = "macos") { "libcore.0.4.dylib" } else { "libcore.so.0.4" };
+    assert_eq!(
+        core["package"]["library"]["path"],
+        p.root().join("build/dev/core/lib").join(file).display().to_string(),
+        "{core}"
+    );
+}
+
+#[test]
+fn libraries_of_a_member_and_names_of_no_member_are_warned_about_once() {
+    let p = with_libraries(
+        "[libraries]\nshared = [\"core\", \"text\", \"nosuch\"]\n",
+        "[libraries]\nshared = [\"core\"]\n",
+    );
+    let gcc = gcc(&p);
+    let built = p.fracht("build").toolchain(&gcc).assert().success().stderr_has(
+        "warning: [libraries] of member `core` is ignored: in a workspace only the Fracht.toml at its top sets [libraries]",
+    );
+    let stderr = built.stderr();
+    assert_eq!(
+        stderr.matches("`nosuch` under [libraries] is no package of this build").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("`text` under [libraries]"),
+        "text is a package of its own graph: {stderr}"
+    );
+    assert_eq!(stderr.matches("[libraries] of").count(), 1, "one message for core: {stderr}");
+    assert!(
+        gcc.link_of("dev/text/lib/libtext.so.1").args.join(" ").contains("-soname,libtext.so.1")
+    );
+}
+
+#[test]
+fn a_static_package_in_two_images_names_the_member_and_the_top() {
+    let p = with_libraries(SHARED_CORE, "[dependencies]\ntext = { path = \"../text\" }\n");
+    let manifest = p.read("app/Fracht.toml");
+    p.write("app/Fracht.toml", &format!("{manifest}text = {{ path = \"../libs/text\" }}\n"));
+    let gcc = gcc(&p);
+    p.fracht("build -p app").toolchain(&gcc).assert().failure().stderr_has(&format!(
+        "error: package `text` is a static library that both the programs of `app` and the shared library of `core` would link in, \
+         so its code and its global variables would exist twice in one running program\n  \
+         build `text` as a shared library too: add it to `shared` under [libraries] of {}: shared = [\"core\", \"text\"]",
+        p.root().canonicalize().unwrap().join("Fracht.toml").display()
+    ));
+}
