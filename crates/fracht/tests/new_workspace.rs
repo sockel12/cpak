@@ -19,7 +19,7 @@ fn sorted_files(p: &fracht_testkit::Project, dir: &str) -> Vec<String> {
 #[test]
 fn new_workspace_creates_a_top_and_the_files_of_a_repository_and_nothing_of_a_package() {
     let p = project().build();
-    p.fracht("new --workspace shop")
+    p.fracht("new --workspace shop --cxx-std 17")
         .assert()
         .success()
         .stderr_has("Created workspace in [..]/shop")
@@ -243,7 +243,7 @@ fn init_workspace_lists_the_packages_below_the_directory() {
         .file("docs/readme.txt", "")
         .file(".gitignore", "target\n")
         .build();
-    p.fracht("init --workspace --vcs none")
+    p.fracht("init --workspace --cxx-std 17 --vcs none")
         .assert()
         .success()
         .stderr_has("Created workspace in [..]; added Fracht.toml, .clang-format, .clang-tidy, .gitignore entries /build, /.cache")
@@ -310,7 +310,7 @@ fn init_workspace_skips_a_package_that_has_a_workspace_of_its_own() {
 #[test]
 fn init_workspace_in_a_new_directory_and_with_git() {
     let p = project().build();
-    p.fracht("init --workspace fresh").assert().success();
+    p.fracht("init --workspace fresh --cxx-std 17").assert().success();
     assert_eq!(p.read("fresh/Fracht.toml"), TOP);
     if machine::git().is_some() {
         assert!(p.root().join("fresh/.git").is_dir());
