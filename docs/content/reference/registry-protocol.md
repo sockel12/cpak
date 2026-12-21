@@ -46,7 +46,7 @@ The file holds one JSON object per line, one line per version, in any order. Bla
 |---|---|
 | `name` | Package name: lowercase letters, digits, `-` and `_`; starts with a letter; at most 64 characters. |
 | `vers` | SemVer 2.0 version. |
-| `cxx-std` | Optional. The oldest C++ standard the version needs of the packages that use it: `98`, `11`, `14`, `17`, `20`, `23` or `26`, or `gnu98` … `gnu26` as the package names it. Only the number counts when versions are chosen. Absent for a package without `cxx-std`, and for a library in C whose only C++ is its tests. A version without it fits any standard. |
+| `cxx-std` | Optional. The oldest C++ standard the version needs of the packages that use it: `98`, `11`, `14`, `17`, `20`, `23` or `26`, or `gnu98` … `gnu26` as the package names it. Only the number counts when versions are chosen. Absent for a package without `cxx-std`, and for a library in C whose only C++ is its tests, its `main` or its programs. A version without it fits any standard. |
 | `deps` | Optional. Dependencies, each with `name`, `req` (a version requirement) and optionally `registry`, the configured name of another registry, `optional` (`true` if it is [optional]({{< relref "reference/manifest.md#optional-dependencies" >}})), `features` (the features asked of it) and `default-features` (`false` if its `default` is left off). Each of the last three is written only where it differs from its default: `false`, empty and `true`. Development dependencies are not listed. |
 | `features` | Optional. The package's [`[features]`]({{< relref "reference/manifest.md#features" >}}) table as written, such as `{"default":["tls"],"tls":["dep:openssl","curl/ssl"]}`. |
 | `sha256` | SHA-256 of the archive, 64 lowercase hexadecimal digits. |
