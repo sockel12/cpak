@@ -41,8 +41,13 @@ The server is meant to run behind a reverse proxy, but it holds out on its own a
 | Open connections from one address | 32 | Further connections get 503 with `Retry-After: 1` and `this address already has 32 connections open to the registry; close some and try again`. |
 | Connections waiting for their request to be handled | 128 | Further connections get 503 with `Retry-After: 1` and `the registry is busy with 128 other connections; try again in a moment`. |
 | Requests handled at the same time | 16 | Others wait until one is done. |
+| Upload | 64 MiB | 413. |
+| What an upload unpacks to | 256 MiB, four times the upload limit | 400 and `the archive unpacks to more than 268435456 bytes, four times the 67108864 bytes this registry accepts as an upload; leave out what the package does not need`. |
+| Uploads taken in at the same time | 2 | A third waits up to 30 seconds for a place, then gets 503 with `Retry-After: 30` and `the registry has been taking in 2 other uploads for 30 seconds; try again later`. |
 
 A client that sends its request slowly holds up only itself: the request is read in full before one of the 16 threads that handle requests takes it.
+
+The server checks an upload in memory, so the last three limits bound what uploads cost: about 640 MiB at most, whatever the number of clients.
 
 Put a reverse proxy in front for what the server does not do:
 

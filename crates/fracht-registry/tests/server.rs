@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -595,4 +595,63 @@ fn one_address_cannot_take_every_connection() {
         assert!(started.elapsed() < Duration::from_secs(5), "{reply}");
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn archive_that_unpacks_to_much_more_than_the_upload_limit_is_refused() {
+    let limit = 64 * 1024;
+    let server = TestServer::start_with(|config| config.max_upload_bytes = limit);
+    let file = |path: &str, contents: Vec<u8>| archive::Entry {
+        path: path.to_owned(),
+        contents,
+        executable: false,
+    };
+    let archive = archive::pack(&[
+        file("Fracht.toml", support::manifest("demo", "1.0.0", "").into_bytes()),
+        file("data/zeros.bin", vec![0; 4 * limit as usize]),
+    ])
+    .unwrap();
+    assert!((archive.len() as u64) < limit);
+
+    let reply = server.client.publish("demo", "1.0.0", &archive);
+    assert_eq!(reply.status, 400, "{}", reply.text());
+    assert_eq!(
+        reply.text(),
+        format!(
+            "the archive unpacks to more than {} bytes, four times the {limit} bytes this \
+             registry accepts as an upload; leave out what the package does not need\n",
+            4 * limit
+        )
+    );
+    assert_eq!(server.client.get("/index/de/mo/demo", None).status, 404);
+}
+
+#[test]
+fn only_two_uploads_are_taken_in_at_a_time() {
+    let server = TestServer::start();
+    let archive = package("demo", "1.0.0", "");
+    let head = format!(
+        "PUT /api/v1/packages/other/1.0.0 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n\
+         Content-Length: 1000\r\n\r\n"
+    );
+    let unfinished: Vec<TcpStream> = (0..2)
+        .map(|_| {
+            let mut stream = TcpStream::connect(server.addr).unwrap();
+            stream.write_all(head.as_bytes()).unwrap();
+            stream
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(300));
+
+    let (done, outcome) = mpsc::channel();
+    let addr = server.addr;
+    let third = thread::spawn(move || {
+        let status = Client::new(addr).publish("demo", "1.0.0", &archive).status;
+        done.send(status).unwrap();
+    });
+    assert!(outcome.recv_timeout(Duration::from_millis(500)).is_err(), "answered at once");
+
+    drop(unfinished);
+    assert_eq!(outcome.recv_timeout(Duration::from_secs(10)).unwrap(), 201);
+    third.join().unwrap();
 }
