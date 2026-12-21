@@ -28,10 +28,12 @@ use crate::bins;
 mod clang_tools;
 mod cmake;
 mod conan;
+mod generator;
 
 pub use clang_tools::{ClangTools, ToolsIdentity, clang_tools};
 pub use cmake::{CMake, CMakeIdentity, cmake};
 pub use conan::{Conan, ConanIdentity, conan};
+pub use generator::{Generator, GeneratorIdentity, generator};
 
 /// The environment variable that names the "linked" programs that fail.
 pub const FAILING_PROGRAMS: &str = "FAKECC_FAILING_PROGRAMS";
@@ -635,7 +637,8 @@ pub fn main() -> ExitCode {
 
     let other_tool = clang_tools::run(dir, &program, &args)
         .or_else(|| cmake::run(dir, &program, &args))
-        .or_else(|| conan::run(dir, &program, &args));
+        .or_else(|| conan::run(dir, &program, &args))
+        .or_else(|| generator::run(dir, &program, &args));
     if let Some(exit_code) = other_tool {
         return exit_code;
     }

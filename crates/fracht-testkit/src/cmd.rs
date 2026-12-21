@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::fakecc::{CMake, ClangTools, Conan, Toolchain};
+use crate::fakecc::{CMake, ClangTools, Conan, Generator, Toolchain};
 use crate::pattern;
 
 pub struct Cmd {
@@ -62,6 +62,14 @@ impl Cmd {
     pub fn on_path_only(self, toolchains: &[&Toolchain]) -> Self {
         let dirs = toolchains.iter().map(|toolchain| toolchain.dir().to_owned());
         self.env("PATH", std::env::join_paths(dirs).expect("join PATH"))
+    }
+
+    /// Puts the directories of these generators first in `PATH`, before the system's.
+    pub fn generators(self, generators: &[&Generator]) -> Self {
+        let dirs = generators.iter().map(|generator| generator.dir().to_owned());
+        let path = std::env::join_paths(dirs.chain(["/usr/bin".into(), "/bin".into()]))
+            .expect("join PATH");
+        self.env("PATH", path)
     }
 
     pub fn cmake(self, cmake: &CMake) -> Self {
