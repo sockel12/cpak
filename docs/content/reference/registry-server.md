@@ -29,7 +29,26 @@ serving `/var/lib/fracht-registry` on 127.0.0.1:8080 as https://registry.example
 
 The environment variable `FRACHT_REGISTRY_TOKEN` adds one more token. A token is printable ASCII without spaces. Without any token, the server starts and prints `no token is configured: publishing is disabled`. It answers every API request with 401.
 
-The server speaks plain HTTP/1.1 and closes the connection after every request. For TLS, keep-alive and rate limits, put a reverse proxy in front. Uploads are limited to 64 MiB and need a `Content-Length` header, so the proxy must not use chunked uploads.
+The server speaks plain HTTP/1.1 and closes the connection after every request. Uploads are limited to 64 MiB and need a `Content-Length` header, so a proxy in front must not use chunked uploads.
+
+## Limits
+
+The server is meant to run behind a reverse proxy, but it holds out on its own against single clients that are slow or greedy:
+
+| Limit | Value | When it is reached |
+|---|---|---|
+| Request line and headers | 16 KiB, within 5 seconds in total | The connection is closed, or answered with 431 when the head is too large. |
+| Open connections from one address | 32 | Further connections get 503 with `Retry-After: 1` and `this address already has 32 connections open to the registry; close some and try again`. |
+| Connections waiting for their request to be handled | 128 | Further connections get 503 with `Retry-After: 1` and `the registry is busy with 128 other connections; try again in a moment`. |
+| Requests handled at the same time | 16 | Others wait until one is done. |
+
+A client that sends its request slowly holds up only itself: the request is read in full before one of the 16 threads that handle requests takes it.
+
+Put a reverse proxy in front for what the server does not do:
+
+- TLS and keep-alive.
+- Many clients at once. Clients from many addresses can still fill the 128 places, and a client that downloads a large archive slowly holds one of the 16 threads for up to 10 minutes. A proxy that buffers requests and responses, as nginx does by default, and limits the rate per client takes both off the server.
+- Behind a proxy, every connection comes from the proxy's address, so the limit of 32 per address applies to the proxy as a whole. Let it open no more than 32 connections to the server, with `max_conns=32` in nginx, for example.
 
 ## Data directory
 

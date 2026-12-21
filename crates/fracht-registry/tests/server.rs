@@ -7,13 +7,15 @@ mod support;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fracht_core::archive;
 use fracht_core::checksum::Sha256;
 use fracht_core::index::{IndexEntry, RegistryConfig, parse_index};
+use fracht_registry::server::{CONNECTIONS_PER_ADDRESS, WORKERS};
 use fracht_registry::{ServerConfig, ServerHandle, serve};
 use support::{Client, TOKEN, TempDir, package, raw};
 
@@ -486,4 +488,111 @@ fn stopped_server_no_longer_accepts_connections() {
 
     assert!(TcpStream::connect(addr).is_err());
     assert!(root.path().join("data/index/config.json").is_file());
+}
+
+/// Opens connections that send a request line and then one header line
+/// every 100 ms, like a client that means to hold the server up.
+struct Trickle {
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Trickle {
+    fn start(addr: SocketAddr, connections: usize) -> Self {
+        let mut streams: Vec<TcpStream> = (0..connections)
+            .map(|_| {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                stream.write_all(b"GET /index/config.json HTTP/1.1\r\n").unwrap();
+                stream
+            })
+            .collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = thread::spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                while !stop.load(Ordering::Relaxed) {
+                    for stream in &mut streams {
+                        let _ = stream.write_all(b"X-Slow: y\r\n");
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        // Long enough for the server to have taken every connection in.
+        thread::sleep(Duration::from_millis(300));
+        Self { stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Trickle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn clients_that_send_their_request_slowly_do_not_hold_up_the_others() {
+    let server = TestServer::start();
+    let _slow = Trickle::start(server.addr, WORKERS);
+
+    let started = Instant::now();
+    let reply = server.client.get("/index/config.json", None);
+    assert_eq!(reply.status, 200);
+    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+}
+
+#[test]
+fn request_head_that_takes_longer_than_its_time_is_cut_off() {
+    let server = TestServer::start_with(|config| config.head_timeout = Duration::from_millis(500));
+    let mut stream = TcpStream::connect(server.addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let started = Instant::now();
+
+    let mut writer = stream.try_clone().unwrap();
+    writer.write_all(b"GET /index/config.json HTTP/1.1\r\n").unwrap();
+    let trickle = thread::spawn(move || {
+        while writer.write_all(b"X-Slow: y\r\n").is_ok() {
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+
+    let elapsed = started.elapsed();
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+    drop(stream);
+    trickle.join().unwrap();
+}
+
+#[test]
+fn one_address_cannot_take_every_connection() {
+    let server = TestServer::start();
+    let idle: Vec<TcpStream> =
+        (0..CONNECTIONS_PER_ADDRESS).map(|_| TcpStream::connect(server.addr).unwrap()).collect();
+
+    let refused = raw(server.addr, b"");
+    assert!(refused.starts_with("HTTP/1.1 503 "), "{refused}");
+    assert!(refused.contains("\r\nRetry-After: 1\r\n"), "{refused}");
+    assert!(
+        refused.ends_with(&format!(
+            "this address already has {CONNECTIONS_PER_ADDRESS} connections open to the registry; \
+             close some and try again\n"
+        )),
+        "{refused}"
+    );
+
+    drop(idle);
+    let started = Instant::now();
+    loop {
+        let reply = raw(server.addr, b"GET /index/config.json HTTP/1.1\r\nHost: x\r\n\r\n");
+        if reply.starts_with("HTTP/1.1 200 ") {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "{reply}");
+        thread::sleep(Duration::from_millis(50));
+    }
 }

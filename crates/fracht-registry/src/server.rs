@@ -2,25 +2,30 @@
 //! connection carries one request, so a worker is never parked on an idle
 //! keep-alive connection; put a reverse proxy in front for TLS and connection reuse.
 
+use std::borrow::Borrow;
+use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::config::ServerConfig;
-use crate::http::{self, Method, Response};
+use crate::http::{self, Method, RequestHead, Response};
 use crate::registry::{OpenError, Registry};
 
-const WORKERS: usize = 16;
-/// Connections waiting for a worker; beyond this the kernel's backlog fills up.
-const QUEUED_CONNECTIONS: usize = 64;
+/// Threads that answer requests whose head has arrived in full.
+pub const WORKERS: usize = 16;
+/// Connections not yet taken by a worker. Each reads its request head on a
+/// thread of its own, so a client that sends slowly holds up only itself.
+pub const WAITING_CONNECTIONS: usize = 128;
+/// Open connections from one address, so that one client cannot take all
+/// the places above.
+pub const CONNECTIONS_PER_ADDRESS: usize = 32;
+const HEAD_READER_STACK: usize = 256 * 1024;
 
-/// For the whole request line and headers, so a client that trickles bytes
-/// cannot hold a worker for long before it has authenticated.
-const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(600);
 /// For a single read or write within the limits above.
@@ -45,16 +50,25 @@ pub struct ServerHandle {
     threads: Vec<JoinHandle<()>>,
 }
 
+/// A connection whose request head has arrived.
+struct Request {
+    reader: BufReader<Timed<TcpStream>>,
+    head: RequestHead,
+    ticket: Ticket,
+}
+
 /// Starts serving on `listener` and returns at once. Bind to port 0 and ask
 /// the handle for the address to run on a free port.
 pub fn serve(listener: TcpListener, config: &ServerConfig) -> Result<ServerHandle, ServeError> {
     let registry = Arc::new(Registry::open(config)?);
     let addr = listener.local_addr().map_err(ServeError::Listener)?;
     let stopping = Arc::new(AtomicBool::new(false));
-    let (connections, queue) = mpsc::sync_channel::<TcpStream>(QUEUED_CONNECTIONS);
+    let (requests, queue) = mpsc::sync_channel::<Request>(0);
     let queue = Arc::new(Mutex::new(queue));
+    let admission = Arc::new(Admission::new(WAITING_CONNECTIONS, CONNECTIONS_PER_ADDRESS));
+    let head_timeout = config.head_timeout;
 
-    // If a thread fails to start, returning drops `connections`, which ends
+    // If a thread fails to start, returning drops `requests`, which ends
     // the workers started so far.
     let mut threads = Vec::with_capacity(WORKERS + 1);
     for number in 0..WORKERS {
@@ -73,11 +87,7 @@ pub fn serve(listener: TcpListener, config: &ServerConfig) -> Result<ServerHandl
                     break;
                 }
                 match connection {
-                    Ok(connection) => {
-                        if connections.send(connection).is_err() {
-                            break;
-                        }
-                    }
+                    Ok(connection) => admit(connection, &admission, &requests, head_timeout),
                     // Typically the process is out of file descriptors; spinning would not help.
                     Err(_) => thread::sleep(Duration::from_millis(50)),
                 }
@@ -87,6 +97,62 @@ pub fn serve(listener: TcpListener, config: &ServerConfig) -> Result<ServerHandl
     threads.push(acceptor.map_err(ServeError::Thread)?);
 
     Ok(ServerHandle { addr, stopping, threads })
+}
+
+fn admit(
+    connection: TcpStream,
+    admission: &Arc<Admission>,
+    requests: &SyncSender<Request>,
+    head_timeout: Duration,
+) {
+    let Ok(peer) = connection.peer_addr() else { return };
+    match admission.admit(peer.ip().to_canonical()) {
+        Ok(ticket) => {
+            let requests = requests.clone();
+            // Should the thread not start, the connection is closed with the closure.
+            let _ = thread::Builder::new()
+                .name("request-head".to_owned())
+                .stack_size(HEAD_READER_STACK)
+                .spawn(move || read_request(connection, ticket, head_timeout, &requests));
+        }
+        Err(refusal) => refuse(&connection, &refusal),
+    }
+}
+
+/// Answers without waiting for the request, which may never come. The
+/// answer fits into the socket's buffer, so the acceptor does not wait either.
+fn refuse(mut connection: &TcpStream, refusal: &Refusal) {
+    let mut answer = Vec::new();
+    let response = Response::text(503, refusal.to_string()).with_header("Retry-After", "1");
+    if http::write_response(&mut answer, response, true).is_ok()
+        && connection.set_nonblocking(true).is_ok()
+    {
+        let _ = connection.write(&answer);
+        let _ = connection.shutdown(Shutdown::Write);
+    }
+}
+
+fn read_request(
+    stream: TcpStream,
+    ticket: Ticket,
+    head_timeout: Duration,
+    requests: &SyncSender<Request>,
+) {
+    let mut reader = BufReader::new(Timed::new(stream, head_timeout));
+    match http::read_head(&mut reader) {
+        Ok(head) => {
+            let _ = requests.send(Request { reader, head, ticket });
+        }
+        Err(error) => {
+            if let Some(response) = error.response() {
+                let stream = &reader.get_ref().stream;
+                // A failure means the client went away; there is nobody left to tell.
+                if respond(stream, response, true).is_ok() {
+                    let _ = linger(stream);
+                }
+            }
+        }
+    }
 }
 
 impl ServerHandle {
@@ -129,40 +195,26 @@ impl Drop for ServerHandle {
     }
 }
 
-fn work(queue: &Mutex<Receiver<TcpStream>>, registry: &Registry) {
+fn work(queue: &Mutex<Receiver<Request>>, registry: &Registry) {
     loop {
-        let connection = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        match connection {
-            Ok(connection) => {
+        let request = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        match request {
+            Ok(mut request) => {
+                request.ticket.taken();
                 // A failure means the client went away; there is nobody left to tell.
-                let _ = exchange(&connection, registry);
+                let _ = exchange(request, registry);
             }
             Err(_) => return,
         }
     }
 }
 
-fn exchange(stream: &TcpStream, registry: &Registry) -> io::Result<()> {
-    stream.set_write_timeout(Some(STALL_TIMEOUT))?;
-    let mut reader = BufReader::new(Timed::new(stream, HEAD_TIMEOUT));
-
-    let head = match http::read_head(&mut reader) {
-        Ok(head) => head,
-        Err(error) => {
-            return match error.response() {
-                Some(response) => {
-                    respond(stream, response, true)?;
-                    linger(stream)
-                }
-                None => Ok(()),
-            };
-        }
-    };
-
+fn exchange(request: Request, registry: &Registry) -> io::Result<()> {
+    let Request { mut reader, head, ticket: _open } = request;
+    reader.get_ref().stream.set_write_timeout(Some(STALL_TIMEOUT))?;
     reader.get_mut().deadline = Instant::now() + UPLOAD_TIMEOUT;
     let mut body = RequestBody {
         source: &mut reader,
-        stream,
         remaining: head.content_length.unwrap_or(0),
         awaiting_continue: head.expects_continue,
     };
@@ -173,6 +225,7 @@ fn exchange(stream: &TcpStream, registry: &Registry) -> io::Result<()> {
         let _ = writeln!(io::stderr(), "error: {failure}");
     }
 
+    let stream = &reader.get_ref().stream;
     respond(stream, response, head.method != Method::Head)?;
     if unread { linger(stream) } else { Ok(()) }
 }
@@ -195,14 +248,15 @@ fn linger(stream: &TcpStream) -> io::Result<()> {
 }
 
 /// Reads and writes that fail once a deadline has passed, however slowly
-/// the peer keeps the connection alive.
-struct Timed<'a> {
-    stream: &'a TcpStream,
+/// the peer keeps the connection alive: the time left is checked before
+/// every read, not granted anew to each.
+struct Timed<S> {
+    stream: S,
     deadline: Instant,
 }
 
-impl<'a> Timed<'a> {
-    fn new(stream: &'a TcpStream, limit: Duration) -> Self {
+impl<S> Timed<S> {
+    fn new(stream: S, limit: Duration) -> Self {
         Self { stream, deadline: Instant::now() + limit }
     }
 
@@ -216,42 +270,43 @@ impl<'a> Timed<'a> {
     }
 }
 
-impl Read for Timed<'_> {
+impl<S: Borrow<TcpStream>> Read for Timed<S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.time_left()?))?;
-        self.stream.read(buffer)
+        let mut stream = self.stream.borrow();
+        stream.set_read_timeout(Some(self.time_left()?))?;
+        stream.read(buffer)
     }
 }
 
-impl Write for Timed<'_> {
+impl<S: Borrow<TcpStream>> Write for Timed<S> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.time_left()?))?;
-        self.stream.write(buffer)
+        let mut stream = self.stream.borrow();
+        stream.set_write_timeout(Some(self.time_left()?))?;
+        stream.write(buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
+        self.stream.borrow().flush()
     }
 }
 
 /// The `Content-Length` bytes that follow the request head.
-struct RequestBody<'a, R> {
-    source: &'a mut R,
-    stream: &'a TcpStream,
+struct RequestBody<'a> {
+    source: &'a mut BufReader<Timed<TcpStream>>,
     remaining: u64,
     /// The client holds the body back until it is told to go ahead, which
     /// happens only once the registry wants the body.
     awaiting_continue: bool,
 }
 
-impl<R: Read> Read for RequestBody<'_, R> {
+impl Read for RequestBody<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.remaining == 0 || buffer.is_empty() {
             return Ok(0);
         }
         if self.awaiting_continue {
             self.awaiting_continue = false;
-            self.stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+            (&self.source.get_ref().stream).write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
         }
         let wanted = usize::try_from(self.remaining).map_or(buffer.len(), |n| n.min(buffer.len()));
         let read = self.source.read(&mut buffer[..wanted])?;
@@ -260,5 +315,123 @@ impl<R: Read> Read for RequestBody<'_, R> {
         }
         self.remaining -= read as u64;
         Ok(read)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+enum Refusal {
+    #[error("the registry is busy with {0} other connections; try again in a moment")]
+    Busy(usize),
+    #[error(
+        "this address already has {0} connections open to the registry; close some and try again"
+    )]
+    AddressBusy(usize),
+}
+
+/// Counts open connections, so that new ones can be refused before they
+/// take a thread.
+struct Admission {
+    max_waiting: usize,
+    max_per_address: usize,
+    counts: Mutex<Counts>,
+}
+
+#[derive(Default)]
+struct Counts {
+    waiting: usize,
+    open: HashMap<IpAddr, usize>,
+}
+
+/// One admitted connection; dropping it gives its places back.
+struct Ticket {
+    admission: Arc<Admission>,
+    peer: IpAddr,
+    waiting: bool,
+}
+
+impl Admission {
+    fn new(max_waiting: usize, max_per_address: usize) -> Self {
+        Self { max_waiting, max_per_address, counts: Mutex::default() }
+    }
+
+    fn counts(&self) -> std::sync::MutexGuard<'_, Counts> {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn admit(self: &Arc<Self>, peer: IpAddr) -> Result<Ticket, Refusal> {
+        let mut counts = self.counts();
+        if counts.waiting >= self.max_waiting {
+            return Err(Refusal::Busy(self.max_waiting));
+        }
+        let open = counts.open.entry(peer).or_default();
+        if *open >= self.max_per_address {
+            return Err(Refusal::AddressBusy(self.max_per_address));
+        }
+        *open += 1;
+        counts.waiting += 1;
+        Ok(Ticket { admission: Arc::clone(self), peer, waiting: true })
+    }
+}
+
+impl Ticket {
+    /// A worker has the connection now.
+    fn taken(&mut self) {
+        if std::mem::replace(&mut self.waiting, false) {
+            self.admission.counts().waiting -= 1;
+        }
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut counts = self.admission.counts();
+        if self.waiting {
+            counts.waiting -= 1;
+        }
+        if let Some(open) = counts.open.get_mut(&self.peer) {
+            *open -= 1;
+            if *open == 0 {
+                counts.open.remove(&self.peer);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(last: u8) -> IpAddr {
+        Ipv4Addr::new(192, 0, 2, last).into()
+    }
+
+    #[test]
+    fn one_address_gets_only_its_share_of_connections() {
+        let admission = Arc::new(Admission::new(10, 2));
+        let first = admission.admit(peer(1)).unwrap();
+        let _second = admission.admit(peer(1)).unwrap();
+        assert_eq!(admission.admit(peer(1)).err(), Some(Refusal::AddressBusy(2)));
+        let other = admission.admit(peer(2)).unwrap();
+
+        drop(first);
+        assert!(admission.admit(peer(1)).is_ok());
+        drop(other);
+        assert!(!admission.counts().open.contains_key(&peer(2)));
+    }
+
+    #[test]
+    fn connections_a_worker_took_no_longer_count_as_waiting() {
+        let admission = Arc::new(Admission::new(2, 10));
+        let mut first = admission.admit(peer(1)).unwrap();
+        let _second = admission.admit(peer(2)).unwrap();
+        assert_eq!(admission.admit(peer(3)).err(), Some(Refusal::Busy(2)));
+
+        first.taken();
+        first.taken();
+        let third = admission.admit(peer(3)).unwrap();
+        drop(first);
+        drop(third);
+        let counts = admission.counts();
+        assert_eq!((counts.waiting, counts.open.len()), (1, 1));
     }
 }

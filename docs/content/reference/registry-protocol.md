@@ -119,7 +119,7 @@ The host decides what is guaranteed. If it honors `If-Match` and `If-None-Match:
 
 The registry URL in `config.toml` is therefore `{base-url}/index/`. `HEAD` works like `GET`. Paths are matched exactly: a wrong layout, `..`, an encoded `/` or a file name that does not agree with the name and version is a 404. Reads need no token unless the server runs with `--require-token-for-reads`, which makes them answer 401 too. The token check comes before the path is looked at, so a client without a token learns nothing about what exists.
 
-Other answers: 431 for a request line and headers larger than 16 KiB, 400 for a malformed request, 501 for `Transfer-Encoding`, 505 for anything but HTTP/1.0 and 1.1.
+Other answers: 431 for a request line and headers larger than 16 KiB, 400 for a malformed request, 501 for `Transfer-Encoding`, 505 for anything but HTTP/1.0 and 1.1, and 503 with `Retry-After` when the server has too many connections open (see its [limits]({{< relref "reference/registry-server.md#limits" >}})). A request line and headers that take longer than 5 seconds to arrive get no answer; the connection is closed.
 
 ## Authentication
 
