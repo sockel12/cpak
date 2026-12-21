@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::layout::{self, AngleInclude, LayoutError, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError, Table};
+use fracht_core::path::RelativePath;
 use fracht_core::placeholder::{Expandable, Facts};
 use fracht_core::plan::{CMakeBuild, Unit};
 use fracht_core::target::CfgFacts;
@@ -163,7 +164,12 @@ impl Package {
         let tables: Vec<_> = manifest.target.iter().collect();
         let conditional = tables.iter().flat_map(|table| &table.build.sources);
         let needs_files = conditional.clone().next().is_some()
-            || manifest.build.sources.iter().flatten().any(|entry| layout::is_pattern(entry));
+            || manifest
+                .build
+                .sources
+                .iter()
+                .flatten()
+                .any(|entry| layout::is_pattern(entry.as_str()));
         // The `build/` of a package fracht does not download holds what fracht wrote.
         let skipped: &[&str] = if manifest.source.is_none() { &[layout::BUILD_DIR] } else { &[] };
         let files =
@@ -173,17 +179,17 @@ impl Package {
         }
         for table in &tables {
             let unmatched = table.build.sources.iter().find(|entry| {
-                if layout::is_pattern(entry) {
+                if layout::is_pattern(entry.as_str()) {
                     layout::select(std::slice::from_ref(entry), &files).is_empty()
                 } else {
-                    !files.contains(entry)
+                    !files.iter().any(|file| file == entry.as_str())
                 }
             });
             if let Some(entry) = unmatched {
                 return Err(PackageError::UnmatchedConditionalSource {
                     cfg: table.cfg.to_string(),
                     name: name(),
-                    entry: entry.clone(),
+                    entry: entry.as_str().to_owned(),
                     root: self.source_root.clone(),
                 });
             }
@@ -321,24 +327,32 @@ impl Package {
     pub fn unit(&self) -> Unit {
         let build = &self.manifest.build;
         // Collecting the components drops the `.` of an entry that names the root itself.
-        let below_root = |dir: &String| self.source_root.join(dir).components().collect();
-        let dirs = |dirs: &[String]| dirs.iter().map(below_root).collect::<Vec<PathBuf>>();
+        let below_root = |dir: &str| self.source_root.join(dir).components().collect();
+        let dirs = |dirs: &[RelativePath]| {
+            dirs.iter().map(|dir| below_root(dir.as_str())).collect::<Vec<PathBuf>>()
+        };
         let fixed = self.manifest.uses_fixed_layout();
         let exports = &self.manifest.exports;
-        let default_include = || vec![layout::INCLUDE_DIR.to_owned()];
+        let default_include = || vec![RelativePath::include_dir()];
         let lists = self.cmake_source_dir().join(cmake::LISTS_FILE);
         let cmake_lists = lists.strip_prefix(&self.source_root).unwrap_or(&lists);
         let cmake = self.is_built_by_cmake().then(|| CMakeBuild {
             source_dir: self.cmake_source_dir(),
             options: build.cmake.options.clone().into_iter().collect(),
-            libs: exports.libs.clone(),
-            include_dirs: exports.include_dirs.clone().unwrap_or_else(default_include),
+            libs: exports.libs.iter().map(|lib| lib.as_str().to_owned()).collect(),
+            include_dirs: exports
+                .include_dirs
+                .clone()
+                .unwrap_or_else(default_include)
+                .iter()
+                .map(|dir| dir.as_str().to_owned())
+                .collect(),
             inputs: vec![cmake_lists.to_string_lossy().into_owned()],
         });
         let (include_dirs, private_include_dirs) = if cmake.is_some() {
             (Vec::new(), Vec::new())
         } else if fixed {
-            (dirs(&[layout::INCLUDE_DIR.to_owned()]), dirs(&[layout::SOURCE_DIR.to_owned()]))
+            (vec![below_root(layout::INCLUDE_DIR)], vec![below_root(layout::SOURCE_DIR)])
         } else {
             let public = build.include_dirs.clone().unwrap_or_else(default_include);
             (dirs(&public), dirs(&build.private_include_dirs))

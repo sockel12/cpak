@@ -125,6 +125,48 @@ impl TryFrom<String> for SystemLib {
     }
 }
 
+/// A library that a CMake build installs, as `[exports] libs` names it:
+/// `greet` for `libgreet.a` in the install prefix.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct LibName(String);
+
+impl LibName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<&str> for LibName {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl TryFrom<String> for LibName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let problem = if name.is_empty() {
+            "is empty"
+        } else if name.chars().any(char::is_whitespace) {
+            "contains whitespace"
+        } else if name.starts_with('-') {
+            "starts with `-`"
+        } else if name.contains(['/', '\\']) {
+            "contains a path separator"
+        } else if name.contains("..") {
+            "contains `..`"
+        } else {
+            return Ok(Self(name));
+        };
+        Err(format!(
+            "the entry {name:?} of `exports.libs` {problem}; it takes the names of the libraries \
+             that the CMake build installs, such as \"greet\" for libgreet.a"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +199,32 @@ mod tests {
     fn identifier_is_valid_in_cxx() {
         let name: PackageName = "yaml-cpp".parse().unwrap();
         assert_eq!(name.identifier(), "yaml_cpp");
+    }
+
+    #[test]
+    fn libs_are_library_names_and_neither_paths_nor_options() {
+        for (entry, problem) in [
+            ("", "is empty"),
+            ("-Wl,--wrap=x", "starts with `-`"),
+            ("../../lib/evil", "contains a path separator"),
+            ("a\\b", "contains a path separator"),
+            ("a..b", "contains `..`"),
+            ("lib greet", "contains whitespace"),
+        ] {
+            for table in ["[exports]", "[target.'cfg(unix)'.exports]"] {
+                let toml = format!("{table}\nlibs = [\"greet\", {entry:?}]\n");
+                let error = parse_with(&toml).unwrap_err().to_string();
+                let expected = format!("the entry {entry:?} of `exports.libs` {problem}");
+                assert!(error.contains(&expected), "{error}");
+                assert!(error.contains("line 6"), "{error}");
+            }
+        }
+        let manifest = parse_with(
+            "[build]\nsystem = \"cmake\"\n[exports]\nlibs = [\"greet\", \"stdc++fs\"]\n",
+        )
+        .unwrap();
+        let libs: Vec<&str> = manifest.exports.libs.iter().map(LibName::as_str).collect();
+        assert_eq!(libs, ["greet", "stdc++fs"]);
     }
 
     #[test]

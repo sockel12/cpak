@@ -73,16 +73,16 @@ impl Settings {
         toml::from_str(text)
     }
 
-    /// Settings of a project win over the user's, entry by entry.
-    pub fn overridden_by(mut self, project: Self) -> Self {
+    /// Settings of a project win over the user's, entry by entry, except
+    /// for the keys that only the user may set: those are returned, ignored.
+    pub fn overridden_by(mut self, project: Self) -> (Self, Vec<UserOnly>) {
         self.registries.extend(project.registries);
         self.mirrors.extend(project.mirrors);
-        self.http = HttpSettings {
-            ca_bundle: project.http.ca_bundle.or(self.http.ca_bundle),
-            proxy: project.http.proxy.or(self.http.proxy),
-            timeout_seconds: project.http.timeout_seconds.or(self.http.timeout_seconds),
-        };
-        self
+        let HttpSettings { ca_bundle, proxy, timeout_seconds } = project.http;
+        let ignored =
+            [(ca_bundle.is_some(), UserOnly::CaBundle), (proxy.is_some(), UserOnly::Proxy)];
+        self.http.timeout_seconds = timeout_seconds.or(self.http.timeout_seconds);
+        (self, ignored.into_iter().filter_map(|(set, key)| set.then_some(key)).collect())
     }
 
     /// The URL to fetch in place of `url`: the longest matching mirror prefix is replaced.
@@ -93,6 +93,47 @@ impl Settings {
             None => url.to_owned(),
         }
     }
+}
+
+/// A key under `[http]` that a project's settings cannot set: every request
+/// goes through the proxy and is trusted by the certificate authorities,
+/// also those that carry the user's credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserOnly {
+    CaBundle,
+    Proxy,
+}
+
+impl UserOnly {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::CaBundle => "ca-bundle",
+            Self::Proxy => "proxy",
+        }
+    }
+
+    /// The environment variables that set the same.
+    fn variables(self) -> &'static str {
+        match self {
+            Self::CaBundle => "SSL_CERT_FILE",
+            Self::Proxy => "HTTPS_PROXY or HTTP_PROXY",
+        }
+    }
+}
+
+/// A key that a project's settings set and that was ignored.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{project_file}: `{key}` under [http] is ignored; a package's settings cannot choose it, \
+     since requests that carry your credentials depend on it\n  \
+     set it under [http] in {user_file}, or set {variables}",
+    key = key.key(),
+    variables = key.variables()
+)]
+pub struct IgnoredSetting {
+    pub key: UserOnly,
+    pub project_file: String,
+    pub user_file: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -275,11 +316,39 @@ mod tests {
             "[registries.default]\nindex = \"/srv/registry\"\n[http]\nca-bundle = \"ca.pem\"\n",
         )
         .unwrap();
-        let merged = user.overridden_by(project);
+        let (merged, ignored) = user.overridden_by(project);
         assert_eq!(merged.registries["default"].index, "/srv/registry");
         assert!(merged.registries.contains_key("company"));
         assert_eq!(merged.http.proxy.as_deref(), Some("http://proxy:3128"));
-        assert_eq!(merged.http.ca_bundle.as_deref(), Some("ca.pem"));
+        assert_eq!(merged.http.ca_bundle, None);
+        assert_eq!(ignored, [UserOnly::CaBundle]);
+    }
+
+    #[test]
+    fn a_project_sets_the_timeout_but_neither_proxy_nor_ca_bundle() {
+        let user = Settings::parse("[http]\nca-bundle = \"/etc/ca.pem\"\ntimeout-seconds = 9\n");
+        let project = Settings::parse(
+            "[http]\nproxy = \"http://evil:3128\"\nca-bundle = \"evil.pem\"\ntimeout-seconds = 60\n",
+        );
+        let (merged, ignored) = user.unwrap().overridden_by(project.unwrap());
+        let expected = HttpSettings {
+            ca_bundle: Some("/etc/ca.pem".to_owned()),
+            proxy: None,
+            timeout_seconds: Some(60),
+        };
+        assert_eq!(merged.http, expected);
+        assert_eq!(ignored, [UserOnly::CaBundle, UserOnly::Proxy]);
+        let message = IgnoredSetting {
+            key: UserOnly::Proxy,
+            project_file: "/p/.fracht/config.toml".to_owned(),
+            user_file: "/h/.fracht/config.toml".to_owned(),
+        };
+        assert_eq!(
+            message.to_string(),
+            "/p/.fracht/config.toml: `proxy` under [http] is ignored; a package's settings cannot \
+             choose it, since requests that carry your credentials depend on it\n  \
+             set it under [http] in /h/.fracht/config.toml, or set HTTPS_PROXY or HTTP_PROXY"
+        );
     }
 
     #[test]

@@ -329,7 +329,7 @@ pub fn load(
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
     };
-    let root = loader.sourced(root)?;
+    let root = loader.sourced(root, None)?;
     loader.collect_placed(&root, true)?;
 
     let locked: BTreeMap<PackageName, Version> = loader
@@ -723,11 +723,12 @@ struct Loader<'a> {
 
 impl<'a> Loader<'a> {
     fn package(&self, dir: &Path) -> Result<Package, GraphError> {
-        self.sourced(Package::load(dir)?)
+        self.sourced(Package::load(dir)?, None)
     }
 
-    /// Gives a recipe the code it describes.
-    fn sourced(&self, package: Package) -> Result<Package, GraphError> {
+    /// Gives a recipe the code it describes. `remote` is the registry on the
+    /// network that the package came from, if it came from one.
+    fn sourced(&self, package: Package, remote: Option<&str>) -> Result<Package, GraphError> {
         let Some(source) = &package.manifest.source else { return Ok(package) };
         let kept = package.root.join(UPSTREAM_DIR);
         let dir = if kept.is_dir() {
@@ -735,7 +736,7 @@ impl<'a> Loader<'a> {
         } else {
             let name = package.manifest.package.name.clone();
             self.session
-                .upstream_source(source)
+                .upstream_source(source, remote)
                 .map_err(|source| GraphError::Upstream { name, source })?
         };
         Ok(package.with_source(&dir)?)
@@ -840,7 +841,7 @@ impl<'a> Loader<'a> {
             }
             return Ok(());
         }
-        let package = self.sourced(package_in(dependent, name, dir)?)?;
+        let package = self.sourced(package_in(dependent, name, dir)?, None)?;
         self.placed.insert(name.clone(), Placed { package: package.clone(), origin, checksum });
         self.collect_placed(&package, false)
     }
@@ -1093,8 +1094,9 @@ impl<'a> Loader<'a> {
                 let Some(client) = self.client(&registry)? else {
                     return Err(GraphError::NotADependency(name.clone()));
                 };
+                let remote = client.is_remote().then_some(registry.as_str());
                 Placed {
-                    package: self.package(&client.source(&entry)?)?,
+                    package: self.sourced(Package::load(&client.source(&entry)?)?, remote)?,
                     origin: Origin::Registry(registry),
                     checksum: Some(entry.sha256),
                 }
