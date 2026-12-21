@@ -26,6 +26,8 @@ const REPOSITORY: &str = "fracht-generic";
 const BOOTSTRAP_KEYS: &str = "/var/opt/jfrog/artifactory/bootstrap/etc/access/keys";
 const ADMIN_TOKEN_FILE: &str = "/var/opt/jfrog/artifactory/etc/access/keys/token.json";
 
+const ADMIN_TOKEN_WAIT: Duration = Duration::from_secs(180);
+
 static ARTIFACTORY: Scenario = Scenario { name: "artifactory", host: "Artifactory" };
 
 pub fn run() -> Result<()> {
@@ -412,7 +414,9 @@ impl Artifactory {
     }
 
     fn admin_token(&self) -> Result<String> {
-        for _ in 0..90 {
+        let started = Instant::now();
+        let mut last_length = None;
+        while started.elapsed() < ADMIN_TOKEN_WAIT {
             let read = output(Command::new("docker").args([
                 "exec",
                 &self.container.name,
@@ -420,14 +424,22 @@ impl Artifactory {
                 ADMIN_TOKEN_FILE,
             ]))?;
             if read.status.success() {
-                let file: serde_json::Value = serde_json::from_slice(&read.stdout)?;
-                if let Some(token) = file["token"].as_str() {
-                    return Ok(token.to_owned());
+                last_length = Some(read.stdout.len());
+                if let Some(token) = usable_token(&read.stdout) {
+                    return Ok(token);
                 }
             }
             std::thread::sleep(Duration::from_secs(2));
         }
-        Err(format!("Artifactory wrote no admin token to {ADMIN_TOKEN_FILE}").into())
+        let seen = match last_length {
+            Some(length) => format!("the last read found {length} bytes that are no token yet"),
+            None => "the file never existed".to_owned(),
+        };
+        Err(format!(
+            "Artifactory wrote no usable admin token to {ADMIN_TOKEN_FILE} within {} seconds; {seen}",
+            ADMIN_TOKEN_WAIT.as_secs()
+        )
+        .into())
     }
 
     fn token(&self, admin_token: &str, user: &str, scope: &str) -> Result<String> {
@@ -525,5 +537,41 @@ impl Drop for Network {
                 self.name
             );
         }
+    }
+}
+
+/// The token in the content of `token.json`, or nothing while Artifactory has
+/// created the file but not written all of it.
+fn usable_token(content: &[u8]) -> Option<String> {
+    let file: serde_json::Value = serde_json::from_slice(content).ok()?;
+    file["token"].as_str().filter(|token| !token.is_empty()).map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usable_token;
+
+    #[test]
+    fn nothing_yet_is_no_token() {
+        assert_eq!(usable_token(b""), None);
+        assert_eq!(usable_token(b" \n\t"), None);
+    }
+
+    #[test]
+    fn a_cut_off_file_is_no_token() {
+        assert_eq!(usable_token(br#"{"token":"abc"#), None);
+        assert_eq!(usable_token(b"{"), None);
+    }
+
+    #[test]
+    fn a_file_without_the_field_is_no_token() {
+        assert_eq!(usable_token(b"{}"), None);
+        assert_eq!(usable_token(br#"{"token":""}"#), None);
+        assert_eq!(usable_token(br#"{"token":7}"#), None);
+    }
+
+    #[test]
+    fn a_complete_file_gives_its_token() {
+        assert_eq!(usable_token(br#"{"token": "abc"}"#), Some("abc".to_owned()));
     }
 }

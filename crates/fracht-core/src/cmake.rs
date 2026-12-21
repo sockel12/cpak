@@ -38,6 +38,11 @@ pub fn unnamed_libraries(files: &[String], libs: &[String]) -> Vec<String> {
 
 pub struct ToolchainFile<'a> {
     pub toolchain: &'a Toolchain,
+    /// Whether the code is compiled position-independent, because some
+    /// package of the build is a shared library.
+    pub position_independent: bool,
+    /// Whether the package is built as shared libraries.
+    pub shared: bool,
     /// The C++ standard of the graph; without one CMake and the compiler choose.
     pub cxx_std: Option<CxxStd>,
     /// Whether the package's C++ is compiled in the GNU dialect.
@@ -123,7 +128,15 @@ impl ToolchainFile<'_> {
             }
         }
         set("CMAKE_INSTALL_LIBDIR", INSTALL_LIB_DIR, "STRING");
-        set("BUILD_SHARED_LIBS", "OFF", "BOOL");
+        set("BUILD_SHARED_LIBS", if self.shared { "ON" } else { "OFF" }, "BOOL");
+        if self.position_independent {
+            set("CMAKE_POSITION_INDEPENDENT_CODE", "ON", "BOOL");
+        }
+        // The installed libraries find the shared libraries they link
+        // where they were linked from, as fracht's own do.
+        if self.shared {
+            set("CMAKE_INSTALL_RPATH_USE_LINK_PATH", "ON", "BOOL");
+        }
         set("BUILD_TESTING", "OFF", "BOOL");
         set("FETCHCONTENT_FULLY_DISCONNECTED", "ON", "BOOL");
         set("CMAKE_PREFIX_PATH", &prefixes, "");
@@ -173,7 +186,10 @@ const DEPENDENCIES: &str = "they name the install prefixes of the dependencies; 
 
 /// What fracht sets in every CMake build, with what to use instead.
 const SET_BY_FRACHT: &[(&str, &str)] = &[
-    ("BUILD_SHARED_LIBS", "fracht links static libraries only"),
+    (
+        "BUILD_SHARED_LIBS",
+        "name the package in `shared` under [libraries] of the root package to build it as shared libraries",
+    ),
     ("BUILD_TESTING", "fracht does not build or run the tests of a CMake project"),
     ("CMAKE_AR", "set AR when running fracht to choose the archiver"),
     (
@@ -262,6 +278,8 @@ impl fmt::Display for OptionName {
 /// CMake project finds it as the target `<name>::<name>`.
 pub struct ImportedPackage<'a> {
     pub name: &'a str,
+    /// Whether `library` is a shared library.
+    pub shared: bool,
     /// `None` for a package that consists of headers only.
     pub library: Option<&'a Path>,
     /// Its own include directories and those of everything it depends on.
@@ -283,12 +301,20 @@ impl ImportedPackage<'_> {
         let mut properties = Vec::new();
         if let Some(library) = self.library {
             properties.push(("IMPORTED_LOCATION", library.to_string_lossy().into_owned()));
+            if self.shared {
+                let file_name = library.file_name().unwrap_or_default().to_string_lossy();
+                properties.push(("IMPORTED_SONAME", file_name.into_owned()));
+            }
         }
         properties.push(("INTERFACE_INCLUDE_DIRECTORIES", include_dirs.clone()));
         properties.push(("INTERFACE_COMPILE_DEFINITIONS", list(self.defines.iter())));
         properties.push(("INTERFACE_LINK_LIBRARIES", list(self.links.iter())));
 
-        let kind = if self.library.is_some() { "STATIC" } else { "INTERFACE" };
+        let kind = match (self.library, self.shared) {
+            (None, _) => "INTERFACE",
+            (Some(_), false) => "STATIC",
+            (Some(_), true) => "SHARED",
+        };
         let mut text = format!(
             "{HEADER}if(NOT TARGET {target})\n  add_library({target} {kind} IMPORTED)\n  \
              set_target_properties({target} PROPERTIES"
@@ -422,6 +448,8 @@ mod tests {
         };
         let text = ToolchainFile {
             toolchain: &toolchain,
+            position_independent: false,
+            shared: false,
             cxx_std: Some(CxxStd::Cxx17),
             cxx_gnu: false,
             c_std_flag: None,
@@ -454,6 +482,8 @@ mod tests {
         };
         let text = ToolchainFile {
             toolchain: &launched,
+            position_independent: false,
+            shared: false,
             cxx_std: Some(CxxStd::Cxx17),
             cxx_gnu: false,
             c_std_flag: None,
@@ -466,11 +496,44 @@ mod tests {
         }
         .render();
         assert!(text.contains("set(CMAKE_CXX_COMPILER \"/usr/bin/ccache\" \"g++\")\n"), "{text}");
+        assert!(!text.contains("CMAKE_POSITION_INDEPENDENT_CODE"), "{text}");
+
+        let file = |position_independent, shared| {
+            ToolchainFile {
+                toolchain: &toolchain,
+                position_independent,
+                shared,
+                cxx_std: None,
+                cxx_gnu: false,
+                c_std_flag: None,
+                flags: &[],
+                link_flags: &[],
+                exported_flags: &[],
+                exported_link_flags: &[],
+                prefix_path: &[],
+                pkg_config_path: &[],
+            }
+            .render()
+        };
+        let other_is_shared = file(true, false);
+        assert!(
+            other_is_shared.contains("set(CMAKE_POSITION_INDEPENDENT_CODE ON CACHE BOOL \"\")\n")
+        );
+        assert!(other_is_shared.contains("set(BUILD_SHARED_LIBS OFF CACHE BOOL \"\" FORCE)\n"));
+        let shared = file(true, true);
+        for line in [
+            "set(BUILD_SHARED_LIBS ON CACHE BOOL \"\" FORCE)",
+            "set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON CACHE BOOL \"\")",
+        ] {
+            assert!(shared.contains(&format!("{line}\n")), "missing `{line}` in\n{shared}");
+        }
 
         let exported = ["-include", "/a/cfg.h", "-include", "/b/x.h"].map(str::to_owned);
         let link_flags = ["-framework", "Cocoa"].map(str::to_owned);
         let text = ToolchainFile {
             toolchain: &toolchain,
+            position_independent: false,
+            shared: false,
             cxx_std: Some(CxxStd::Cxx17),
             cxx_gnu: false,
             c_std_flag: None,
@@ -512,6 +575,8 @@ mod tests {
         let exported = ["-DZ".to_owned()];
         let text = ToolchainFile {
             toolchain: &toolchain,
+            position_independent: false,
+            shared: false,
             cxx_std: None,
             cxx_gnu: false,
             c_std_flag: Some(&gnu99),
@@ -546,6 +611,8 @@ mod tests {
         let file = |cxx_gnu| {
             ToolchainFile {
                 toolchain: &toolchain,
+                position_independent: false,
+                shared: false,
                 cxx_std: Some(CxxStd::Cxx20),
                 cxx_gnu,
                 c_std_flag: None,
@@ -594,6 +661,8 @@ mod tests {
         let some = ["-x".to_owned()];
         let text = ToolchainFile {
             toolchain: &toolchain,
+            position_independent: false,
+            shared: false,
             cxx_std: Some(CxxStd::Cxx17),
             cxx_gnu: false,
             c_std_flag: Some(&gnu99),
@@ -649,6 +718,7 @@ mod tests {
     fn imported_package_is_a_static_or_an_interface_target() {
         let package = ImportedPackage {
             name: "zlib",
+            shared: false,
             library: Some(Path::new("/out/lib/libzlib.a")),
             include_dirs: &["/src/zlib/include".into()],
             defines: &["ZLIB_CONST".to_owned(), "M=\"a;b\"".to_owned()],
@@ -667,6 +737,20 @@ mod tests {
              endif()\n\
              set(zlib_INCLUDE_DIRS \"/src/zlib/include\")\n\
              set(zlib_LIBRARIES zlib::zlib)\n"
+        );
+
+        let shared = ImportedPackage {
+            library: Some(Path::new("/out/lib/libzlib.so.1")),
+            shared: true,
+            ..package
+        };
+        let text = shared.render();
+        assert!(text.contains("add_library(zlib::zlib SHARED IMPORTED)"), "{text}");
+        assert!(
+            text.contains(
+                "IMPORTED_LOCATION \"/out/lib/libzlib.so.1\"\n    IMPORTED_SONAME \"libzlib.so.1\"\n"
+            ),
+            "{text}"
         );
 
         let headers_only = ImportedPackage { library: None, defines: &[], links: &[], ..package };
@@ -693,6 +777,8 @@ mod tests {
         };
         let text = ToolchainFile {
             toolchain: &toolchain,
+            position_independent: false,
+            shared: false,
             cxx_std: None,
             cxx_gnu: false,
             c_std_flag: None,

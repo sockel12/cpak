@@ -16,7 +16,7 @@ build/
 ├── conan/           # what `conan install` generated for [conan], and fracht-install.json
 ├── dev/             # or release/
 │   ├── bin/         # programs and test programs
-│   ├── lib/         # lib<name>.a
+│   ├── lib/         # lib<name>.a, or lib<name>.so.<soversion> for a shared package
 │   ├── obj/         # <package>/<path>.o and .d files
 │   ├── cmake/       # <package>/: build tree and install prefix of a CMake package
 │   ├── fingerprint/
@@ -34,7 +34,7 @@ build/
 | `bin/` | The programs: `<name>` of `src/main.cpp`, and one named after each program of `src/bin/` and each `[[bin]]`. The test programs: `<name>-tests` of the tests that no `[[test]]` claims, and `<name>-<test>-tests` for each `[[test]]`. |
 | `bundle/` | What [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) writes: `bin/`, `lib/`, the files of `[[bundle.copy]]` and the start scripts. Emptied and written again by every `fracht bundle`. |
 | `bundle-bin/` | The programs linked a second time for the bundle, with run paths relative to themselves. |
-| `lib/`, `obj/`, `cmake/`, `fingerprint/` | The output of the package itself, of path dependencies and of vendored packages. An object file is named after its source, `obj/<package>/<path>.o`, so two programs with a `util.cpp` each in their own directory get two objects. |
+| `lib/`, `obj/`, `cmake/`, `fingerprint/` | The output of the package itself, of path dependencies and of vendored packages. An object file is named after its source, `obj/<package>/<path>.o`, so two programs with a `util.cpp` each in their own directory get two objects. A package built as a [shared library]({{< relref "guide/shared-libraries.md" >}}) has `lib/lib<name>.so.<soversion>` on Linux and `lib/lib<name>.<soversion>.dylib` on macOS instead of `lib/lib<name>.a`. |
 | `generated/<package>/<step>/` | The outputs of a [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) step. A file that the step no longer writes is removed on the next build. |
 | `deps/<name>-<version>-<hash>/` | The output of one dependency whose source cannot change, with its own `lib/`, `obj/`, `cmake/` and `fingerprint/`. |
 | `test/` | The package itself and path dependencies as the tests need them where that differs from the build; see [Features](#features). Laid out like `lib/`, `obj/`, `cmake/` and `fingerprint/` above. |
@@ -99,7 +99,7 @@ Two fracht processes never build in the same `build/` at once. The second prints
 
 Every package compiles its dependencies itself, once per profile. Nothing that is compiled is shared between packages, so the built-in googletest is compiled in every package that has tests. Only the downloads and the unpacked sources are shared, in [the home directory](#the-home-directory). The members of a [workspace](#in-a-workspace) share one `build/` and with it what they compile.
 
-A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings, including the profile's `defines`, `flags` and `link-flags`, and the exact dependencies with the place each comes from and the features that are on for each. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
+A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings, including the profile's `defines`, `flags` and `link-flags`, and the exact dependencies with the place each comes from and the features that are on for each. It also covers whether the build compiles with `-fPIC`, which it does for every package once [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) makes one of them shared; a dependency built as a shared library and as a static library uses the same directory, with `lib<name>.a` or the shared library in its `lib/`. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
 
 Path dependencies and vendored packages are built directly in `build/<profile>/`, because their source can change. No two packages of a build have the same name, so `obj/<package>/` and `cmake/<package>/` are unambiguous.
 

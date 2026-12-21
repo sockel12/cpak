@@ -8,7 +8,8 @@ This page lists what fracht does not do.
 ## Platforms and toolchains
 
 - **No Windows.** fracht looks for `c++`, `g++` or `clang++` and recognizes only GCC, Clang and Apple Clang. A Visual C++ compiler is rejected.
-- **No shared libraries as packages.** Everything fracht builds is a static library. You cannot produce or consume a `.so` or `.dylib` as a package. A program can link shared libraries of the system through [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}}).
+- **Shared libraries of packages on Linux and macOS only.** [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) is refused for a build for Windows. There is no export control: every symbol of a shared package is visible, as without `-fvisibility=hidden`. fracht builds no plugins, libraries that a program opens with `dlopen`, only libraries that programs link.
+- **A static system library linked into two images is not noticed.** fracht refuses a static package that a program and a shared package would both link in, but it does not look into the `.a` files of [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}}).
 - **No system dependencies on Windows.** There are no built-in directories for `.pc` files there.
 - **Cross builds use the host's `.pc` directories unless `PKG_CONFIG_LIBDIR` is set.** With `--target`, the built-in list is that of the target's architecture plus `/usr/lib/pkgconfig` and `/usr/share/pkgconfig`, which on most systems hold files of the host.
 - **The libraries of the system must suit the machine that runs the program.** A prebuilt library, from Conan for example, may need a newer glibc or libstdc++ than the machine that runs the program. Binaries of ConanCenter for Conan 2 need glibc 2.28 to 2.34, so they do not run on CentOS 6 or 7.

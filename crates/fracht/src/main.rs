@@ -1,5 +1,6 @@
 mod build_session;
 mod commands;
+mod libraries;
 mod shell;
 mod templates;
 

@@ -12,6 +12,7 @@ use crate::brand;
 use crate::c_std::CStd;
 use crate::conan::ConanTable;
 use crate::cxx_std::CxxStandard;
+use crate::libraries::LibrariesTable;
 use crate::manifest::{Dependency, Manifest, Profiles};
 use crate::name::PackageName;
 use crate::path::RelativePath;
@@ -29,7 +30,7 @@ const DEPENDENCY_TABLES: [&str; 2] = ["dependencies", "dev-dependencies"];
 /// The tables that only the root manifest has a say in: of the workspace's
 /// top in a workspace, else of the package a command runs in. The same
 /// table in a member is ignored, with a warning.
-pub const ROOT_ONLY_TABLES: [&str; 2] = ["conan", "profile"];
+pub const ROOT_ONLY_TABLES: [&str; 3] = ["conan", "libraries", "profile"];
 
 /// The `[workspace]` table of a top manifest.
 #[derive(Clone, Debug)]
@@ -428,18 +429,27 @@ pub enum SelectError {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RootTables {
     pub conan: Option<ConanTable>,
+    pub libraries: Option<LibrariesTable>,
     pub profile: Profiles,
 }
 
 impl From<&Manifest> for RootTables {
     fn from(manifest: &Manifest) -> Self {
-        Self { conan: manifest.conan.clone(), profile: manifest.profile.clone() }
+        Self {
+            conan: manifest.conan.clone(),
+            libraries: manifest.libraries.clone(),
+            profile: manifest.profile.clone(),
+        }
     }
 }
 
 /// The tables of [`ROOT_ONLY_TABLES`] that a manifest sets.
 pub fn root_only_tables_in(manifest: &Manifest) -> Vec<&'static str> {
-    let set = [manifest.conan.is_some(), manifest.profile != Profiles::default()];
+    let set = [
+        manifest.conan.is_some(),
+        manifest.libraries.is_some(),
+        manifest.profile != Profiles::default(),
+    ];
     ROOT_ONLY_TABLES.into_iter().zip(set).filter(|(_, set)| *set).map(|(table, _)| table).collect()
 }
 
@@ -451,14 +461,15 @@ struct VirtualManifest {
     #[expect(dead_code, reason = "read by `WorkspaceTable::parse`")]
     workspace: IgnoredAny,
     conan: Option<ConanTable>,
+    libraries: Option<LibrariesTable>,
     #[serde(default)]
     profile: Profiles,
 }
 
 /// Reads the tables a top manifest without `[package]` may have.
 pub fn virtual_root_tables(text: &str) -> Result<RootTables, toml::de::Error> {
-    let VirtualManifest { conan, profile, .. } = toml::from_str(text)?;
-    Ok(RootTables { conan, profile })
+    let VirtualManifest { conan, libraries, profile, .. } = toml::from_str(text)?;
+    Ok(RootTables { conan, libraries, profile })
 }
 
 /// The manifest without its `[workspace]` table, if it has one.

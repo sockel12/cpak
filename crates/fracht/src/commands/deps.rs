@@ -16,6 +16,7 @@ use fracht_ops::package::{Package, UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
 use crate::build_session::{self, FeatureOptions, NetworkOptions, PackageSelection, Scope};
+use crate::libraries::Libraries;
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -105,7 +106,8 @@ pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
     let locking = Locking::Keep;
     let (graphs, _) =
         build_session::load_graphs(context, &scope, &args.network, &locking, Some(&args.features))?;
-    let trees: Vec<String> = graphs.iter().map(render).collect();
+    let trees: Vec<String> =
+        graphs.iter().map(|graph| render(graph, &Libraries::new(graph, &scope))).collect();
     let _ = shell::stdout(&trees.join("\n"));
     Ok(())
 }
@@ -502,7 +504,7 @@ fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> boo
 /// is first shown. A package shown again has `(*)` instead. A package's features are those
 /// of `fracht build`, followed by those of `fracht test` where they differ;
 /// a dependency that only the tests switch on is marked `[tests]`.
-fn render(graph: &Graph) -> String {
+fn render(graph: &Graph, libraries: &Libraries) -> String {
     fn names(features: &FeatureSet) -> String {
         if features.is_empty() {
             return "none".to_owned();
@@ -516,6 +518,7 @@ fn render(graph: &Graph) -> String {
     }
     fn line(
         graph: &Graph,
+        libraries: &Libraries,
         index: usize,
         note: &str,
         prefix: &str,
@@ -549,8 +552,15 @@ fn render(graph: &Graph) -> String {
             (None, None) => None,
         };
         let on = on.unwrap_or_default();
-        let mut text =
-            format!("{prefix}{branch}{} {}{origin}{note}{on}", package.name, package.version);
+        let shared = libraries
+            .decision(&package.name)
+            .filter(|decision| decision.is_shared() && node.package.may_have_code())
+            .map(|decision| format!(" shared library: {decision}"))
+            .unwrap_or_default();
+        let mut text = format!(
+            "{prefix}{branch}{} {}{origin}{note}{on}{shared}",
+            package.name, package.version
+        );
 
         let in_build =
             |dependency: &usize| build.is_none_or(|b| b.dependencies.contains(dependency));
@@ -577,12 +587,12 @@ fn render(graph: &Graph) -> String {
         };
         for (position, (child, note)) in children.iter().enumerate() {
             let branch = if position + 1 == children.len() { "└── " } else { "├── " };
-            line(graph, *child, note, &below, branch, out);
+            line(graph, libraries, *child, note, &below, branch, out);
         }
     }
     let mut out =
         Printed { text: String::new(), seen: vec![false; graph.nodes.len()], repeated: false };
-    line(graph, 0, "", "", "", &mut out);
+    line(graph, libraries, 0, "", "", "", &mut out);
     if out.repeated {
         out.text.push_str("\n(*) the dependencies of this package are listed above\n");
     }

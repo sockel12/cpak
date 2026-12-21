@@ -13,7 +13,7 @@ fracht tree [OPTIONS]
 
 ## Description
 
-`fracht tree` prints the dependencies that `fracht test` builds as a tree. The text in parentheses is the source of each package: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies, `[tests]` a dependency that only the tests switch on. `features:` lists the [features]({{< relref "reference/manifest.md#features" >}}) that are on for a package in `fracht build`, if any are; `with tests:` follows where `fracht test` builds it with others.
+`fracht tree` prints the dependencies that `fracht test` builds as a tree. The text in parentheses is the source of each package: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies, `[tests]` a dependency that only the tests switch on. `features:` lists the [features]({{< relref "reference/manifest.md#features" >}}) that are on for a package in `fracht build`, if any are; `with tests:` follows where `fracht test` builds it with others. `shared library:` marks a package that is built as a [shared library]({{< relref "guide/shared-libraries.md" >}}) and says what decided it, such as ``named in `shared` under [libraries]``; a package without it is built as a static library, or has no code of its own.
 
 ```text
 http 1.0.0 features: default, tls

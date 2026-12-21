@@ -327,7 +327,15 @@ mod tests {
         let keys = labels(FileKind::Manifest, "[package]\nname = \"a\"\n|");
         assert_eq!(
             keys,
-            ["version", "cxx-std", "c-std", "description", "license", "upstream-version"]
+            [
+                "version",
+                "cxx-std",
+                "c-std",
+                "description",
+                "license",
+                "upstream-version",
+                "library"
+            ]
         );
         assert_eq!(
             labels(FileKind::Manifest, "[dependencies]\nfmt = { git = \"u\", |"),

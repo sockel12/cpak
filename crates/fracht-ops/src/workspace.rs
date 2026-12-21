@@ -43,7 +43,7 @@ pub enum WorkspaceError {
     #[error("{}: {source}", path.display())]
     Table { path: PathBuf, source: core::WorkspaceError },
     #[error(
-        "{}: {source}\n  a {manifest} with [workspace] and no [package] may only have [workspace], [conan] and [profile]",
+        "{}: {source}\n  a {manifest} with [workspace] and no [package] may only have [workspace], [conan], [libraries] and [profile]",
         path.display(),
         manifest = brand::MANIFEST_FILE
     )]

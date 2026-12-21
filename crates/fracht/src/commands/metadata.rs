@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fracht_core::brand;
+use fracht_core::libraries::Decision;
 use fracht_core::lockfile::Lockfile;
 use fracht_core::manifest::ProfileKind;
 use fracht_core::metadata::{self, Input, WorkspaceInput, WorkspaceMetadata};
@@ -8,11 +9,13 @@ use fracht_core::name::PackageName;
 use fracht_core::run_env::{self, Merged, VariableName};
 use fracht_core::target::{Target, TargetName};
 use fracht_ops::generate::{Asker, ToolSearch};
+use fracht_ops::graph::Graph;
 use fracht_ops::package::Package;
 use fracht_ops::workspace::{self, Found, Workspace};
 use fracht_ops::{conan, graph, pkg_config, script_env};
 
 use crate::build_session::{self, FeatureOptions, PackageSelection, Scope};
+use crate::libraries::Libraries;
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -46,7 +49,11 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
                 (None, None) if workspace.top_is_package => workspace.root.clone(),
                 (None, None) => {
                     let members = members_of(&workspace)?;
-                    let input = WorkspaceInput { root: &workspace.root, members: &members };
+                    let input = WorkspaceInput {
+                        root: &workspace.root,
+                        members: &members,
+                        libraries: workspace.root_tables.libraries.as_ref(),
+                    };
                     let described = metadata::describe_workspace(&input)?;
                     shell::stdout(&WorkspaceMetadata::new(described).render());
                     return Ok(());
@@ -61,31 +68,16 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         None => package.manifest.conan.clone(),
     };
     let members = workspace.as_deref().map(members_of).transpose()?;
-    let workspace_input = workspace
-        .as_ref()
-        .zip(members.as_ref())
-        .map(|(workspace, members)| WorkspaceInput { root: &workspace.root, members });
+    let workspace_input =
+        workspace.as_ref().zip(members.as_ref()).map(|(workspace, members)| WorkspaceInput {
+            root: &workspace.root,
+            members,
+            libraries: workspace.root_tables.libraries.as_ref(),
+        });
     let lockfile = graph::read_lockfile(&top.join(brand::LOCK_FILE)).unwrap_or_else(|error| {
         context.shell.warn(format!("{error}\n  the output leaves out `dependencies`"));
         None
     });
-    // The lockfile of a workspace holds every member's packages; a member has those of its graph.
-    let lockfile = match (lockfile, &workspace) {
-        (Some(lockfile), Some(_)) => match reached(context, &package, &args.features) {
-            Ok(names) => Some(Lockfile::new(
-                lockfile
-                    .packages
-                    .into_iter()
-                    .filter(|locked| names.contains(&locked.name))
-                    .collect(),
-            )),
-            Err(error) => {
-                context.shell.warn(format!("{error}\n  the output leaves out `dependencies`"));
-                None
-            }
-        },
-        (lockfile, _) => lockfile,
-    };
     let manifest = &package.manifest;
     let features = manifest.features.select(&manifest.package.name, &args.features.selection())?;
     let profile = if args.release { ProfileKind::Release } else { ProfileKind::Dev };
@@ -104,8 +96,30 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         }),
         None => Vec::new(),
     };
-    let declared =
-        declared_run_env(context, &package, top.join(brand::LOCK_FILE).is_file(), &args.features)?;
+    let locked = top.join(brand::LOCK_FILE).is_file();
+    // A member needs its graph even without dependencies: the lockfile holds every member's.
+    let graph = match (manifest.dependencies.is_empty() && workspace.is_none(), locked) {
+        (true, _) => Ok(None),
+        (false, false) if manifest.dependencies.is_empty() => Ok(None),
+        (false, false) => Err(format!("{} is missing", brand::LOCK_FILE)),
+        (false, true) => match load_graph(context, &package, &args.features) {
+            Ok(loaded) => Ok(Some(loaded)),
+            Err(error) => Err(error.to_string()),
+        },
+    };
+    let lockfile = match (lockfile, &workspace, &graph) {
+        (Some(lockfile), Some(_), Ok(Some((graph, _)))) => Some(reached(lockfile, graph)),
+        (Some(_), Some(_), Err(error)) => {
+            context.shell.warn(format!("{error}\n  the output leaves out `dependencies`"));
+            None
+        }
+        (lockfile, _, _) => lockfile,
+    };
+    let declared = declared_run_env(context, &package, &graph)?;
+    let libraries = match &graph {
+        Ok(Some((graph, scope))) => dependency_libraries(graph, scope),
+        _ => BTreeMap::new(),
+    };
     let is_set = |name: &str| std::env::var_os(name).is_some();
     let run_environment = run_env::program_environment(&declared, &conan_environment, is_set);
     let run_environment: Vec<(String, String)> =
@@ -148,34 +162,39 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         run_environment: &run_environment,
         generate: &generate,
         workspace: workspace_input.as_ref(),
+        os: target.os,
+        libraries: &libraries,
     })?;
     shell::stdout(&metadata.render());
     Ok(())
 }
 
+/// How the dependencies with code of their own are built, by name.
+fn dependency_libraries(graph: &Graph, scope: &Scope) -> BTreeMap<String, Decision> {
+    let libraries = Libraries::new(graph, scope);
+    let with_code = graph.nodes.iter().skip(1).map(|node| &node.package);
+    with_code
+        .filter(|package| package.may_have_code())
+        .filter_map(|package| {
+            let name = &package.manifest.package.name;
+            Some((name.to_string(), libraries.decision(name)?))
+        })
+        .collect()
+}
+
 /// `[run.env]` as `fracht run` merges it, if the graph loads from Fracht.lock
-/// and the sources on this machine; otherwise the root's alone, with a warning.
+/// and the sources on this machine; otherwise the root's alone, with a
+/// warning that names why `graph` is not there.
 fn declared_run_env(
     context: &Context,
     package: &Package,
-    locked: bool,
-    features: &FeatureOptions,
+    graph: &Result<Option<(Graph, Scope)>, String>,
 ) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
     let manifest = &package.manifest;
-    let reason = if manifest.dependencies.is_empty() {
-        None
-    } else if !locked {
-        Some(format!("{} is missing", brand::LOCK_FILE))
-    } else {
-        let name = manifest.package.name.clone();
-        let selection = PackageSelection { packages: vec![name], workspace: false };
-        let graphs = Scope::find(context, &selection)
-            .and_then(|scope| build_session::load_graphs_offline(context, &scope, features));
-        match graphs.map(|graphs| graphs.into_iter().next()) {
-            Ok(Some(graph)) => return build_session::declared_run_env(&graph, false),
-            Ok(None) => None,
-            Err(error) => Some(error.to_string()),
-        }
+    let reason = match graph {
+        Ok(None) => None,
+        Ok(Some((graph, _))) => return build_session::declared_run_env(graph, false),
+        Err(reason) => Some(reason),
     };
     if let Some(reason) = reason {
         context.shell.warn(format!(
@@ -198,22 +217,29 @@ fn declared_run_env(
         .collect())
 }
 
-/// The packages that the graph of a member of a workspace reaches, other
-/// members among them, without the member itself.
-fn reached(
+/// The graph of the package as `fracht run --offline --locked` loads it,
+/// with the scope whose root tables decide for it.
+fn load_graph(
     context: &Context,
     package: &Package,
     features: &FeatureOptions,
-) -> crate::Result<BTreeSet<PackageName>> {
+) -> crate::Result<(Graph, Scope)> {
     let name = package.manifest.package.name.clone();
     let selection = PackageSelection { packages: vec![name], workspace: false };
     let scope = Scope::find(context, &selection)?;
     let graphs = build_session::load_graphs_offline(context, &scope, features)?;
-    Ok(graphs
-        .iter()
-        .flat_map(|graph| graph.nodes.iter().skip(1))
-        .map(|node| node.package.manifest.package.name.clone())
-        .collect())
+    let graph = graphs.into_iter().next().ok_or("the package has no graph")?;
+    Ok((graph, scope))
+}
+
+/// The packages of a workspace's lockfile that the graph of one member
+/// reaches, other members among them, without the member itself.
+fn reached(lockfile: Lockfile, graph: &Graph) -> Lockfile {
+    let names: BTreeSet<&PackageName> =
+        graph.nodes.iter().skip(1).map(|node| &node.package.manifest.package.name).collect();
+    Lockfile::new(
+        lockfile.packages.into_iter().filter(|locked| names.contains(&locked.name)).collect(),
+    )
 }
 
 /// The members of a workspace by name and directory, as their manifests name them.

@@ -13,6 +13,7 @@ use crate::cxx_std::CxxStandard;
 use crate::feature::{FeatureEntry, Features, listed};
 use crate::generate::GenerateTable;
 use crate::layout;
+use crate::libraries::{LibrariesTable, LibraryKind};
 use crate::name::PackageName;
 use crate::pkg_config::{ModuleName, SystemDependency};
 use crate::run_env::RunTable;
@@ -49,6 +50,8 @@ pub struct Manifest {
     pub system_dependencies: BTreeMap<ModuleName, SystemDependency>,
     /// Where the root package's system dependencies come from, if Conan installs them.
     pub conan: Option<ConanTable>,
+    /// Which packages the root package has built as shared libraries.
+    pub libraries: Option<LibrariesTable>,
     #[serde(default)]
     pub build: Build,
     #[serde(default)]
@@ -389,6 +392,8 @@ pub struct Package {
     pub license: Option<String>,
     /// The upstream version when it is not valid SemVer, e.g. `1.1.1w`.
     pub upstream_version: Option<String>,
+    /// How the package is built when the root package does not say.
+    pub library: Option<LibraryKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
