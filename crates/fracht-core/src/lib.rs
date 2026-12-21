@@ -25,6 +25,7 @@ pub mod metadata;
 pub mod name;
 pub mod path;
 pub mod pattern;
+pub mod pkg_config;
 pub mod placeholder;
 pub mod plan;
 pub mod resolve;

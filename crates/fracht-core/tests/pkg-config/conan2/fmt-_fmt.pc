@@ -1,0 +1,10 @@
+prefix=/root/.conan2/p/fmtbc68673ffdcc3/p
+libdir=${prefix}/lib
+includedir=${prefix}/include
+bindir=${prefix}/bin
+
+Name: fmt-_fmt
+Description: Conan component: fmt-_fmt
+Version: 11.0.2
+Libs: -L"${libdir}" -lfmt -lm
+Cflags: -I"${includedir}" -DFMT_SHARED

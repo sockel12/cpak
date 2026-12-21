@@ -1,0 +1,14 @@
+prefix=/root/.conan2/p/qtff5460ce03a9d/p
+libdir=${prefix}/lib
+includedir=${prefix}/include
+includedir1=${prefix}/include/QtCore
+bindir=${prefix}/bin
+libexecdir=${prefix}/libexec
+exec_prefix=${prefix}
+
+Name: Qt6Core
+Description: Conan component: Qt6Core
+Version: 6.12.1
+Libs: -L"${libdir}" -lQt6Core
+Cflags: -I"${includedir}" -I"${includedir1}" -fPIC -DQT_CORE_LIB -DQT_NO_DEBUG
+Requires: qt6-qtPlatform zlib libpcre2 double-conversion icu openssl

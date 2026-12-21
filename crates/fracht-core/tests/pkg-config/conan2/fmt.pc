@@ -1,0 +1,11 @@
+prefix=/root/.conan2/p/fmtbc68673ffdcc3/p
+libdir=${prefix}/lib
+includedir=${prefix}/include
+bindir=${prefix}/bin
+
+Name: fmt
+Description: Conan package: fmt
+Version: 11.0.2
+Libs: -L"${libdir}"
+Cflags: -I"${includedir}"
+Requires: fmt-_fmt

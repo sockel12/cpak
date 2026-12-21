@@ -1,0 +1,9 @@
+prefix=/root/.conan/data/fmt/11.0.2/_/_/package/31371ab1d1ec23ab0ade84ed586e4de38d958063
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: fmt-_fmt
+Description: Conan package: fmt-_fmt
+Version: 11.0.2
+Libs: -L"${libdir}" -lfmt  -lm  -Wl,-rpath,"${libdir}"
+Cflags: -I"${includedir}" -DFMT_SHARED
