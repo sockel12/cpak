@@ -2,13 +2,13 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
 use fracht_core::{depfile, layout};
@@ -450,9 +450,6 @@ fn perform(
 /// in whole seconds.
 struct StartMarker(PathBuf);
 
-/// The longest wait for the file system's clock to advance by one tick.
-const TICK_WAIT: Duration = Duration::from_millis(50);
-
 impl StartMarker {
     fn write(fingerprint: &Path) -> Result<(SystemTime, Self), IoError> {
         let mut name = fingerprint.file_name().unwrap_or_default().to_owned();
@@ -463,27 +460,10 @@ impl StartMarker {
         }
         // A new file, as opening an empty one to truncate it may leave its time alone.
         fsx::remove_file(&path)?;
-        let mut file = fs::File::create_new(&path).map_err(fsx::error("write", &path))?;
+        let file = fs::File::create_new(&path).map_err(fsx::error("write", &path))?;
         let marker = Self(path);
-        let modified = |file: &fs::File| {
-            let time = file.metadata().and_then(|metadata| metadata.modified());
-            time.map_err(fsx::error("inspect", &marker.0))
-        };
-        let created = modified(&file)?;
-        // A header written in the same tick, such as one a CMake build just
-        // installed, cannot be told from one written after the start, so the
-        // start moves to the next tick. With whole seconds that would take too long.
-        let whole_seconds = created.duration_since(UNIX_EPOCH).is_ok_and(|t| t.subsec_nanos() == 0);
-        let deadline = Instant::now() + TICK_WAIT;
-        while !whole_seconds && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(1));
-            file.write_all(b".").map_err(fsx::error("write", &marker.0))?;
-            let now = modified(&file)?;
-            if now > created {
-                return Ok((now, marker));
-            }
-        }
-        Ok((created, marker))
+        let started = file.metadata().and_then(|metadata| metadata.modified());
+        Ok((started.map_err(fsx::error("inspect", &marker.0))?, marker))
     }
 }
 

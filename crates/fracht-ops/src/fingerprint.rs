@@ -88,7 +88,7 @@ impl Fingerprint {
             }
             let stamp = match known.iter().find(|stamp| stamp.path == *path) {
                 Some(stamp) => stamp.clone(),
-                None => Stamp::older_than(path, started, now)?,
+                None => Stamp::not_after(path, started, now)?,
             };
             declared.push(stamp);
         }
@@ -148,10 +148,15 @@ impl Stamp {
         Some(stamp)
     }
 
-    /// None also if the file was modified at `time` or later, before or
-    /// while its content is read.
-    fn older_than(path: &Path, time: SystemTime, now: SystemTime) -> Option<Self> {
-        let modified = || fs::metadata(path).ok()?.modified().ok().filter(|&m| m < time);
+    /// None also if the file was modified after `time`, before or while its
+    /// content is read. A time equal to `time` counts as before, as Cargo
+    /// counts it: a header written just before the command, such as one a
+    /// CMake build installed, often has it, above all with whole seconds.
+    /// That leaves one edit unseen: of an input never seen before, within the
+    /// same tick of the clock as the start. Declared inputs and the ones of
+    /// the last run are exact through the snapshot.
+    fn not_after(path: &Path, time: SystemTime, now: SystemTime) -> Option<Self> {
+        let modified = || fs::metadata(path).ok()?.modified().ok().filter(|&m| m <= time);
         let before = modified()?;
         let stamp = Self::of(path, now)?;
         (modified()? == before).then_some(stamp)
@@ -230,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reported_input_unknown_to_the_snapshot_is_recorded_only_if_older_than_the_start() {
+    fn a_reported_input_unknown_to_the_snapshot_is_recorded_unless_younger_than_the_start() {
         let dir = TestDir::new("fingerprint-reported");
         let started = ago(10);
         let before = file(&dir, "before.hpp", "", ago(11));
@@ -241,9 +246,22 @@ mod tests {
             Fingerprint::of("hash".into(), snapshot, reported, String::new())
         };
         assert!(fresh(&of(std::slice::from_ref(&before)).unwrap()));
-        // At the same time, as in the same second where times are whole seconds.
-        assert!(of(&[before.clone(), at]).is_none());
+        assert!(fresh(&of(&[before.clone(), at]).unwrap()));
         assert!(of(&[before, after]).is_none());
+    }
+
+    #[test]
+    fn a_header_written_in_the_tick_the_command_started_does_not_run_it_again() {
+        let dir = TestDir::new("fingerprint-same-tick");
+        // As with whole seconds: the header and the start marker share a time.
+        let started = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let header = file(&dir, "installed.hpp", "int a;\n", started);
+        let snapshot = Snapshot::take(started, &[], &[]).unwrap();
+
+        let fingerprint = Fingerprint::of("hash".into(), snapshot, &[header], String::new());
+
+        let fingerprint = fingerprint.expect("a fingerprint, so the next build compiles nothing");
+        assert!(matches!(fingerprint.verdict("hash"), Verdict::Fresh));
     }
 
     #[test]
