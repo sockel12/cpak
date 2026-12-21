@@ -36,8 +36,9 @@ pub fn for_build_steps(
 /// What tells a build step how to build and is not passed: what the
 /// manuals of GCC, Clang (`clang(1)`), GNU ld, CMake (`cmake-env-variables(7)`),
 /// GNU make and pkg-config say the tools read, and the flags of Nix's compiler
-/// wrapper. `CC`, `CXX` and `AR` are not among them: fracht reads them itself.
-const BUILD_SETTINGS: [&str; 66] = [
+/// wrapper. `CC`, `CXX`, `AR`, `PKG_CONFIG_PATH` and `PKG_CONFIG_LIBDIR` are
+/// not among them: fracht reads them itself.
+const BUILD_SETTINGS: [&str; 64] = [
     "ASM",
     "ASMFLAGS",
     "CFLAGS",
@@ -100,8 +101,6 @@ const BUILD_SETTINGS: [&str; 66] = [
     "OBJCXXFLAGS",
     "OBJC_INCLUDE_PATH",
     "PKG_CONFIG",
-    "PKG_CONFIG_LIBDIR",
-    "PKG_CONFIG_PATH",
     "PKG_CONFIG_SYSROOT_DIR",
     "SUNPRO_DEPENDENCIES",
 ];

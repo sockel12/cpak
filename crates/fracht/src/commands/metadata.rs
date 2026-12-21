@@ -1,9 +1,9 @@
 use fracht_core::brand;
 use fracht_core::manifest::ProfileKind;
 use fracht_core::metadata::{self, Input};
-use fracht_core::target::TargetName;
-use fracht_ops::graph;
+use fracht_core::target::{Target, TargetName};
 use fracht_ops::package::{self, Package};
+use fracht_ops::{graph, pkg_config};
 
 use crate::workspace::FeatureOptions;
 use crate::{Context, shell};
@@ -30,6 +30,15 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
     let manifest = &package.manifest;
     let features = manifest.features.select(&manifest.package.name, &args.features.selection())?;
     let profile = if args.release { ProfileKind::Release } else { ProfileKind::Dev };
+    let target = args
+        .target
+        .as_ref()
+        .map_or_else(pkg_config::host, |name| Target::from_triple(name.as_str()));
+    let mut finder = pkg_config::finder(&target);
+    let name = &manifest.package.name;
+    let system_dependencies = metadata::system_dependencies(manifest, |key, dependency| {
+        finder.check(name, key, dependency).map_err(|error| error.to_string())
+    });
     let metadata = metadata::describe(&Input {
         root: &package.root,
         manifest: &package.manifest,
@@ -38,6 +47,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         target: args.target.as_ref(),
         features: &features,
         lockfile: lockfile.as_ref(),
+        system_dependencies: &system_dependencies,
     })?;
     shell::stdout(&metadata.render());
     Ok(())

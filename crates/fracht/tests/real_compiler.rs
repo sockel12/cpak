@@ -663,3 +663,90 @@ fn target_is_built_by_the_cross_compiler_for_its_processor() {
             ));
     }
 }
+
+/// A library of the machine, built here with the real compiler and described
+/// by a `.pc` file: the program starts from `fracht run` and `fracht test`
+/// with no `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`, because fracht gives it
+/// the library's directory as run path.
+#[test]
+fn a_shared_system_library_is_found_at_run_time_without_a_library_path() {
+    let Some(cxx) = machine::cxx() else { return };
+    let p = project()
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
+             [system-dependencies]\ngreet = \">=1.2\"\n",
+        )
+        .file(
+            "src/main.cpp",
+            "#include <greet.h>\n#include <cstdio>\nint main() { std::printf(\"%s %d\\n\", greet(), GREET_SHARED); }\n",
+        )
+        .file("tests/app_test.cpp", "#include <greet.h>\n#include <cstring>\nint main() { return std::strcmp(greet(), \"hello from greet\"); }\n")
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("../sys/include/greet.h", "#pragma once\nconst char *greet();\n")
+        .file("../sys/greet.cpp", "#include \"greet.h\"\nconst char *greet() { return \"hello from greet\"; }\n")
+        .build();
+    let sys = p.root().with_file_name("sys");
+    let shared = if cfg!(target_os = "macos") {
+        "-dynamiclib -install_name @rpath/libgreet.dylib -o lib/libgreet.dylib"
+    } else {
+        "-shared -fPIC -Wl,-soname,libgreet.so -o lib/libgreet.so"
+    };
+    p.write(
+        "../sys/lib/pkgconfig/greet.pc",
+        &format!(
+            "prefix={}\nlibdir=${{prefix}}/lib\n\
+         Name: greet\nVersion: 1.2.11\n\
+         Cflags: -I\"${{prefix}}/include\" -DGREET_SHARED=1\n\
+         Libs: -L\"${{libdir}}\" -lgreet -Wl,-rpath,/nonexistent\n",
+            sys.display()
+        ),
+    );
+    p.command(&cxx).dir(&sys).args(&format!("{shared} -Iinclude greet.cpp")).assert().success();
+
+    let pc_path = sys.join("lib/pkgconfig");
+    let run = |command: &str| {
+        p.fracht(command).env("PKG_CONFIG_PATH", &pc_path).env("PKG_CONFIG_LIBDIR", "")
+    };
+    run("run").assert().success().stdout_has("hello from greet 1");
+    run("test").assert().success();
+}
+
+/// Only an archive is there, and it needs a library its file names under
+/// `Libs.private` only: fracht links that as well.
+#[test]
+fn a_static_system_library_brings_its_private_libraries() {
+    let Some(cxx) = machine::cxx() else { return };
+    let p = project()
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
+             [system-dependencies]\ngreet = \"1\"\n",
+        )
+        .file("src/main.cpp", "#include <greet.h>\n#include <cstdio>\nint main() { std::printf(\"%s\\n\", greet()); }\n")
+        .file("tests/app_test.cpp", "#include <greet.h>\nint main() { return greet()[0] == 'h' ? 0 : 1; }\n")
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("../sys/include/greet.h", "#pragma once\nconst char *greet();\n")
+        .file("../sys/greet.cpp", "#include \"greet.h\"\nconst char *word();\nconst char *greet() { return word(); }\n")
+        .file("../sys/word.cpp", "const char *word() { return \"hello from a static greet\"; }\n")
+        .build();
+    let sys = p.root().with_file_name("sys");
+    p.write(
+        "../sys/lib/pkgconfig/greet.pc",
+        &format!(
+            "prefix={}\nName: greet\nVersion: 1.0\nCflags: -I${{prefix}}/include\n\
+         Libs: -L${{prefix}}/lib -lgreet\nLibs.private: -lword\n",
+            sys.display()
+        ),
+    );
+    p.command(&cxx).dir(&sys).args("-c -Iinclude greet.cpp word.cpp").assert().success();
+    p.command("/usr/bin/ar").dir(&sys).args("rcs lib/libgreet.a greet.o").assert().success();
+    p.command("/usr/bin/ar").dir(&sys).args("rcs lib/libword.a word.o").assert().success();
+
+    let pc_path = sys.join("lib/pkgconfig");
+    let run = |command: &str| {
+        p.fracht(command).env("PKG_CONFIG_PATH", &pc_path).env("PKG_CONFIG_LIBDIR", "")
+    };
+    run("run").assert().success().stdout_has("hello from a static greet");
+    run("test").assert().success();
+}

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use fracht_core::layout::{self, AngleInclude, LayoutError, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError, Table};
 use fracht_core::path::RelativePath;
+use fracht_core::pkg_config::SystemFlags;
 use fracht_core::placeholder::{Expandable, Facts};
 use fracht_core::plan::{CMakeBuild, Unit};
 use fracht_core::target::CfgFacts;
@@ -381,6 +382,8 @@ impl Package {
             own: build.lists.map(expand),
             exported: exports.lists.map(expand),
             system_libs: exports.system_libs.iter().map(|lib| lib.as_str().to_owned()).collect(),
+            system_dependencies: self.manifest.system_dependencies.clone(),
+            system: SystemFlags::default(),
             cmake,
             out_dir: None,
             dependencies: Vec::new(),

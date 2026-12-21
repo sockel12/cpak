@@ -11,6 +11,7 @@ use crate::cxx_std::CxxStandard;
 use crate::feature::{FeatureEntry, Features, listed};
 use crate::layout;
 use crate::name::PackageName;
+use crate::pkg_config::{ModuleName, SystemDependency};
 use crate::version::{Version, VersionReq};
 
 mod check;
@@ -39,6 +40,9 @@ pub struct Manifest {
     pub dependencies: BTreeMap<PackageName, Dependency>,
     #[serde(default)]
     pub dev_dependencies: BTreeMap<PackageName, Dependency>,
+    /// Libraries already on the machine, by pkg-config module.
+    #[serde(default)]
+    pub system_dependencies: BTreeMap<ModuleName, SystemDependency>,
     #[serde(default)]
     pub build: Build,
     #[serde(default)]
@@ -408,6 +412,46 @@ mod tests {
         ] {
             let error = parse_with(extra).unwrap_err().to_string();
             assert!(error.contains(expected), "{extra}: {error}");
+        }
+    }
+
+    #[test]
+    fn system_dependencies_take_a_requirement_or_a_table_with_alternatives() {
+        let manifest = parse_with(
+            "[system-dependencies]\nzlib = \">=1.2\"\nQt6Widgets = \"6\"\n\
+             boost-filesystem = { version = \">=1.80\", pkg-config = [\"boost-filesystem\", \"boost_filesystem\"] }\n",
+        )
+        .unwrap();
+        let keys: Vec<&str> = manifest.system_dependencies.keys().map(ModuleName::as_str).collect();
+        assert_eq!(keys, ["Qt6Widgets", "boost-filesystem", "zlib"]);
+        let boost = &manifest.system_dependencies["boost-filesystem"];
+        assert_eq!(boost.version.to_string(), ">=1.80");
+        let key: ModuleName = "boost-filesystem".parse().unwrap();
+        let candidates: Vec<&str> =
+            boost.candidates(&key).iter().map(|name| name.as_str()).collect();
+        assert_eq!(candidates, ["boost-filesystem", "boost_filesystem"]);
+        let zlib: ModuleName = "zlib".parse().unwrap();
+        assert_eq!(manifest.system_dependencies["zlib"].candidates(&zlib), [&zlib]);
+        for (extra, expected) in [
+            ("[system-dependencies]\n\"zlib.pc\" = \"1\"\n", "so write `zlib`"),
+            ("[system-dependencies]\nz = \"one\"\n", "unexpected character"),
+            ("[system-dependencies]\nz = { pkg-config = [\"z\"] }\n", "missing field `version`"),
+            (
+                "[system-dependencies]\nz = { version = \"1\", pkg-config = [] }\n",
+                "`pkg-config` lists no module",
+            ),
+            (
+                "[system-dependencies]\nz = { version = \"1\", path = \"/x\" }\n",
+                "unknown field `path`",
+            ),
+            (
+                "[system-dependencies]\nz = { version = \"1\", pkg-config = [\"a b\"] }\n",
+                "contains whitespace",
+            ),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.contains(expected), "{extra}: {error}");
+            assert!(error.contains("line 6"), "{extra}: {error}");
         }
     }
 

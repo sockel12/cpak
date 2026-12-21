@@ -1,0 +1,4 @@
+Name: fmt
+Description: A safe and fast alternative to printf and IOStreams.
+Version: 11.0.2
+Requires: _fmt

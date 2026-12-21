@@ -1,0 +1,11 @@
+prefix=/root/.conan2/p/boost34ed529bab057/p
+libdir=${prefix}/lib
+includedir=${prefix}/include
+bindir=${prefix}/bin
+
+Name: boost-filesystem
+Description: Conan component: boost-filesystem
+Version: 1.86.0
+Libs: -L"${libdir}" -lboost_filesystem
+Cflags: -I"${includedir}"
+Requires: boost-atomic boost-system boost-_libboost

@@ -149,6 +149,10 @@ const MANIFEST_TOP: &[KeyDoc] = &[
     key("package", "The package's name, version and language standards. Required."),
     key("dependencies", "The packages this one needs, by name."),
     key("dev-dependencies", "The packages only the tests need."),
+    key(
+        "system-dependencies",
+        "Libraries already on the machine, by the name of their pkg-config file, such as `zlib` for `zlib.pc`.",
+    ),
     key("build", "How the package itself is compiled."),
     key("exports", "What packages that depend on this one get, besides its headers and library."),
     key("source", "Makes the package a recipe for code downloaded from elsewhere."),
@@ -332,6 +336,20 @@ const EXPORTS: &[KeyDoc] = &[
 const TARGET: &[KeyDoc] = &[
     key("build", "Adds to `[build]` where the condition holds."),
     key("exports", "Adds to `[exports]` where the condition holds."),
+    key(
+        "system-dependencies",
+        "Adds to `[system-dependencies]` where the condition holds, replacing an entry of the same name.",
+    ),
+];
+const SYSTEM_DEPENDENCY: &[KeyDoc] = &[
+    key(
+        "version",
+        "The versions accepted, such as `\">=1.2\"`, checked against the leading numbers of the file's `Version:`. Required.",
+    ),
+    key(
+        "pkg-config",
+        "The module names to try instead of the key, in order; the first found is used, such as `[\"boost-filesystem\", \"boost_filesystem\"]`.",
+    ),
 ];
 const TARGET_BUILD: &[KeyDoc] = &[
     BUILD_DEFINES,
@@ -472,6 +490,18 @@ static TABLES: &[TableDoc] = &[
         Keys::Fixed(DEPENDENCY),
     ),
     manifest(
+        &["system-dependencies"],
+        "system-dependencies",
+        "Libraries already on the machine, read from their pkg-config files: a module name and a version requirement, or a table.",
+        Keys::Free("a pkg-config module name"),
+    ),
+    manifest(
+        &["system-dependencies", "*"],
+        "system-dependencies",
+        "A library already on the machine, found through its pkg-config file.",
+        Keys::Fixed(SYSTEM_DEPENDENCY),
+    ),
+    manifest(
         &["features"],
         "features",
         "Each feature with the features it switches on as well; `default` is on unless switched off.",
@@ -563,6 +593,18 @@ static TABLES: &[TableDoc] = &[
         "what-can-be-conditional",
         "Adds to `[build.test]` where the condition holds.",
         Keys::Fixed(BUILD_TESTS),
+    ),
+    manifest(
+        &["target", "*", "system-dependencies"],
+        "what-can-be-conditional",
+        "Adds to `[system-dependencies]` where the condition holds.",
+        Keys::Free("a pkg-config module name"),
+    ),
+    manifest(
+        &["target", "*", "system-dependencies", "*"],
+        "system-dependencies",
+        "A library already on the machine, where the condition holds.",
+        Keys::Fixed(SYSTEM_DEPENDENCY),
     ),
     manifest(
         &["target", "*", "exports"],
@@ -722,7 +764,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 24);
+        assert_eq!(probed, 26);
     }
 
     #[test]
@@ -731,6 +773,7 @@ mod tests {
             let Keys::Free(_) = table.keys else { continue };
             let value = match table.path {
                 ["dependencies" | "dev-dependencies"] => "\"1\"",
+                ["system-dependencies"] | ["target", _, "system-dependencies"] => "\"1\"",
                 ["registries"] if table.kind == FileKind::Settings => "{ index = \"i\" }",
                 ["registries"] => "{ token = \"t\" }",
                 ["target"] => "{}",

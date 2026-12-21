@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::brand;
 use crate::c_std::{CStd, CYear};
 use crate::cxx_std::{CxxStandard, CxxStd};
+use crate::pkg_config::{Found, ModuleName};
 use crate::target::{CompilerKind, Os};
 use crate::toolchain::{CompilerId, Toolchain, Vendor};
 use crate::tools::Tool;
@@ -85,6 +86,9 @@ pub struct Package {
     pub c_std: Option<CStd>,
     /// The manifest's `[tools]` table with what was found for each entry.
     pub requirements: Vec<Requirement>,
+    /// `[system-dependencies]` as they apply to the compiler's target, with
+    /// what was found for each, or the message that says why not.
+    pub system_dependencies: Vec<(ModuleName, VersionReq, Result<Found, String>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +189,8 @@ impl Report {
                     ));
                 }
                 problems.extend(package.requirements.iter().filter_map(Requirement::problem));
+                let system = package.system_dependencies.iter();
+                problems.extend(system.filter_map(|(_, _, found)| found.as_ref().err().cloned()));
             }
         }
         problems
@@ -426,6 +432,18 @@ fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<Strin
     rows.extend(
         package.requirements.iter().map(|requirement| row(["requires", &requirement.summary()])),
     );
+    for (key, versions, found) in &package.system_dependencies {
+        let finding = match found {
+            Ok(Found { module, version, path, .. }) => {
+                let module =
+                    if module == key.as_str() { String::new() } else { format!("{module} ") };
+                let version = version.as_deref().unwrap_or("without a version");
+                format!("found {module}{version} at {}", path.display())
+            }
+            Err(_) => "not usable; see Problems".to_owned(),
+        };
+        rows.push(row(["system", &format!("{key} {versions}: {finding}")]));
+    }
     rows
 }
 
@@ -510,6 +528,7 @@ mod tests {
             cxx_std: Some(cxx_std.into()),
             c_std: None,
             requirements,
+            system_dependencies: Vec::new(),
         }
     }
 
@@ -611,6 +630,46 @@ Problems
         let text = render(&report);
         assert!(text.ends_with(expected), "{text}");
         assert_eq!(report.problems().len(), 4);
+    }
+
+    #[test]
+    fn system_dependencies_show_what_was_found_and_what_was_not() {
+        let found = |key: &str, module: &str, version: Option<&str>| Found {
+            key: key.parse().unwrap(),
+            module: module.to_owned(),
+            version: version.map(str::to_owned),
+            path: format!("/usr/lib/pkgconfig/{module}.pc").into(),
+        };
+        let missing = "system dependency `png` of package `app` was not found\n  looked for png.pc in:\n    /usr/lib/pkgconfig\n  install …";
+        let mut package = package(CxxStd::Cxx98, Vec::new());
+        package.system_dependencies = vec![
+            (
+                "boost-filesystem".parse().unwrap(),
+                ">=1.80".parse().unwrap(),
+                Ok(found("boost-filesystem", "boost_filesystem", Some("1.86.0"))),
+            ),
+            ("png".parse().unwrap(), "*".parse().unwrap(), Err(missing.to_owned())),
+            (
+                "zlib".parse().unwrap(),
+                "^1.2".parse().unwrap(),
+                Ok(found("zlib", "zlib", Some("1.3.1"))),
+            ),
+        ];
+        let report = Report { package: Some(Ok(package)), ..report() };
+        let expected = "
+  system   boost-filesystem >=1.80: found boost_filesystem 1.86.0 at /usr/lib/pkgconfig/boost_filesystem.pc
+  system   png *: not usable; see Problems
+  system   zlib ^1.2: found 1.3.1 at /usr/lib/pkgconfig/zlib.pc
+
+Problems
+  system dependency `png` of package `app` was not found
+    looked for png.pc in:
+      /usr/lib/pkgconfig
+    install …
+";
+        let text = render(&report);
+        assert!(text.ends_with(expected), "{text}");
+        assert_eq!(report.problems().len(), 1);
     }
 
     #[test]

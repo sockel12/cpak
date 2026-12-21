@@ -10,7 +10,7 @@ use fracht_core::c_std::CStd;
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::diagnostic::Place;
 use fracht_core::feature::Selection;
-use fracht_core::manifest::{ManifestError, Profile, ProfileKind};
+use fracht_core::manifest::{LinkMode, ManifestError, Profile, ProfileKind};
 use fracht_core::message;
 use fracht_core::name::package_id;
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
@@ -25,7 +25,7 @@ use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package, PackageError, VENDOR_DIR};
 use fracht_ops::session::Session;
 use fracht_ops::vendor::{self, Stale};
-use fracht_ops::{fsx, tools};
+use fracht_ops::{fsx, pkg_config, tools};
 
 use crate::Context;
 use crate::shell::Shell;
@@ -248,12 +248,14 @@ impl Workspace {
         profile.check_target(&target, profile_kind)?;
         let compiler = CompilerKind::from(toolchain.id.vendor);
         let test_dir = out_dir.join(layout::TEST_VARIANT_DIR);
-        let graph::Units { units, test_root } =
+        let graph::Units { mut units, test_root } =
             graph.units(&target, compiler, &test_dir, |node, fixed_inputs| {
                 let package = &node.package.manifest.package;
                 let id = package_id(&package.name, &package.version);
                 plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
             })?;
+        let link_static = profile.link == LinkMode::Static;
+        pkg_config::resolve_units(&mut pkg_config::finder(&target), &mut units, link_static)?;
         language::check(&units, 0)?;
         let compiles_cxx =
             units.iter().enumerate().any(|(index, unit)| language::compiles_cxx(unit, index == 0));

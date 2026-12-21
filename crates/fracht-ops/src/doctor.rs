@@ -9,13 +9,13 @@ use fracht_core::doctor::{
     self, CStandard, Compiler, Facts, Lookup, Report, Requirement, Standard,
 };
 use fracht_core::environment;
-use fracht_core::target::TargetName;
+use fracht_core::target::{CfgFacts, CompilerKind, TargetName};
 use fracht_core::tools::{self as tool, Tool};
 
 use crate::detect::{self, DetectError, Env, Support};
 use crate::home::Home;
 use crate::package::{self, Package};
-use crate::{selftest, tools};
+use crate::{pkg_config, selftest, tools};
 
 const ENTROPY_FILE: &str = "/proc/sys/kernel/random/entropy_avail";
 
@@ -38,6 +38,7 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
         entropy_bits: entropy_bits(),
         compiler: compiler.as_ref().ok(),
     });
+    let package = package(inputs.start, &env, compiler.as_ref().ok());
     Report {
         tool_version: inputs.tool_version.to_owned(),
         platform: inputs.platform,
@@ -46,7 +47,7 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
             .map_err(|error| error.to_string()),
         compiler,
         tools: tool::ALL.iter().map(|tool| (*tool, lookup(tool, &env))).collect(),
-        package: package(inputs.start, &env),
+        package,
         hints,
         withheld: environment::withheld_build_settings(std::env::vars_os()),
     }
@@ -85,11 +86,35 @@ fn found(path: PathBuf) -> Lookup {
     }
 }
 
-fn package(start: &Path, env: &Env) -> Option<Result<doctor::Package, String>> {
+fn package(
+    start: &Path,
+    env: &Env,
+    compiler: Option<&Compiler>,
+) -> Option<Result<doctor::Package, String>> {
     let root = package::locate(start).ok()?;
     let loaded = Package::load(&root).map_err(|error| error.to_string());
     Some(loaded.map(|package| {
-        let manifest = package.manifest;
+        // Without a compiler, the target is unknown, and only what applies everywhere is examined.
+        let (target, manifest) = match compiler {
+            Some(compiler) => {
+                let target = compiler.toolchain.target.target();
+                let features = package.manifest.features.defaults();
+                let kind = CompilerKind::from(compiler.toolchain.id.vendor);
+                let facts = CfgFacts { target: &target, compiler: kind, features: &features };
+                (target, package.manifest.for_target(&facts))
+            }
+            None => (pkg_config::host(), package.manifest),
+        };
+        let mut finder = pkg_config::finder(&target);
+        let name = manifest.package.name.clone();
+        let system_dependencies = manifest
+            .system_dependencies
+            .iter()
+            .map(|(key, dependency)| {
+                let found = finder.check(&name, key, dependency).map_err(|error| error.to_string());
+                (key.clone(), dependency.version.clone(), found)
+            })
+            .collect();
         let requirement = |(program, versions): (String, _)| {
             let tool = tool::ALL.iter().find(|tool| tool.program == program)?;
             Some(Requirement { program, versions, lookup: lookup(tool, env) })
@@ -100,6 +125,7 @@ fn package(start: &Path, env: &Env) -> Option<Result<doctor::Package, String>> {
             cxx_std: manifest.package.cxx_std,
             c_std: manifest.package.c_std,
             requirements: manifest.tools.into_iter().filter_map(requirement).collect(),
+            system_dependencies,
         }
     }))
 }

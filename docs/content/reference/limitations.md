@@ -8,7 +8,11 @@ This page lists what fracht does not do.
 ## Platforms and toolchains
 
 - **No Windows.** fracht looks for `c++`, `g++` or `clang++` and recognizes only GCC, Clang and Apple Clang. A Visual C++ compiler is rejected.
-- **No shared libraries.** Everything is built as static libraries. You cannot produce or consume a `.so` or `.dylib` as a package.
+- **No shared libraries as packages.** Everything fracht builds is a static library. You cannot produce or consume a `.so` or `.dylib` as a package. A program can link shared libraries of the system through [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}}).
+- **No system dependencies on Windows.** There are no built-in directories for `.pc` files there.
+- **Cross builds use the host's `.pc` directories unless `PKG_CONFIG_LIBDIR` is set.** With `--target`, the built-in list is that of the target's architecture plus `/usr/lib/pkgconfig` and `/usr/share/pkgconfig`, which on most systems hold files of the host.
+- **The libraries of the system must suit the machine that runs the program.** A prebuilt library, from Conan for example, may need a newer glibc or libstdc++ than the machine that runs the program. Binaries of ConanCenter for Conan 2 need glibc 2.28 to 2.34, so they do not run on CentOS 6 or 7.
+- **A program that links shared system libraries has the absolute run paths of the build machine.** It is not portable to a machine where the libraries are elsewhere.
 - **Cross compilers are not provided.** [`--target`]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}) uses a cross compiler found in `PATH` or named by `CXX`; fracht does not download one. `fracht run` and `fracht test` cannot run a program for another processor, unless the system has an emulator registered for it.
 - **The target is given on the command line only.** There is no setting for it in a configuration file or the environment, and no `cfg(…)` condition on the C library, such as musl or glibc.
 - **A target is compared by processor, operating system and C library.** The C library is compared only when the triple names one (`musl…` or `gnu…`), and only these two are known. A compiler whose triple claims another C library than it uses, such as the `musl-gcc` wrapper, which reports the GNU triple, is refused for a musl target; name it with `CC` and build without `--target`.
@@ -18,7 +22,9 @@ This page lists what fracht does not do.
 ## Manifest
 
 - **Features only add, one set per package per build.** [Features]({{< relref "reference/manifest.md#features" >}}) cannot exclude each other, and a package cannot be built with two sets of features in one program. There are no weak dependency features (`dep?/feature`), no implicit features named after optional dependencies, no `required-features` for programs, and `--features` names features of the package you build only, not `<dependency>/<feature>`.
-- **Dependencies cannot be conditional.** `[target.'cfg(…)']` tables change `[build]` and `[exports]`, not `[dependencies]` or `[dev-dependencies]`. A dependency is resolved, locked and built on every system.
+- **Dependencies cannot be conditional.** `[target.'cfg(…)']` tables change `[build]`, `[exports]` and `[system-dependencies]`, not `[dependencies]` or `[dev-dependencies]`. A dependency is resolved, locked and built on every system.
+- **System dependencies cannot be optional or for tests only.** There is no `optional = true` and no `[dev-system-dependencies]`; use a `[target.'cfg(feature = "…")'.system-dependencies]` table.
+- **CMake projects get search paths, not flags.** The flags of system dependencies do not reach a CMake project's own compile lines; see [Recipes]({{< relref "reference/recipes.md#system-dependencies" >}}).
 - **No workspaces.** One `Fracht.toml` is one package.
 - **No examples, benchmarks or build scripts.** A package has programs (`src/main.cpp`, `src/bin/`, `[[bin]]`) and test programs (`tests/`, `[[test]]`), nothing else.
 - **No dependencies per program.** Every program links the whole library and all `[dependencies]`; every test program also all `[dev-dependencies]`.

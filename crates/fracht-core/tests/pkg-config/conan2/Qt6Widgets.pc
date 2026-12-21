@@ -1,0 +1,12 @@
+prefix=/root/.conan2/p/qtff5460ce03a9d/p
+libdir=${prefix}/lib
+includedir=${prefix}/include
+includedir1=${prefix}/include/QtWidgets
+bindir=${prefix}/bin
+
+Name: Qt6Widgets
+Description: Conan component: Qt6Widgets
+Version: 6.12.1
+Libs: -L"${libdir}" -lQt6Widgets /root/.conan2/p/qtff5460ce03a9d/p/lib/objects-Release/Widgets_resources_1/.qt/rcc/qrc_qstyle_init.cpp.o /root/.conan2/p/qtff5460ce03a9d/p/lib/objects-Release/Widgets_resources_2/.qt/rcc/qrc_qstyle1_init.cpp.o /root/.conan2/p/qtff5460ce03a9d/p/lib/objects-Release/Widgets_resources_4/.qt/rcc/qrc_qmessagebox_init.cpp.o /root/.conan2/p/qtff5460ce03a9d/p/lib/objects-Release/Widgets_resources_3/.qt/rcc/qrc_qstyle_fusion_init.cpp.o /root/.conan2/p/qtff5460ce03a9d/p/lib/objects-Release/Widgets_resources_1/.qt/rcc/qrc_qstyle_init.cpp.o /root/.conan2/p/qtff5460ce03a9d/p/lib/objects-Release/Widgets_resources_2/.qt/rcc/qrc_qstyle1_init.cpp.o /root/.conan2/p/qtff5460ce03a9d/p/lib/objects-Release/Widgets_resources_4/.qt/rcc/qrc_qmessagebox_init.cpp.o /root/.conan2/p/qtff5460ce03a9d/p/lib/objects-Release/Widgets_resources_3/.qt/rcc/qrc_qstyle_fusion_init.cpp.o
+Cflags: -I"${includedir}" -I"${includedir1}" -DQT_WIDGETS_LIB
+Requires: Qt6Gui Qt6Core

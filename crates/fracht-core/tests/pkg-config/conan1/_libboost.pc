@@ -1,0 +1,10 @@
+prefix=/root/.conan/data/boost/1.86.0/_/_/package/e9559fdc417497c77a44ff7e849e13bae9bf76a6
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: boost-_libboost
+Description: Conan package: boost-_libboost
+Version: 1.86.0
+Libs: -L"${libdir}" -lrt  -lpthread  -Wl,-rpath,"${libdir}"
+Cflags: -I"${includedir}"
+Requires: boost

@@ -55,6 +55,9 @@ pub struct ToolchainFile<'a> {
     pub exported_link_flags: &'a [String],
     /// Install prefixes of the dependencies. Packages are searched nowhere else.
     pub prefix_path: &'a [PathBuf],
+    /// The directories of the `.pc` files of the system dependencies, for
+    /// `pkg_check_modules` to find the files fracht found.
+    pub pkg_config_path: &'a [PathBuf],
 }
 
 impl ToolchainFile<'_> {
@@ -124,6 +127,15 @@ impl ToolchainFile<'_> {
         set("BUILD_TESTING", "OFF", "BOOL");
         set("FETCHCONTENT_FULLY_DISCONNECTED", "ON", "BOOL");
         set("CMAKE_PREFIX_PATH", &prefixes, "");
+        if !self.pkg_config_path.is_empty() {
+            let dirs: Vec<String> =
+                self.pkg_config_path.iter().map(|dir| dir.to_string_lossy().into_owned()).collect();
+            set(
+                &format!("ENV{{{}}}", crate::pkg_config::SEARCH_PATH_VARIABLE),
+                &quoted(&dirs.join(":")),
+                "",
+            );
+        }
         // Packages, libraries and headers are found among the dependencies
         // and not among what happens to be installed on the machine. The
         // modes are cache entries, so a recipe's options can relax them.
@@ -418,6 +430,7 @@ mod tests {
             exported_flags: &[],
             exported_link_flags: &[],
             prefix_path: &["/a/deps".into(), "/b/prefix".into()],
+            pkg_config_path: &["/pc/one".into(), "/pc/two".into()],
         }
         .render();
         for line in [
@@ -427,6 +440,7 @@ mod tests {
             "set(CMAKE_CXX_FLAGS \"-std=c++17\" CACHE STRING \"\" FORCE)",
             "set(CMAKE_CXX_FLAGS_RELEASE \"-O2 -DNDEBUG\" CACHE STRING \"\" FORCE)",
             "set(CMAKE_PREFIX_PATH \"/a/deps;/b/prefix\")",
+            "set(ENV{PKG_CONFIG_PATH} \"/pc/one:/pc/two\")",
             "set(BUILD_SHARED_LIBS OFF CACHE BOOL \"\" FORCE)",
         ] {
             assert!(text.contains(&format!("{line}\n")), "missing `{line}` in\n{text}");
@@ -448,6 +462,7 @@ mod tests {
             exported_flags: &[],
             exported_link_flags: &[],
             prefix_path: &[],
+            pkg_config_path: &[],
         }
         .render();
         assert!(text.contains("set(CMAKE_CXX_COMPILER \"/usr/bin/ccache\" \"g++\")\n"), "{text}");
@@ -464,6 +479,7 @@ mod tests {
             exported_flags: &exported,
             exported_link_flags: &link_flags,
             prefix_path: &[],
+            pkg_config_path: &[],
         }
         .render();
         for line in [
@@ -504,6 +520,7 @@ mod tests {
             exported_flags: &exported,
             exported_link_flags: &[],
             prefix_path: &[],
+            pkg_config_path: &[],
         }
         .render();
         assert!(
@@ -537,6 +554,7 @@ mod tests {
                 exported_flags: &[],
                 exported_link_flags: &[],
                 prefix_path: &[],
+                pkg_config_path: &[],
             }
             .render()
         };
@@ -584,6 +602,7 @@ mod tests {
             exported_flags: &some,
             exported_link_flags: &some,
             prefix_path: &["/p".into()],
+            pkg_config_path: &[],
         }
         .render();
         let mut names = Vec::new();
@@ -682,6 +701,7 @@ mod tests {
             exported_flags: &["-DE='q;r'".to_owned()],
             exported_link_flags: &["-L/x y".to_owned()],
             prefix_path: &["/p;q".into(), "/r".into()],
+            pkg_config_path: &[],
         }
         .render();
         for line in [

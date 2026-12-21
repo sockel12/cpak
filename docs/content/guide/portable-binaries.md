@@ -63,6 +63,10 @@ A static program cannot load shared libraries: `dlopen` fails with `Dynamic load
 
 musl is under the MIT license. A static C++ program contains `libstdc++` and `libgcc`, which are under the GPL with the [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html); it allows distributing a program compiled with GCC under terms of your choice.
 
+## Libraries of the system
+
+A program that uses a shared library through a [system dependency]({{< relref "reference/manifest.md#system-dependencies" >}}) carries an absolute run path to the directory of the library, so it starts without `LD_LIBRARY_PATH`. The path is that of the build machine; on a machine where the library is elsewhere or missing, the program does not start. Link with `link = "static"` to leave the run paths out, if the libraries come as static libraries.
+
 ## Old systems
 
 On [CentOS 6]({{< relref "reference/old-systems.md" >}}), a static musl program does not use the system's glibc 2.12. Build it on a current machine with a current compiler and copy the file. What it needs of the kernel, 2.6.32 there, depends on the program and its libraries; run its tests on such a kernel before relying on it.

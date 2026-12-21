@@ -88,9 +88,31 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `dependencies` | The packages `Fracht.lock` records, by name, dependencies of dependencies included. Left out if there is no `Fracht.lock`, if it cannot be read, or if it lacks a dependency that the manifest names or records a version that the manifest's requirement does not accept; a build would then change it. An empty list if the manifest has no dependencies. |
 | `dependencies[].name` | The package's name. |
 | `dependencies[].version` | The version that `Fracht.lock` records. |
+| `system-dependencies` | The [system dependencies]({{< relref "reference/manifest.md#system-dependencies" >}}) of the package, conditional ones included, each checked on this machine, for the host or for the triple of `--target`. Left out if the package has none. |
+| `system-dependencies[].name` | The key. |
+| `system-dependencies[].version` | The requirement as normalized, such as `^1` for `"1"`. |
+| `system-dependencies[].pkg-config` | The module names that are tried, in order. |
+| `system-dependencies[].target` | The condition of the `[target.'cfg(…)'.system-dependencies]` table. Left out for an entry of `[system-dependencies]`. |
+| `system-dependencies[].found` | Present when the entry is usable: `module`, `version` (if the file has one) and `file`. |
+| `system-dependencies[].problem` | Present when it is not: the message, as `fracht build` prints it. |
 | `dependencies[].source` | `source` as `Fracht.lock` spells it: `builtin`, the name of a registry, `url+<url>` or `git+<url>`. Left out for a path dependency. |
 
 `sources` are the files compiled on every system: `exclude` under `[build]` applies, `exclude` under a [`[target.'cfg(…)']`]({{< relref "reference/manifest.md#target" >}}) table does not, since whether it applies depends on the compiler's target. A program whose files such a table leaves out entirely is still listed.
+
+A system dependency looks like this:
+
+```json
+"system-dependencies": [
+  {
+    "name": "zlib",
+    "version": ">=1.2",
+    "pkg-config": ["zlib"],
+    "found": { "module": "zlib", "version": "1.3.1", "file": "/usr/lib/x86_64-linux-gnu/pkgconfig/zlib.pc" }
+  }
+]
+```
+
+Checking system dependencies reads `.pc` files. It still looks for no compiler and writes nothing.
 
 `fracht metadata` does not resolve dependencies, so `dependencies` can be out of date in ways that only a resolution shows, such as a package that the manifest no longer needs and `Fracht.lock` still records. `fracht build` brings `Fracht.lock` up to date.
 
