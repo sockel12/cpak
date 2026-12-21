@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
+Tables: `[package]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]` and `[[test]]`.
 
 ## [package]
 
@@ -100,8 +100,9 @@ A file that cannot be read gives `cannot read <path>: <reason>` and a line that 
 
 In this order:
 
-1. The directories of `PKG_CONFIG_PATH`, separated by `:`, from fracht's own environment.
-2. The directories of `PKG_CONFIG_LIBDIR`, if it is set. If it is set and empty, only `PKG_CONFIG_PATH` is searched. If it is not set, the built-in directories.
+1. With [`[conan]`](#conan), the directory of the `.pc` files Conan generated, so that the package's own statement wins over an environment activated in the shell.
+2. The directories of `PKG_CONFIG_PATH`, separated by `:`, from fracht's own environment.
+3. The directories of `PKG_CONFIG_LIBDIR`, if it is set. If it is set and empty, only `PKG_CONFIG_PATH` is searched. If it is not set, the built-in directories.
 
 The built-in directories on Linux are `/usr/local/lib/<multiarch>/pkgconfig`, `/usr/local/lib64/pkgconfig` (64-bit targets only), `/usr/local/lib/pkgconfig` and `/usr/local/share/pkgconfig`, then the same below `/usr`. `<multiarch>` is Debian's name for the architecture: `x86_64-linux-gnu`, `i386-linux-gnu`, `aarch64-linux-gnu` or `arm-linux-gnueabihf`. FreeBSD adds `/usr/local/libdata/pkgconfig` first and `/usr/libdata/pkgconfig` last. On macOS they are `/opt/homebrew/lib/pkgconfig`, `/opt/homebrew/share/pkgconfig`, `/usr/local/lib/pkgconfig`, `/usr/local/share/pkgconfig` and `/usr/lib/pkgconfig`. Homebrew's keg-only formulae, such as `openssl@3`, are not there; add `$(brew --prefix openssl@3)/lib/pkgconfig` to `PKG_CONFIG_PATH`. On Windows there are none. The list is chosen for the target of the compiler, its architecture, and not by asking a program.
 
@@ -212,6 +213,120 @@ With `--target`, the built-in directories are those of the target's architecture
 
 For a package built with CMake, see [Recipes]({{< relref "reference/recipes.md#system-dependencies" >}}).
 
+## [conan]
+
+Has [Conan](https://conan.io/) install libraries for the package's `[system-dependencies]`. To start, see [Libraries from Conan]({{< relref "guide/dependencies.md#libraries-from-conan" >}}).
+
+```toml
+[conan]
+conanfile = "conanfile.txt"
+profile = "gcc11"
+```
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `conanfile` | string | required | A `conanfile.txt` or `conanfile.py`, relative to the package root. It is used as it is. |
+| `profile` | string | Conan's default | A Conan profile, by name or path, passed to Conan as written with `-pr`. A relative path is relative to the package root. An empty string is an error. |
+
+Only the root package's `[conan]` is used: the one of the package a command runs in. In a dependency the table is not used; for a path dependency `fracht build` notes it:
+
+```text
+note: [conan] of package `low` is not used: only the [conan] of the package that a command runs in installs anything
+  have the [conan] of `app` install what `low` needs under [system-dependencies]
+```
+
+`[conan]` only says where libraries come from. A package still names what it uses under [`[system-dependencies]`](#system-dependencies), and the directory of the files Conan generated is searched [first](#where-the-files-are-searched).
+
+### Conan's version
+
+fracht runs the program that `CONAN` names, or else `conan` in `PATH`, and asks it `conan --version`. Conan 1.x and 2.x are known:
+
+| | Conan 1.x | Conan 2.x |
+|---|---|---|
+| Output option | `-if` | `-of` |
+| Generators added | `pkg_config`, `virtualenv`, `VirtualRunEnv` | `PkgConfigDeps`, `VirtualRunEnv` |
+| Run environment read | `environment.sh.env`, then `conanrun.sh` | `conanrun.sh` |
+| Profiles looked for in | `$CONAN_USER_HOME/.conan/profiles`, else `~/.conan/profiles` | `$CONAN_HOME/profiles`, else `~/.conan2/profiles` |
+
+Conan 1's `virtualenv` holds what recipes set with `env_info`, the way of Conan 1 recipes; `VirtualRunEnv` holds what they set with `runenv_info`, and the library and program directories of the packages.
+
+Without Conan:
+
+```text
+error: package `app` has [conan], but conan not found
+  looked for `conan` in PATH; set CONAN to point to it
+```
+
+Another major version:
+
+```text
+error: /usr/local/bin/conan is Conan 3.0.1, which fracht cannot drive
+  fracht drives Conan 1.x and 2.x; install one of them, or set CONAN to one
+```
+
+A program that does not print `Conan version <version>`:
+
+```text
+error: /usr/local/bin/conan does not tell its version, so fracht cannot tell how to drive it
+  `/usr/local/bin/conan --version` should print `Conan version <version>`; fracht drives Conan 1.x and 2.x, set CONAN to one of them
+```
+
+A conanfile that is not there:
+
+```text
+error: `conanfile` under [conan] is `deps/conanfile.py`, which does not exist
+  looked for /home/me/app/deps/conanfile.py; create it, or correct the path, which is relative to the package root
+```
+
+### The install
+
+`fracht build`, `run`, `test`, `compdb` and `fetch` run, in the package root, before they look for system dependencies:
+
+```console
+conan install conanfile.txt -of /home/me/app/build/conan -g PkgConfigDeps -g VirtualRunEnv -pr gcc11
+```
+
+(Conan 1: `-if` and its generators.) fracht adds no settings, options or `--build`: the conanfile and the profile decide everything, also whether a library is static or shared. Conan gets fracht's whole environment, with its own configuration (`CONAN_HOME`, `CONAN_USER_HOME`, proxies, credentials), not the short list that build steps get. Its output goes to standard error while it runs, after a line `Installing conanfile.txt with profile gcc11 (Conan 2.35.0)`; `--verbose` shows the command line too.
+
+A failed install shows Conan's messages and then:
+
+```text
+error: conan install failed (exit status: 1); its messages are above
+  the command was, in /home/me/app: /usr/local/bin/conan install conanfile.txt -of /home/me/app/build/conan -g PkgConfigDeps -g VirtualRunEnv
+  if Conan names a missing binary, build it once with that command and `--build=missing`; Conan keeps it in its cache
+```
+
+Nothing is compiled, and the next command runs Conan again.
+
+A `conanfile.py` whose `layout()` moves the generated files below the output directory, such as `cmake_layout`, works: fracht takes the directory below `build/conan/` that holds `conanrun.sh`.
+
+### When Conan runs again
+
+After an install that succeeded, fracht writes `build/conan/fracht-install.json` with the Conan program, its version, the command line, and a SHA-256 digest of each file Conan reads: the conanfile, the profile (both where Conan looks for it: relative to the package root, then in Conan's profiles directory; Conan's `default` profile when `profile` is not set), and `conan.lock` next to the conanfile. Each file that is not there is recorded as missing, so that one that appears counts as a change.
+
+The next command compares that record with what is there now, without starting Conan. If nothing changed, Conan does not run at all. If anything did, Conan runs again. A change of Conan itself, of its remotes, or of its cache is not seen; run [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}), which removes `build/conan/` with the rest of the build output.
+
+With `--offline`, Conan is never started, because it may download. An install that is current is used; one that is out of date is an error:
+
+```text
+error: what Conan installed in /home/me/app/build/conan is out of date, and --offline runs nothing that may download
+  run `fracht fetch`, or the command without --offline, where the network is available
+```
+
+[`fracht fetch`]({{< relref "commands/fracht-fetch.md" >}}) runs the install, so a later `--offline` build has it.
+
+### The run environment
+
+Conan's `VirtualRunEnv` (and in Conan 1 `virtualenv`) write what the installed packages need at run time: `PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH` and what recipes set, such as `QT_PLUGIN_PATH`. When `fracht run` or `fracht test` is about to start a program, `/bin/sh` sources those files and fracht takes every variable that they set or change. The programs and test programs get these variables on top of fracht's own environment; `PATH`-like values then include the current value, as after `source conanrun.sh`. Variables the files remove are not removed. fracht drops empty entries from `PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `DYLD_FALLBACK_LIBRARY_PATH` and `DYLD_FRAMEWORK_PATH`, because an empty entry means the current directory, and leaves out one of them that is left empty and was not set before; Conan 1 leaves such an entry when `LD_LIBRARY_PATH` was not set. Compilers, CMake and other build steps never get them.
+
+[`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) lists them under `run-environment`, for a debugger that starts a program itself. A file that cannot be sourced is an error:
+
+```text
+error: cannot read the run environment that Conan generated: /bin/sh could not source /home/me/app/build/conan/conanrun.sh (exit status: 2):
+…
+  run `fracht clean` to have Conan generate it again
+```
+
 ## [profile.dev] and [profile.release]
 
 Settings of the two build profiles. `fracht build` uses `dev`; `--release` uses `release`. Both tables and all keys are optional.
@@ -253,7 +368,7 @@ Version requirements for external programs, keyed by program name.
 clang-format = ">=18, <19"
 ```
 
-`clang-format`, `clang-tidy`, `clang-apply-replacements` and `cmake` are enforced. `git` is not. Any other key is an error that lists these five. See [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}}).
+`clang-format`, `clang-tidy`, `clang-apply-replacements`, `cmake` and `conan` are enforced; `conan` only when Conan is run, not when its install is current. `git` is not. Any other key is an error that lists these six. See [Formatting and linting]({{< relref "guide/formatting-and-linting.md" >}}).
 
 ## [build]
 

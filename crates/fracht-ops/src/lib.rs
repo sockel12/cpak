@@ -1,5 +1,6 @@
 pub mod builtin;
 pub mod cache;
+pub mod conan;
 pub mod detect;
 pub mod doctor;
 pub mod execute;
@@ -13,6 +14,7 @@ pub mod pkg_config;
 pub mod publish;
 pub mod registry;
 pub mod scaffold;
+pub mod script_env;
 pub mod selftest;
 pub mod session;
 pub mod store;

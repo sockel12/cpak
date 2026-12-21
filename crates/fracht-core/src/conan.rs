@@ -1,0 +1,401 @@
+//! `[conan]`: the root package has Conan install libraries and uses the
+//! `.pc` files Conan generates for them. What differs between the major
+//! versions of Conan is in one [`Dialect`] per version.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::checksum::Sha256;
+use crate::path::RelativePath;
+use crate::script_env::Sourcing;
+use crate::version::Version;
+
+/// The program that is run unless the variable names another.
+pub const PROGRAM: &str = "conan";
+/// Written into the output directory after an install that succeeded.
+pub const RECORD_FILE: &str = "fracht-install.json";
+/// The file that Conan's `VirtualRunEnv` generator writes into the
+/// directory of the generated files, wherever a layout puts that.
+const GENERATORS_MARKER: &str = "conanrun.sh";
+/// The profile Conan takes when none is given.
+const DEFAULT_PROFILE: &str = "default";
+/// Next to the conanfile, Conan's own lockfile.
+const LOCKFILE: &str = "conan.lock";
+
+/// The `[conan]` table.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConanTable {
+    /// A `conanfile.txt` or `conanfile.py`, relative to the package root.
+    pub conanfile: RelativePath,
+    /// A Conan profile, by name or path, passed to Conan as it is written.
+    pub profile: Option<ProfileName>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ProfileName(String);
+
+impl ProfileName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ProfileName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.trim().is_empty() {
+            return Err("an empty profile names nothing; \
+                 write the name of a Conan profile, such as \"default\", or leave `profile` out"
+                .to_owned());
+        }
+        Ok(Self(name))
+    }
+}
+
+/// How one major version of Conan is driven.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Dialect {
+    pub major: u64,
+    /// The option that names the directory the generated files go to.
+    output_option: &'static str,
+    /// Added on the command line, so that the conanfile can stay as it is:
+    /// first the one that writes `.pc` files, then those of the run environment.
+    generators: &'static [&'static str],
+    /// The files of the run environment, sourced in this order.
+    run_scripts: &'static [(&'static str, Sourcing)],
+    /// Where the profiles are: the variable naming Conan's home, the home
+    /// below the user's home directory if it is not set, and the profiles
+    /// directory below that home.
+    home_variable: &'static str,
+    home_in_user_home: &'static str,
+    profiles_in_home: &'static str,
+}
+
+const DIALECTS: [Dialect; 2] = [
+    Dialect {
+        major: 1,
+        output_option: "-if",
+        // `virtualenv` holds what recipes set with `env_info`, the way of
+        // Conan 1 recipes; `VirtualRunEnv` what they set with `runenv_info`
+        // and the library and program directories.
+        generators: &["pkg_config", "virtualenv", "VirtualRunEnv"],
+        run_scripts: &[
+            ("environment.sh.env", Sourcing::ExportingAssignments),
+            ("conanrun.sh", Sourcing::AsItIs),
+        ],
+        home_variable: "CONAN_USER_HOME",
+        home_in_user_home: "",
+        profiles_in_home: ".conan/profiles",
+    },
+    Dialect {
+        major: 2,
+        output_option: "-of",
+        generators: &["PkgConfigDeps", "VirtualRunEnv"],
+        run_scripts: &[("conanrun.sh", Sourcing::AsItIs)],
+        home_variable: "CONAN_HOME",
+        home_in_user_home: ".conan2",
+        profiles_in_home: "profiles",
+    },
+];
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{} is Conan {version}, which fracht cannot drive\n  \
+     fracht drives Conan {}; install one of them, or set CONAN to one",
+    program.display(), supported()
+)]
+pub struct UnsupportedVersion {
+    pub program: PathBuf,
+    pub version: Version,
+}
+
+/// The major versions fracht drives, as a sentence names them.
+pub fn supported() -> String {
+    let majors: Vec<String> =
+        DIALECTS.iter().map(|dialect| format!("{}.x", dialect.major)).collect();
+    match majors.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => majors.concat(),
+    }
+}
+
+impl Dialect {
+    pub fn of(program: &Path, version: &Version) -> Result<&'static Self, UnsupportedVersion> {
+        DIALECTS.iter().find(|dialect| dialect.major == version.major).ok_or_else(|| {
+            UnsupportedVersion { program: program.to_owned(), version: version.clone() }
+        })
+    }
+
+    /// The arguments of `conan install`, run in the package root.
+    pub fn install_args(&self, table: &ConanTable, output_dir: &Path) -> Vec<String> {
+        let mut args = vec![
+            "install".to_owned(),
+            table.conanfile.as_str().to_owned(),
+            self.output_option.to_owned(),
+            output_dir.to_string_lossy().into_owned(),
+        ];
+        for generator in self.generators {
+            args.extend(["-g".to_owned(), (*generator).to_owned()]);
+        }
+        if let Some(profile) = &table.profile {
+            args.extend(["-pr".to_owned(), profile.as_str().to_owned()]);
+        }
+        args
+    }
+
+    /// The files of the run environment that `generators_dir` holds, in the
+    /// order they are sourced; `exists` says whether there is such a file.
+    pub fn run_scripts(
+        &self,
+        generators_dir: &Path,
+        mut exists: impl FnMut(&Path) -> bool,
+    ) -> Vec<(PathBuf, Sourcing)> {
+        self.run_scripts
+            .iter()
+            .map(|(file, sourcing)| (generators_dir.join(file), *sourcing))
+            .filter(|(path, _)| exists(path))
+            .collect()
+    }
+
+    /// The files Conan may read as the profile: the one named, relative to
+    /// `root`, then the one of that name in Conan's profiles directory.
+    /// `var` reads the environment and `user_home` is the user's home directory.
+    pub fn profile_files(
+        &self,
+        profile: Option<&ProfileName>,
+        root: &Path,
+        var: impl Fn(&str) -> Option<String>,
+        user_home: Option<&Path>,
+    ) -> Vec<PathBuf> {
+        let name = profile.map_or(DEFAULT_PROFILE, ProfileName::as_str);
+        if Path::new(name).is_absolute() {
+            return vec![PathBuf::from(name)];
+        }
+        let home = match var(self.home_variable).filter(|value| !value.is_empty()) {
+            Some(home) => Some(PathBuf::from(home)),
+            None => user_home.map(|home| home.join(self.home_in_user_home)),
+        };
+        let named = profile.map(|_| root.join(name));
+        let in_home = home.map(|home| home.join(self.profiles_in_home).join(name));
+        named.into_iter().chain(in_home).collect()
+    }
+}
+
+/// Where the generated files are: the directory with the marker file of
+/// the run environment, which a conanfile's `layout()` can move below the
+/// output directory, else the output directory. `dirs` are the output
+/// directory and those below it, shallow ones first.
+pub fn generators_dir(
+    output_dir: &Path,
+    dirs: &[PathBuf],
+    exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let marked = dirs.iter().find(|dir| exists(&dir.join(GENERATORS_MARKER)));
+    marked.cloned().unwrap_or_else(|| output_dir.to_owned())
+}
+
+/// The lockfile Conan may read next to the conanfile.
+pub fn lockfile(root: &Path, table: &ConanTable) -> PathBuf {
+    let conanfile = root.join(table.conanfile.as_str());
+    conanfile.parent().unwrap_or(root).join(LOCKFILE)
+}
+
+/// What an install was made from. An install is current while the record
+/// it left is equal to the one made now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub conan: Version,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// The files Conan reads, each with its digest, or none if it is not there.
+    pub inputs: Vec<(PathBuf, Option<Sha256>)>,
+}
+
+impl Record {
+    pub fn render(&self) -> String {
+        // Versions, paths, strings and digests always serialize.
+        let json = serde_json::to_string_pretty(self).unwrap_or_default();
+        format!("{json}\n")
+    }
+
+    /// `None` for a record that is not readable, as after a change of its form.
+    pub fn parse(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+}
+
+impl fmt::Display for ConanTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.conanfile.as_str())?;
+        if let Some(profile) = &self.profile {
+            write!(f, " with profile {}", profile.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(profile: Option<&str>) -> ConanTable {
+        ConanTable {
+            conanfile: RelativePath::try_from("conanfile.txt".to_owned()).unwrap(),
+            profile: profile.map(|name| ProfileName::try_from(name.to_owned()).unwrap()),
+        }
+    }
+
+    fn dialect(version: &str) -> &'static Dialect {
+        Dialect::of(Path::new("/bin/conan"), &Version::parse(version).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn each_major_version_gets_its_own_options_and_generators() {
+        let out = Path::new("/p/build/conan");
+        assert_eq!(
+            dialect("1.66.0").install_args(&table(Some("gcc11")), out).join(" "),
+            "install conanfile.txt -if /p/build/conan -g pkg_config -g virtualenv \
+             -g VirtualRunEnv -pr gcc11"
+        );
+        assert_eq!(
+            dialect("2.35.0").install_args(&table(None), out).join(" "),
+            "install conanfile.txt -of /p/build/conan -g PkgConfigDeps -g VirtualRunEnv"
+        );
+    }
+
+    #[test]
+    fn other_major_versions_are_refused_with_those_that_work() {
+        let error =
+            Dialect::of(Path::new("/x/conan"), &Version::new(3, 0, 1)).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "/x/conan is Conan 3.0.1, which fracht cannot drive\n  \
+             fracht drives Conan 1.x and 2.x; install one of them, or set CONAN to one"
+        );
+        assert!(Dialect::of(Path::new("conan"), &Version::new(0, 9, 0)).is_err());
+    }
+
+    #[test]
+    fn run_scripts_are_those_of_the_version_that_exist() {
+        let dir = Path::new("/out");
+        let all = |_: &Path| true;
+        assert_eq!(
+            dialect("1.60.0").run_scripts(dir, all),
+            [
+                (PathBuf::from("/out/environment.sh.env"), Sourcing::ExportingAssignments),
+                (PathBuf::from("/out/conanrun.sh"), Sourcing::AsItIs)
+            ]
+        );
+        let only_env = |path: &Path| path.ends_with("environment.sh.env");
+        assert_eq!(dialect("1.60.0").run_scripts(dir, only_env).len(), 1);
+        assert_eq!(
+            dialect("2.0.0").run_scripts(dir, all),
+            [(PathBuf::from("/out/conanrun.sh"), Sourcing::AsItIs)]
+        );
+    }
+
+    #[test]
+    fn profiles_are_looked_for_where_conan_looks() {
+        let root = Path::new("/p");
+        let home = Some(Path::new("/home/u"));
+        let unset = |_: &str| None;
+        let paths = |files: Vec<PathBuf>| {
+            files.iter().map(|file| file.display().to_string()).collect::<Vec<_>>()
+        };
+        let gcc11 = table(Some("gcc11")).profile;
+        assert_eq!(
+            paths(dialect("1.66.0").profile_files(gcc11.as_ref(), root, unset, home)),
+            ["/p/gcc11", "/home/u/.conan/profiles/gcc11"]
+        );
+        assert_eq!(
+            paths(dialect("2.1.0").profile_files(gcc11.as_ref(), root, unset, home)),
+            ["/p/gcc11", "/home/u/.conan2/profiles/gcc11"]
+        );
+        assert_eq!(
+            paths(dialect("2.1.0").profile_files(None, root, unset, home)),
+            ["/home/u/.conan2/profiles/default"]
+        );
+        let set = |name: &str| (name == "CONAN_HOME").then(|| "/c2".to_owned());
+        assert_eq!(
+            paths(dialect("2.1.0").profile_files(None, root, set, home)),
+            ["/c2/profiles/default"]
+        );
+        let set = |name: &str| (name == "CONAN_USER_HOME").then(|| "/c1".to_owned());
+        assert_eq!(
+            paths(dialect("1.66.0").profile_files(None, root, set, None)),
+            ["/c1/.conan/profiles/default"]
+        );
+        let absolute = table(Some("/etc/conan/gcc11")).profile;
+        assert_eq!(
+            paths(dialect("2.1.0").profile_files(absolute.as_ref(), root, unset, home)),
+            ["/etc/conan/gcc11"]
+        );
+        assert!(dialect("2.1.0").profile_files(None, root, unset, None).is_empty());
+    }
+
+    #[test]
+    fn generated_files_are_where_the_run_environment_is() {
+        let out = Path::new("/p/build/conan");
+        let dirs = [
+            out.to_owned(),
+            out.join("build"),
+            out.join("build/Release"),
+            out.join("build/Release/generators"),
+        ];
+        let layout = |path: &Path| path == out.join("build/Release/generators/conanrun.sh");
+        assert_eq!(generators_dir(out, &dirs, layout), out.join("build/Release/generators"));
+        let flat = |path: &Path| path == out.join("conanrun.sh");
+        assert_eq!(generators_dir(out, &dirs, flat), out);
+        assert_eq!(generators_dir(out, &dirs, |_| false), out);
+    }
+
+    #[test]
+    fn the_lockfile_is_next_to_the_conanfile() {
+        let mut nested = table(None);
+        nested.conanfile = RelativePath::try_from("conan/conanfile.py".to_owned()).unwrap();
+        assert_eq!(lockfile(Path::new("/p"), &nested), Path::new("/p/conan/conan.lock"));
+        assert_eq!(lockfile(Path::new("/p"), &table(None)), Path::new("/p/conan.lock"));
+    }
+
+    #[test]
+    fn records_read_back_and_compare() {
+        let record = Record {
+            conan: Version::new(2, 35, 0),
+            program: PathBuf::from("/bin/conan"),
+            args: dialect("2.35.0").install_args(&table(None), Path::new("/p/build/conan")),
+            inputs: vec![
+                (PathBuf::from("/p/conanfile.txt"), Some(Sha256::of(b"[requires]\n"))),
+                (PathBuf::from("/p/conan.lock"), None),
+            ],
+        };
+        assert_eq!(Record::parse(&record.render()), Some(record.clone()));
+        assert_eq!(Record::parse("{}"), None);
+        let mut changed = record.clone();
+        changed.inputs[1].1 = Some(Sha256::of(b"{}"));
+        assert_ne!(changed, record);
+    }
+
+    #[test]
+    fn the_table_needs_a_conanfile_and_takes_a_profile() {
+        use crate::manifest::testing::parse_with;
+        let manifest =
+            parse_with("[conan]\nconanfile = \"conanfile.py\"\nprofile = \"gcc11\"\n").unwrap();
+        let conan = manifest.conan.unwrap();
+        assert_eq!(conan.conanfile, "conanfile.py");
+        assert_eq!(conan.to_string(), "conanfile.py with profile gcc11");
+        for (extra, problem) in [
+            ("[conan]\nprofile = \"x\"\n", "missing field `conanfile`"),
+            ("[conan]\nconanfile = \"../c.txt\"\n", "leaves the package"),
+            ("[conan]\nconanfile = \"c.txt\"\nprofile = \"\"\n", "an empty profile names nothing"),
+            ("[conan]\nconanfile = \"c.txt\"\nbuild = \"missing\"\n", "unknown field `build`"),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.contains(problem), "{extra}: {error}");
+        }
+    }
+}

@@ -36,17 +36,19 @@ pub fn host() -> Target {
     Target::from_triple(&format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS))
 }
 
-/// Where `.pc` files are searched for code built for `target`: what
+/// Where `.pc` files are searched for code built for `target`: `first`,
+/// the directories of files generated for the package, then what
 /// `PKG_CONFIG_PATH` and `PKG_CONFIG_LIBDIR` of fracht's environment say,
 /// and the built-in directories.
-pub fn finder(target: &Target) -> Finder<Files> {
+pub fn finder(target: &Target, first: &[PathBuf]) -> Finder<Files> {
     let var = |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
     let defaults = Defaults::for_host(target);
-    let search: Vec<PathBuf> = search_dirs(
+    let search = search_dirs(
         var(SEARCH_PATH_VARIABLE).as_deref(),
         var(SEARCH_LIBDIR_VARIABLE).as_deref(),
         &defaults,
     );
+    let search: Vec<PathBuf> = first.iter().cloned().chain(search).collect();
     Finder::new(Files, search, defaults)
 }
 

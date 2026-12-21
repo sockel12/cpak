@@ -153,6 +153,10 @@ const MANIFEST_TOP: &[KeyDoc] = &[
         "system-dependencies",
         "Libraries already on the machine, by the name of their pkg-config file, such as `zlib` for `zlib.pc`.",
     ),
+    key(
+        "conan",
+        "Has Conan install libraries for `[system-dependencies]` from a conanfile. Root package only.",
+    ),
     key("build", "How the package itself is compiled."),
     key("exports", "What packages that depend on this one get, besides its headers and library."),
     key("source", "Makes the package a recipe for code downloaded from elsewhere."),
@@ -214,6 +218,13 @@ const DEPENDENCY: &[KeyDoc] = &[
         Values::Bool,
     ),
 ];
+const CONAN: &[KeyDoc] = &[
+    key(
+        "conanfile",
+        "The `conanfile.txt` or `conanfile.py` that `conan install` reads, relative to the package root. Required.",
+    ),
+    key("profile", "A Conan profile, by name or path, passed to Conan as `-pr`."),
+];
 const PROFILE: &[KeyDoc] = &[
     choice(
         "opt-level",
@@ -238,6 +249,7 @@ const TOOLS: &[KeyDoc] = &[
         "The versions of clang-apply-replacements that `fracht tidy --fix` accepts.",
     ),
     key("cmake", "The versions of CMake accepted for packages built with CMake."),
+    key("conan", "The versions of Conan accepted for `[conan]`."),
     key("git", "The versions of git wanted for git dependencies. Not enforced."),
 ];
 const SYSTEM: KeyDoc = choice(
@@ -502,6 +514,12 @@ static TABLES: &[TableDoc] = &[
         Keys::Fixed(SYSTEM_DEPENDENCY),
     ),
     manifest(
+        &["conan"],
+        "conan",
+        "Has Conan install libraries: fracht runs `conan install` when the conanfile or the profile changed, searches the `.pc` files it generates first and starts programs with its run environment.",
+        Keys::Fixed(CONAN),
+    ),
+    manifest(
         &["features"],
         "features",
         "Each feature with the features it switches on as well; `default` is on unless switched off.",
@@ -764,7 +782,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 26);
+        assert_eq!(probed, 27);
     }
 
     #[test]

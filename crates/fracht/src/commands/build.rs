@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus};
 
@@ -102,7 +103,8 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
         }
     };
     workspace.build(context, &plan)?;
-    hand_over(context, workspace.target(), &program.path, &args.args)
+    let environment = workspace.run_environment()?;
+    hand_over(context, workspace.target(), &environment, &program.path, &args.args)
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
@@ -133,12 +135,13 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         test_args.push(filter_arg(&package.manifest, filter));
     }
     test_args.extend(args.args.iter().cloned());
+    let environment = workspace.run_environment()?;
     if let [only] = selected {
-        return hand_over(context, workspace.target(), &only.path, &test_args);
+        return hand_over(context, workspace.target(), &environment, &only.path, &test_args);
     }
     let mut failed = Vec::new();
     for test in selected {
-        let status = execute(context, workspace.target(), &test.path, &test_args)?;
+        let status = execute(context, workspace.target(), &environment, &test.path, &test_args)?;
         if !status.success() {
             failed.push(format!("{} ({status})", shown(context, &test.path).display()));
         }
@@ -216,12 +219,14 @@ fn shown<'a>(context: &Context, executable: &'a Path) -> &'a Path {
 fn execute(
     context: &Context,
     target: Option<&TargetName>,
+    environment: &[(OsString, OsString)],
     executable: &Path,
     args: &[String],
 ) -> crate::Result<ExitStatus> {
     context.shell.status("Running", shown(context, executable).display());
     let status = Command::new(executable)
         .args(args)
+        .envs(pairs(environment))
         .status()
         .map_err(|error| cannot_run(target, executable, &error))?;
     // Where the system's posix_spawnp hands a file it cannot execute to
@@ -243,6 +248,7 @@ fn execute(
 fn hand_over(
     context: &Context,
     target: Option<&TargetName>,
+    environment: &[(OsString, OsString)],
     executable: &Path,
     args: &[String],
 ) -> crate::Result<ExitCode> {
@@ -252,11 +258,15 @@ fn hand_over(
         use std::os::unix::process::CommandExt;
         context.shell.status("Running", shown(context, executable).display());
         let _ = std::io::stdout().flush();
-        let error = Command::new(executable).args(args).exec();
+        let error = Command::new(executable).args(args).envs(pairs(environment)).exec();
         return Err(cannot_run(None, executable, &error).into());
     }
-    let status = execute(context, target, executable, args)?;
+    let status = execute(context, target, environment, executable, args)?;
     Ok(exit_code(context, executable, status))
+}
+
+fn pairs(environment: &[(OsString, OsString)]) -> impl Iterator<Item = (&OsString, &OsString)> {
+    environment.iter().map(|(name, value)| (name, value))
 }
 
 fn cannot_run(target: Option<&TargetName>, executable: &Path, error: &std::io::Error) -> String {

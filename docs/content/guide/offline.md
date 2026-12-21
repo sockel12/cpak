@@ -13,7 +13,7 @@ $ fracht fetch
 $ fracht build --offline
 ```
 
-`fracht fetch` resolves the dependencies and downloads all of them into `~/.fracht`. With `--offline`, fracht uses only the cached index files and archives, and fails on anything it would have to download. Setting `FRACHT_OFFLINE` to any non-empty value has the same effect on every command that has the option.
+`fracht fetch` resolves the dependencies and downloads all of them into `~/.fracht`. With `--offline`, fracht uses only the cached index files and archives, and fails on anything it would have to download. Setting `FRACHT_OFFLINE` to any non-empty value has the same effect on every command that has the option. A package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}) uses what Conan installed last; with `--offline`, fracht does not start Conan, and an install that is out of date is an error. `fracht fetch` brings it up to date.
 
 ## Vendor
 

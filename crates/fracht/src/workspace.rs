@@ -2,6 +2,7 @@
 //! find the compiler, plan, write the compilation database, build.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
@@ -18,9 +19,10 @@ use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::{brand, cmake, compdb, language, layout};
+use fracht_ops::conan::{self, ConanError};
 use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, Options, Progress};
-use fracht_ops::graph::{self, Graph, GraphError, Locking, Need};
+use fracht_ops::graph::{self, Graph, GraphError, Locking, Need, Origin};
 use fracht_ops::home::Home;
 use fracht_ops::package::{self, Package, PackageError, VENDOR_DIR};
 use fracht_ops::session::Session;
@@ -28,7 +30,7 @@ use fracht_ops::vendor::{self, Stale};
 use fracht_ops::{fsx, pkg_config, tools};
 
 use crate::Context;
-use crate::shell::Shell;
+use crate::shell::{self, Shell};
 
 #[derive(clap::Args)]
 pub struct BuildOptions {
@@ -221,12 +223,15 @@ pub fn place_of(error: &(dyn std::error::Error + 'static)) -> Option<Place> {
 impl Workspace {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
-        let (graph, _) = load_graph(context, &options.network, &locking, Some(&options.features))?;
+        let (graph, session) =
+            load_graph(context, &options.network, &locking, Some(&options.features))?;
         check_build_dir(&graph.root().root.join(layout::BUILD_DIR))?;
         let manifest = &graph.root().manifest;
 
         let level = manifest.package.cxx_std.map(|std| std.level);
         let env = Env::from_process().with_target(options.target.clone());
+        note_unused_conan(context, &graph);
+        let generated = install_conan(context, graph.root(), &env, session.http.offline())?;
         // Which languages are compiled is known only once the target is, so a
         // missing C++ compiler is an error only if the graph turns out to need one.
         let (mut toolchain, missing_cxx) = match detect::detect(&env, level) {
@@ -255,7 +260,8 @@ impl Workspace {
                 plan::dependency_out_dir(&out_dir, &id, &[&identity, &configuration, fixed_inputs])
             })?;
         let link_static = profile.link == LinkMode::Static;
-        pkg_config::resolve_units(&mut pkg_config::finder(&target), &mut units, link_static)?;
+        let mut finder = pkg_config::finder(&target, &generated);
+        pkg_config::resolve_units(&mut finder, &mut units, link_static)?;
         language::check(&units, 0)?;
         let compiles_cxx =
             units.iter().enumerate().any(|(index, unit)| language::compiles_cxx(unit, index == 0));
@@ -323,6 +329,17 @@ impl Workspace {
             fsx::replace(&path, contents)?;
         }
         Ok(path)
+    }
+
+    /// The variables that programs and test programs of the package are
+    /// started with besides fracht's own: the run environment that Conan
+    /// generated for `[conan]`.
+    pub fn run_environment(&self) -> crate::Result<Vec<(OsString, OsString)>> {
+        let root = self.root();
+        if root.manifest.conan.is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(conan::run_environment(&root.root)?)
     }
 
     /// Waits until no other command uses the build directory.
@@ -540,6 +557,51 @@ fn find_cmake(graph: &Graph, env: &Env) -> crate::Result<PathBuf> {
         .into());
     }
     Ok(program)
+}
+
+/// Has Conan install what `[conan]` of `package` names, unless it already
+/// did from what is there now, and returns the directory of the files it
+/// generated, none without `[conan]`.
+pub fn install_conan(
+    context: &Context,
+    package: &Package,
+    env: &Env,
+    offline: bool,
+) -> crate::Result<Vec<PathBuf>> {
+    let Some(table) = &package.manifest.conan else { return Ok(Vec::new()) };
+    let root = &package.root;
+    let name = package.manifest.package.name.as_str();
+    let program = conan::locate(name, env)?;
+    if !conan::is_current(root, table, &program)? {
+        if offline {
+            return Err(Box::new(ConanError::Offline { dir: conan::output_dir(root) }));
+        }
+        let conan = conan::require(name, env, &package.manifest.tools)?;
+        let install = conan::Install::new(&conan, root, table)?;
+        let build_dir = root.join(layout::BUILD_DIR);
+        fsx::create_dir_all(&build_dir)?;
+        let _lock = execute::lock_build_dir(&build_dir, || waiting(context))?;
+        let command = install.command();
+        context.shell.status("Installing", format!("{table} (Conan {})", install.version()));
+        context.shell.command(&command);
+        install.run(&shell::display(&command))?;
+    }
+    Ok(conan::generators_dir(root).into_iter().collect())
+}
+
+/// Only the root package's `[conan]` installs anything. A path dependency
+/// is the user's own, so the user can act on the note.
+fn note_unused_conan(context: &Context, graph: &Graph) {
+    let root = &graph.root().manifest.package.name;
+    let with_conan = graph.nodes.iter().skip(1).filter(|node| node.origin == Origin::Path);
+    for node in with_conan.filter(|node| node.package.manifest.conan.is_some()) {
+        context.shell.note(format!(
+            "[conan] of package `{}` is not used: only the [conan] of the package that a command \
+             runs in installs anything\n  \
+             have the [conan] of `{root}` install what `{}` needs under [system-dependencies]",
+            node.package.manifest.package.name, node.package.manifest.package.name
+        ));
+    }
 }
 
 pub fn waiting(context: &Context) {

@@ -13,7 +13,7 @@ fracht clean [OPTIONS]
 
 ## Description
 
-`fracht clean` removes what fracht wrote into the `build/` directory of the package: `dev/`, `release/`, `package/`, `compile_commands.json` and `.lock`. Then it removes `build/` if it is empty. Anything else below `build/` is kept, such as a CMake project that `source-dir` names. It does not remove `Fracht.lock` or `vendor/`.
+`fracht clean` removes what fracht wrote into the `build/` directory of the package: `dev/`, `release/`, `target/`, `package/`, `conan/`, `compile_commands.json` and `.lock`. Without `conan/`, the next build runs `conan install` again for [`[conan]`]({{< relref "reference/manifest.md#conan" >}}). Then it removes `build/` if it is empty. Anything else below `build/` is kept, such as a CMake project that `source-dir` names. It does not remove `Fracht.lock` or `vendor/`.
 
 If a build of the package is running, `clean` waits for it to finish. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and prints a warning. If it is a file, `clean` stops with an error and changes nothing.
 

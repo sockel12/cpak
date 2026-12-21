@@ -27,14 +27,19 @@ use crate::bins;
 
 mod clang_tools;
 mod cmake;
+mod conan;
 
 pub use clang_tools::{ClangTools, ToolsIdentity, clang_tools};
 pub use cmake::{CMake, CMakeIdentity, cmake};
+pub use conan::{Conan, ConanIdentity, conan};
 
 /// The environment variable that names the "linked" programs that fail.
 pub const FAILING_PROGRAMS: &str = "FAKECC_FAILING_PROGRAMS";
 /// The environment variable that names the "linked" programs that abort, ending by a signal.
 pub const ABORTING_PROGRAMS: &str = "FAKECC_ABORTING_PROGRAMS";
+/// The environment variable that names, separated by commas, the variables
+/// whose values a "linked" program prints as `fake program sees NAME=value`.
+pub const SHOWN_VARIABLES: &str = "FAKECC_SHOWN_VARIABLES";
 
 const IDENTITY_FILE: &str = "fakecc.json";
 const LOG_FILE: &str = "invocations.jsonl";
@@ -628,8 +633,9 @@ pub fn main() -> ExitCode {
     let program = executable.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    let other_tool =
-        clang_tools::run(dir, &program, &args).or_else(|| cmake::run(dir, &program, &args));
+    let other_tool = clang_tools::run(dir, &program, &args)
+        .or_else(|| cmake::run(dir, &program, &args))
+        .or_else(|| conan::run(dir, &program, &args));
     if let Some(exit_code) = other_tool {
         return exit_code;
     }
@@ -640,6 +646,11 @@ pub fn main() -> ExitCode {
         println!("fake program runs in {}", cwd.display());
         #[cfg(unix)]
         println!("fake program was started by {}", std::os::unix::process::parent_id());
+        let shown = std::env::var(SHOWN_VARIABLES).unwrap_or_default();
+        for name in shown.split(',').filter(|name| !name.is_empty()) {
+            let value = std::env::var(name).unwrap_or_else(|_| "<unset>".to_owned());
+            println!("fake program sees {name}={value}");
+        }
         let listed = |variable| {
             let names = std::env::var(variable).unwrap_or_default();
             names.split(',').any(|name| name == program)

@@ -3,7 +3,7 @@ use fracht_core::manifest::ProfileKind;
 use fracht_core::metadata::{self, Input};
 use fracht_core::target::{Target, TargetName};
 use fracht_ops::package::{self, Package};
-use fracht_ops::{graph, pkg_config};
+use fracht_ops::{conan, graph, pkg_config, script_env};
 
 use crate::workspace::FeatureOptions;
 use crate::{Context, shell};
@@ -34,7 +34,20 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         .target
         .as_ref()
         .map_or_else(pkg_config::host, |name| Target::from_triple(name.as_str()));
-    let mut finder = pkg_config::finder(&target);
+    let generated = match manifest.conan {
+        Some(_) => conan::generators_dir(&package.root).into_iter().collect(),
+        None => Vec::new(),
+    };
+    let run_environment = match manifest.conan {
+        Some(_) => conan::run_environment(&package.root).unwrap_or_else(|error| {
+            context.shell.warn(format!("{error}\n  the output leaves out `run-environment`"));
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    let run_environment: Vec<(String, String)> =
+        run_environment.iter().map(script_env::lossy).collect();
+    let mut finder = pkg_config::finder(&target, &generated);
     let name = &manifest.package.name;
     let system_dependencies = metadata::system_dependencies(manifest, |key, dependency| {
         finder.check(name, key, dependency).map_err(|error| error.to_string())
@@ -48,6 +61,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         features: &features,
         lockfile: lockfile.as_ref(),
         system_dependencies: &system_dependencies,
+        run_environment: &run_environment,
     })?;
     shell::stdout(&metadata.render());
     Ok(())
