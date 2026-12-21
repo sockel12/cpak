@@ -47,10 +47,10 @@ Helpers in a test file must not panic, because the lints allow that only inside 
 
 | Where | `FRACHT_TEST_REQUIRE` |
 |---|---|
-| CI, Ubuntu 24.04 on x86_64, which installs `g++-aarch64-linux-gnu` | `clang-format,cmake,cross-compiler,cxx,env,git,sh` |
-| CI, Ubuntu 26.04 and Ubuntu 24.04 on arm64 | `clang-format,cmake,cxx,env,git,sh` |
+| CI, Ubuntu 24.04 on x86_64, which installs `g++-aarch64-linux-gnu` | `clang-format,cmake,cross-compiler,cxx,env,git,linux,sh` |
+| CI, Ubuntu 26.04 and Ubuntu 24.04 on arm64 | `clang-format,cmake,cxx,env,git,linux,sh` |
 | CI, macOS | `cmake,cxx,env,git,sh` |
-| `cargo xtask centos6`, in the container with GCC 4.4.7 | `cxx,env,sh` |
+| `cargo xtask centos6`, in the container with GCC 4.4.7 | `cxx,env,linux,sh` |
 | Elsewhere | not set |
 
 Set `FRACHT_TEST_KEEP=1` to keep the sandbox directories. `FRACHT_TEST_BIN_DIR` points the tests to prebuilt binaries; `cargo xtask centos6` uses it.

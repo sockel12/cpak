@@ -26,11 +26,11 @@ jobs:
         # What the runner has, so that the tests that need it cannot skip; see the testing page.
         include:
           - os: ubuntu-24.04
-            require: clang-format,cmake,cross-compiler,cxx,env,git,sh
+            require: clang-format,cmake,cross-compiler,cxx,env,git,linux,sh
           - os: ubuntu-26.04
-            require: clang-format,cmake,cxx,env,git,sh
+            require: clang-format,cmake,cxx,env,git,linux,sh
           - os: ubuntu-24.04-arm
-            require: clang-format,cmake,cxx,env,git,sh
+            require: clang-format,cmake,cxx,env,git,linux,sh
           - os: macos-latest
             require: cmake,cxx,env,git,sh
     runs-on: ${{ matrix.os }}
