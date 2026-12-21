@@ -71,7 +71,7 @@ The server rewrites `index/config.json` at every start from `--base-url`:
 }
 ```
 
-Writes go through a temporary file and a rename. A temporary file has a name that cannot be guessed, starting with `.` and ending in `.tmp`, and it is always created new, never written through a link. At start, the server removes such files that an interrupted write left behind. Back up the directory as it is.
+Writes go through a temporary file and a rename, and reach the disk before the server answers: the archive and its directories first, then the index line, so that after a crash or a power cut an index line never names a missing archive, and a version the server answered 201 for is there. A temporary file has a name that cannot be guessed, starting with `.` and ending in `.tmp`, and it is always created new, never written through a link. At start, the server removes such files that an interrupted write left behind. Back up the directory as it is.
 
 The server refuses to start if other users can write to the data directory or to a directory in it, because they could replace files with links or change what the registry serves:
 

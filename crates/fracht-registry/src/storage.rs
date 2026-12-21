@@ -225,12 +225,52 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Stor
     move |source| StorageError::Io { action, path: path.to_owned(), source }
 }
 
+/// Creates `dir` and its missing parents, each made durable in its parent.
 fn create_dir(dir: &Path) -> Result<(), StorageError> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let parent = match dir.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+        Some(parent) => parent,
+        None => Path::new("/"),
+    };
+    create_dir(parent)?;
     let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
-    builder.create(dir).map_err(io_error("create the directory", dir))
+    match builder.create(dir) {
+        Ok(()) => sync_dir(parent),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        Err(error) => Err(io_error("create the directory", dir)(error)),
+    }
+}
+
+/// A new or renamed entry survives a power cut only once its directory is synced.
+fn sync_dir(dir: &Path) -> Result<(), StorageError> {
+    #[cfg(unix)]
+    File::open(dir).and_then(|dir| dir.sync_all()).map_err(io_error("sync", dir))?;
+    trace(Step::Synced(dir.to_owned()));
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    Renamed(PathBuf),
+    Synced(PathBuf),
+}
+
+#[cfg(test)]
+thread_local! {
+    static STEPS: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Lets tests check the order in which changes reach the disk.
+fn trace(step: Step) {
+    #[cfg(test)]
+    STEPS.with(|steps| steps.borrow_mut().push(step));
+    #[cfg(not(test))]
+    let _ = step;
 }
 
 /// Writes are serialized only within one process, so a second server on
@@ -354,7 +394,9 @@ fn write_atomically(dir: &Path, file_name: &str, contents: &[u8]) -> Result<(), 
         let _ = fs::remove_file(&temporary);
         return Err(io_error("write", &temporary)(error));
     }
-    fs::rename(&temporary, &target).map_err(io_error("replace", &target))
+    fs::rename(&temporary, &target).map_err(io_error("replace", &target))?;
+    trace(Step::Renamed(target));
+    sync_dir(dir)
 }
 
 #[cfg(test)]
@@ -665,6 +707,39 @@ mod tests {
 
         drop(storage);
         assert!(Storage::open(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn archive_and_its_directories_are_on_disk_before_the_index_line() {
+        let dir = TestDir::new();
+        let storage = Storage::open(dir.path()).unwrap();
+        STEPS.with(|steps| steps.borrow_mut().clear());
+
+        storage.publish(&entry("demo", "1.0.0", b"a"), b"a").unwrap();
+
+        let steps = STEPS.with(|steps| steps.borrow().clone());
+        let at = |step: Step| {
+            steps.iter().position(|taken| *taken == step).unwrap_or_else(|| panic!("{step:?}"))
+        };
+        let root = dir.path();
+        let renamed = |path: &str| Step::Renamed(root.join(path));
+        let synced = |path: &str| Step::Synced(root.join(path));
+        let index_line = at(renamed("index/de/mo/demo"));
+        for durable_first in [
+            at(synced("archives")),
+            at(synced("archives/demo")),
+            at(renamed("archives/demo/1.0.0/demo-1.0.0.fracht")),
+            at(synced("archives/demo/1.0.0")),
+            at(synced("index")),
+            at(synced("index/de")),
+        ] {
+            assert!(durable_first < index_line, "{steps:#?}");
+        }
+        assert!(index_line < at(synced("index/de/mo")), "{steps:#?}");
+        assert!(
+            at(renamed("archives/demo/1.0.0/demo-1.0.0.fracht"))
+                < at(synced("archives/demo/1.0.0"))
+        );
     }
 
     #[test]
