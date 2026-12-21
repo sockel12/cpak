@@ -408,9 +408,9 @@ A dependency asks for features of the package it names with `features`, and leav
 curl = { version = "8", features = ["http2"], default-features = false }
 ```
 
-A program cannot link one library built in two ways, so every package is built with one set of features per build: the union of what everything that uses it asks for, plus `default` unless every user says `default-features = false`. Write features so that they only add: switching one on must never take away what code that does not ask for it relies on.
+A program cannot link one library built in two ways, so every package is built with one set of features per build: the union of what everything that uses it asks for, plus `default` unless every user says `default-features = false`. Write features so that they only add: switching one on must never take away what code that does not ask for it relies on. `default-features = false` on a package without `default` changes nothing, as in Cargo, so that a dependency may drop its `default` in a later version.
 
-A version that does not declare a feature asked of it is not chosen. If no version that matches declares it, that is an error, as is `default-features = false` for a package without `default`:
+A version that does not declare a feature asked of it is not chosen. If no version that matches declares it, that is an error:
 
 ```text
 error: no combination of versions satisfies every requirement

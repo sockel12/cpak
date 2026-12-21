@@ -40,11 +40,6 @@ pub enum ActivationError {
         feature: FeatureName,
         declared: String,
     },
-    #[error(
-        "`{dependent}` switches off the default features of `{package}`, which has none\n  \
-         `{package}` declares no feature `default`; remove `default-features = false` from the dependency"
-    )]
-    NoDefaults { dependent: PackageName, package: PackageName },
     #[error("`{0}` is needed, but no version of it was chosen")]
     Unresolved(PackageName),
 }
@@ -114,12 +109,6 @@ pub fn activate<'a>(
                 let name = &requirement.name;
                 let used = find(name)?;
                 let declares_default = used.features.contains(feature::DEFAULT);
-                if !requirement.default_features && !declares_default {
-                    return Err(ActivationError::NoDefaults {
-                        dependent: dependent.clone(),
-                        package: name.clone(),
-                    });
-                }
                 if let Some(active) = activation.packages.get_mut(&dependent) {
                     let edges =
                         if dev { &mut active.dev_dependencies } else { &mut active.dependencies };
@@ -365,10 +354,11 @@ mod tests {
         );
         let named = world(candidate("", "ssl = { version = \"3\", features = [\"default\"] }"));
         assert!(named.activate(&[], false).is_ok(), "every package counts as declaring `default`");
+    }
+
+    #[test]
+    fn switching_off_the_defaults_of_a_package_without_any_changes_nothing() {
         let off = world(candidate("", "ssl = { version = \"3\", default-features = false }"));
-        assert_eq!(
-            off.activate(&[], false).unwrap_err(),
-            ActivationError::NoDefaults { dependent: name("app"), package: name("ssl") }
-        );
+        assert_eq!(off.features(&[], false)[2], "ssl: ");
     }
 }
