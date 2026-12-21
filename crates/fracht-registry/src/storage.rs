@@ -1,10 +1,14 @@
 //! The registry's files: `index/` laid out as clients expect it and
 //! `archives/{name}/{version}/{name}-{version}.fracht`.
 
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::collections::hash_map::RandomState;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::hash::{BuildHasher, Hasher};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use fracht_core::index::{
     ChangeState, IndexChange, IndexEntry, IndexError, IndexFile, index_path, is_same_name,
@@ -16,6 +20,8 @@ use fracht_core::version::Version;
 use crate::route::archive_file_name;
 
 const CONFIG_FILE: &str = "config.json";
+/// Locked while a server uses the data directory; holds that server's process id.
+const LOCK_FILE: &str = "fracht-registry.lock";
 
 pub struct Storage {
     index_dir: PathBuf,
@@ -23,6 +29,7 @@ pub struct Storage {
     /// Held for every change, so that reading an index file, deciding and
     /// replacing it is one step.
     write_lock: Mutex<()>,
+    _data_dir_lock: File,
 }
 
 #[derive(Debug)]
@@ -51,17 +58,38 @@ pub enum StorageError {
     Io { action: &'static str, path: PathBuf, source: io::Error },
     #[error("the index file `{}` is damaged: {source}", path.display())]
     DamagedIndex { path: PathBuf, source: IndexError },
+    #[error(
+        "other users can write to `{0}` (mode {mode:o}), so they could change what the registry \
+         serves; take that away with `chmod go-w {0}`",
+        path.display()
+    )]
+    WritableByOthers { path: PathBuf, mode: u32 },
+    #[error(
+        "the data directory `{}` is in use by another registry server{}; stop it, or give this \
+         one a directory of its own",
+        dir.display(),
+        holder.map(|pid| format!(" (process {pid})")).unwrap_or_default()
+    )]
+    InUse { dir: PathBuf, holder: Option<u32> },
 }
 
 impl Storage {
+    /// Refuses a data directory that other users can write to, and removes
+    /// what interrupted writes left behind.
     pub fn open(data_dir: &Path) -> Result<Self, StorageError> {
+        create_dir(data_dir)?;
+        let metadata = fs::metadata(data_dir).map_err(io_error("inspect", data_dir))?;
+        check_not_writable_by_others(data_dir, &metadata)?;
         let storage = Self {
             index_dir: data_dir.join("index"),
             archive_dir: data_dir.join("archives"),
             write_lock: Mutex::new(()),
+            _data_dir_lock: lock(data_dir)?,
         };
         create_dir(&storage.index_dir)?;
         create_dir(&storage.archive_dir)?;
+        tidy(&storage.index_dir)?;
+        tidy(&storage.archive_dir)?;
         Ok(storage)
     }
 
@@ -197,8 +225,132 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Stor
     move |source| StorageError::Io { action, path: path.to_owned(), source }
 }
 
+/// Creates `dir` and its missing parents, each made durable in its parent.
 fn create_dir(dir: &Path) -> Result<(), StorageError> {
-    fs::create_dir_all(dir).map_err(io_error("create the directory", dir))
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let parent = match dir.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+        Some(parent) => parent,
+        None => Path::new("/"),
+    };
+    create_dir(parent)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
+    match builder.create(dir) {
+        Ok(()) => sync_dir(parent),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        Err(error) => Err(io_error("create the directory", dir)(error)),
+    }
+}
+
+/// A new or renamed entry survives a power cut only once its directory is synced.
+fn sync_dir(dir: &Path) -> Result<(), StorageError> {
+    #[cfg(unix)]
+    File::open(dir).and_then(|dir| dir.sync_all()).map_err(io_error("sync", dir))?;
+    trace(Step::Synced(dir.to_owned()));
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    Renamed(PathBuf),
+    Synced(PathBuf),
+}
+
+#[cfg(test)]
+thread_local! {
+    static STEPS: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Lets tests check the order in which changes reach the disk.
+fn trace(step: Step) {
+    #[cfg(test)]
+    STEPS.with(|steps| steps.borrow_mut().push(step));
+    #[cfg(not(test))]
+    let _ = step;
+}
+
+/// Writes are serialized only within one process, so a second server on
+/// the same directory would lose index lines.
+fn lock(data_dir: &Path) -> Result<File, StorageError> {
+    let path = data_dir.join(LOCK_FILE);
+    // Not truncated before it is locked: it names the process that holds it.
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(io_error("open", &path))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            let mut holder = String::new();
+            let _ = file.read_to_string(&mut holder);
+            let holder = holder.trim().parse().ok();
+            return Err(StorageError::InUse { dir: data_dir.to_owned(), holder });
+        }
+        Err(TryLockError::Error(error)) => return Err(io_error("lock", &path)(error)),
+    }
+    let noted = file.set_len(0).and_then(|()| writeln!(file, "{}", std::process::id()));
+    noted.map_err(io_error("write", &path))?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn check_not_writable_by_others(dir: &Path, metadata: &fs::Metadata) -> Result<(), StorageError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = metadata.permissions().mode() & 0o7777;
+    if mode & 0o022 == 0 {
+        Ok(())
+    } else {
+        Err(StorageError::WritableByOthers { path: dir.to_owned(), mode })
+    }
+}
+
+#[cfg(not(unix))]
+fn check_not_writable_by_others(_: &Path, _: &fs::Metadata) -> Result<(), StorageError> {
+    Ok(())
+}
+
+/// Checks every directory below `dir` and removes temporary files. Links
+/// are not followed.
+fn tidy(dir: &Path) -> Result<(), StorageError> {
+    let metadata = fs::symlink_metadata(dir).map_err(io_error("inspect", dir))?;
+    check_not_writable_by_others(dir, &metadata)?;
+    for entry in fs::read_dir(dir).map_err(io_error("list", dir))? {
+        let entry = entry.map_err(io_error("list", dir))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(io_error("inspect", &path))?;
+        if kind.is_dir() {
+            tidy(&path)?;
+        } else if is_temporary(&entry.file_name().to_string_lossy()) {
+            fs::remove_file(&path).map_err(io_error("remove", &path))?;
+        }
+    }
+    Ok(())
+}
+
+/// No package name or archive starts with a dot, so such a name can never be requested.
+fn is_temporary(file_name: &str) -> bool {
+    file_name.starts_with('.') && file_name.ends_with(".tmp")
+}
+
+/// `.{file_name}.{random}.tmp`: unguessable, so nobody can put a link in
+/// its place beforehand.
+fn temporary_name(file_name: &str) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    hasher.write_u32(std::process::id());
+    if let Ok(since) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+        hasher.write_u128(since.as_nanos());
+    }
+    format!(".{file_name}.{:016x}.tmp", hasher.finish())
 }
 
 fn open(path: &Path) -> Result<Option<StoredFile>, StorageError> {
@@ -227,19 +379,24 @@ fn write_index(index_file: &Path, index: &str) -> Result<(), StorageError> {
 }
 
 /// Readers see the old file or the new one, never a partial one. The
-/// temporary name starts with a dot, which no package name or archive does,
-/// so it can never be requested.
+/// temporary file is created anew, never opened through a link.
 fn write_atomically(dir: &Path, file_name: &str, contents: &[u8]) -> Result<(), StorageError> {
     create_dir(dir)?;
     let target = dir.join(file_name);
-    let temporary = dir.join(format!(".{file_name}.tmp"));
+    let temporary = dir.join(temporary_name(file_name));
 
-    let written = File::create(&temporary).and_then(|mut file| {
-        file.write_all(contents)?;
-        file.sync_all()
-    });
-    written.map_err(io_error("write", &temporary))?;
-    fs::rename(&temporary, &target).map_err(io_error("replace", &target))
+    let written =
+        OpenOptions::new().write(true).create_new(true).open(&temporary).and_then(|mut file| {
+            file.write_all(contents)?;
+            file.sync_all()
+        });
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(io_error("write", &temporary)(error));
+    }
+    fs::rename(&temporary, &target).map_err(io_error("replace", &target))?;
+    trace(Step::Renamed(target));
+    sync_dir(dir)
 }
 
 #[cfg(test)]
@@ -362,7 +519,7 @@ mod tests {
         let dir = TestDir::new();
         let storage = Storage::open(dir.path()).unwrap();
         let index_file = dir.path().join("index/de/mo/demo");
-        fs::create_dir_all(index_file.parent().unwrap()).unwrap();
+        create_dir(index_file.parent().unwrap()).unwrap();
         let digest = Sha256::of(b"a");
         let old = format!(
             r#"{{"name":"demo","vers":"0.9.0","cxx-std":"11","sha256":"{digest}","future-key":1}}"#
@@ -410,7 +567,7 @@ mod tests {
         let dir = TestDir::new();
         let storage = Storage::open(dir.path()).unwrap();
         let index_file = dir.path().join("index/de/mo/demo");
-        fs::create_dir_all(index_file.parent().unwrap()).unwrap();
+        create_dir(index_file.parent().unwrap()).unwrap();
         fs::write(&index_file, "{broken\n").unwrap();
 
         let error = storage.publish(&entry("demo", "1.0.0", b"a"), b"a").unwrap_err();
@@ -443,9 +600,145 @@ mod tests {
             files,
             [
                 root.join("archives/demo/1.0.0/demo-1.0.0.fracht"),
+                root.join("fracht-registry.lock"),
                 root.join("index/config.json"),
                 root.join("index/de/mo/demo"),
             ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_a_temporary_file_used_to_go_is_not_written_through() {
+        let dir = TestDir::new();
+        let storage = Storage::open(dir.path()).unwrap();
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "untouched").unwrap();
+        let version_dir = dir.path().join("archives/demo/1.0.0");
+        create_dir(&version_dir).unwrap();
+        create_dir(&dir.path().join("index/de/mo")).unwrap();
+        std::os::unix::fs::symlink(&victim, version_dir.join(".demo-1.0.0.fracht.tmp")).unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("index/de/mo/.demo.tmp")).unwrap();
+
+        storage.publish(&entry("demo", "1.0.0", b"a"), b"a").unwrap();
+
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "untouched");
+        assert_eq!(fs::read(version_dir.join("demo-1.0.0.fracht")).unwrap(), b"a");
+    }
+
+    #[test]
+    fn temporary_names_cannot_be_guessed() {
+        let first = temporary_name("demo");
+        let second = temporary_name("demo");
+        assert_ne!(first, second);
+        assert!(first.starts_with(".demo.") && first.ends_with(".tmp"), "{first}");
+        assert!(first.len() >= ".demo..tmp".len() + 16, "{first}");
+    }
+
+    #[test]
+    fn leftovers_of_an_interrupted_write_are_removed_at_the_start() {
+        let dir = TestDir::new();
+        let version_dir = dir.path().join("archives/demo/1.0.0");
+        create_dir(&version_dir).unwrap();
+        create_dir(&dir.path().join("index/de/mo")).unwrap();
+        let leftovers = [
+            version_dir.join(".demo-1.0.0.fracht.0123456789abcdef.tmp"),
+            dir.path().join("index/de/mo/.demo.tmp"),
+            dir.path().join("index/.config.json.fedcba9876543210.tmp"),
+        ];
+        for leftover in &leftovers {
+            fs::write(leftover, "partial").unwrap();
+        }
+        let kept = dir.path().join("index/de/mo/demo");
+        fs::write(&kept, "").unwrap();
+
+        Storage::open(dir.path()).unwrap();
+
+        for leftover in &leftovers {
+            assert!(!leftover.exists(), "{}", leftover.display());
+        }
+        assert!(kept.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_directory_that_others_can_write_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let data = dir.path().join("data");
+        let deeper = data.join("archives/demo");
+        create_dir(&deeper).unwrap();
+        for (open, mode) in [(&data, 0o775), (&data, 0o757), (&deeper, 0o777)] {
+            for path in [&data, &deeper] {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            fs::set_permissions(open, fs::Permissions::from_mode(mode)).unwrap();
+
+            let error = Storage::open(&data).err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "other users can write to `{0}` (mode {mode:o}), so they could change \
+                     what the registry serves; take that away with `chmod go-w {0}`",
+                    open.display()
+                )
+            );
+        }
+        fs::set_permissions(&deeper, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Storage::open(&data).is_ok());
+    }
+
+    #[test]
+    fn data_directory_serves_one_storage_at_a_time() {
+        let dir = TestDir::new();
+        let storage = Storage::open(dir.path()).unwrap();
+
+        let error = Storage::open(dir.path()).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the data directory `{}` is in use by another registry server (process {}); \
+                 stop it, or give this one a directory of its own",
+                dir.path().display(),
+                std::process::id()
+            )
+        );
+
+        drop(storage);
+        assert!(Storage::open(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn archive_and_its_directories_are_on_disk_before_the_index_line() {
+        let dir = TestDir::new();
+        let storage = Storage::open(dir.path()).unwrap();
+        STEPS.with(|steps| steps.borrow_mut().clear());
+
+        storage.publish(&entry("demo", "1.0.0", b"a"), b"a").unwrap();
+
+        let steps = STEPS.with(|steps| steps.borrow().clone());
+        let at = |step: Step| {
+            steps.iter().position(|taken| *taken == step).unwrap_or_else(|| panic!("{step:?}"))
+        };
+        let root = dir.path();
+        let renamed = |path: &str| Step::Renamed(root.join(path));
+        let synced = |path: &str| Step::Synced(root.join(path));
+        let index_line = at(renamed("index/de/mo/demo"));
+        for durable_first in [
+            at(synced("archives")),
+            at(synced("archives/demo")),
+            at(renamed("archives/demo/1.0.0/demo-1.0.0.fracht")),
+            at(synced("archives/demo/1.0.0")),
+            at(synced("index")),
+            at(synced("index/de")),
+        ] {
+            assert!(durable_first < index_line, "{steps:#?}");
+        }
+        assert!(index_line < at(synced("index/de/mo")), "{steps:#?}");
+        assert!(
+            at(renamed("archives/demo/1.0.0/demo-1.0.0.fracht"))
+                < at(synced("archives/demo/1.0.0"))
         );
     }
 

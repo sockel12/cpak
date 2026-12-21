@@ -336,3 +336,44 @@ fn tokens_never_appear_in_the_output() {
             .stderr_lacks(ENV_TOKEN);
     }
 }
+
+/// A cloned project could otherwise send every request, the token included,
+/// through a proxy of its choosing, and have a certificate of its own trusted.
+#[test]
+fn a_project_cannot_choose_the_proxy_or_the_certificate_authorities() {
+    let p = app();
+    let (company, _) = company_and_elsewhere(&p, private());
+    p.write_home("config.toml", &bearer_registry(company.url()));
+    p.write_home("credentials.toml", &token_file(""));
+    p.write(
+        PROJECT_SETTINGS,
+        "[http]\nproxy = \"http://127.0.0.1:9\"\nca-bundle = \"evil-ca.pem\"\ntimeout-seconds = 60\n",
+    );
+
+    p.fracht("tree")
+        .assert()
+        .success()
+        .stdout_has("└── secretlib 1.0.0 (company)")
+        .stderr_has(
+            "warning: [..]/project/.fracht/config.toml: `proxy` under [http] is ignored; \
+             a package's settings cannot choose it, since requests that carry your credentials depend on it",
+        )
+        .stderr_has(
+            "  set it under [http] in [..]/home/.fracht/config.toml, or set HTTPS_PROXY or HTTP_PROXY",
+        )
+        .stderr_has("warning: [..]/project/.fracht/config.toml: `ca-bundle` under [http] is ignored; [..]")
+        .stderr_has("  set it under [http] in [..]/home/.fracht/config.toml, or set SSL_CERT_FILE")
+        .stderr_lacks("`timeout-seconds`");
+    assert!(authorizations(&company).iter().all(|auth| auth.as_deref() == Some(BEARER)));
+}
+
+#[test]
+fn a_relative_ca_bundle_is_found_next_to_the_settings_that_name_it() {
+    let p = app();
+    p.write_home("config.toml", "[http]\nca-bundle = \"company-ca.pem\"\n");
+    p.write_home("company-ca.pem", "no certificate here\n");
+    p.fracht("tree")
+        .assert()
+        .failure()
+        .stderr_has("error: cannot use the certificate bundle [..]/home/.fracht/company-ca.pem: it contains no certificate");
+}

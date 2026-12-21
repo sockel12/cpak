@@ -13,7 +13,7 @@ fracht remove [OPTIONS] <PACKAGE>
 
 ## Description
 
-`fracht remove` removes a dependency from whichever table holds it, then resolves again and updates `Fracht.lock`.
+`fracht remove` removes a dependency from whichever table holds it, then resolves again and updates `Fracht.lock`. It also removes the entries of [`[features]`]({{< relref "reference/manifest.md#features" >}}) that name the dependency, `dep:<name>` and `<name>/<feature>`, and says which features it changed; a feature left empty stays, as `name = []`.
 
 ## Options
 

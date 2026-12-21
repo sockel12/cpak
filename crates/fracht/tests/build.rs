@@ -117,6 +117,14 @@ fn second_build_does_nothing_and_a_changed_header_rebuilds_its_users() {
     assert_eq!(gcc.compiled_sources(), ["app.cpp", "main.cpp"]);
 }
 
+#[test]
+fn a_fake_compiler_installed_twice_still_runs() {
+    let p = package("app").build();
+    p.install(fakecc::gcc("13.2.0"));
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+}
+
 fn edited_while_compiling() -> fracht_testkit::Project {
     project()
         .file("Fracht.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n")
@@ -722,6 +730,58 @@ fn test_refuses_a_filter_given_twice() {
             .failure()
             .stderr_has("error: the test filter was given twice: as `Greeting` and as --gtest_filter after `--`")
             .stderr_lacks("Compiling");
+    }
+}
+
+/// A source outside the package would put its object, depfile and
+/// fingerprint outside the build directory, next to the source.
+#[test]
+fn a_dependency_cannot_compile_files_outside_itself() {
+    let p = package("app")
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+             [dependencies]\ndep = { path = \"../dep\" }\n",
+        )
+        .build();
+    let outside = p.root().with_file_name("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("evil.cpp"), "int evil() { return 1; }\n").unwrap();
+    for (key, value) in [
+        ("sources", "../outside/evil.cpp".to_owned()),
+        ("sources", outside.join("evil.cpp").display().to_string()),
+        ("include-dirs", "../outside".to_owned()),
+        ("private-include-dirs", outside.display().to_string()),
+    ] {
+        let list = if key == "sources" {
+            format!("[\"a.cpp\", {value:?}]")
+        } else {
+            format!("[{value:?}]")
+        };
+        let sources =
+            if key == "sources" { String::new() } else { "sources = [\"a.cpp\"]\n".to_owned() };
+        p.write(
+            "../dep/Fracht.toml",
+            &format!(
+                "[package]\nname = \"dep\"\nversion = \"1.0.0\"\ncxx-std = \"17\"\n\n\
+                 [build]\n{sources}{key} = {list}\n"
+            ),
+        );
+        p.write("../dep/a.cpp", "int a() { return 0; }\n");
+        let gcc = p.install(fakecc::gcc("13.2.0"));
+        p.fracht("build")
+            .toolchain(&gcc)
+            .assert()
+            .failure()
+            .stderr_has(&format!(
+                "error: [..]/dep/Fracht.toml: TOML parse error at line {}, column [..]",
+                if key == "sources" { 7 } else { 8 }
+            ))
+            .stderr_has(&format!("[..]`{value}` [..]"));
+        let mut left: Vec<_> =
+            std::fs::read_dir(&outside).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["evil.cpp"], "{key}");
     }
 }
 

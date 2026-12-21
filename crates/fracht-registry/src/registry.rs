@@ -1,4 +1,6 @@
 use std::io::Read;
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use fracht_core::name::PackageName;
 use fracht_core::version::Version;
@@ -16,6 +18,48 @@ pub struct Registry {
     tokens: Vec<Token>,
     require_token_for_reads: bool,
     max_upload_bytes: u64,
+    uploads: Uploads,
+}
+
+/// Uploads taken in at the same time. Each is held in memory with what it
+/// unpacks to, up to five times the upload limit.
+pub const UPLOADS_AT_ONCE: usize = 2;
+/// How long an upload waits for one of the others to finish.
+pub const UPLOAD_WAIT: Duration = Duration::from_secs(30);
+
+struct Uploads {
+    busy: Mutex<usize>,
+    done: Condvar,
+    wait: Duration,
+}
+
+/// One of the [`UPLOADS_AT_ONCE`] places, given back when dropped.
+struct UploadPlace<'a>(&'a Uploads);
+
+impl Uploads {
+    fn new(wait: Duration) -> Self {
+        Self { busy: Mutex::new(0), done: Condvar::new(), wait }
+    }
+
+    fn take(&self) -> Option<UploadPlace<'_>> {
+        let busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut busy, _) = self
+            .done
+            .wait_timeout_while(busy, self.wait, |busy| *busy >= UPLOADS_AT_ONCE)
+            .unwrap_or_else(PoisonError::into_inner);
+        if *busy >= UPLOADS_AT_ONCE {
+            return None;
+        }
+        *busy += 1;
+        Some(UploadPlace(self))
+    }
+}
+
+impl Drop for UploadPlace<'_> {
+    fn drop(&mut self) {
+        *self.0.busy.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        self.0.done.notify_one();
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +92,7 @@ impl Registry {
             tokens: config.tokens.clone(),
             require_token_for_reads: config.require_token_for_reads,
             max_upload_bytes: config.max_upload_bytes,
+            uploads: Uploads::new(UPLOAD_WAIT),
         })
     }
 
@@ -146,12 +191,23 @@ impl Registry {
             ));
         }
 
+        let Some(_place) = self.uploads.take() else {
+            return Ok(Response::text(
+                503,
+                format!(
+                    "the registry has been taking in {UPLOADS_AT_ONCE} other uploads for {} seconds; try again later",
+                    UPLOAD_WAIT.as_secs()
+                ),
+            )
+            .with_header("Retry-After", "30"));
+        };
+
         let mut archive = Vec::new();
         let received = body.take(length).read_to_end(&mut archive);
         if received.is_err() || archive.len() as u64 != length {
             return Ok(Response::text(400, "the upload ended before the whole archive arrived"));
         }
-        let entry = match upload::check(name, version, &archive) {
+        let entry = match upload::check(name, version, &archive, self.max_upload_bytes) {
             Ok(entry) => entry,
             Err(error) => return Ok(Response::text(400, error.to_string())),
         };
@@ -525,5 +581,30 @@ mod tests {
         assert!(failure.contains("demo` is damaged"), "{failure}");
         let (_, body) = answer(response);
         assert!(!String::from_utf8(body).unwrap().contains("index"));
+    }
+
+    #[test]
+    fn upload_waits_for_a_place_and_is_refused_if_none_comes_free() {
+        let dir = TestDir::new();
+        let mut registry = registry(&dir);
+        registry.uploads = Uploads::new(Duration::ZERO);
+        let first = registry.uploads.take().unwrap();
+        let _second = registry.uploads.take().unwrap();
+
+        let mut head = request(Method::Put, "/api/v1/packages/demo/1.0.0", Some(TOKEN));
+        head.content_length = Some(10);
+        let response = registry.handle(&head, &mut Untouchable);
+        assert_eq!(response.status, 503);
+        assert_eq!(response.headers, [("Retry-After", "30")]);
+        let (_, body) = answer(response);
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            "the registry has been taking in 2 other uploads for 30 seconds; try again later\n"
+        );
+
+        drop(first);
+        let archive = package("demo", "1.0.0");
+        let (status, body) = put(&registry, "/api/v1/packages/demo/1.0.0", Some(TOKEN), &archive);
+        assert_eq!((status, body.as_str()), (201, "published demo 1.0.0\n"));
     }
 }

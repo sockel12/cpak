@@ -1,4 +1,7 @@
-use fracht_core::archive::{self, ArchiveError};
+use std::io::{self, Read};
+
+use flate2::read::GzDecoder;
+use fracht_core::archive::{self, ArchiveError, Limit};
 use fracht_core::brand::MANIFEST_FILE;
 use fracht_core::checksum::Sha256;
 use fracht_core::index::{IndexEntry, IndexError};
@@ -21,6 +24,24 @@ pub enum UploadError {
     VersionMismatch { expected: Version, found: Version },
     #[error(transparent)]
     Unpublishable(#[from] IndexError),
+    #[error(
+        "the archive unpacks to more than {} bytes, four times the {max_upload_bytes} bytes this registry accepts as an upload; leave out what the package does not need",
+        unpacked_limit(*max_upload_bytes)
+    )]
+    UnpacksTooLarge { max_upload_bytes: u64 },
+}
+
+/// The archive is unpacked in memory, so what it may unpack to follows the
+/// upload limit rather than the much larger limit clients apply.
+pub fn unpacked_limit(max_upload_bytes: u64) -> u64 {
+    max_upload_bytes.saturating_mul(4).min(Limit::Package.bytes())
+}
+
+/// Decompresses into nothing, so that a decompression bomb costs time, not
+/// memory. Damage is left for unpacking to report.
+fn unpacks_to_more_than(archive: &[u8], limit: u64) -> bool {
+    let mut unpacked = GzDecoder::new(archive).take(limit.saturating_add(1));
+    io::copy(&mut unpacked, &mut io::sink()).is_ok_and(|bytes| bytes > limit)
 }
 
 /// Checks an uploaded archive against the name and version it was uploaded
@@ -29,7 +50,11 @@ pub fn check(
     name: &PackageName,
     version: &Version,
     archive: &[u8],
+    max_upload_bytes: u64,
 ) -> Result<IndexEntry, UploadError> {
+    if unpacks_to_more_than(archive, unpacked_limit(max_upload_bytes)) {
+        return Err(UploadError::UnpacksTooLarge { max_upload_bytes });
+    }
     let entries = archive::unpack(archive)?;
     let manifest = archive::manifest(&entries)?;
     let package = &manifest.package;
@@ -75,7 +100,7 @@ mod tests {
     }
 
     fn check_as(name: &str, version: &str, archive: &[u8]) -> Result<IndexEntry, UploadError> {
-        check(&name.parse().unwrap(), &version.parse().unwrap(), archive)
+        check(&name.parse().unwrap(), &version.parse().unwrap(), archive, 1024 * 1024)
     }
 
     #[test]
@@ -88,8 +113,11 @@ mod tests {
         assert_eq!(entry.vers.to_string(), "1.2.3");
         assert_eq!(entry.sha256, Sha256::of(&bytes));
         assert!(!entry.yanked);
-        let deps: Vec<_> =
-            entry.deps.iter().map(|dep| (dep.name.as_str(), dep.registry.as_deref())).collect();
+        let deps: Vec<_> = entry
+            .deps
+            .iter()
+            .map(|dep| (dep.name.as_str(), dep.registry.as_ref().map(|registry| registry.as_str())))
+            .collect();
         assert_eq!(deps, [("fmt", None), ("zlib", Some("other"))]);
     }
 
@@ -139,6 +167,23 @@ mod tests {
         let error = check_as("demo", "1.2.3", &bytes).unwrap_err();
         assert!(matches!(error, UploadError::Archive(ArchiveError::CaseConflict(_, _))), "{error}");
         assert!(error.to_string().contains("`Fracht.toml` and `fracht.TOML`"), "{error}");
+    }
+
+    #[test]
+    fn archive_may_unpack_to_four_times_the_upload_limit() {
+        let manifest = manifest("");
+        let fits = archive(&[("Fracht.toml", &manifest), ("zeros", &"0".repeat(3500))]);
+        let check_with =
+            |limit| check(&"demo".parse().unwrap(), &"1.2.3".parse().unwrap(), &fits, limit);
+        assert!(check_with(2048).is_ok());
+
+        let error = check_with(1024).unwrap_err();
+        assert!(
+            matches!(error, UploadError::UnpacksTooLarge { max_upload_bytes: 1024 }),
+            "{error}"
+        );
+        assert_eq!(unpacked_limit(1024), 4096);
+        assert_eq!(unpacked_limit(u64::MAX), Limit::Package.bytes());
     }
 
     #[test]

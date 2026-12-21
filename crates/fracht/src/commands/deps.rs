@@ -1,12 +1,12 @@
 use std::path::Path;
 
 use fracht_core::brand;
-use fracht_core::feature::{FeatureEntry, FeatureName, FeatureSet, Selection};
+use fracht_core::feature::{self, FeatureEntry, FeatureName, FeatureSet, Selection};
 use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{
     self, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
 };
-use fracht_core::name::{PackageName, package_id};
+use fracht_core::name::{PackageName, RegistryName, package_id};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
 use fracht_ops::fsx;
@@ -48,7 +48,7 @@ pub struct AddArgs {
     dev: bool,
     /// Take the package from this registry instead of the default one
     #[arg(long, value_name = "NAME")]
-    registry: Option<String>,
+    registry: Option<RegistryName>,
     /// Take the package from a directory
     #[arg(long, value_name = "DIR", conflicts_with_all = ["git", "url", "registry"])]
     path: Option<String>,
@@ -217,10 +217,11 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
             let requirement = match requirement {
                 Some(requirement) => requirement,
                 None => {
-                    let session = workspace::open_session(Some(&root.root), &args.network)?;
+                    let session =
+                        workspace::open_session(context, Some(&root.root), &args.network)?;
                     workspace::warn_about_withheld_credentials(context, &session);
                     let standard = root.manifest.package.cxx_std.map(|std| std.level);
-                    let offered = graph::offered(&session, &name, args.registry.as_deref())?;
+                    let offered = graph::offered(&session, &name, args.registry.as_ref())?;
                     let usable = offered.iter().filter(|candidate| {
                         !candidate.yanked
                             && fracht_core::resolve::fits(candidate.cxx_std, standard)
@@ -228,7 +229,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
                     });
                     let newest: Option<&Version> = usable.map(|candidate| &candidate.version).max();
                     let unconfigured = (args.registry.is_none()
-                        && session.registry(DEFAULT_REGISTRY).is_none())
+                        && session.registry(&RegistryName::default_registry()).is_none())
                     .then(|| session.home.settings_file());
                     newest.map(Version::to_string).ok_or_else(|| {
                         no_version(&name, offered.len(), standard, unconfigured.as_deref())
@@ -238,7 +239,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
             match &args.registry {
                 Some(registry) => NewDependency::Table(vec![
                     ("version", requirement.into()),
-                    ("registry", registry.clone().into()),
+                    ("registry", registry.to_string().into()),
                 ]),
                 None => NewDependency::Requirement(requirement),
             }
@@ -254,7 +255,8 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
     let table = if args.dev { DEV_DEPENDENCIES } else { DEPENDENCIES };
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
-    let mut edited = manifest_edit::add(&original, table, &name, &dependency)?;
+    let addition = manifest_edit::add(&original, table, &name, &dependency)?;
+    let mut edited = addition.text;
     let switched_on = args.optional
         && !root
             .manifest
@@ -265,7 +267,11 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         edited = manifest_edit::add_feature_entry(&edited, name.as_str(), &format!("dep:{name}"))?;
     }
     rewrite_manifest(context, &args.network, &manifest_path, &original, &edited)?;
-    context.shell.status("Added", format!("{name} to [{table}]"));
+    if addition.existed {
+        context.shell.status("Updated", format!("{name} in [{table}]"));
+    } else {
+        context.shell.status("Added", format!("{name} to [{table}]"));
+    }
     if switched_on {
         context.shell.note(format!(
             "the feature `{name}` under [features] switches it on: `{} build --features {name}`",
@@ -302,9 +308,19 @@ pub fn remove(context: &Context, args: &RemoveArgs) -> crate::Result<()> {
     let root = workspace::root_package(context)?;
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
-    let edited = manifest_edit::remove(&original, &args.package)?;
-    rewrite_manifest(context, &args.network, &manifest_path, &original, &edited)?;
+    let removal = manifest_edit::remove(&original, &args.package)?;
+    rewrite_manifest(context, &args.network, &manifest_path, &original, &removal.text)?;
     context.shell.status("Removed", format!("{} from the dependencies", args.package));
+    if !removal.features.is_empty() {
+        let (noun, listed) = match removal.features.as_slice() {
+            [one] => ("feature", format!("`{one}`")),
+            many => ("features", feature::listed(many.iter().map(String::as_str))),
+        };
+        context.shell.note(format!(
+            "removed the entries for `{}` from the {noun} {listed} under [features]",
+            args.package
+        ));
+    }
     Ok(())
 }
 
@@ -349,7 +365,7 @@ struct Locked {
 impl Locked {
     fn new(name: &PackageName, version: &Version, source: Option<&LockedSource>) -> Self {
         let source = match source {
-            Some(LockedSource::Git(git)) => git.commit.chars().take(7).collect(),
+            Some(LockedSource::Git(git)) => git.commit.abbreviated(7).to_owned(),
             Some(source) => source.to_string(),
             None => "path".to_owned(),
         };
@@ -401,7 +417,8 @@ fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> boo
     changed
 }
 
-/// The packages that `fracht test` builds. A package's features are those
+/// The packages that `fracht test` builds, each with its dependencies where it
+/// is first shown. A package shown again has `(*)` instead. A package's features are those
 /// of `fracht build`, followed by those of `fracht test` where they differ;
 /// a dependency that only the tests switch on is marked `[tests]`.
 fn render(graph: &Graph) -> String {
@@ -411,7 +428,19 @@ fn render(graph: &Graph) -> String {
         }
         features.iter().map(FeatureName::as_str).collect::<Vec<_>>().join(", ")
     }
-    fn line(graph: &Graph, index: usize, note: &str, prefix: &str, branch: &str, out: &mut String) {
+    struct Printed {
+        text: String,
+        seen: Vec<bool>,
+        repeated: bool,
+    }
+    fn line(
+        graph: &Graph,
+        index: usize,
+        note: &str,
+        prefix: &str,
+        branch: &str,
+        out: &mut Printed,
+    ) {
         let node = &graph.nodes[index];
         let package = &node.package.manifest.package;
         let origin = match &node.origin {
@@ -421,7 +450,7 @@ fn render(graph: &Graph) -> String {
             Origin::Registry(registry) => format!(" ({registry})"),
             Origin::Url(url) => format!(" ({url})"),
             Origin::Git(GitSource { url, commit, .. }) => {
-                format!(" ({url}#{})", &commit[..commit.len().min(10)])
+                format!(" ({url}#{})", commit.abbreviated(10))
             }
             Origin::Vendored(_) => format!(" ({VENDOR_DIR})"),
         };
@@ -438,12 +467,9 @@ fn render(graph: &Graph) -> String {
                 .map(|member| format!(" features: {}", names(&member.features))),
             (None, None) => None,
         };
-        out.push_str(&format!(
-            "{prefix}{branch}{} {}{origin}{note}{}\n",
-            package.name,
-            package.version,
-            on.unwrap_or_default()
-        ));
+        let on = on.unwrap_or_default();
+        let mut text =
+            format!("{prefix}{branch}{} {}{origin}{note}{on}", package.name, package.version);
 
         let in_build =
             |dependency: &usize| build.is_none_or(|b| b.dependencies.contains(dependency));
@@ -453,6 +479,16 @@ fn render(graph: &Graph) -> String {
             .map(|&dependency| (dependency, if in_build(&dependency) { "" } else { " [tests]" }));
         let dev = node.dev_dependencies.iter().map(|&dependency| (dependency, " [dev]"));
         let children: Vec<(usize, &str)> = dependencies.chain(dev).collect();
+        let shown = std::mem::replace(&mut out.seen[index], true);
+        if shown && !children.is_empty() {
+            out.repeated = true;
+            text.push_str(" (*)");
+        }
+        out.text.push_str(&text);
+        out.text.push('\n');
+        if shown {
+            return;
+        }
         let below = match branch {
             "" => String::new(),
             "└── " => format!("{prefix}    "),
@@ -463,9 +499,13 @@ fn render(graph: &Graph) -> String {
             line(graph, *child, note, &below, branch, out);
         }
     }
-    let mut out = String::new();
+    let mut out =
+        Printed { text: String::new(), seen: vec![false; graph.nodes.len()], repeated: false };
     line(graph, 0, "", "", "", &mut out);
-    out
+    if out.repeated {
+        out.text.push_str("\n(*) the dependencies of this package are listed above\n");
+    }
+    out.text
 }
 
 fn counted(packages: usize) -> String {

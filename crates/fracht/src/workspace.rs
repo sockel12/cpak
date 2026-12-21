@@ -98,8 +98,16 @@ pub fn root_package(context: &Context) -> crate::Result<Package> {
 }
 
 /// `project` is the root of the package whose settings apply, if the command runs in one.
-pub fn open_session(project: Option<&Path>, network: &NetworkOptions) -> crate::Result<Session> {
-    Ok(Session::open(Home::from_env()?, project, network.offline)?)
+pub fn open_session(
+    context: &Context,
+    project: Option<&Path>,
+    network: &NetworkOptions,
+) -> crate::Result<Session> {
+    let session = Session::open(Home::from_env()?, project, network.offline)?;
+    for ignored in session.ignored_settings() {
+        context.shell.warn(ignored);
+    }
+    Ok(session)
 }
 
 /// Reading goes on without them; `publish` and `yank` fail with the same message instead.
@@ -151,7 +159,7 @@ pub fn load_graph_ignoring_vendor_state(
     };
     let need = Need { features: &selected, everything: features.is_none() };
     let project = root.root.clone();
-    let session = open_session(Some(&project), network)?;
+    let session = open_session(context, Some(&project), network)?;
     warn_about_withheld_credentials(context, &session);
     let graph = graph::load(root, &session, locking, need).map_err(|error| -> crate::Error {
         match vendor::stale(&project, session.vendor_checks()) {
@@ -307,7 +315,7 @@ impl Workspace {
     /// that editors understand every file of the package.
     pub fn write_compile_commands(&self) -> crate::Result<PathBuf> {
         let path = layout::compile_commands_file(&self.root().root);
-        let contents = compdb::compile_commands(&self.plan(true));
+        let contents = compdb::database(&self.plan(true))?;
         // Rewriting an unchanged file would make editors reload it for nothing.
         if fsx::read_to_string(&path).ok().as_ref() != Some(&contents) {
             fsx::replace(&path, contents)?;

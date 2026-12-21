@@ -75,7 +75,7 @@ fn about_dependency(
     let what = match &dependency.source {
         DependencySource::Registry { req, registry } => format!(
             "From the registry `{}`, versions `{req}`.",
-            registry.as_deref().unwrap_or(DEFAULT_REGISTRY)
+            registry.as_ref().map_or(DEFAULT_REGISTRY, |registry| registry.as_str())
         ),
         DependencySource::Path { path, req } => {
             let found = match read(path) {

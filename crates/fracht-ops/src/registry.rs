@@ -12,7 +12,7 @@ use fracht_core::checksum::Sha256;
 use fracht_core::index::{
     self, ChangeState, IndexChange, IndexEntry, IndexError, IndexFile, RegistryConfig,
 };
-use fracht_core::name::{PackageName, package_id};
+use fracht_core::name::{PackageName, RegistryName, package_id};
 use fracht_core::settings::CredentialError;
 use fracht_core::version::Version;
 
@@ -73,7 +73,7 @@ fn moved_to_https(index: &str, answered: &str) -> bool {
 }
 
 pub struct RegistryClient<'a> {
-    name: String,
+    name: RegistryName,
     /// Ends with `/`.
     index: String,
     /// A missing credential only matters once the registry asks for one.
@@ -119,6 +119,12 @@ pub enum RegistryError {
         version: Version,
         source: archive::ArchiveError,
     },
+    #[error(
+        "registry `{registry}`: `{key}` in its {CONFIG_FILE} is `{value}`, which is neither an http or \
+         https URL nor relative to the index; a registry on the network may not name files on this machine\n  \
+         ask the registry's operators to correct {CONFIG_FILE}, or check `index` under [registries.{registry}] in config.toml"
+    )]
+    LocalLocation { registry: String, key: &'static str, value: String },
     #[error("registry `{registry}` does not accept uploads: its {CONFIG_FILE} names no `api`")]
     NoApi { registry: String },
     /// What the registry's host answered to a request that changes the registry.
@@ -233,17 +239,22 @@ enum SendError {
 
 impl<'a> RegistryClient<'a> {
     pub(crate) fn new(
-        name: &str,
+        name: &RegistryName,
         index: &str,
         auth: Result<Option<AuthHeader>, CredentialError>,
         session: &'a Session,
     ) -> Self {
         let index = format!("{}/", index.trim_end_matches('/'));
-        Self { name: name.to_owned(), index, auth, session, config: OnceCell::new() }
+        Self { name: name.clone(), index, auth, session, config: OnceCell::new() }
     }
 
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &RegistryName {
         &self.name
+    }
+
+    /// Whether the index is reached over the network rather than read from a directory.
+    pub fn is_remote(&self) -> bool {
+        http::local_path(&self.index).is_none()
     }
 
     fn cache(&self) -> Result<PathBuf, IoError> {
@@ -267,7 +278,7 @@ impl<'a> RegistryClient<'a> {
 
     /// What went with a request answered with 401 or 403 from `url`.
     fn denial(&self, authenticated: bool, mirrored: bool, url: &str) -> Denial {
-        let registry = self.name.clone();
+        let registry = self.name.to_string();
         let index_origin = http::origin(&self.index).to_owned();
         match &self.auth {
             Err(missing) => Denial::Credential(missing.clone()),
@@ -290,7 +301,7 @@ impl<'a> RegistryClient<'a> {
         error: HttpError,
         write: Option<(&str, &PackageName, &Version)>,
     ) -> RegistryError {
-        let registry = self.name.clone();
+        let registry = self.name.to_string();
         let (url, status, detail, denial) = match &error {
             HttpError::Status { url, status, detail, authenticated, mirrored } => {
                 let denied = matches!(status, 401 | 403);
@@ -360,7 +371,7 @@ impl<'a> RegistryClient<'a> {
         let cache_file = self.cache()?.join("index").join(&relative);
         let parse = |text: &str| {
             index::parse_index(text).map_err(|source| RegistryError::InvalidIndex {
-                registry: self.name.clone(),
+                registry: self.name.to_string(),
                 package: package.clone(),
                 source,
             })
@@ -399,7 +410,7 @@ impl<'a> RegistryClient<'a> {
             }
             Ok(None) => {
                 return Err(RegistryError::NoConfig {
-                    registry: self.name.clone(),
+                    registry: self.name.to_string(),
                     index: self.shown(&self.index),
                     hint: self.no_config_hint(),
                 });
@@ -407,14 +418,16 @@ impl<'a> RegistryClient<'a> {
             Err(HttpError::Offline { .. }) if cache_file.is_file() => fsx::read(&cache_file)?,
             Err(error) => return Err(self.failed(error, None)),
         };
-        let config: RegistryConfig = serde_json::from_slice(&body).map_err(|error| {
-            RegistryError::InvalidConfig { registry: self.name.clone(), message: error.to_string() }
-        })?;
+        let config: RegistryConfig =
+            serde_json::from_slice(&body).map_err(|error| RegistryError::InvalidConfig {
+                registry: self.name.to_string(),
+                message: error.to_string(),
+            })?;
         Ok(self.config.get_or_init(|| config))
     }
 
     fn no_config_hint(&self) -> NoConfigHint {
-        let registry = self.name.clone();
+        let registry = self.name.to_string();
         match &self.auth {
             _ if http::local_path(&self.index).is_some() => {
                 NoConfigHint::LocalDirectory { registry }
@@ -445,7 +458,7 @@ impl<'a> RegistryClient<'a> {
         let url = self.archive_url(entry)?;
 
         let bytes = self.get(&url)?.ok_or_else(|| RegistryError::NoArchive {
-            registry: self.name.clone(),
+            registry: self.name.to_string(),
             package: entry.name.clone(),
             version: entry.vers.clone(),
             url: self.shown(&url),
@@ -453,7 +466,7 @@ impl<'a> RegistryClient<'a> {
         let actual = Sha256::of(&bytes);
         if actual != entry.sha256 {
             return Err(RegistryError::Checksum {
-                registry: self.name.clone(),
+                registry: self.name.to_string(),
                 package: entry.name.clone(),
                 version: entry.vers.clone(),
                 expected: entry.sha256.clone(),
@@ -470,11 +483,11 @@ impl<'a> RegistryClient<'a> {
         // under the same version must not be answered with the old sources.
         let digest = entry.sha256.abbreviated(SOURCE_DIGEST_LENGTH);
         let id = format!("{}-{digest}", package_id(&entry.name, &entry.vers));
-        let destination = self.session.home.sources()?.join(&self.name).join(id);
+        let destination = self.session.home.sources()?.join(self.name.as_str()).join(id);
         if !destination.is_dir() {
             let entries = archive::unpack(&self.archive(entry)?).map_err(|source| {
                 RegistryError::Archive {
-                    registry: self.name.clone(),
+                    registry: self.name.to_string(),
                     package: entry.name.clone(),
                     version: entry.vers.clone(),
                     source,
@@ -487,9 +500,16 @@ impl<'a> RegistryClient<'a> {
 
     fn archive_url(&self, entry: &IndexEntry) -> Result<String, RegistryError> {
         let template = self.config()?.download_url(entry);
-        // A registry that is a plain directory can name its archives relative to the index.
-        let relative = !http::has_scheme(&template) && !template.starts_with('/');
-        Ok(if relative { http::join(&self.index, &template) } else { template })
+        self.located("dl", &template)
+    }
+
+    /// A location that `config.json` names, joined to the index if relative.
+    fn located(&self, key: &'static str, value: &str) -> Result<String, RegistryError> {
+        located(&self.index, value).ok_or_else(|| RegistryError::LocalLocation {
+            registry: self.name.to_string(),
+            key,
+            value: value.to_owned(),
+        })
     }
 
     /// Publishes through the registry's API if it has one. Otherwise the
@@ -515,7 +535,7 @@ impl<'a> RegistryClient<'a> {
             let mine = known.sha256 == entry.sha256;
             if !mine || self.archive_is(&archive_url, &entry.sha256)? {
                 let (registry, package, version) =
-                    (self.name.clone(), name.clone(), version.clone());
+                    (self.name.to_string(), name.clone(), version.clone());
                 return Err(if mine && known.yanked {
                     RegistryError::PublishedAndYanked { registry, package, version }
                 } else {
@@ -589,7 +609,8 @@ impl<'a> RegistryClient<'a> {
     }
 
     fn api(&self) -> Result<Option<String>, RegistryError> {
-        Ok(self.config()?.api.as_ref().map(|api| api.trim_end_matches('/').to_owned()))
+        let Some(api) = &self.config()?.api else { return Ok(None) };
+        Ok(Some(self.located("api", api)?.trim_end_matches('/').to_owned()))
     }
 
     /// Reads the index file, applies `change`, writes it back with the
@@ -634,7 +655,7 @@ impl<'a> RegistryClient<'a> {
             }
         }
         Err(RegistryError::IndexContended {
-            registry: self.name.clone(),
+            registry: self.name.to_string(),
             package: name.clone(),
             version: version.clone(),
             url,
@@ -661,7 +682,7 @@ impl<'a> RegistryClient<'a> {
         name: &PackageName,
         version: &Version,
     ) -> Result<(), RegistryError> {
-        let (registry, package, version) = (self.name.clone(), name.clone(), version.clone());
+        let (registry, package, version) = (self.name.to_string(), name.clone(), version.clone());
         match state {
             ChangeState::Holds | ChangeState::Missing => Ok(()),
             ChangeState::NoSuchVersion => {
@@ -685,7 +706,7 @@ impl<'a> RegistryClient<'a> {
         };
         let file = IndexFile::parse(&String::from_utf8_lossy(&fetched.body)).map_err(|source| {
             RegistryError::InvalidIndex {
-                registry: self.name.clone(),
+                registry: self.name.to_string(),
                 package: name.clone(),
                 source,
             }
@@ -712,9 +733,45 @@ impl<'a> RegistryClient<'a> {
     }
 }
 
+/// `value` as a URL or path, or `None` if an index on the network names a
+/// file: there only http(s) URLs and locations relative to the index count.
+fn located(index: &str, value: &str) -> Option<String> {
+    let relative = !http::has_scheme(value) && !value.starts_with('/');
+    if relative {
+        return Some(http::join(index, value));
+    }
+    let web = ["http://", "https://"].iter().any(|scheme| {
+        value.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    (web || http::local_path(index).is_some()).then(|| value.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_index_on_the_network_names_only_urls_and_relative_locations() {
+        let remote = "https://r.example/index/";
+        assert_eq!(
+            located(remote, "../a/x.fracht").as_deref(),
+            Some("https://r.example/a/x.fracht")
+        );
+        assert_eq!(located(remote, "../../../../x").as_deref(), Some("https://r.example/x"));
+        assert_eq!(
+            located(remote, "HTTP://cdn.example/x").as_deref(),
+            Some("HTTP://cdn.example/x")
+        );
+        for local in ["/etc/passwd", "file:///etc/passwd", "//other.example/x", "ftp://f.example/x"]
+        {
+            assert_eq!(located(remote, local), None, "{local}");
+        }
+        for index in ["/srv/registry/", "file:///srv/registry/"] {
+            assert_eq!(located(index, "/srv/archives/x").as_deref(), Some("/srv/archives/x"));
+            assert_eq!(located(index, "file:///srv/x").as_deref(), Some("file:///srv/x"));
+        }
+        assert_eq!(located("/srv/registry/", "a/x").as_deref(), Some("/srv/registry/a/x"));
+    }
 
     #[test]
     fn reasons_and_hints_name_the_registry_and_what_to_change() {

@@ -1,23 +1,26 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 
 use fracht_core::brand;
 use fracht_core::checksum::Sha256;
 use fracht_core::index::RegistryConfig;
 
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
+pub const DEFAULT_HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
-    /// Holds `index/` and `archives/`. Only one server may use it at a time:
-    /// writes are serialized within the process, not across processes.
+    /// Holds `index/` and `archives/`; locked while the server runs.
     pub data_dir: PathBuf,
     pub base_url: BaseUrl,
     /// Any of these authorizes a request. With none, the publish API is disabled.
     pub tokens: Vec<Token>,
     pub require_token_for_reads: bool,
     pub max_upload_bytes: u64,
+    /// For the request line and all headers together, however slowly they come.
+    pub head_timeout: Duration,
 }
 
 impl ServerConfig {
@@ -28,6 +31,7 @@ impl ServerConfig {
             tokens: Vec::new(),
             require_token_for_reads: false,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            head_timeout: DEFAULT_HEAD_TIMEOUT,
         }
     }
 }

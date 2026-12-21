@@ -191,3 +191,42 @@ fn settings_that_cannot_work_stop_the_server_from_starting() {
         .unwrap();
     assert!(failure(&output).contains("cannot listen on `not-an-address`"));
 }
+
+#[cfg(unix)]
+#[test]
+fn data_directory_that_other_users_can_write_to_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let data = dir.path().join("data");
+    fs::create_dir(&data).unwrap();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o777)).unwrap();
+
+    let output = binary(&dir, &["--base-url", "http://registry.test"]).output().unwrap();
+    assert_eq!(
+        failure(&output),
+        format!(
+            "error: other users can write to `{0}` (mode 777), so they could change what the \
+             registry serves; take that away with `chmod go-w {0}`\n",
+            data.display()
+        )
+    );
+}
+
+#[test]
+fn second_server_on_the_same_data_directory_does_not_start() {
+    let dir = TempDir::new();
+    let first = Running::start(binary(&dir, &["--base-url", "http://registry.test"]));
+
+    let output = binary(&dir, &["--base-url", "http://registry.test"]).output().unwrap();
+    assert_eq!(
+        failure(&output),
+        format!(
+            "error: the data directory `{}` is in use by another registry server (process {}); \
+             stop it, or give this one a directory of its own\n",
+            dir.path().join("data").display(),
+            first.child.id()
+        )
+    );
+    assert_eq!(first.client.get("/index/config.json", None).status, 200);
+}

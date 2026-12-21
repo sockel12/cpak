@@ -1,5 +1,7 @@
 use std::fs;
 use std::net::TcpListener;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 
 use fracht_core::archive::{self, Entry};
 use fracht_core::checksum::Sha256;
@@ -607,17 +609,17 @@ fn bearer_registry(base_url: &str) -> String {
 fn token_goes_only_where_it_is_needed_and_to_the_host_of_the_index() {
     let lib = package("mylib").build();
     let data_dir = lib.root().with_file_name("server-data");
-    let serve_data = |base_url: Option<&str>, protect_reads: bool| {
+    let serve_data = |data_dir: &Path, base_url: Option<&str>, protect_reads: bool| {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let own_url = format!("http://{}", listener.local_addr().unwrap());
         let base_url = base_url.unwrap_or(&own_url).parse().unwrap();
-        let mut config = ServerConfig::new(data_dir.clone(), base_url);
+        let mut config = ServerConfig::new(data_dir, base_url);
         config.tokens = vec!["s3cret".parse().unwrap()];
         config.require_token_for_reads = protect_reads;
         (own_url, serve(listener, &config).unwrap())
     };
 
-    let (open_host, _open) = serve_data(None, false);
+    let (open_host, _open) = serve_data(&data_dir, None, false);
     lib.write_home("config.toml", &bearer_registry(&open_host));
     lib.fracht("publish")
         .assert()
@@ -637,10 +639,28 @@ fn token_goes_only_where_it_is_needed_and_to_the_host_of_the_index() {
     reader.write_home("config.toml", &bearer_registry(&open_host));
     reader.fracht("fetch").assert().success().stderr_has("Fetched 1 package;");
 
-    // Two more servers over the same data: one that wants a token for
-    // downloads, and one whose config.json sends downloads to it.
-    let (archive_host, _archives) = serve_data(None, true);
-    let (index_host, _index) = serve_data(Some(&archive_host), true);
+    // Two more servers over copies of the data, since a server locks its
+    // own: one that wants a token for downloads, and one whose config.json
+    // sends downloads to it.
+    let copies = [data_dir.with_file_name("archive-data"), data_dir.with_file_name("index-data")];
+    for copy in &copies {
+        // Made 0755 whatever the umask, since the server refuses directories others can write to.
+        let mut pending = vec![(data_dir.clone(), copy.clone())];
+        while let Some((from, to)) = pending.pop() {
+            fs::DirBuilder::new().mode(0o755).create(&to).unwrap();
+            for entry in fs::read_dir(&from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    pending.push((entry.path(), target));
+                } else {
+                    fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+    }
+    let (archive_host, _archives) = serve_data(&copies[0], None, true);
+    let (index_host, _index) = serve_data(&copies[1], Some(&archive_host), true);
     let user = app("mylib = \"0.1\"\n").build();
     user.write_home("config.toml", &bearer_registry(&index_host));
     user.fracht("fetch")
@@ -822,5 +842,93 @@ fn refusal_after_a_redirect_to_another_origin_names_where_it_came_from() {
         ))
         .stderr_has(&format!(
             "  the credentials of registry `default` are sent only to {url}, where its index is"
+        ));
+}
+
+/// What a registry on the network says in its `config.json` must stay on
+/// the network: a `dl` or `api` that names a file here would have
+/// `fracht publish` overwrite it, and a download read it.
+#[test]
+fn a_registry_on_the_network_cannot_name_files_on_this_machine() {
+    let lib = package("mylib").build();
+    let hosted = lib.root().with_file_name("host");
+    let rules = HostRules { writable: Some("/".to_owned()), ..HostRules::default() };
+    let host = FileHost::start(&hosted, rules);
+    let url = host.url();
+    lib.write_home("config.toml", &format!("[registries.default]\nindex = \"{url}/index/\"\n"));
+    let victim = lib.root().with_file_name("victim.txt");
+    fs::write(&victim, "important\n").unwrap();
+    let elsewhere = lib.root().with_file_name("elsewhere");
+    let victim_url = format!("file://{}", victim.display());
+
+    for (config, key, value) in [
+        (format!(r#"{{"dl": "{}"}}"#, victim.display()), "dl", victim.display().to_string()),
+        (format!(r#"{{"dl": "{victim_url}"}}"#), "dl", victim_url.clone()),
+        (
+            format!(r#"{{"dl": "{url}/a/{{name}}.fracht", "api": "{}"}}"#, elsewhere.display()),
+            "api",
+            elsewhere.display().to_string(),
+        ),
+    ] {
+        host.write("index/config.json", &config);
+        lib.fracht("publish")
+            .assert()
+            .failure()
+            .stderr_has(&format!(
+                "error: registry `default`: `{key}` in its config.json is `{value}`, which is neither \
+                 an http or https URL nor relative to the index; a registry on the network may not \
+                 name files on this machine"
+            ))
+            .stderr_has("  ask the registry's operators to correct config.json[..]");
+        assert!(host.requests().iter().all(|request| request.method == "GET"));
+    }
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "important\n");
+    assert!(!elsewhere.exists());
+
+    let line = lib.fracht("package --index-line").assert().success().stdout().to_owned();
+    host.write("index/my/li/mylib", &line);
+    host.write("index/config.json", &format!(r#"{{"dl": "{victim_url}"}}"#));
+    let user = app("mylib = \"0.1\"\n").build();
+    user.write_home("config.toml", &format!("[registries.default]\nindex = \"{url}/index/\"\n"));
+    user.fracht("fetch")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: registry `default`: `dl` in its config.json is `{victim_url}`[..]"
+        ))
+        .stderr_lacks("checksum");
+
+    host.write("index/config.json", r#"{"dl": "../archives/{name}-{version}.fracht"}"#);
+    lib.fracht("publish").assert().success();
+    assert!(hosted.join("archives/mylib-0.1.0.fracht").is_file());
+    user.fracht("fetch").assert().success().stderr_has("Fetched 1 package;");
+}
+
+/// A recipe from a registry on the network fetches its code from the
+/// network too, while one from a directory registry may name a file.
+#[test]
+fn a_recipe_from_a_registry_on_the_network_cannot_take_its_code_from_a_file() {
+    let p = app("tiny = \"1\"\n").build();
+    let code =
+        fracht_testkit::unchecked_archive(&[("tiny-1.0/tiny.c", "int tiny(void) { return 1; }\n")]);
+    let tarball = p.root().with_file_name("tiny-1.0.tar.gz");
+    fs::write(&tarball, &code).unwrap();
+    let source = format!("file://{}", tarball.display());
+    let recipe = format!(
+        "\n[source]\nurl = \"{source}\"\nsha256 = \"{}\"\n\n[build]\nsources = [\"*.c\"]\n",
+        Sha256::of(&code)
+    );
+    let reg = registry().package("tiny", "1.0.0").manifest_tables(&recipe).publish(&p);
+    p.fracht("fetch").assert().success();
+
+    let host = FileHost::start(reg.dir(), HostRules::default());
+    p.wipe_home();
+    p.write_home("config.toml", &format!("[registries.default]\nindex = \"{}/\"\n", host.url()));
+    p.fracht("fetch")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: the source of `tiny`: `{source}` is not an http or https URL; a package from \
+             registry `default`, which is on the network, may not take its code from a file on this machine"
         ));
 }
