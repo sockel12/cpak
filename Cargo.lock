@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "fracht"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "flate2",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "fracht-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "proptest",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "fracht-lsp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fracht-core",
  "fracht-ops",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "fracht-ops"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fracht-core",
  "rcgen",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "fracht-registry"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "flate2",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "fracht-testkit"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "fracht-core",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "guest-init"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libc",
 ]
@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "fracht-core",
