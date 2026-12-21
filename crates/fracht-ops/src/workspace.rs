@@ -269,6 +269,35 @@ fn below(dir: &Path) -> Result<Vec<PathBuf>, IoError> {
     Ok(all)
 }
 
+/// The manifests below `dir`, relative to it with `/` between names, sorted.
+/// A package's own directories are not searched, nor are hidden directories
+/// or those that fracht writes, and links are not followed.
+pub fn manifests_below(dir: &Path) -> Result<Vec<String>, IoError> {
+    const SEARCH: fsx::Walk = fsx::Walk {
+        hidden: fsx::Hidden::Skip,
+        links: fsx::Links::Keep,
+        bad_links: fsx::BadLinks::Skip,
+        vanished: fsx::Vanished::Skip,
+    };
+    let mut found = Vec::new();
+    fsx::walk(dir, SEARCH, |entry| {
+        if !matches!(entry.kind, fsx::Kind::Dir) {
+            return Ok::<_, IoError>(false);
+        }
+        let name = entry.relative.rsplit('/').next().unwrap_or_default();
+        if OWN_DIRS.contains(&name) {
+            return Ok(false);
+        }
+        if entry.path.join(brand::MANIFEST_FILE).is_file() {
+            found.push(format!("{}/{}", entry.relative, brand::MANIFEST_FILE));
+            return Ok(false);
+        }
+        Ok(true)
+    })?;
+    found.sort();
+    Ok(found)
+}
+
 impl Workspace {
     pub fn manifest_path(&self) -> PathBuf {
         self.root.join(brand::MANIFEST_FILE)
