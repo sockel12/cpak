@@ -242,3 +242,32 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo xtask artifactory
+
+  # Not a required check: ConanCenter being down must not block a merge. The workflow
+  # has no job that gathers the others, and no other job needs this one.
+  conan:
+    name: Optional, real Conan 1 and 2
+    # The hashes of the requirement files are those of the Python of this image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Conan 1 and Conan 2, each in its own virtualenv
+        run: |
+          for major in 1 2; do
+            python3 -m venv "$RUNNER_TEMP/conan$major"
+            "$RUNNER_TEMP/conan$major/bin/pip" install --quiet --require-hashes \
+              --requirement "xtask/conan/conan$major/requirements.txt"
+          done
+      # What Conan downloads from ConanCenter, so that most runs download nothing.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/conan-homes
+          key: conan-homes-${{ hashFiles('xtask/conan/**') }}
+      - run: |
+          cargo xtask conan \
+            --conan1 "$RUNNER_TEMP/conan1/bin/conan" \
+            --conan2 "$RUNNER_TEMP/conan2/bin/conan" \
+            --cache "$RUNNER_TEMP/conan-homes"
