@@ -52,6 +52,7 @@ The compilers, the archiver, the linker and CMake run with only these variables 
 | `PATH`, `LD_LIBRARY_PATH` | Where the tools find the programs and libraries they need, and CMake finds `make`. |
 | `HOME`, `TMPDIR`, `TMP`, `TEMP` | Where the tools keep their files. |
 | `LANG`, `LC_*` | The language of messages, changed as above. |
+| `LLVM_PROFILE_FILE` | Where a tool built with coverage instrumentation writes its profile. |
 | `CCACHE_*`, `SCCACHE_*`, `DISTCC_*` | The settings of a compiler launcher that `CC` or `CXX` names. |
 | `SDKROOT`, `DEVELOPER_DIR` | On macOS, the SDK and the Xcode that `/usr/bin/cc` and its kin use. |
 | `SYSTEMROOT`, `WINDIR`, `COMSPEC`, `PATHEXT` | What a program needs to start on Windows. |

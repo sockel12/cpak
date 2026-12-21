@@ -8,8 +8,10 @@
 use std::ffi::OsString;
 
 /// Where programs and the libraries the compilers load are found, where
-/// temporary files go, and the language of messages.
-const PASSED: [&str; 7] = ["PATH", "LD_LIBRARY_PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG"];
+/// temporary files go, the language of messages, and where a tool built
+/// with coverage instrumentation, such as one under test, writes its profile.
+const PASSED: [&str; 8] =
+    ["PATH", "LD_LIBRARY_PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LLVM_PROFILE_FILE"];
 
 /// The locale categories, and the compiler launchers that `CC` and `CXX` can
 /// name, which promise the compiler's output.
