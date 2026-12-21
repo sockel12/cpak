@@ -1,5 +1,6 @@
 use std::fs;
 use std::net::TcpListener;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use fracht_core::archive::{self, Entry};
@@ -612,7 +613,20 @@ fn token_goes_only_where_it_is_needed_and_to_the_host_of_the_index() {
     // sends downloads to it.
     let copies = [data_dir.with_file_name("archive-data"), data_dir.with_file_name("index-data")];
     for copy in &copies {
-        fracht_ops::fsx::copy_dir(&data_dir, copy).unwrap();
+        // Made 0755 whatever the umask, since the server refuses directories others can write to.
+        let mut pending = vec![(data_dir.clone(), copy.clone())];
+        while let Some((from, to)) = pending.pop() {
+            fs::DirBuilder::new().mode(0o755).create(&to).unwrap();
+            for entry in fs::read_dir(&from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    pending.push((entry.path(), target));
+                } else {
+                    fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
     }
     let (archive_host, _archives) = serve_data(&copies[0], None, true);
     let (index_host, _index) = serve_data(&copies[1], Some(&archive_host), true);

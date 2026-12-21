@@ -519,7 +519,7 @@ mod tests {
         let dir = TestDir::new();
         let storage = Storage::open(dir.path()).unwrap();
         let index_file = dir.path().join("index/de/mo/demo");
-        fs::create_dir_all(index_file.parent().unwrap()).unwrap();
+        create_dir(index_file.parent().unwrap()).unwrap();
         let digest = Sha256::of(b"a");
         let old = format!(
             r#"{{"name":"demo","vers":"0.9.0","cxx-std":"11","sha256":"{digest}","future-key":1}}"#
@@ -567,7 +567,7 @@ mod tests {
         let dir = TestDir::new();
         let storage = Storage::open(dir.path()).unwrap();
         let index_file = dir.path().join("index/de/mo/demo");
-        fs::create_dir_all(index_file.parent().unwrap()).unwrap();
+        create_dir(index_file.parent().unwrap()).unwrap();
         fs::write(&index_file, "{broken\n").unwrap();
 
         let error = storage.publish(&entry("demo", "1.0.0", b"a"), b"a").unwrap_err();
@@ -615,8 +615,8 @@ mod tests {
         let victim = dir.path().join("victim");
         fs::write(&victim, "untouched").unwrap();
         let version_dir = dir.path().join("archives/demo/1.0.0");
-        fs::create_dir_all(&version_dir).unwrap();
-        fs::create_dir_all(dir.path().join("index/de/mo")).unwrap();
+        create_dir(&version_dir).unwrap();
+        create_dir(&dir.path().join("index/de/mo")).unwrap();
         std::os::unix::fs::symlink(&victim, version_dir.join(".demo-1.0.0.fracht.tmp")).unwrap();
         std::os::unix::fs::symlink(&victim, dir.path().join("index/de/mo/.demo.tmp")).unwrap();
 
@@ -639,8 +639,8 @@ mod tests {
     fn leftovers_of_an_interrupted_write_are_removed_at_the_start() {
         let dir = TestDir::new();
         let version_dir = dir.path().join("archives/demo/1.0.0");
-        fs::create_dir_all(&version_dir).unwrap();
-        fs::create_dir_all(dir.path().join("index/de/mo")).unwrap();
+        create_dir(&version_dir).unwrap();
+        create_dir(&dir.path().join("index/de/mo")).unwrap();
         let leftovers = [
             version_dir.join(".demo-1.0.0.fracht.0123456789abcdef.tmp"),
             dir.path().join("index/de/mo/.demo.tmp"),
@@ -668,7 +668,7 @@ mod tests {
         let dir = TestDir::new();
         let data = dir.path().join("data");
         let deeper = data.join("archives/demo");
-        fs::create_dir_all(&deeper).unwrap();
+        create_dir(&deeper).unwrap();
         for (open, mode) in [(&data, 0o775), (&data, 0o757), (&deeper, 0o777)] {
             for path in [&data, &deeper] {
                 fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
