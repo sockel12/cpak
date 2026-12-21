@@ -432,3 +432,90 @@ fn tree_and_metadata_say_which_packages_are_shared_and_why() {
     assert_eq!(library("geometry"), serde_json::json!({ "kind": "shared", "reason": "listed" }));
     assert_eq!(library("zlib"), serde_json::json!({ "kind": "shared", "reason": "own" }));
 }
+
+/// `core` is itself a shared library, with a program and tests. It needs
+/// `zlib`, which has code, and `headers`, which has none; the tests switch
+/// on another feature of `headers` through `mock`, so they get a `core` of
+/// their own.
+fn shared_root() -> Project {
+    let p = project()
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"core\"\nversion = \"1.4.0\"\ncxx-std = \"17\"\n\
+             library = \"shared\"\n\n\
+             [dependencies]\nzlib = { path = \"../zlib\" }\nheaders = { path = \"../headers\" }\n\n\
+             [dev-dependencies]\ngoogletest = \"1\"\nmock = { path = \"../mock\" }\n",
+        )
+        .file("include/core/core.hpp", "#pragma once\n")
+        .file("src/core.cpp", "#include \"core/core.hpp\"\n")
+        .file("src/main.cpp", "int main() {}\n")
+        .file("tests/core_test.cpp", "int main() {}\n")
+        .build();
+    library(&p, "zlib", "");
+    p.write(
+        "../headers/Fracht.toml",
+        "[package]\nname = \"headers\"\nversion = \"1.0.0\"\n\n\
+         [features]\nsmall = []\n\n\
+         [target.'cfg(feature = \"small\")'.exports]\ndefines = [\"HEADERS_SMALL\"]\n",
+    );
+    p.write("../headers/include/headers/headers.hpp", "#pragma once\n");
+    p.write(
+        "../mock/Fracht.toml",
+        "[package]\nname = \"mock\"\nversion = \"1.0.0\"\n\n\
+         [dependencies]\nheaders = { path = \"../headers\", features = [\"small\"] }\n",
+    );
+    p.write("../mock/include/mock/mock.hpp", "#pragma once\n");
+    p
+}
+
+#[test]
+fn a_shared_root_package_is_what_its_programs_and_its_tests_load() {
+    let p = shared_root();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("run").toolchain(&gcc).assert().success().stderr_has("     Linking libcore.so.1");
+
+    let lib = p.root().join("build/dev/lib");
+    let lib = lib.display();
+    let core = joined(&gcc.link_of("dev/lib/libcore.so.1"));
+    assert!(
+        core.starts_with("-shared -Wl,-soname,libcore.so.1 ")
+            && core.ends_with(&format!(
+                "obj/core/src/core.cpp.o {lib}/libzlib.a -Wl,--no-undefined -o {lib}/libcore.so.1"
+            )),
+        "{core}"
+    );
+    let program = joined(&gcc.link_of("bin/core"));
+    assert!(
+        program.ends_with(&format!(
+            "obj/core/src/main.cpp.o {lib}/libcore.so.1 -Wl,-rpath,{lib} -o {}",
+            p.root().join("build/dev/bin/core").display()
+        )),
+        "the program gets zlib only through libcore.so.1: {program}"
+    );
+
+    gcc.clear_invocations();
+    p.fracht("test").toolchain(&gcc).assert().success();
+    let test_lib = p.root().join("build/dev/test/lib");
+    let test_lib = test_lib.display();
+    let test_core = joined(&gcc.link_of("test/lib/libcore.so.1"));
+    assert!(test_core.ends_with(&format!("-o {test_lib}/libcore.so.1")), "{test_core}");
+    assert!(!test_core.contains("googletest"), "{test_core}");
+    let tests = joined(&gcc.link_of("bin/core-tests"));
+    assert!(
+        tests.contains(&format!("obj/core/tests/core_test.cpp.o {test_lib}/libcore.so.1 ")),
+        "{tests}"
+    );
+    assert!(tests.contains("/lib/libgoogletest.a"), "googletest stays an archive: {tests}");
+    assert!(tests.contains(&format!("-Wl,-rpath,{test_lib} -o")), "{tests}");
+    assert!(!tests.contains("libzlib") && !tests.contains(&format!("{lib}/libcore")), "{tests}");
+    assert!(p.root().join("build/dev/lib/libcore.so.1").is_file());
+    assert!(p.root().join("build/dev/test/lib/libcore.so.1").is_file());
+
+    let metadata = p.fracht("metadata").assert().success().stdout_json();
+    let file = if cfg!(target_os = "macos") { "libcore.1.dylib" } else { "libcore.so.1" };
+    assert_eq!(
+        metadata["package"]["library"]["path"],
+        p.root().join("build/dev/lib").join(file).display().to_string(),
+        "the library the programs load, not that of the tests"
+    );
+}

@@ -970,3 +970,98 @@ fn a_bundle_carries_the_shared_packages_of_its_program() {
         .success()
         .stdout_has("area 9, counted 2");
 }
+
+/// `core` is itself a shared library, with a program and a test; its
+/// dependency `counter` stays static and goes into `core` alone.
+fn shared_core() -> fracht_testkit::Project {
+    project()
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"core\"\nversion = \"1.4.0\"\ncxx-std = \"11\"\nlibrary = \"shared\"\n\n\
+             [dependencies]\ncounter = { path = \"../counter\" }\n",
+        )
+        .file("include/core/core.hpp", "#pragma once\nint square_area(int side);\n")
+        .file(
+            "src/core.cpp",
+            "#include \"core/core.hpp\"\n#include <counter/counter.hpp>\n\
+             int square_area(int side) { bump(); return side * side; }\n",
+        )
+        .file(
+            "src/main.cpp",
+            "#include \"core/core.hpp\"\n#include <counter/counter.hpp>\n#include <cstdio>\n\
+             int main() { bump(); int area = square_area(3); std::printf(\"area %d, counted %d\\n\", area, counted()); }\n",
+        )
+        .file(
+            "tests/core_test.cpp",
+            "#include \"core/core.hpp\"\n#include <counter/counter.hpp>\n\
+             int main() { bump(); square_area(2); return counted() == 2 ? 0 : 1; }\n",
+        )
+        .file(
+            "../counter/Fracht.toml",
+            "[package]\nname = \"counter\"\nversion = \"0.2.0\"\ncxx-std = \"11\"\n",
+        )
+        .file(
+            "../counter/include/counter/counter.hpp",
+            "#pragma once\nvoid bump();\nint counted();\nint unused_by_core();\n",
+        )
+        .file(
+            "../counter/src/counter.cpp",
+            "#include \"counter/counter.hpp\"\nstatic int count = 0;\n\
+             void bump() { ++count; }\nint counted() { return count; }\n",
+        )
+        .file(
+            "../counter/src/other.cpp",
+            "#include \"counter/counter.hpp\"\nint unused_by_core() { return 42; }\n",
+        )
+        .build()
+}
+
+/// The program and the test of a shared package load it through a run
+/// path, and what they call of its static dependency is the one copy in
+/// it. What the shared library did not take from that dependency, they
+/// cannot call.
+#[test]
+fn a_shared_package_runs_and_tests_itself_and_its_static_dependency_is_inside_it() {
+    if machine::cxx().is_none() {
+        return;
+    }
+    let p = shared_core();
+    let core = if cfg!(target_os = "macos") { "libcore.1.dylib" } else { "libcore.so.1" };
+    p.fracht("run")
+        .assert()
+        .success()
+        .stderr_has(&format!("Linking {core}"))
+        .stdout_has("area 9, counted 2");
+    p.fracht("test").assert().success();
+    assert!(p.root().join("build/dev/lib").join(core).is_file());
+
+    let main = p.read("src/main.cpp");
+    p.write("src/main.cpp", &main.replace("bump();", "bump(); unused_by_core();"));
+    p.fracht("build")
+        .assert()
+        .failure()
+        .stderr_has("unused_by_core")
+        .stderr_has("Linking core failed");
+}
+
+#[test]
+fn the_bundle_of_a_shared_package_holds_its_program_and_its_library() {
+    if !machine::linux() || !machine::env() || machine::cxx().is_none() {
+        return;
+    }
+    let p = shared_core();
+    p.fracht("bundle")
+        .assert()
+        .success()
+        .stderr_has("Bundled build/dev/bundle: 1 program, 1 shared library");
+    let moved = p.root().with_file_name("moved");
+    std::fs::rename(p.root().join("build/dev/bundle"), &moved).unwrap();
+    std::fs::remove_dir_all(p.root().join("build")).unwrap();
+    assert!(moved.join("lib/libcore.so.1").is_file());
+    p.command("/usr/bin/env")
+        .arg("-i")
+        .arg(std::fs::canonicalize(&moved).unwrap().join("bin/core"))
+        .assert()
+        .success()
+        .stdout_has("area 9, counted 2");
+}
