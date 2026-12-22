@@ -46,7 +46,8 @@ The workflows in `.github/workflows/` call the same commands as above.
 
 | Workflow | When | What |
 |---|---|---|
-| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64), Ubuntu 24.04 on arm64 and macOS; `cargo xtask dist`; `centos6`, `kernel-smoke` and `kernel-smoke 3.10`; the static arm64 binaries on an arm64 machine; the documentation build and the check of its Markdown; `gitea` and `artifactory`; the optional `conan` job (not a required check); test coverage, which a push to `main` publishes to the `badges` branch |
+| `ci.yml` | push to `main`, every pull request | `cargo xtask ci` on Ubuntu 24.04 and 26.04 (x86_64) and Ubuntu 24.04 on arm64; `cargo xtask dist`; `centos6`, `kernel-smoke` and `kernel-smoke 3.10`; the static arm64 binaries on an arm64 machine; the documentation build and the check of its Markdown; `gitea` and `artifactory`; the optional `conan` job (not a required check); test coverage, which a push to `main` publishes to the `badges` branch |
+| `macos.yml` | push to `main`, by hand | `cargo xtask ci` on macOS. It is apart from `ci.yml` because macOS runners are often not to be had; run it by hand for a branch that changes what differs on macOS, with `gh workflow run macos.yml --ref <branch>`, and see that it passed on the commit before a release tag |
 | `docs.yml` | push to `main` that changes `docs/` | Publishes the documentation to GitHub Pages |
 | `audit.yml` | weekly | `cargo deny check advisories` |
 | `windows.yml` | push to a branch `windows/**`, by hand | Builds on Windows and runs the `fracht-core` tests, which may fail, and a lab of experiments; nothing in it blocks a merge |

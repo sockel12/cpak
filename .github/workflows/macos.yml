@@ -1,0 +1,35 @@
+name: macOS
+
+# Apart from CI, because a macOS runner is often not to be had: a job that is cancelled for want of
+# one must not make the checks of a pull request or of `main` fail.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: Checks (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the Rust toolchain that rust-toolchain.toml names
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-deny
+      - run: cargo xtask ci
+        env:
+          # What the runner has, so that the tests that need it cannot skip; see the testing page.
+          FRACHT_TEST_REQUIRE: cmake,cxx,env,git,sh
