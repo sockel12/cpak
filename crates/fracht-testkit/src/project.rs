@@ -122,6 +122,27 @@ impl Project {
         files
     }
 
+    /// The files below `dir` of the project, by their path below it with
+    /// `/` between names, sorted; none if it does not exist.
+    pub fn files_below(&self, dir: impl AsRef<Path>) -> Vec<String> {
+        fn collect(dir: &Path, prefix: &str, files: &mut Vec<String>) {
+            let Ok(entries) = fs::read_dir(dir) else { return };
+            for entry in entries {
+                let entry = entry.expect("list directory");
+                let relative = format!("{prefix}{}", entry.file_name().to_string_lossy());
+                if entry.file_type().expect("inspect entry").is_dir() {
+                    collect(&entry.path(), &format!("{relative}/"), files);
+                } else {
+                    files.push(relative);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        collect(&self.root().join(dir), "", &mut files);
+        files.sort();
+        files
+    }
+
     #[track_caller]
     pub fn read(&self, path: impl AsRef<Path>) -> String {
         let path = self.root().join(path);

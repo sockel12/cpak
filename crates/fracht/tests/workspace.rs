@@ -3,7 +3,7 @@
 //! picks members, and inside a member a command acts on that member.
 
 use fracht_core::archive;
-use fracht_testkit::fakecc::{self, Toolchain};
+use fracht_testkit::fakecc::{self, Invocation, Toolchain};
 use fracht_testkit::{Project, ProjectBuilder, Registry, project, registry};
 
 const TOP: &str = "[workspace]\nmembers = [\"app\", \"libs/*\"]\n\n\
@@ -50,6 +50,19 @@ fn shop() -> (Project, Registry) {
     let p = library(builder, "libs/text", "text", TEXT).build();
     let registry = registry().package("fmt", "10.2.1").package("fmt", "9.1.0").publish(&p);
     (p, registry)
+}
+
+/// What the compiler and the archiver wrote since the invocations were
+/// last cleared, besides finding out what they are.
+fn outputs(toolchain: &Toolchain) -> Vec<String> {
+    let calls = toolchain.invocations().into_iter();
+    let written = calls.filter_map(|call| {
+        let archived = call.args.first().is_some_and(|arg| arg == "rcs");
+        if archived { call.args.get(1).cloned() } else { call.value_of("-o").map(str::to_owned) }
+    });
+    written
+        .map(|path| path.rsplit_once("/build/").map_or(path.clone(), |(_, below)| below.to_owned()))
+        .collect()
 }
 
 fn gcc(p: &Project) -> Toolchain {
@@ -470,21 +483,34 @@ const SHARED_CORE: &str = "[libraries]\nshared = [\"core\"]\n";
 fn the_libraries_of_the_top_decide_for_every_member() {
     let p = with_libraries(SHARED_CORE, "");
     let gcc = gcc(&p);
-    p.fracht("build").toolchain(&gcc).assert().success().stderr_has("     Linking libcore.so.0.4");
-    let app_lib = p.root().join("build/dev/app/lib");
+    let built = p.fracht("build").toolchain(&gcc).assert().success();
+    assert_eq!(
+        built.stderr().matches("     Linking libcore.so.0.4").count(),
+        1,
+        "{}",
+        built.stderr()
+    );
+    let core_lib = p.root().join("build/dev/core/lib");
     let app_link = gcc.link_of("dev/app/bin/app").args.join(" ");
     assert!(
         app_link.contains(&format!(
             "{}/libcore.so.0.4 -Wl,-rpath,{}",
-            app_lib.display(),
-            app_lib.display()
+            core_lib.display(),
+            core_lib.display()
         )),
-        "{app_link}"
+        "the one library of `core`, in its own directory: {app_link}"
     );
     let own = gcc.link_of("dev/core/lib/libcore.so.0.4").args.join(" ");
     assert!(own.starts_with("-shared -Wl,-soname,libcore.so.0.4 "), "{own}");
     let text = gcc.compilation_of("text.cpp");
     assert!(!text.has("-fPIC"), "the graph of `text` has no shared package");
+    let libraries: Vec<String> = p
+        .files_below("build")
+        .into_iter()
+        .filter(|path| path.contains("/lib/libcore"))
+        .filter(|path| !path.contains("fingerprint/"))
+        .collect();
+    assert_eq!(libraries, ["dev/core/lib/libcore.so.0.4"]);
 
     for (dir, command) in [(".", "build -p app"), ("app", "build")] {
         gcc.clear_invocations();
@@ -492,11 +518,12 @@ fn the_libraries_of_the_top_decide_for_every_member() {
         p.fracht(command).dir(p.root().join(dir)).toolchain(&gcc).assert().success();
         let link = gcc.link_of("dev/app/bin/app").args.join(" ");
         assert_eq!(link, app_link, "{command} in {dir}");
+        let core = gcc.link_of("dev/core/lib/libcore.so.0.4").args.join(" ");
+        assert_eq!(core, own, "{command} in {dir} links `core` as its own build does");
     }
     gcc.clear_invocations();
     p.fracht("build").dir(p.root().join("libs/core")).toolchain(&gcc).assert().success();
-    let own_again = gcc.link_of("dev/core/lib/libcore.so.0.4").args.join(" ");
-    assert_eq!(own_again, own, "in its own directory `core` is the shared root");
+    assert_eq!(outputs(&gcc), Vec::<String>::new(), "`app` built `core` as `core` is built alone");
 
     p.fracht("tree -p app")
         .assert()
@@ -599,4 +626,323 @@ fn conan_of_a_path_dependency_that_two_members_use_is_noted_once_naming_the_top(
         )),
         "{stderr}"
     );
+}
+
+/// A virtual top with `tables` over `app`, whose manifest ends with
+/// `app_tables` and which uses `core` by path as `core` says, and the
+/// library `core`, whose manifest ends with `core_tables`.
+fn app_and_core(tables: &str, app_tables: &str, core: &str, core_tables: &str) -> Project {
+    let top = format!(
+        "[workspace]\nmembers = [\"app\", \"libs/*\"]\n\n\
+         [workspace.package]\nversion = \"0.4.0\"\ncxx-std = \"17\"\n\n{tables}"
+    );
+    let app = format!(
+        "[package]\nname = \"app\"\nversion.workspace = true\ncxx-std.workspace = true\n\n\
+         [dependencies]\ncore = {core}\n{app_tables}"
+    );
+    let core = format!(
+        "[package]\nname = \"core\"\nversion.workspace = true\ncxx-std.workspace = true\n\n{core_tables}"
+    );
+    let builder = project()
+        .file("Fracht.toml", &top)
+        .file("app/Fracht.toml", &app)
+        .file("app/include/app/app.hpp", "#pragma once\n")
+        .file("app/src/main.cpp", "#include \"core/core.hpp\"\nint main() { return core() - 1; }\n")
+        .file("app/tests/app_test.cpp", "int main() {}\n");
+    library(builder, "libs/core", "core", &core).build()
+}
+
+const CORE_BY_PATH: &str = "{ path = \"../libs/core\" }";
+
+/// How often the build compiled `core.cpp`, and into which directories
+/// below `build/`.
+fn core_compiled(gcc: &Toolchain) -> Vec<String> {
+    let compiled = gcc
+        .compilations()
+        .into_iter()
+        .filter(|call| call.value_of("-c").is_some_and(|source| source.ends_with("/core.cpp")));
+    let object = |call: Invocation| {
+        let object = call.value_of("-o").unwrap_or_default().to_owned();
+        let below =
+            object.rsplit_once("/build/").map_or(object.clone(), |(_, below)| below.to_owned());
+        below.split("/obj/").next().unwrap_or_default().to_owned()
+    };
+    compiled.map(object).collect()
+}
+
+#[test]
+fn a_member_that_another_uses_is_compiled_once_wherever_the_command_runs() {
+    let p = app_and_core("", "", CORE_BY_PATH, "");
+    let gcc = gcc(&p);
+    let built = p.fracht("build").toolchain(&gcc).assert().success();
+    assert_eq!(core_compiled(&gcc), ["dev/core"], "{}", built.stderr());
+    assert_eq!(built.stderr().matches("Compiling core src/core.cpp").count(), 1);
+    assert_eq!(built.stderr().matches("Archiving libcore.a").count(), 1);
+    let archives: Vec<String> =
+        outputs(&gcc).into_iter().filter(|out| out.ends_with(".a")).collect();
+    assert_eq!(archives, ["dev/core/lib/libcore.a"]);
+    let compile = gcc.compilation_of("core.cpp");
+    assert!(
+        compile.has("-Wall") && compile.has("-Wextra") && !compile.has("-w"),
+        "{:?}",
+        compile.args
+    );
+    let link = gcc.link_of("dev/app/bin/app").args.join(" ");
+    assert!(
+        link.contains(&format!("{}/libcore.a", p.root().join("build/dev/core/lib").display())),
+        "{link}"
+    );
+    gcc.clear_invocations();
+    p.fracht("test").toolchain(&gcc).assert().success();
+    assert_eq!(core_compiled(&gcc), Vec::<String>::new(), "the tests use the same library");
+
+    let orders = [
+        [(".", "build -p app"), (".", "build -p core")],
+        [(".", "build -p core"), (".", "build -p app")],
+        [("app", "build"), ("libs/core", "build")],
+        [("libs/core", "build"), ("app", "build")],
+        [(".", "build -p app -p core"), (".", "build -p core -p app")],
+    ];
+    for order in orders {
+        std::fs::remove_dir_all(p.root().join("build")).unwrap();
+        gcc.clear_invocations();
+        for (dir, command) in order {
+            p.fracht(command).dir(p.root().join(dir)).toolchain(&gcc).assert().success();
+        }
+        assert_eq!(core_compiled(&gcc), ["dev/core"], "{order:?}");
+        let archived = outputs(&gcc).into_iter().filter(|out| out.ends_with("libcore.a")).count();
+        assert_eq!(archived, 1, "{order:?}");
+    }
+}
+
+#[test]
+fn the_compile_database_lists_each_source_of_a_member_once_with_the_object_built() {
+    let p = app_and_core("", "", CORE_BY_PATH, "");
+    let gcc = gcc(&p);
+    p.fracht("build -p app").toolchain(&gcc).assert().success();
+    p.fracht("compdb").toolchain(&gcc).assert().success();
+    let database: serde_json::Value =
+        serde_json::from_str(&p.read("build/compile_commands.json")).unwrap();
+    let entries = database.as_array().unwrap();
+    let core: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|entry| entry["file"].as_str().unwrap().ends_with("/core.cpp"))
+        .collect();
+    assert_eq!(core.len(), 1, "{database:#}");
+    let object = core[0]["output"].as_str().unwrap();
+    assert_eq!(
+        object,
+        p.root().join("build/dev/core/obj/core/src/core.cpp.o").display().to_string()
+    );
+    assert!(std::path::Path::new(object).is_file(), "the object of the build: {object}");
+    let arguments: Vec<&str> =
+        core[0]["arguments"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()).collect();
+    assert!(arguments.contains(&"-Wall") && !arguments.contains(&"-w"), "{arguments:?}");
+}
+
+/// Builds `first` and `second` one after another, twice, and returns what
+/// each build of `core.cpp` went to.
+fn switching(p: &Project, gcc: &Toolchain, first: &str, second: &str) -> Vec<String> {
+    gcc.clear_invocations();
+    for command in [first, second, first, second] {
+        p.fracht(command).toolchain(gcc).assert().success();
+    }
+    core_compiled(gcc)
+}
+
+/// The directory below `build/dev/core/` that is not the member's own
+/// configuration, as the build of `app` used it.
+fn other_configuration(gcc: &Toolchain) -> String {
+    let link = gcc.link_of("dev/app/bin/app");
+    let library =
+        link.args.iter().find(|arg| arg.contains("/core/as-")).cloned().unwrap_or_default();
+    let below =
+        library.rsplit_once("/build/").map_or(library.clone(), |(_, below)| below.to_owned());
+    below.split("/lib/").next().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_member_used_with_other_features_is_built_apart_and_neither_build_is_redone() {
+    let features = "[features]\nfast = []\n\n\
+                    [target.'cfg(feature = \"fast\")'.build]\ndefines = [\"CORE_FAST\"]\n";
+    let p = app_and_core("", "", "{ path = \"../libs/core\", features = [\"fast\"] }", features);
+    let gcc = gcc(&p);
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let apart = other_configuration(&gcc);
+    assert!(apart.starts_with("dev/core/as-"), "{apart}");
+    let mut compiled = core_compiled(&gcc);
+    compiled.sort();
+    assert_eq!(compiled, ["dev/core".to_owned(), apart.clone()]);
+    let fast = gcc.compilations().into_iter().filter(|call| call.has("-DCORE_FAST")).count();
+    assert_eq!(fast, 1);
+    assert!(p.root().join("build/dev/core/lib/libcore.a").is_file());
+    assert!(p.root().join(format!("build/{apart}/lib/libcore.a")).is_file());
+    assert!(!p.root().join("build/dev/app/lib/libcore.a").exists());
+    assert_eq!(switching(&p, &gcc, "build -p core", "build -p app"), Vec::<String>::new());
+}
+
+#[test]
+fn a_member_used_with_a_higher_standard_is_built_apart_and_neither_build_is_redone() {
+    let p = app_and_core("", "", CORE_BY_PATH, "");
+    let app = p.read("app/Fracht.toml").replace("cxx-std.workspace = true", "cxx-std = \"20\"");
+    p.write("app/Fracht.toml", &app);
+    let gcc = gcc(&p);
+    p.fracht("build -p app").toolchain(&gcc).assert().success();
+    let apart = other_configuration(&gcc);
+    assert!(apart.starts_with("dev/core/as-"), "{apart}");
+    assert_eq!(core_compiled(&gcc), [apart]);
+    assert!(gcc.compilation_of("core.cpp").has("-std=c++20"));
+    p.fracht("build -p core").toolchain(&gcc).assert().success();
+    assert!(gcc.compilations().iter().any(|call| call.has("-std=c++17")));
+    assert_eq!(switching(&p, &gcc, "build -p core", "build -p app"), Vec::<String>::new());
+}
+
+#[test]
+fn a_member_that_only_another_members_graph_compiles_position_independent_is_built_apart() {
+    let p = app_and_core(
+        "[libraries]\nshared = [\"text\"]\n",
+        "text = { path = \"../libs/text\" }\n",
+        CORE_BY_PATH,
+        "",
+    );
+    p.write(
+        "libs/text/Fracht.toml",
+        "[package]\nname = \"text\"\nversion = \"1.0.0\"\ncxx-std = \"14\"\n",
+    );
+    for (path, contents) in [
+        ("libs/text/include/text/text.hpp", "#pragma once\nint text();\n"),
+        ("libs/text/src/text.cpp", "int text() { return 1; }\n"),
+        ("libs/text/tests/text_test.cpp", "int main() {}\n"),
+    ] {
+        p.write(path, contents);
+    }
+    let gcc = gcc(&p);
+    p.fracht("build -p app").toolchain(&gcc).assert().success();
+    let apart = other_configuration(&gcc);
+    assert!(apart.starts_with("dev/core/as-"), "{apart}");
+    assert!(gcc.compilation_of("core.cpp").has("-fPIC"));
+    gcc.clear_invocations();
+    p.fracht("build -p core").toolchain(&gcc).assert().success();
+    let own = gcc.compilation_of("core.cpp");
+    assert!(!own.has("-fPIC"), "the graph of `core` has no shared package");
+    assert_eq!(core_compiled(&gcc), ["dev/core"]);
+    assert_eq!(switching(&p, &gcc, "build -p core", "build -p app"), Vec::<String>::new());
+    assert_eq!(switching(&p, &gcc, "build", "build -p app"), Vec::<String>::new());
+}
+
+#[test]
+fn a_path_dependency_that_is_no_member_is_shared_by_the_members_that_use_it() {
+    let p = app_and_core(
+        "",
+        "zlib = { path = \"../../zlib\" }\n",
+        CORE_BY_PATH,
+        "[dependencies]\nzlib = { path = \"../../../zlib\" }\n",
+    );
+    p.write(
+        "../zlib/Fracht.toml",
+        "[package]\nname = \"zlib\"\nversion = \"1.3.1\"\ncxx-std = \"11\"\n",
+    );
+    p.write("../zlib/include/zlib/zlib.hpp", "#pragma once\n");
+    p.write("../zlib/src/zlib.cpp", "int zlib() { return 1; }\n");
+    let gcc = gcc(&p);
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert_eq!(core_compiled(&gcc), ["dev/core"]);
+    let zlib: Vec<String> =
+        outputs(&gcc).into_iter().filter(|out| out.ends_with("libzlib.a")).collect();
+    assert_eq!(zlib.len(), 1, "{zlib:?}");
+    assert!(zlib[0].starts_with("dev/deps/zlib-1.3.1-"), "{zlib:?}");
+    assert!(gcc.compilation_of("zlib.cpp").has("-w"), "no member: someone else's code");
+    assert_eq!(switching(&p, &gcc, "build -p core", "build -p app"), Vec::<String>::new());
+}
+
+/// `core` is shared, and its tests need it in another form: its
+/// dev-dependency `mock` switches on a feature of `headers`, which `core`
+/// uses.
+fn shared_core_with_a_test_form() -> Project {
+    let p = app_and_core(
+        SHARED_CORE,
+        "",
+        CORE_BY_PATH,
+        "[dependencies]\nheaders = { path = \"../headers\" }\n\n\
+         [dev-dependencies]\nmock = { path = \"../mock\" }\n",
+    );
+    p.write(
+        "libs/headers/Fracht.toml",
+        "[package]\nname = \"headers\"\nversion = \"1.0.0\"\n\n\
+         [features]\nsmall = []\n\n\
+         [target.'cfg(feature = \"small\")'.exports]\ndefines = [\"HEADERS_SMALL\"]\n",
+    );
+    p.write("libs/headers/include/headers/headers.hpp", "#pragma once\n");
+    p.write(
+        "libs/mock/Fracht.toml",
+        "[package]\nname = \"mock\"\nversion = \"1.0.0\"\n\n\
+         [dependencies]\nheaders = { path = \"../headers\", features = [\"small\"] }\n",
+    );
+    p.write("libs/mock/include/mock/mock.hpp", "#pragma once\n");
+    for member in ["headers", "mock"] {
+        p.write(format!("libs/{member}/src/.keep"), "");
+        p.write(format!("libs/{member}/tests/.keep"), "");
+    }
+    p
+}
+
+#[test]
+fn a_shared_member_is_one_library_that_the_others_load_and_its_tests_keep_their_own() {
+    let p = shared_core_with_a_test_form();
+    let gcc = gcc(&p);
+    gcc.link_elf();
+    p.fracht("test --no-run").toolchain(&gcc).assert().success();
+    let lib = p.root().join("build/dev/core/lib");
+    let test_lib = p.root().join("build/dev/core/test/lib");
+    let libraries: Vec<String> = p
+        .files_below("build")
+        .into_iter()
+        .filter(|path| path.contains("libcore") && !path.contains("fingerprint/"))
+        .collect();
+    assert_eq!(libraries, ["dev/core/lib/libcore.so.0.4", "dev/core/test/lib/libcore.so.0.4"]);
+    let core_tests = gcc.link_of("dev/core/bin/core-tests").args.join(" ");
+    assert!(core_tests.contains(&format!("-Wl,-rpath,{}", test_lib.display())), "{core_tests}");
+    for program in ["dev/app/bin/app", "dev/app/bin/app-tests"] {
+        let link = gcc.link_of(program).args.join(" ");
+        assert!(
+            link.contains(&format!("{0}/libcore.so.0.4 -Wl,-rpath,{0} ", lib.display())),
+            "{program}: {link}"
+        );
+        assert!(!link.contains("/test/lib"), "{program}: {link}");
+    }
+
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).assert().success();
+    assert_eq!(outputs(&gcc), Vec::<String>::new());
+    p.fracht("bundle -p app")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("Bundled build/dev/app/bundle: 1 program, 1 shared library");
+    let bundled = p.root().join("build/dev/app/bundle/lib/libcore.so.0.4");
+    assert_eq!(
+        std::fs::read(&bundled).unwrap(),
+        std::fs::read(lib.join("libcore.so.0.4")).unwrap()
+    );
+    let relinked = gcc.link_of("bundle-bin/app").args.join(" ");
+    assert!(relinked.contains(&format!("-Wl,-rpath-link,{}", lib.display())), "{relinked}");
+
+    let core =
+        p.fracht("metadata").dir(p.root().join("libs/core")).assert().success().stdout_json();
+    let file = if cfg!(target_os = "macos") { "libcore.0.4.dylib" } else { "libcore.so.0.4" };
+    assert_eq!(core["package"]["library"]["path"], lib.join(file).display().to_string());
+}
+
+#[test]
+fn a_member_whose_tests_need_the_member_that_uses_it_is_built_for_that_member_apart() {
+    let p =
+        app_and_core("", "", CORE_BY_PATH, "[dev-dependencies]\napp = { path = \"../../app\" }\n");
+    let gcc = gcc(&p);
+    p.fracht("build -p app").toolchain(&gcc).assert().success();
+    assert!(other_configuration(&gcc).starts_with("dev/core/as-"));
+    p.fracht("build -p core")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("error: the dependencies form a cycle[..]");
 }

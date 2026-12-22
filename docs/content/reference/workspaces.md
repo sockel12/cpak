@@ -180,7 +180,31 @@ error: `--features` names features of one package, but 3 members of the workspac
   choose the member with `-p <name>`
 ```
 
-Features are not unified across members: a dependency that two members use with different features is built once for each set of features. A member that depends on another member, by `path`, builds that member as a path dependency, inside its own `build/<profile>/<member>/`.
+Features are not unified across members: a dependency that two members use with different features is built once for each set of features.
+
+## Members that use each other
+
+A member that depends on another member, by `path`, uses that member's own build: `core` is compiled and archived, or linked as a shared library, once per profile, in `build/<profile>/core/`, whether the command runs at the top, with `-p`, or inside a member, and in whatever order. `fracht build -p app` followed by `fracht build -p core` compiles `core` once. A command builds its members one after another under one lock, and another fracht process waits for it, so two members never write to `build/<profile>/core/` at the same time.
+
+A member is compiled with its own warnings, `-Wall -Wextra`, also as the dependency of another member, because its code is yours: building `app` shows the warnings in the sources of `core`. Other dependencies, path dependencies that are no member among them, are compiled with `-w`.
+
+The build of `core` for `app` is its own build only if it is built the same way. Where it is built otherwise, it is built for `app` in `build/<profile>/core/as-<hash>/`, and both builds stay; switching between the two members compiles nothing again:
+
+| `app` | Where `core` is built for `app` |
+|---|---|
+| Uses `core` with its default features, has the same `cxx-std` and no shared library that `core`'s own build lacks | `build/dev/core/`, the build of `core` itself |
+| Switches on features of `core` that are off by default, or its tests do | `build/dev/core/as-<hash>/` |
+| Has a higher `cxx-std`, with which every package of its build is compiled | `build/dev/core/as-<hash>/` |
+| Has a shared library in its build that the build of `core` lacks, so everything is compiled with `-fPIC`, or the other way round | `build/dev/core/as-<hash>/` |
+| Builds a dependency of `core` otherwise, for one of these reasons | `build/dev/core/as-<hash>/` |
+
+The hash covers the compiler, the standard, the profile, `-fPIC`, the features of `core` and of everything it depends on, and where each of those is built. The own build of `core` is the one with its default features; `fracht build -p core --features fast` builds it in `build/dev/core/` too, and the next build that wants the default features compiles it there again. The tests of `core` use the library in `build/dev/core/` when they need it as the programs do, else their own in `build/dev/core/test/`, which no other member uses. See [Build output]({{< relref "reference/build-output.md#in-a-workspace" >}}) for the directories.
+
+A path dependency that is no member is built once for all members that use it the same way, in `build/<profile>/deps/<name>-<version>-<hash>/`.
+
+`build/compile_commands.json` lists each source of a member once: with the command and the object file of the member's own build when the command builds that member, else of the build that compiled it for another member.
+
+To know how `core` is built on its own, a build of `app` also resolves the graph of `core` as `core` would build it, with its dev-dependencies. It downloads them if they are not on this machine yet, so a build of one member may fetch what the tests of a member it uses need.
 
 ## Commands that know the workspace
 

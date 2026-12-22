@@ -115,7 +115,7 @@ The headers in `include/`, the sources in `src/` and the sources of every `[[bin
 
 ## Warnings
 
-The package's own sources are compiled with `-Wall -Wextra`. Dependencies are compiled with `-w`, and so is a [recipe]({{< relref "reference/recipes.md" >}}) that you build in its own directory, because its code is someone else's.
+The package's own sources are compiled with `-Wall -Wextra`, and so are those of another member of its [workspace]({{< relref "reference/workspaces.md#members-that-use-each-other" >}}) that it uses. Dependencies are compiled with `-w`, and so is a [recipe]({{< relref "reference/recipes.md" >}}) that you build in its own directory, because its code is someone else's.
 
 ## Other layouts
 
