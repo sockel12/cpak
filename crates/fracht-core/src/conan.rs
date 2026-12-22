@@ -255,6 +255,69 @@ impl Record {
     }
 }
 
+/// Kept in fracht's home, outside the project, after fracht's own
+/// `conan install` succeeded: a checkout can bring an install record and
+/// scripts, but not this. The scripts of an install are sourced only while
+/// they are the ones it lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Proof {
+    /// The output directory, canonical.
+    pub output_dir: PathBuf,
+    /// The digest of the record that the install left there.
+    pub record: Sha256,
+    /// Where Conan generated its files, below `output_dir`.
+    pub generators_dir: PathBuf,
+    /// Every script in `generators_dir`, with its digest: those fracht
+    /// sources and those they source in turn.
+    pub scripts: Vec<(PathBuf, Sha256)>,
+}
+
+impl Proof {
+    /// The name of the file holding the proof for `output_dir`, canonical.
+    pub fn file_name(output_dir: &Path) -> String {
+        format!("{}.json", Sha256::of(output_dir.as_os_str().as_encoded_bytes()))
+    }
+
+    pub fn render(&self) -> String {
+        // Paths, digests and lists of them always serialize.
+        let json = serde_json::to_string_pretty(self).unwrap_or_default();
+        format!("{json}\n")
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+
+    /// Whether the install in `output_dir` that left a record with the
+    /// digest `record` is the one proven. `digest` reads a script as it is now.
+    pub fn proves(
+        &self,
+        output_dir: &Path,
+        record: &Sha256,
+        mut digest: impl FnMut(&Path) -> Option<Sha256>,
+    ) -> bool {
+        self.output_dir == output_dir
+            && self.record == *record
+            && self.generators_dir.starts_with(output_dir)
+            && self.scripts.iter().all(|(path, expected)| {
+                path.parent() == Some(self.generators_dir.as_path())
+                    && digest(path).as_ref() == Some(expected)
+            })
+    }
+
+    pub fn lists(&self, script: &Path) -> bool {
+        self.scripts.iter().any(|(path, _)| path == script)
+    }
+}
+
+/// Whether a file Conan generated is a script that the run or build
+/// environment may source. The `deactivate` scripts are left out: sourcing
+/// the others writes them anew.
+pub fn is_script(name: &str) -> bool {
+    (name.ends_with(".sh") || name.ends_with(".sh.env")) && !name.starts_with("deactivate")
+}
+
 impl fmt::Display for ConanTable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.conanfile.as_str())?;
@@ -412,6 +475,74 @@ mod tests {
         let mut changed = record.clone();
         changed.inputs[1].1 = Some(Sha256::of(b"{}"));
         assert_ne!(changed, record);
+    }
+
+    fn proof() -> Proof {
+        let generated = PathBuf::from("/p/build/conan/build/Release/generators");
+        Proof {
+            output_dir: PathBuf::from("/p/build/conan"),
+            record: Sha256::of(b"record"),
+            generators_dir: generated.clone(),
+            scripts: vec![
+                (generated.join("conanrun.sh"), Sha256::of(b"run")),
+                (generated.join("conanrunenv-release-x86_64.sh"), Sha256::of(b"env")),
+            ],
+        }
+    }
+
+    fn written(path: &Path) -> Option<Sha256> {
+        let name = path.file_name()?.to_str()?;
+        Some(Sha256::of(if name == "conanrun.sh" { b"run" } else { b"env" }))
+    }
+
+    #[test]
+    fn a_proof_holds_only_for_its_directory_record_and_scripts() {
+        let proof = proof();
+        let out = Path::new("/p/build/conan");
+        let record = Sha256::of(b"record");
+        assert!(proof.proves(out, &record, written));
+        assert_eq!(Proof::parse(&proof.render()), Some(proof.clone()));
+        assert!(!proof.proves(Path::new("/moved/build/conan"), &record, written));
+        assert!(!proof.proves(out, &Sha256::of(b"forged"), written));
+        let edited = |path: &Path| match path.file_name()?.to_str()? {
+            "conanrun.sh" => Some(Sha256::of(b"edited")),
+            _ => written(path),
+        };
+        assert!(!proof.proves(out, &record, edited));
+        assert!(!proof.proves(out, &record, |_| None), "a script that is gone");
+        let mut elsewhere = proof.clone();
+        elsewhere.scripts.push((PathBuf::from("/etc/profile.sh"), Sha256::of(b"env")));
+        assert!(!elsewhere.proves(out, &record, written));
+        assert!(proof.lists(&proof.generators_dir.join("conanrun.sh")));
+        assert!(!proof.lists(Path::new("/p/build/conan/conanrun.sh")));
+        assert_eq!(Proof::parse("{\"output-dir\": \"/p\"}"), None);
+    }
+
+    #[test]
+    fn proofs_of_two_directories_are_two_files() {
+        let one = Proof::file_name(Path::new("/a/build/conan"));
+        assert_eq!(one, Proof::file_name(Path::new("/a/build/conan")));
+        assert_ne!(one, Proof::file_name(Path::new("/b/build/conan")));
+        assert!(one.ends_with(".json") && !one.contains('/'));
+    }
+
+    #[test]
+    fn the_scripts_are_those_that_can_be_sourced() {
+        for name in
+            ["conanrun.sh", "conanbuildenv-release-x86_64.sh", "environment.sh.env", "activate.sh"]
+        {
+            assert!(is_script(name), "{name}");
+        }
+        for name in [
+            "deactivate_conanrun.sh",
+            "deactivate.sh",
+            "conanrun.ps1",
+            "environment.ps1.env",
+            "zlib.pc",
+            "conaninfo.txt",
+        ] {
+            assert!(!is_script(name), "{name}");
+        }
     }
 
     #[test]

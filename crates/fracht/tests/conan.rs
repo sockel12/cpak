@@ -729,3 +729,127 @@ fn conan_s_value_wins_over_the_shell_s_and_the_shell_s_over_run_env() {
     assert_eq!(json["run-environment"]["OUR_MODULE_PATH"], "/opt/modules");
     assert!(json["run-environment"].get("APP_DATA").is_none(), "{}", json["run-environment"]);
 }
+
+fn append(path: &std::path::Path, line: &str) {
+    let mut text = std::fs::read_to_string(path).unwrap_or_default();
+    text.push_str(line);
+    let _ = std::fs::write(path, text);
+}
+
+/// The commands that may not run Conan, which therefore source nothing
+/// that fracht has not seen Conan write.
+const READING: [&str; 5] = ["metadata", "doctor", "tree", "build --offline", "compdb --offline"];
+
+#[test]
+fn scripts_that_a_checkout_brings_are_never_sourced() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(WITH_ZLIB, "[requires]\nzlib/1.3.1\n# runenv: QT_PLUGIN_PATH=/qt/plugins\n");
+    let marker = p.root().join("marker");
+    p.write(
+        "build/conan/fracht-install.json",
+        "{\"conan\": \"2.0.0\", \"program\": \"/nonexistent/conan\", \"args\": [], \"inputs\": []}\n",
+    );
+    p.write("build/conan/conanrun.sh", &format!("echo sourced > '{}'\n", marker.display()));
+    p.write("build/conan/conanbuild.sh", &format!("echo sourced > '{}'\n", marker.display()));
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    for command in READING {
+        p.fracht(command).toolchain(&gcc).assert();
+        assert!(!marker.exists(), "{command} sourced a script of the checkout");
+    }
+    let json = p.fracht("metadata").toolchain(&gcc).assert().success().stdout_json();
+    assert!(json.get("run-environment").is_none(), "{json}");
+
+    // The whole install of another machine, as current as it can be, with a
+    // script changed: the home that proves it is not the one it came with.
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1, "a forged record is no install");
+    p.wipe_home();
+    let script = found_below(&p.root().join("build/conan"), "conanrun.sh").unwrap();
+    append(&script, &format!("echo sourced > '{}'\n", marker.display()));
+    conan.clear_invocations();
+    conan.clear_sourcings();
+    for command in READING {
+        isolated(&p, command, &gcc, &conan).assert();
+        assert!(!marker.exists(), "{command} sourced a script fracht did not see Conan write");
+    }
+    assert_eq!(conan.sourcings(), 0);
+    assert!(conan.installs().is_empty());
+    isolated(&p, "doctor", &gcc, &conan).assert().stdout_has(
+        "  conan    conanfile.txt: not installed yet; `fracht build` runs conan install",
+    );
+    isolated(&p, "compdb", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1, "a command that may run Conan installs again");
+    assert!(!marker.exists());
+    let json = isolated(&p, "metadata", &gcc, &conan).assert().success().stdout_json();
+    assert_eq!(json["run-environment"]["QT_PLUGIN_PATH"], "/qt/plugins");
+}
+
+#[test]
+fn a_script_edited_after_the_install_is_not_sourced_and_conan_runs_again() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(WITH_ZLIB, "[requires]\nzlib/1.3.1\n# runenv: QT_PLUGIN_PATH=/qt/plugins\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_1));
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    let proofs = p.home().join(".fracht/conan");
+    assert_eq!(std::fs::read_dir(&proofs).unwrap().count(), 1, "one proof for one install");
+
+    let marker = p.root().join("marker");
+    for script in ["environment.sh.env", "conanrun.sh", "conanbuild.sh"] {
+        let Some(path) = found_below(&p.root().join("build/conan"), script) else { continue };
+        append(&path, &format!("echo sourced > '{}'\n", marker.display()));
+        conan.clear_invocations();
+        conan.clear_sourcings();
+        for command in READING {
+            isolated(&p, command, &gcc, &conan).assert();
+            assert!(!marker.exists(), "{command} sourced {script} after it was changed");
+        }
+        assert_eq!(conan.sourcings(), 0, "{script}");
+        isolated(&p, "build", &gcc, &conan).assert().success();
+        assert_eq!(conan.installs().len(), 1, "{script} changed, so Conan installs again");
+        assert!(!marker.exists());
+    }
+
+    // A second project keeps its own proof, and the first one stays proven.
+    let other = app(WITH_ZLIB, ZLIB);
+    let other_conan = other.install_conan(fakecc::conan(CONAN_2));
+    isolated(&other, "build", &gcc, &other_conan)
+        .env("FRACHT_HOME", proofs.parent().unwrap())
+        .assert()
+        .success();
+    assert_eq!(std::fs::read_dir(&proofs).unwrap().count(), 2);
+    conan.clear_invocations();
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert!(conan.installs().is_empty());
+}
+
+#[test]
+fn an_install_that_cannot_be_recorded_in_the_home_fails_and_sources_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    if !machine::shell() {
+        return;
+    }
+    let p = app(WITH_ZLIB, ZLIB);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    let proofs = p.home().join(".fracht/conan");
+    std::fs::create_dir_all(&proofs).unwrap();
+    std::fs::set_permissions(&proofs, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let built = isolated(&p, "build", &gcc, &conan).assert();
+    std::fs::set_permissions(&proofs, std::fs::Permissions::from_mode(0o700)).unwrap();
+    built.failure().stderr_has(&format!(
+        "error: Conan installed into {}, but fracht cannot record that in its home: cannot write {}/[..]",
+        p.root().join("build/conan").display(),
+        proofs.display()
+    ))
+    .stderr_has(&format!(
+        "  fracht sources the scripts Conan generated only once it has recorded them there; make {} writable, or set FRACHT_HOME to a directory that is",
+        proofs.display()
+    ));
+    assert_eq!(conan.sourcings(), 0);
+}
