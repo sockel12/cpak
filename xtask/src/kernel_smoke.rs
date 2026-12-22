@@ -98,6 +98,7 @@ fn initramfs(binaries: &Path) -> Result<Vec<u8>> {
     }
     archive.character_device("dev/console", 5, 1);
     archive.character_device("dev/null", 1, 3);
+    archive.character_device("dev/zero", 1, 5);
     archive.character_device("dev/random", 1, 8);
     archive.character_device("dev/urandom", 1, 9);
 
