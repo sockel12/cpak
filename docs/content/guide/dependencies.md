@@ -181,6 +181,8 @@ fracht passes no settings of its own: the profile decides compiler, build type a
 $ conan install conanfile.txt -of build/conan -g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv --build=missing
 ```
 
+A binary can be missing although ConanCenter has one for your compiler. A binary was built with the dependency versions, and for Conan 1 the recipe revisions, that were current when it was built, and `qt/5.15.14` for Conan 1 resolves its ranges to newer ones today, so Conan reports `Missing prebuilt package`. Then name the versions of the published binary in the conanfile; [A Qt program and its plugins]({{< relref "guide/shipping.md#a-qt-program-and-its-plugins" >}}) shows how it was done for Qt.
+
 A recipe that needs packages of the system, Conan's Qt needs OpenGL and X development packages through `opengl/system` and others, fails in `conan install` with `None of the installs for the package substitutes succeeded`, because Conan only checks for them. fracht passes no `-c` options, so the place to allow or check system packages is a Conan profile named under `[conan]`. In Conan 2 the options are `tools.system.package_manager:mode`, `check` (the default) or `install`, and `tools.system.package_manager:sudo` for `sudo` in front of the package manager (default `False`):
 
 ```ini
@@ -198,7 +200,7 @@ conanfile = "conanfile.txt"
 profile = "qt"
 ```
 
-Use `mode=check` where the packages are installed already: Conan then fails with the list of what is missing instead of installing. Conan 1.x reads the same `[conf]` options in its newer recipes; recipes that use the older `SystemPackageTool` read `CONAN_SYSREQUIRES_MODE` (`enabled`, `verify` or `disabled`) and `CONAN_SYSREQUIRES_SUDO` from the environment, which Conan gets from fracht unchanged.
+Use `mode=check` where the packages are installed already: Conan then fails with the list of what is missing instead of installing. Conan 1.x reads the same `[conf]` options in its newer recipes (Conan 1.66.0 did for `qt/5.15.14` and `qt/6.7.3`); recipes that use the older `SystemPackageTool` read `CONAN_SYSREQUIRES_MODE` (`enabled`, `verify` or `disabled`) and `CONAN_SYSREQUIRES_SUDO` from the environment, which Conan gets from fracht unchanged.
 
 The run environment that the packages define (`LD_LIBRARY_PATH`, `PATH`, and what recipes set, such as `QT_PLUGIN_PATH`) is given to the programs that `fracht run` and `fracht test` start. fracht applies Conan's scripts to its own environment as a shell would: a variable they set has Conan's value even if your shell set another, and `PATH`-like lists keep your shell's directories behind Conan's. `[run.env]` then adds its variables, except those your shell already sets.
 
