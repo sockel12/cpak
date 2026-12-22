@@ -113,6 +113,11 @@ impl Reader<'_> {
     }
 }
 
+/// `base + offset`, refused where a crafted file would make it overflow.
+fn offset(base: u64, offset: u64) -> Result<u64, ElfError> {
+    base.checked_add(offset).ok_or(ElfError::Malformed("an offset is too large"))
+}
+
 struct Segment {
     kind: u32,
     offset: u64,
@@ -152,15 +157,15 @@ pub fn read(bytes: &[u8]) -> Result<Dynamic, ElfError> {
         let segment = match class {
             Class::Elf32 => Segment {
                 kind,
-                offset: u64::from(reader.u32(at + 4)?),
-                vaddr: u64::from(reader.u32(at + 8)?),
-                filesz: u64::from(reader.u32(at + 16)?),
+                offset: u64::from(reader.u32(offset(at, 4)?)?),
+                vaddr: u64::from(reader.u32(offset(at, 8)?)?),
+                filesz: u64::from(reader.u32(offset(at, 16)?)?),
             },
             Class::Elf64 => Segment {
                 kind,
-                offset: reader.u64(at + 8)?,
-                vaddr: reader.u64(at + 16)?,
-                filesz: reader.u64(at + 32)?,
+                offset: reader.u64(offset(at, 8)?)?,
+                vaddr: reader.u64(offset(at, 16)?)?,
+                filesz: reader.u64(offset(at, 32)?)?,
             },
         };
         segments.push(segment);
@@ -182,9 +187,9 @@ pub fn read(bytes: &[u8]) -> Result<Dynamic, ElfError> {
     let mut entries = Vec::new();
     let (mut strtab, mut strsz) = (None, None);
     for index in 0..section.filesz / entry_size {
-        let at = section.offset + index * entry_size;
+        let at = offset(section.offset, index * entry_size)?;
         let tag = reader.word(at)?;
-        let value = reader.word(at + reader.word_size())?;
+        let value = reader.word(offset(at, reader.word_size())?)?;
         match tag {
             DT_NULL => break,
             DT_STRTAB => strtab = Some(value),
@@ -203,10 +208,10 @@ pub fn read(bytes: &[u8]) -> Result<Dynamic, ElfError> {
             && strtab - segment.vaddr < segment.filesz
     });
     let load = load.ok_or(ElfError::Malformed("its string table is in no loaded segment"))?;
-    let start = strtab - load.vaddr + load.offset;
+    let start = offset(load.offset, strtab - load.vaddr)?;
     let end = match strsz {
         Some(size) => start.saturating_add(size),
-        None => load.offset + load.filesz,
+        None => load.offset.saturating_add(load.filesz),
     };
     let start =
         usize::try_from(start).map_err(|_| ElfError::Malformed("an offset is too large"))?;
@@ -298,6 +303,12 @@ fn is_c_library(name: &str) -> bool {
     PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
+/// Whether a name from a file can be the name of a file in a directory of
+/// the bundle: one normal component, so that it cannot lead elsewhere.
+pub fn is_file_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+
 /// A directory of a run path with `$ORIGIN` replaced by the directory of
 /// the file that names it. Other tokens, such as `$LIB`, and relative
 /// directories, which the loader takes from the current directory, are
@@ -335,7 +346,7 @@ impl Walk {
                     needs.push(index);
                     continue;
                 }
-                if name.contains('/') || is_c_library(name) {
+                if !is_file_name(name) || is_c_library(name) {
                     self.system.insert(name.clone());
                     continue;
                 }
@@ -348,7 +359,9 @@ impl Walk {
                     self.system.insert(name.clone());
                     continue;
                 };
-                let file_name = library.soname.clone().unwrap_or_else(|| name.clone());
+                // A SONAME that is no plain file name would place the library elsewhere.
+                let soname = library.soname.clone().filter(|soname| is_file_name(soname));
+                let file_name = soname.unwrap_or_else(|| name.clone());
                 if let Some(index) = self.known(&file_name) {
                     needs.push(index);
                     continue;
@@ -553,6 +566,42 @@ mod tests {
         let mut odd = bytes.clone();
         odd[4] = 3;
         assert!(matches!(read(&odd), Err(ElfError::Malformed(_))));
+    }
+
+    #[test]
+    fn offsets_that_would_overflow_are_an_error() {
+        let mut bytes = build(&x86_64(&["libz.so.1"], None));
+        // The offset of the first program header, PT_LOAD.
+        bytes[64 + 8..64 + 16].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(read(&bytes), Err(ElfError::Malformed("an offset is too large")));
+        let mut bytes = build(&x86_64(&["libz.so.1"], None));
+        bytes[64 + 56 + 8..64 + 56 + 16].copy_from_slice(&(u64::MAX - 3).to_le_bytes());
+        assert!(matches!(read(&bytes), Err(ElfError::Malformed(_))));
+    }
+
+    #[test]
+    fn a_soname_that_is_no_plain_file_name_gives_way_to_the_needed_name() {
+        for soname in ["../../../escaped-by-soname", "/etc/passwd", "..", "", "a/b"] {
+            let mut machine = Machine(
+                [(PathBuf::from("/deps/libfoo.so"), library(&[], soname, None))]
+                    .into_iter()
+                    .collect(),
+            );
+            let mut walk = Walk::default();
+            let dirs = [PathBuf::from("/deps")];
+            walk.add(&[start("/bin/app", &["libfoo.so"])], &dirs, &|_| false, &mut machine);
+            assert_eq!(walk.libraries[0].file_name, "libfoo.so", "{soname}");
+        }
+        let mut machine = Machine(BTreeMap::new());
+        let mut walk = Walk::default();
+        walk.add(
+            &[start("/bin/app", &["..", "../x.so"])],
+            &[PathBuf::from("/d")],
+            &|_| false,
+            &mut machine,
+        );
+        assert!(walk.libraries.is_empty());
+        assert!(is_file_name("libQt6Core.so.6") && !is_file_name("."));
     }
 
     #[test]

@@ -576,3 +576,25 @@ fn libraries_only_the_library_path_of_the_run_environment_reaches_are_bundled() 
         .stderr_has("     Bundled build/dev/bundle: 1 program, 2 shared libraries");
     assert_eq!(files(&bundle_dir), ["bin/app", "lib/libhidden.so.1", "lib/libpng16.so.16"]);
 }
+
+#[test]
+fn a_library_whose_soname_is_no_file_name_is_bundled_under_the_needed_name() {
+    let p = app("[system-dependencies]\npng = \"1\"\n");
+    install_libraries(&p);
+    let escaping = elf::shared_library("../../../escaped-by-soname", &["libc.so.6"], None);
+    p.write_bytes("../sys/z/lib/libz.so.1", &escaping);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    gcc.link_elf();
+
+    isolated(&p, "bundle", &gcc).assert().success();
+
+    let bundle = p.root().join("build/dev/bundle");
+    assert_eq!(
+        files(&bundle),
+        ["bin/app", "lib/libdeep.so.3", "lib/libpng16.so.16", "lib/libz.so.1"]
+    );
+    assert_eq!(std::fs::read(bundle.join("lib/libz.so.1")).unwrap(), escaping);
+    for escaped in ["build/escaped-by-soname", "escaped-by-soname", "../escaped-by-soname"] {
+        assert!(!p.root().join(escaped).exists(), "{escaped}");
+    }
+}

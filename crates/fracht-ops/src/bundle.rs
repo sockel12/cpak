@@ -61,6 +61,12 @@ pub enum BundleError {
     )]
     FileAndDir { path: String, file: Owner, inside: Owner },
     #[error(
+        "{owner} would be `{place}` in the bundle, which is not a path inside it\n  \
+         a path in the bundle is relative and has no empty part, `.` or `..`; \
+         rename what gives it that name"
+    )]
+    Outside { place: String, owner: Owner },
+    #[error(
         "{} is not a directory, but fracht writes the bundle into a directory of that name\n  \
          move or rename it",
         path.display()
@@ -210,6 +216,9 @@ impl Contents {
     }
 
     fn add(&mut self, place: String, content: Content, owner: Owner) -> Result<(), BundleError> {
+        if !bundle::is_place(&place) {
+            return Err(BundleError::Outside { place, owner });
+        }
         if let Some((existing, first)) = self.files.get(&place) {
             if !same(existing, &content)? {
                 let first = first.clone();
@@ -377,6 +386,30 @@ mod tests {
             to: BundlePath::try_from(to.to_owned()).unwrap(),
             source: source.to_owned(),
         }
+    }
+
+    #[test]
+    fn nothing_is_placed_outside_the_bundle_whoever_names_it() {
+        let root = TestDir::new("bundle-outside");
+        let library = root.join("libfoo.so");
+        fsx::write(&library, "elf").unwrap();
+        let mut contents = Contents::default();
+        let error = contents.library("../../../escaped", &library).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!(
+                "the library {} would be `lib/../../../escaped` in the bundle, which is not a \
+                 path inside it\n  a path in the bundle is relative and has no empty part, \
+                 `.` or `..`; rename what gives it that name",
+                library.display()
+            )
+        );
+        assert!(contents.program("", &library).is_err());
+        assert!(contents.script("/etc/profile", String::new()).is_err());
+        assert!(contents.is_empty());
+        contents.library("libfoo.so.1", &library).unwrap();
+        contents.write(&root.join("bundle")).unwrap();
+        assert!(root.join("bundle/lib/libfoo.so.1").is_file());
     }
 
     #[test]
