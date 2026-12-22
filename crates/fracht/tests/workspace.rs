@@ -310,6 +310,90 @@ fn root_only_tables_of_a_member_are_ignored_with_a_warning() {
 }
 
 #[test]
+fn every_command_says_a_warning_about_a_member_once() {
+    let (p, _registry) = shop();
+    p.write("libs/text/Fracht.toml", &format!("{TEXT}\n[profile.dev]\nopt-level = 2\n"));
+    let gcc = gcc(&p);
+    let warning = "warning: [profile] of member `text` is ignored";
+    let commands = [
+        ("add fmt", "libs/text"),
+        ("remove fmt", "libs/text"),
+        ("add fmt", "libs/text"),
+        ("update", "."),
+        ("fetch", "."),
+        ("tree", "."),
+        ("tree", "libs/text"),
+        ("build", "."),
+        ("build", "libs/text"),
+    ];
+    for (command, dir) in commands {
+        let done = p.fracht(command).dir(p.root().join(dir)).toolchain(&gcc).assert().success();
+        let stderr = done.stderr();
+        assert_eq!(stderr.matches(warning).count(), 1, "{command} in {dir}: {stderr}");
+    }
+}
+
+#[test]
+fn status_lines_name_files_relative_to_the_directory_or_the_top() {
+    let (p, _registry) = shop();
+    let gcc = gcc(&p);
+    let shown = |command: &str, dir: &str| {
+        let done = p.fracht(command).dir(p.root().join(dir)).toolchain(&gcc).assert().success();
+        done.stderr().to_string()
+    };
+    for dir in [".", "app", "libs/core"] {
+        let stderr = shown("run -p app", dir);
+        assert!(stderr.contains("Running build/dev/app/bin/app\n"), "run in {dir}: {stderr}");
+        let stderr = shown("test -p core", dir);
+        assert!(
+            stderr.contains("Running build/dev/core/bin/core-tests\n"),
+            "test in {dir}: {stderr}"
+        );
+    }
+    let stderr = shown("compdb", "libs/core");
+    assert!(stderr.contains("Wrote build/compile_commands.json\n"), "{stderr}");
+    let stderr = shown("run -p app", "build/dev/app");
+    assert!(stderr.contains("Running bin/app\n"), "{stderr}");
+}
+
+#[test]
+fn what_a_member_printed_is_repeated_once_per_command() {
+    let (p, _registry) = shop();
+    let core = format!(
+        "{CORE}\n[[generate]]\nname = \"gen\"\ntool = \"gen\"\nfor-each = \"data/*.txt\"\n\
+         args = [\"${{input}}\", \"-o\", \"${{output}}\"]\noutputs = [\"${{stem}}.hpp\"]\n"
+    );
+    p.write("libs/core/Fracht.toml", &core);
+    p.write("libs/core/data/a.txt", "// fakegen prints: gen ran for a\n");
+    p.write("libs/core/src/core.cpp", "#warning from core\nint core() { return 1; }\n");
+    let gcc = gcc(&p);
+    let generator = p.install_generator(fakecc::generator("gen"));
+    let count = |command: &str, text: &str| {
+        let done = p.fracht(command).toolchain(&gcc).generators(&[&generator]).assert().success();
+        let stderr = done.stderr().to_string();
+        (stderr.matches(text).count(), stderr)
+    };
+    for command in ["build", "build", "build", "build -p app", "test", "test"] {
+        for text in ["gen ran for a", "from core", "Fresh core gen"] {
+            let (found, stderr) = count(command, text);
+            assert!(found <= 1, "{command}: `{text}` {found} times: {stderr}");
+        }
+    }
+    let (found, stderr) = count("build", "gen ran for a");
+    assert_eq!(found, 1, "{stderr}");
+    let (found, stderr) = count("build", "from core");
+    assert_eq!(found, 1, "{stderr}");
+
+    let json = p.fracht("build --message-format json").toolchain(&gcc).generators(&[&generator]);
+    let done = json.assert().success();
+    let lines = done.json_lines(true);
+    let warnings = lines.iter().filter(|line| line["reason"] == "compiler-message").count();
+    assert_eq!(warnings, 1, "{lines:?}");
+    let printed = lines.iter().filter(|line| line.to_string().contains("gen ran for a")).count();
+    assert_eq!(printed, 1, "{lines:?}");
+}
+
+#[test]
 fn metadata_names_the_workspace() {
     let (p, _registry) = shop();
     let top = p.fracht("metadata").assert().success().stdout_json();
@@ -417,6 +501,25 @@ fn conan_of_the_top_reaches_the_members() {
             out.display()
         ))
         .stdout_has(&format!("  system   zlib >=1.3: found 1.3.1 at {}/zlib.pc", out.display()));
+}
+
+#[test]
+fn a_missing_conan_names_the_workspace_and_says_what_to_do() {
+    let top = format!("{TOP}\n[conan]\nconanfile = \"conanfile.txt\"\n");
+    let (p, _registry) = shop();
+    p.write("Fracht.toml", &top);
+    p.write("conanfile.txt", "[requires]\nzlib/1.3.1\n");
+    let gcc = gcc(&p);
+    let here = p.root().display().to_string();
+    p.fracht("build")
+        .toolchain(&gcc)
+        .env("CONAN", "/nonexistent")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: the workspace in {here} has [conan], but CONAN is set to `/nonexistent`, which does not exist"
+        ))
+        .stderr_has("  set CONAN to a program that exists, or unset it to use the one in PATH");
 }
 
 #[test]

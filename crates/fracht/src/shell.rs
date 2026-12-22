@@ -6,10 +6,12 @@
 //! A reader that has gone away, such as `head`, is no reason to fail: what
 //! fracht says is then lost, and the command goes on as if it had been read.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use fracht_core::diagnostic::{self, Item, Place, Severity};
 use fracht_core::message::{CompilerMessage, FrachtMessage, Message, ToolOutput};
@@ -33,6 +35,12 @@ pub struct Shell {
     verbose: bool,
     color: bool,
     format: MessageFormat,
+    /// Warnings and notes already shown: a command says each of them once, however
+    /// often it loads what they are about.
+    said: Mutex<BTreeSet<(u8, String)>>,
+    /// The steps whose output was shown, by fingerprint file: the sessions of a
+    /// workspace share the steps of a member that another member uses.
+    shown: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Shell {
@@ -42,7 +50,7 @@ impl Shell {
             std::env::var_os("NO_COLOR").as_deref(),
             std::env::var_os("TERM").as_deref(),
         );
-        Self { verbose, color, format }
+        Self { verbose, color, format, said: Mutex::default(), shown: Mutex::default() }
     }
 
     pub fn is_json(&self) -> bool {
@@ -72,6 +80,9 @@ impl Shell {
     }
 
     fn message(&self, severity: Severity, message: &str, place: Option<&Place>) {
+        if severity != Severity::Error && self.said_before(severity, message) {
+            return;
+        }
         if self.is_json() {
             let message = message.trim_end();
             emit(&Message::FrachtMessage(FrachtMessage { severity, message, place }));
@@ -83,6 +94,17 @@ impl Shell {
             Severity::Note => (CYAN, "note"),
         };
         stderr(&format!("{}: {message}\n", self.paint(color, word)));
+    }
+
+    /// Notes that the output of the step is shown, and whether it was already.
+    fn output_shown_before(&self, action: &Action) -> bool {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        !shown.insert(action.fingerprint.clone())
+    }
+
+    fn said_before(&self, severity: Severity, message: &str) -> bool {
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        !said.insert((severity as u8, message.to_owned()))
     }
 
     /// What a step printed, as it printed it or as JSON lines. Relative
@@ -189,6 +211,7 @@ impl Progress for Shell {
     }
 
     fn diagnostics(&self, action: &Action, output: &str) {
+        self.output_shown_before(action);
         // Another build system reports every step it takes; that is only of interest when it fails.
         if self.verbose || !action.step.is_external() {
             self.step_output(action, output);
@@ -196,6 +219,9 @@ impl Progress for Shell {
     }
 
     fn repeated(&self, action: &Action, output: &str) {
+        if self.output_shown_before(action) {
+            return;
+        }
         if self.is_json() {
             self.diagnostics(action, output);
         } else {

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,8 +27,8 @@ const LAYOUT_DEPTH: usize = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConanError {
-    #[error("package `{package}` has [conan], but {source}")]
-    Tool { package: String, source: ToolError },
+    #[error("{owner} has [conan], but {source}")]
+    Tool { owner: Owner, source: ToolError },
     #[error(
         "{} does not tell its version, so fracht cannot tell how to drive it\n  \
          `{} --version` should print `Conan version <version>`; fracht drives Conan {}, \
@@ -43,7 +44,7 @@ pub enum ConanError {
         path.display()
     )]
     NoConanfile { conanfile: String, path: PathBuf },
-    #[error("cannot run {}: {source}", program.display())]
+    #[error("{}", fracht_core::tools::cannot_run(program, source))]
     Spawn { program: PathBuf, source: io::Error },
     #[error(
         "conan install failed ({status}); its messages are above\n  \
@@ -54,11 +55,17 @@ pub enum ConanError {
     )]
     Failed { status: String, command: String, cwd: PathBuf },
     #[error(
+        "Conan has installed nothing in {} yet, and --offline runs nothing that may download\n  \
+         run `fracht fetch`, or the command without --offline, where the network is available",
+        dir.display()
+    )]
+    OfflineNothingInstalled { dir: PathBuf },
+    #[error(
         "what Conan installed in {} is out of date, and --offline runs nothing that may download\n  \
          run `fracht fetch`, or the command without --offline, where the network is available",
         dir.display()
     )]
-    Offline { dir: PathBuf },
+    OfflineOutOfDate { dir: PathBuf },
     #[error(
         "cannot read the environments that Conan generated: {source}\n  \
          run `fracht clean` to have Conan generate them again"
@@ -81,20 +88,35 @@ pub fn output_dir(root: &Path) -> PathBuf {
     root.join(layout::BUILD_DIR).join(layout::CONAN_DIR)
 }
 
+/// Whose `[conan]` an error is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Package(String),
+    Workspace(PathBuf),
+}
+
+impl fmt::Display for Owner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Package(name) => write!(f, "package `{name}`"),
+            Self::Workspace(top) => write!(f, "the workspace in {}", top.display()),
+        }
+    }
+}
+
 /// The program that CONAN or PATH names, without starting it.
-pub fn locate(package: &str, env: &Env) -> Result<PathBuf, ConanError> {
-    tools::find(&CONAN, env)
-        .map_err(|source| ConanError::Tool { package: package.to_owned(), source })
+pub fn locate(owner: &Owner, env: &Env) -> Result<PathBuf, ConanError> {
+    tools::find(&CONAN, env).map_err(|source| ConanError::Tool { owner: owner.clone(), source })
 }
 
 /// The program that CONAN or PATH names, in a version that `[tools]` accepts.
 pub fn require(
-    package: &str,
+    owner: &Owner,
     env: &Env,
     requirements: &BTreeMap<String, VersionReq>,
 ) -> Result<Conan, ConanError> {
     let program = tools::require(&CONAN, env, requirements)
-        .map_err(|source| ConanError::Tool { package: package.to_owned(), source })?;
+        .map_err(|source| ConanError::Tool { owner: owner.clone(), source })?;
     identify(&program)
 }
 
@@ -287,4 +309,18 @@ pub fn environments(root: &Path) -> Result<Environments, ConanError> {
 pub fn has_current_install(root: &Path, table: &ConanTable) -> bool {
     let Some(record) = recorded(root) else { return false };
     is_current(root, table, &record.program).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_owner_reads_as_the_package_or_the_workspace() {
+        assert_eq!(Owner::Package("app".to_owned()).to_string(), "package `app`");
+        assert_eq!(
+            Owner::Workspace(PathBuf::from("/w/shop")).to_string(),
+            "the workspace in /w/shop"
+        );
+    }
 }

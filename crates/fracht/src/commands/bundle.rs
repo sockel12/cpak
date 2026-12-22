@@ -158,7 +158,7 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     if !bundle_env.is_empty() {
         parts.push(count(programs.len(), "start script", "start scripts"));
     }
-    let shown = dir.strip_prefix(&context.cwd).unwrap_or(&dir);
+    let shown = context.shown(&dir);
     context.shell.status("Bundled", format!("{}: {}", shown.display(), parts.join(", ")));
 
     if !walk.system.is_empty() {
