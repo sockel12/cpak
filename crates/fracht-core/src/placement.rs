@@ -44,6 +44,9 @@ pub enum Place {
     /// Any other package whose source can change: below `deps_dir`, named
     /// after `id`, its name and version, and the key.
     Shared { deps_dir: PathBuf, id: String },
+    /// A package that the build of the root of the command builds in the
+    /// directory of `home`: there too where it is built alike, else as [`Place::Shared`].
+    Beside { home: Home, deps_dir: PathBuf, id: String },
 }
 
 /// The directory of a member whose key is `key`: its own if that is the
@@ -85,14 +88,22 @@ pub fn place(
                 units[unit].warnings = true;
             }
             Some(Place::Shared { deps_dir, id }) => {
-                let name = format!("{id}-{}", key.0.abbreviated(KEY_DIGITS));
-                units[unit].out_dir = Some(deps_dir.join(name));
+                units[unit].out_dir = Some(shared_dir(deps_dir, id, &key));
+            }
+            Some(Place::Beside { home, deps_dir, id }) => {
+                let alike = home.key.as_ref() == Some(&key);
+                let dir = if alike { home.dir.clone() } else { shared_dir(deps_dir, id, &key) };
+                units[unit].out_dir = Some(dir);
             }
             None => {}
         }
         keys[unit] = Some(key);
     }
     keys.into_iter().map(|key| key.unwrap_or_else(|| Key(Sha256::of(&[])))).collect()
+}
+
+fn shared_dir(deps_dir: &Path, id: &str, key: &Key) -> PathBuf {
+    deps_dir.join(format!("{id}-{}", key.0.abbreviated(KEY_DIGITS)))
 }
 
 /// The units, each after its dependencies.
@@ -250,6 +261,33 @@ mod tests {
             Some(Path::new("/w/build/dev/core")),
             "what it depends on is in the directory of another member"
         );
+    }
+
+    #[test]
+    fn a_package_beside_another_build_shares_its_directory_only_where_built_alike() {
+        let (mut main, described) = core_alone();
+        main[1].out_dir = None;
+        let keys = place(&mut main, &described, "c", Path::new("/p/build/dev"), &[None, None]);
+        let beside = |key: &Key| {
+            Some(Place::Beside {
+                home: Home { dir: "/p/build/dev".into(), key: Some(key.clone()) },
+                deps_dir: "/p/build/dev/deps".into(),
+                id: "fmt-10.2.1".to_owned(),
+            })
+        };
+        let (mut tool, described) = core_alone();
+        tool[1].out_dir = None;
+        let places = [None, beside(&keys[1])];
+        place(&mut tool, &described, "c", Path::new("/p/build/dev/deps/x"), &places);
+        assert_eq!(tool[1].out_dir.as_deref(), Some(Path::new("/p/build/dev")));
+        assert!(!tool[1].warnings);
+
+        let (mut tool, described) = core_alone();
+        tool[1].out_dir = None;
+        place(&mut tool, &described, "other compiler", Path::new("/p/build/dev/deps/x"), &places);
+        let dir = tool[1].out_dir.clone().unwrap();
+        assert_eq!(dir.parent(), Some(Path::new("/p/build/dev/deps")));
+        assert!(dir.file_name().unwrap().to_string_lossy().starts_with("fmt-10.2.1-"));
     }
 
     #[test]

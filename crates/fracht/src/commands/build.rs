@@ -72,7 +72,9 @@ pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
     let builds = Builds::open(context, &args.options)?;
     let plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(false)).collect();
     if args.dry_run {
-        for action in plans.iter().flat_map(|plan| &plan.actions) {
+        let tools = builds.sessions.iter().flat_map(|build| build.tool_builds(false));
+        let tool_plans: Vec<BuildPlan> = tools.map(|tool| tool.plan(false)).collect();
+        for action in tool_plans.iter().chain(&plans).flat_map(|plan| &plan.actions) {
             if !shell::stdout(&format!("{}\n", shell::display(&action.command))) {
                 break;
             }

@@ -52,6 +52,8 @@ pub enum ToolError {
          add `{module}` under [system-dependencies], or under the [target.'cfg(…)'.system-dependencies] that applies here"
     )]
     NotApplicable { step: PackageName, package: PackageName, module: ModuleName },
+    #[error("{bin} is a program that fracht builds, not one to look for")]
+    Built { bin: String },
     #[error(transparent)]
     SystemDependency(#[from] SystemDependencyError),
 }
@@ -85,6 +87,9 @@ impl ToolSearch<'_> {
     /// The program that runs for the step: a plain name found in `PATH`, or the file `tool` names.
     pub fn locate(&mut self, asker: &Asker<'_>) -> Result<PathBuf, ToolError> {
         let tool = asker.tool;
+        if let ToolKind::Built(bin) = tool.kind() {
+            return Err(ToolError::Built { bin: bin.to_string() });
+        }
         if let ToolKind::Program(name) = tool.kind() {
             let mut found =
                 self.path.into_iter().flat_map(std::env::split_paths).map(|dir| dir.join(name));
@@ -148,7 +153,10 @@ impl ToolSearch<'_> {
 pub fn locate_tools(search: &mut ToolSearch<'_>, units: &mut [Unit]) -> Result<(), ToolError> {
     for unit in units {
         let Some(package) = &unit.name else { continue };
-        for generator in &mut unit.generate {
+        // A program that fracht builds is known once its build is planned.
+        let found =
+            unit.generate.iter_mut().filter(|g| !matches!(g.tool.kind(), ToolKind::Built(_)));
+        for generator in found {
             generator.program = search.locate(&Asker {
                 step: &generator.name,
                 tool: &generator.tool,

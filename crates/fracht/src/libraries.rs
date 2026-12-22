@@ -163,7 +163,8 @@ impl Libraries {
 /// member of a workspace is left out: it was warned about as a member.
 pub fn warn(context: &Context, graphs: &[Graph], scope: &Scope) {
     let mut unused: Option<BTreeSet<PackageName>> = None;
-    for graph in graphs {
+    let tools = graphs.iter().flat_map(|graph| graph.tools.iter().map(|tool| &tool.graph));
+    for graph in graphs.iter().chain(tools) {
         let names = Libraries::new(graph, scope).unused();
         unused = Some(match unused {
             Some(before) => before.intersection(&names).cloned().collect(),

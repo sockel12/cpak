@@ -31,6 +31,7 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     }
     let _lock = builds.lock(context)?;
     builds.write_compile_commands()?;
+    build.build_tools(context, &plan)?;
     build.execute(context, &plan)?;
 
     let mut starts = Vec::new();

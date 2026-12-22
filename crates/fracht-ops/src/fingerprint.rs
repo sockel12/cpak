@@ -27,6 +27,10 @@ struct Stamp {
     size: u64,
     modified: (u64, u32),
     hash: Option<String>,
+    /// Compared by content whatever its time: a program that fracht built,
+    /// which a build that writes the same bytes again leaves as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    by_content: bool,
 }
 
 pub enum Verdict {
@@ -52,11 +56,18 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// `started` is the modification time of a file written just before.
-    /// None if a declared input cannot be read.
-    pub fn take(started: SystemTime, declared: &[PathBuf], known: &[PathBuf]) -> Option<Self> {
+    /// None if a declared input cannot be read. The declared inputs in
+    /// `by_content` are compared by their content alone.
+    pub fn take(
+        started: SystemTime,
+        declared: &[PathBuf],
+        known: &[PathBuf],
+        by_content: &[PathBuf],
+    ) -> Option<Self> {
         let now = SystemTime::now();
-        let declared = declared.iter().map(|path| Stamp::of(path, now)).collect::<Option<_>>()?;
-        let known = known.iter().filter_map(|path| Stamp::of(path, now)).collect();
+        let stamp = |path: &PathBuf| Stamp::of(path, now, by_content.contains(path));
+        let declared = declared.iter().map(stamp).collect::<Option<_>>()?;
+        let known = known.iter().filter_map(|path| Stamp::of(path, now, false)).collect();
         Some(Self { started, declared, known })
     }
 }
@@ -117,7 +128,9 @@ impl Fingerprint {
         let mut settled = false;
         let mut inputs = Vec::with_capacity(self.inputs.len());
         for recorded in &self.inputs {
-            let Some(current) = Stamp::of(&recorded.path, now) else { return Verdict::Stale };
+            let Some(current) = Stamp::of(&recorded.path, now, recorded.by_content) else {
+                return Verdict::Stale;
+            };
             let same = match &recorded.hash {
                 Some(hash) => {
                     current.size == recorded.size && current.content_hash().as_ref() == Some(hash)
@@ -140,11 +153,12 @@ impl Fingerprint {
 }
 
 impl Stamp {
-    fn of(path: &Path, now: SystemTime) -> Option<Self> {
+    fn of(path: &Path, now: SystemTime, by_content: bool) -> Option<Self> {
         let (mut stamp, trusted) = Self::stat(path, now)?;
-        if !trusted {
+        if !trusted || by_content {
             stamp.hash = Some(stamp.content_hash()?);
         }
+        stamp.by_content = by_content;
         Some(stamp)
     }
 
@@ -158,7 +172,7 @@ impl Stamp {
     fn not_after(path: &Path, time: SystemTime, now: SystemTime) -> Option<Self> {
         let modified = || fs::metadata(path).ok()?.modified().ok().filter(|&m| m <= time);
         let before = modified()?;
-        let stamp = Self::of(path, now)?;
+        let stamp = Self::of(path, now, false)?;
         (modified()? == before).then_some(stamp)
     }
 
@@ -172,6 +186,7 @@ impl Stamp {
             size: metadata.len(),
             modified: (since_epoch.as_secs(), since_epoch.subsec_nanos()),
             hash: None,
+            by_content: false,
         };
         // A time in the future (clock change, network drive) is not trusted either.
         let trusted = now.duration_since(modified).is_ok_and(|age| age >= TIMESTAMP_TRUST_AGE);
@@ -193,7 +208,7 @@ mod tests {
 
     #[test]
     fn what_the_command_printed_is_kept_and_an_older_fingerprint_without_it_is_stale() {
-        let snapshot = Snapshot::take(SystemTime::now(), &[], &[]).unwrap();
+        let snapshot = Snapshot::take(SystemTime::now(), &[], &[], &[]).unwrap();
         let fingerprint =
             Fingerprint::of("hash".to_owned(), snapshot, &[], "a.cpp:1:2: warning: w\n".into());
         let json = fingerprint.unwrap().to_json();
@@ -226,7 +241,7 @@ mod tests {
         for (name, age) in [("young.cpp", ago(0)), ("old.cpp", ago(60))] {
             let source = file(&dir, name, "int a;\n", age);
             let snapshot =
-                Snapshot::take(SystemTime::now(), std::slice::from_ref(&source), &[]).unwrap();
+                Snapshot::take(SystemTime::now(), std::slice::from_ref(&source), &[], &[]).unwrap();
             // Same size, and within the same second on a file system with one-second times.
             fs::write(&source, "int b;\n").unwrap();
             let fingerprint = Fingerprint::of("hash".into(), snapshot, &[], String::new()).unwrap();
@@ -242,7 +257,7 @@ mod tests {
         let at = file(&dir, "at.hpp", "", started);
         let after = file(&dir, "after.hpp", "", ago(0));
         let of = |reported: &[PathBuf]| {
-            let snapshot = Snapshot::take(started, &[], &[]).unwrap();
+            let snapshot = Snapshot::take(started, &[], &[], &[]).unwrap();
             Fingerprint::of("hash".into(), snapshot, reported, String::new())
         };
         assert!(fresh(&of(std::slice::from_ref(&before)).unwrap()));
@@ -256,7 +271,7 @@ mod tests {
         // As with whole seconds: the header and the start marker share a time.
         let started = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let header = file(&dir, "installed.hpp", "int a;\n", started);
-        let snapshot = Snapshot::take(started, &[], &[]).unwrap();
+        let snapshot = Snapshot::take(started, &[], &[], &[]).unwrap();
 
         let fingerprint = Fingerprint::of("hash".into(), snapshot, &[header], String::new());
 
@@ -269,10 +284,28 @@ mod tests {
         let dir = TestDir::new("fingerprint-known");
         let header = file(&dir, "a.hpp", "int a;\n", ago(0));
         let snapshot =
-            Snapshot::take(SystemTime::now(), &[], std::slice::from_ref(&header)).unwrap();
+            Snapshot::take(SystemTime::now(), &[], std::slice::from_ref(&header), &[]).unwrap();
         fs::write(&header, "int b;\n").unwrap();
         let fingerprint = Fingerprint::of("hash".into(), snapshot, &[header], String::new());
         assert!(!fresh(&fingerprint.unwrap()));
+    }
+
+    #[test]
+    fn an_input_compared_by_content_is_fresh_when_written_again_with_the_same_bytes() {
+        let dir = TestDir::new("fingerprint-by-content");
+        let tool = file(&dir, "schemac", "program 1\n", ago(60));
+        let declared = std::slice::from_ref(&tool);
+        let snapshot = Snapshot::take(SystemTime::now(), declared, &[], declared).unwrap();
+        let fingerprint = Fingerprint::of("hash".into(), snapshot, &[], String::new()).unwrap();
+        file(&dir, "schemac", "program 1\n", ago(10));
+        assert!(matches!(fingerprint.verdict("hash"), Verdict::Fresh));
+        file(&dir, "schemac", "program 2\n", ago(10));
+        assert!(!fresh(&fingerprint));
+
+        let by_time = Snapshot::take(SystemTime::now(), declared, &[], &[]).unwrap();
+        let by_time = Fingerprint::of("hash".into(), by_time, &[], String::new()).unwrap();
+        file(&dir, "schemac", "program 2\n", ago(30));
+        assert!(!fresh(&by_time), "any other input is compared by its time");
     }
 
     #[test]
@@ -280,7 +313,7 @@ mod tests {
         let dir = TestDir::new("fingerprint-settled");
         let source = file(&dir, "a.cpp", "int a;\n", ago(0));
         let snapshot =
-            Snapshot::take(SystemTime::now(), std::slice::from_ref(&source), &[]).unwrap();
+            Snapshot::take(SystemTime::now(), std::slice::from_ref(&source), &[], &[]).unwrap();
         let fingerprint = Fingerprint::of("hash".into(), snapshot, &[], String::new()).unwrap();
         file(&dir, "a.cpp", "int a;\n", ago(60));
         let Verdict::FreshAndSettled(settled) = fingerprint.verdict("hash") else { panic!() };
