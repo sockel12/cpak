@@ -49,7 +49,7 @@ Helpers in a test file must not panic, because the lints allow that only inside 
 |---|---|
 | CI, Ubuntu 24.04 on x86_64, which installs `g++-aarch64-linux-gnu` | `clang-format,cmake,cross-compiler,cxx,env,git,linux,sh` |
 | CI, Ubuntu 26.04 and Ubuntu 24.04 on arm64 | `clang-format,cmake,cxx,env,git,linux,sh` |
-| CI, macOS | `cmake,cxx,env,git,sh` |
+| `macos.yml`, macOS | `cmake,cxx,env,git,sh` |
 | `cargo xtask centos6`, in the container with GCC 4.4.7 | `cxx,env,linux,sh` |
 | Elsewhere | not set |
 

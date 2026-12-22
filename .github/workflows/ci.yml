@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm]
         # What the runner has, so that the tests that need it cannot skip; see the testing page.
         include:
           - os: ubuntu-24.04
@@ -31,8 +31,6 @@ jobs:
             require: clang-format,cmake,cxx,env,git,linux,sh
           - os: ubuntu-24.04-arm
             require: clang-format,cmake,cxx,env,git,linux,sh
-          - os: macos-latest
-            require: cmake,cxx,env,git,sh
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
