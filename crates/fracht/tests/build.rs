@@ -824,3 +824,25 @@ fn a_link_out_of_the_package_is_not_followed_for_sources() {
         .stderr_lacks("stolen.cpp");
     assert!(!gcc.compiled_sources().iter().any(|source| source.contains("stolen")));
 }
+
+#[test]
+fn a_relative_or_empty_entry_of_path_finds_no_program_in_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    if !machine::shell() {
+        return;
+    }
+    let p = package("app").build();
+    let marker = p.root().join("marker");
+    for program in ["c++", "tools/c++", "g++", "cc"] {
+        p.write(program, &format!("#!/bin/sh\necho ran > '{}'\n", marker.display()));
+        let path = p.root().join(program);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    p.fracht("build")
+        .env("PATH", ":.:tools")
+        .assert()
+        .failure()
+        .stderr_has("error: no C++ compiler found");
+    p.fracht("doctor").env("PATH", "tools::.").assert();
+    assert!(!marker.exists(), "a program of the project ran");
+}
