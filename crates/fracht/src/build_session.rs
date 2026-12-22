@@ -520,7 +520,8 @@ pub fn place_of(error: &(dyn std::error::Error + 'static)) -> Option<Place> {
         return None;
     };
     let offset = syntax.span()?.start;
-    let (line, column) = message::position(&fsx::read_to_string(path).ok()?, offset);
+    let (line, column) =
+        message::position(&fsx::read_small_text(path, fsx::Small::MANIFEST).ok()?, offset);
     Some(Place { file: path.to_string_lossy().into_owned(), line, column: Some(column) })
 }
 
@@ -604,7 +605,7 @@ impl Builds {
         let plans: Vec<BuildPlan> = self.sessions.iter().map(|build| build.plan(true)).collect();
         let names = self.sessions.iter().map(|build| build.root().manifest.package.name.as_str());
         let plans: Vec<(&BuildPlan, &str)> = plans.iter().zip(names).collect();
-        let previous = fsx::read_to_string(&path).ok();
+        let previous = fsx::read_small_text(&path, fsx::Small::BUILD_STATE).ok();
         let contents = match &self.scope.workspace {
             None => {
                 compdb::database(plans.first().map_or(&BuildPlan::default(), |(plan, _)| plan))?

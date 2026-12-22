@@ -74,7 +74,11 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
         .iter()
         .map(|found| {
             let contents = if found.path == brand::MANIFEST_FILE {
-                standalone_manifest(&package.root, &fsx::read_to_string(&found.real)?)?.into_bytes()
+                standalone_manifest(
+                    &package.root,
+                    &fsx::read_small_text(&found.real, fsx::Small::MANIFEST)?,
+                )?
+                .into_bytes()
             } else {
                 fsx::read(&found.real)?
             };

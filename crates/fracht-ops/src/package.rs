@@ -133,12 +133,12 @@ pub fn manifest_of(dir: &Path, text: &str) -> Result<Manifest, PackageError> {
 impl Package {
     pub fn load(root: &Path) -> Result<Self, PackageError> {
         let path = root.join(brand::MANIFEST_FILE);
-        let manifest = manifest_of(root, &fsx::read_to_string(&path)?)?;
+        let manifest = manifest_of(root, &fsx::read_small_text(&path, fsx::Small::MANIFEST)?)?;
 
         let sources = if manifest.uses_fixed_layout() {
             let mut files = Vec::new();
             for dir in layout::REQUIRED_DIRS {
-                let below = fsx::files_below(&root.join(dir))?;
+                let below = fsx::files_within(&root.join(dir), root, &[])?;
                 files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
             }
             // Only where a `[[bin]]` pattern can match, and never into what fracht writes.
@@ -148,7 +148,7 @@ impl Package {
                 if dir.is_empty() {
                     files.extend(fsx::files_below_except(root, &skipped)?);
                 } else if !skipped.contains(&top) {
-                    let below = fsx::files_below(&root.join(&dir))?;
+                    let below = fsx::files_within(&root.join(&dir), root, &[])?;
                     files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
                 }
             }
@@ -249,7 +249,7 @@ impl Package {
             if dir.is_empty() {
                 files.extend(fsx::files_below_except(&self.source_root, skipped)?);
             } else if !skipped.contains(&dir.split('/').next().unwrap_or_default()) {
-                let below = fsx::files_below(&self.source_root.join(dir))?;
+                let below = fsx::files_within(&self.source_root.join(dir), &self.source_root, &[])?;
                 files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
             }
         }
@@ -314,7 +314,8 @@ impl Package {
     pub fn tracked_files(&self) -> Result<Vec<String>, IoError> {
         let mut files = fsx::files_below_except(&self.source_root, &[layout::BUILD_DIR])?;
         if let Some(project) = self.cmake_project_in_build_dir() {
-            let below = fsx::files_below(&self.source_root.join(&project))?;
+            let below =
+                fsx::files_within(&self.source_root.join(&project), &self.source_root, &[])?;
             let project = project.to_string_lossy();
             files.extend(below.into_iter().map(|file| format!("{project}/{file}")));
             files.sort();

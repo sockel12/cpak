@@ -15,6 +15,13 @@ pub struct IoError {
     source: io::Error,
 }
 
+impl IoError {
+    /// Why it failed, without the action and path.
+    pub fn reason(&self) -> &io::Error {
+        &self.source
+    }
+}
+
 pub(crate) fn error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> IoError {
     move |source| IoError { action, path: path.to_owned(), source }
 }
@@ -25,6 +32,106 @@ pub fn read(path: &Path) -> Result<Vec<u8>, IoError> {
 
 pub fn read_to_string(path: &Path) -> Result<String, IoError> {
     fs::read_to_string(path).map_err(error("read", path))
+}
+
+/// A kind of small file that fracht reads whole, and the most it reads of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Small {
+    what: &'static str,
+    limit: u64,
+}
+
+impl Small {
+    pub const MANIFEST: Small = Small { what: "a manifest", limit: 1 << 20 };
+    pub const LOCKFILE: Small = Small { what: "a lockfile", limit: 16 << 20 };
+    pub const SETTINGS: Small = Small { what: "a settings file", limit: 1 << 20 };
+    pub const PKG_CONFIG: Small = Small { what: "a .pc file", limit: 256 << 10 };
+    pub const RECORD: Small = Small { what: "a record of fracht", limit: 1 << 20 };
+    pub const SCRIPT: Small = Small { what: "a script that Conan generated", limit: 4 << 20 };
+    /// What fracht and the compiler leave in `build/` for the next build.
+    pub const BUILD_STATE: Small = Small { what: "a file of the build's state", limit: 64 << 20 };
+
+    pub fn limit(self) -> u64 {
+        self.limit
+    }
+}
+
+/// Reads a small file whole: only a regular file, a symbolic link to one
+/// included, and only up to the limit of its kind, so that a link to a
+/// device or a huge file fails at once.
+pub fn read_small(path: &Path, kind: Small) -> Result<Vec<u8>, IoError> {
+    use std::io::Read;
+    let failed = error("read", path);
+    let metadata = fs::metadata(path).map_err(error("read", path))?;
+    if !metadata.is_file() {
+        return Err(failed(io::Error::other(format!(
+            "it is {}, not a regular file; fracht reads {} only from a regular file",
+            file_kind(&metadata),
+            kind.what
+        ))));
+    }
+    let too_large = || {
+        io::Error::other(format!(
+            "it is larger than {}, the most fracht reads of {}; \
+             check that it is the file meant, and make it smaller",
+            size(kind.limit),
+            kind.what
+        ))
+    };
+    if metadata.len() > kind.limit {
+        return Err(failed(too_large()));
+    }
+    let file = File::open(path).map_err(error("read", path))?;
+    let mut bytes = Vec::new();
+    file.take(kind.limit.saturating_add(1)).read_to_end(&mut bytes).map_err(error("read", path))?;
+    if u64::try_from(bytes.len()).map_or(true, |read| read > kind.limit) {
+        return Err(failed(too_large()));
+    }
+    Ok(bytes)
+}
+
+/// [`read_small`] for a text file in UTF-8.
+pub fn read_small_text(path: &Path, kind: Small) -> Result<String, IoError> {
+    String::from_utf8(read_small(path, kind)?).map_err(|_| {
+        error("read", path)(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        ))
+    })
+}
+
+fn file_kind(metadata: &fs::Metadata) -> &'static str {
+    let kind = metadata.file_type();
+    if kind.is_dir() {
+        return "a directory";
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if kind.is_char_device() {
+            return "a character device";
+        }
+        if kind.is_block_device() {
+            return "a block device";
+        }
+        if kind.is_fifo() {
+            return "a named pipe";
+        }
+        if kind.is_socket() {
+            return "a socket";
+        }
+    }
+    "something else"
+}
+
+/// A size in the largest binary unit that divides it.
+pub(crate) fn size(bytes: u64) -> String {
+    match bytes {
+        0 => "0 bytes".to_owned(),
+        _ if bytes.is_multiple_of(1 << 20) => format!("{} MiB", bytes >> 20),
+        _ if bytes.is_multiple_of(1 << 10) => format!("{} KiB", bytes >> 10),
+        _ => format!("{bytes} bytes"),
+    }
 }
 
 /// Creates missing parent directories.
@@ -236,19 +343,33 @@ pub fn files_below(dir: &Path) -> Result<Vec<String>, IoError> {
 
 /// [`files_below`] without the entries directly below `dir` that `skipped` names.
 /// A symbolic link that leads nowhere is skipped, and so is one that leads
-/// to a directory the walk is already inside or has already been through.
+/// to a directory the walk is already inside or has already been through,
+/// and one that leads out of `dir`.
 pub fn files_below_except(dir: &Path, skipped: &[&str]) -> Result<Vec<String>, IoError> {
+    files_within(dir, dir, skipped)
+}
+
+/// [`files_below_except`], with links followed that stay inside `boundary`,
+/// a directory that holds `dir`, such as the package's root.
+pub fn files_within(dir: &Path, boundary: &Path, skipped: &[&str]) -> Result<Vec<String>, IoError> {
     const SOURCES: Walk = Walk {
         hidden: Hidden::Skip,
-        links: Links::Follow,
+        links: Links::FollowInside,
         bad_links: BadLinks::Skip,
         vanished: Vanished::Fail,
     };
     let mut files = Vec::new();
     if dir.is_dir() {
-        walk(dir, SOURCES, |entry| {
+        let boundary = fs::canonicalize(boundary).map_err(error("inspect", boundary))?;
+        let mut walker = Walker {
+            how: SOURCES,
+            inside: Vec::new(),
+            seen: BTreeSet::new(),
+            boundary: Some(boundary),
+        };
+        walker.dir(dir, None, &mut |entry: Entry| {
             if skipped.contains(&entry.relative.as_str()) {
-                return Ok(false);
+                return Ok::<_, IoError>(false);
             }
             if let Kind::NotDir(metadata) = &entry.kind
                 && metadata.is_file()
@@ -350,7 +471,7 @@ pub fn walk<E: From<IoError>>(
     how: Walk,
     mut visit: impl FnMut(Entry) -> Result<bool, E>,
 ) -> Result<(), E> {
-    let mut walker = Walker { how, inside: Vec::new(), seen: BTreeSet::new() };
+    let mut walker = Walker { how, inside: Vec::new(), seen: BTreeSet::new(), boundary: None };
     walker.dir(dir, None, &mut visit)
 }
 
@@ -363,6 +484,8 @@ struct Walker {
     /// directory is walked whether or not a link led to it, so that what is
     /// walked does not depend on how the names of links sort.
     seen: BTreeSet<PathBuf>,
+    /// What `Links::FollowInside` stays inside, canonical, if not the walked directory.
+    boundary: Option<PathBuf>,
 }
 
 /// What [`Walker::inspect`] found out about an entry.
@@ -473,7 +596,8 @@ impl Walker {
             }
             Err(source) => return Err(error("inspect", path)(source)),
         };
-        let inside_root = self.inside.first().is_some_and(|root| target.starts_with(root));
+        let root = self.boundary.as_ref().or(self.inside.first());
+        let inside_root = root.is_some_and(|root| target.starts_with(root));
         if self.how.links == Links::FollowInside && !inside_root {
             return found(Kind::BadLink(BadLink::LeadsOutside), Some(target), None);
         }
@@ -544,6 +668,64 @@ mod tests {
         assert_eq!(files_below(&root).unwrap(), ["build/dev/obj.o", "src/a.cpp", "src/b.cpp"]);
         assert_eq!(files_below_except(&root, &["build"]).unwrap(), ["src/a.cpp", "src/b.cpp"]);
         assert_eq!(files_below_except(&root.join("src"), &["build"]).unwrap(), ["a.cpp", "b.cpp"]);
+    }
+
+    #[test]
+    fn a_small_file_is_read_only_if_it_is_a_regular_file_within_its_limit() {
+        let root = TestDir::new("fsx-small");
+        let path = root.join("Fracht.toml");
+        write(&path, "[package]\n").unwrap();
+        assert_eq!(read_small_text(&path, Small::MANIFEST).unwrap(), "[package]\n");
+        let limit = usize::try_from(Small::MANIFEST.limit()).unwrap();
+        write(&path, vec![b'#'; limit]).unwrap();
+        assert_eq!(read_small(&path, Small::MANIFEST).unwrap().len(), limit);
+
+        write(&path, vec![b'#'; limit + 1]).unwrap();
+        assert_eq!(
+            read_small(&path, Small::MANIFEST).unwrap_err().to_string(),
+            format!(
+                "cannot read {}: it is larger than 1 MiB, the most fracht reads of a manifest; \
+                 check that it is the file meant, and make it smaller",
+                path.display()
+            )
+        );
+        let link = root.join("zero.toml");
+        symlink("/dev/zero", &link).unwrap();
+        assert_eq!(
+            read_small(&link, Small::MANIFEST).unwrap_err().to_string(),
+            format!(
+                "cannot read {}: it is a character device, not a regular file; \
+                 fracht reads a manifest only from a regular file",
+                link.display()
+            )
+        );
+        let error = read_small(&root, Small::LOCKFILE).unwrap_err().to_string();
+        assert!(error.ends_with("it is a directory, not a regular file; fracht reads a lockfile only from a regular file"), "{error}");
+        write(&path, [0xff, 0xfe]).unwrap();
+        assert!(read_small_text(&path, Small::MANIFEST).is_err());
+        assert_eq!(size(256 << 10), "256 KiB");
+        assert_eq!(size(16 << 20), "16 MiB");
+        assert_eq!(size(1000), "1000 bytes");
+    }
+
+    #[test]
+    fn files_are_listed_through_links_only_inside_the_boundary() {
+        let root = TestDir::new("fsx-within");
+        let package = root.join("package");
+        write(&package.join("src/a.cpp"), "").unwrap();
+        write(&package.join("shared/b.cpp"), "").unwrap();
+        write(&root.join("outside/secret.cpp"), "").unwrap();
+        symlink("../shared", package.join("src/shared")).unwrap();
+        symlink("../../outside", package.join("src/out")).unwrap();
+        symlink("../../outside/secret.cpp", package.join("src/secret.cpp")).unwrap();
+
+        let within = files_within(&package.join("src"), &package, &[]).unwrap();
+        assert_eq!(within, ["a.cpp", "shared/b.cpp"]);
+        assert_eq!(files_below(&package.join("src")).unwrap(), ["a.cpp"]);
+        assert_eq!(
+            files_below(&package).unwrap(),
+            ["shared/b.cpp", "src/a.cpp", "src/shared/b.cpp"]
+        );
     }
 
     #[test]
@@ -648,7 +830,7 @@ mod tests {
             }
         }
 
-        let files = files_below(&root.join("src")).unwrap();
+        let files = files_within(&root.join("src"), &root, &[]).unwrap();
 
         assert_eq!(files, ["l0/l0/l0/l0/l0/l0/f.cpp"]);
         let error = copy_dir(&root.join("src"), &root.join("copy")).unwrap_err().to_string();

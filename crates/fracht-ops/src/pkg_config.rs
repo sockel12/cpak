@@ -10,19 +10,23 @@ use fracht_core::pkg_config::{
 use fracht_core::plan::Unit;
 use fracht_core::target::Target;
 
+use crate::fsx;
+
 /// The machine's own files.
 pub struct Files;
 
 impl Machine for Files {
     fn read(&mut self, path: &Path) -> Result<Option<String>, String> {
-        match std::fs::read(path) {
-            Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        match std::fs::metadata(path) {
             Err(error)
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
             {
                 Ok(None)
             }
-            Err(error) => Err(error.to_string()),
+            _ => match fsx::read_small(path, fsx::Small::PKG_CONFIG) {
+                Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+                Err(error) => Err(error.reason().to_string()),
+            },
         }
     }
 

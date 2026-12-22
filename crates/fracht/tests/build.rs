@@ -804,3 +804,23 @@ fn links_that_multiply_the_sources_are_followed_once_per_directory() {
         .stderr_has("Compiling app src/l0/l0/l0/l0/l0/l0/deep.cpp")
         .stderr_lacks("src/l1");
 }
+
+#[test]
+fn a_link_out_of_the_package_is_not_followed_for_sources() {
+    let p = package("app")
+        .file("shared/inside.cpp", "int inside() { return 0; }\n")
+        .file("../outside/stolen.cpp", "int stolen() { return 0; }\n")
+        .build();
+    std::os::unix::fs::symlink(p.root().join("shared"), p.root().join("src/shared")).unwrap();
+    std::os::unix::fs::symlink(p.root().join("../outside"), p.root().join("src/out")).unwrap();
+    std::os::unix::fs::symlink("/", p.root().join("src/root")).unwrap();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("Compiling app src/shared/inside.cpp")
+        .stderr_lacks("stolen.cpp");
+    assert!(!gcc.compiled_sources().iter().any(|source| source.contains("stolen")));
+}

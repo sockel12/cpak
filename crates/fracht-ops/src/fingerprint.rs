@@ -9,6 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fracht_core::checksum::Sha256;
 use serde::{Deserialize, Serialize};
 
+use crate::fsx;
+
 /// Some file systems store modification times in whole seconds, and a file can
 /// change twice within one. Inputs younger than this are compared by content.
 const TIMESTAMP_TRUST_AGE: Duration = Duration::from_secs(2);
@@ -107,7 +109,7 @@ impl Fingerprint {
     }
 
     pub fn load(path: &Path) -> Option<Self> {
-        serde_json::from_slice(&fs::read(path).ok()?).ok()
+        serde_json::from_slice(&fsx::read_small(path, fsx::Small::BUILD_STATE).ok()?).ok()
     }
 
     pub fn to_json(&self) -> String {

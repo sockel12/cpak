@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::brand;
 use fracht_core::manifest::Manifest;
+use fracht_ops::fsx;
 use serde_json::{Value, json};
 
 use crate::complete::{self, ItemKind};
@@ -323,7 +324,9 @@ impl<W: Write> Server<W> {
 
     fn hover(&self, document: &Document, offset: usize) -> Value {
         let read = |dir: &str| {
-            let text = std::fs::read_to_string(manifest_of(&document.path, dir)?).ok()?;
+            let text =
+                fsx::read_small_text(&manifest_of(&document.path, dir)?, fsx::Small::MANIFEST)
+                    .ok()?;
             let package = Manifest::parse(&text).ok()?.package;
             Some((package.name.to_string(), package.version.to_string()))
         };

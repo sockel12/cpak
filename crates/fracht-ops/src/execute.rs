@@ -507,7 +507,10 @@ impl Drop for StartMarker {
 
 /// The headers and other files the compiler reports having read.
 fn reported_inputs(action: &Action) -> Vec<PathBuf> {
-    let reported = action.depfile.as_ref().and_then(|depfile| fs::read_to_string(depfile).ok());
+    let reported = action
+        .depfile
+        .as_ref()
+        .and_then(|depfile| fsx::read_small_text(depfile, fsx::Small::BUILD_STATE).ok());
     let mut inputs: Vec<PathBuf> = Vec::new();
     for prerequisite in reported.iter().flat_map(|text| depfile::prerequisites(text)) {
         let path = action.command.cwd.join(prerequisite);

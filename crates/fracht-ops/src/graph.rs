@@ -933,10 +933,10 @@ pub fn offered(
 }
 
 pub fn read_lockfile(path: &Path) -> Result<Option<Lockfile>, GraphError> {
-    if !path.is_file() {
+    if !path.exists() {
         return Ok(None);
     }
-    let lockfile = Lockfile::parse(&fsx::read_to_string(path)?)
+    let lockfile = Lockfile::parse(&fsx::read_small_text(path, fsx::Small::LOCKFILE)?)
         .map_err(|source| GraphError::Lockfile { path: path.to_owned(), source })?;
     Ok(Some(lockfile))
 }
