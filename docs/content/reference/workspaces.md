@@ -44,7 +44,7 @@ geometry = { path = "../libs/geometry" }
 fmt = { workspace = true }
 ```
 
-The [guide]({{< relref "guide/workspaces.md" >}}) walks through one.
+The [guide]({{< relref "guide/workspaces.md" >}}) walks through one. `fracht new --workspace <path>` creates the top manifest of an empty workspace, and `fracht init --workspace` makes one of a directory that holds packages already; see [`fracht new`]({{< relref "commands/fracht-new.md" >}}) and [`fracht init`]({{< relref "commands/fracht-init.md" >}}).
 
 ## The [workspace] table
 
@@ -59,6 +59,8 @@ A pattern in `members` that matches a directory without a `Fracht.toml` skips it
 error: `members` under [workspace] in /src/shop/Fracht.toml names "tools/gen", but /src/shop/tools/gen has no Fracht.toml
   create the package there with `fracht new tools/gen`, or remove the entry
 ```
+
+`fracht new` and `fracht init` add a package that `members` does not cover to `members`, at its place if the array is sorted and else at the end, and leave the rest of the top manifest as it is. They do not edit the top where a pattern covers the package, where `exclude` names it, or where the top cannot be read as a workspace; then they note or warn instead.
 
 A pattern never matches `build/`, `vendor/` or `upstream/`, which fracht writes. A member that `members` names without a pattern is a member even if `exclude` covers it. Two members cannot have the same name, since the lockfile holds one package of each name.
 

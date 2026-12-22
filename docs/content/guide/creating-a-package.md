@@ -24,6 +24,7 @@ $ fracht new tool --license "MIT OR Apache-2.0"
 | `--license <SPDX>` | Sets the `license` line of the manifest. The default is `MIT`. |
 | `--template <NAME>` | Uses a [template]({{< relref "reference/templates.md" >}}) from `~/.fracht/templates`. |
 | `--vcs none` | Creates no git repository. |
+| `--workspace` | Creates a [workspace]({{< relref "guide/workspaces.md" >}}) instead of a package: a top `Fracht.toml` and the `.gitignore`, `.clang-format` and `.clang-tidy`, no code. |
 
 A package name uses lowercase ASCII letters, digits, `-` and `_`, starts with a letter and has at most 64 characters. `fracht new` and `fracht init` also refuse C++ keywords such as `class`, `main`, `std` and `googletest`, because the generated code would not compile; `--name` chooses another name.
 
