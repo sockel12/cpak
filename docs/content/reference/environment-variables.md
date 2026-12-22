@@ -46,13 +46,14 @@ fracht sets these for the programs it starts.
 | `CMAKE_BUILD_PARALLEL_LEVEL` | CMake steps | The number of jobs (`-j`). |
 | `GIT_TERMINAL_PROMPT` | `git` | `0`. git never asks for credentials during a build. |
 | `PKG_CONFIG_PATH` | CMake steps | The directories of the `.pc` files fracht read, in the toolchain file. |
-| What Conan's run environment sets, such as `LD_LIBRARY_PATH`, `PATH` or `QT_PLUGIN_PATH` | Programs and test programs that `fracht run` and `fracht test` start, in a package with `[conan]` | The values after sourcing the run environment Conan generated; see [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}). |
-| What `[run.env]` of the packages sets | Programs and test programs that `fracht run` and `fracht test` start | The values of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}), unless the variable is already set in fracht's own environment; they win over Conan's run environment. |
+| What Conan's run environment sets, such as `LD_LIBRARY_PATH`, `PATH` or `QT_PLUGIN_PATH` | Programs and test programs that `fracht run` and `fracht test` start, and the tools of `[[generate]]` steps, in a package with `[conan]` | The values after Conan's scripts are applied to fracht's own environment as a shell would apply them: a variable they set has Conan's value even if the shell set another; a list such as `PATH` has Conan's directories in front of the shell's. See [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}). |
+| What Conan's build environment sets, such as `PATH` with the programs of `[tool_requires]` | The tools of `[[generate]]` steps, in a package with `[conan]`; nothing else | Applied after the run environment, so its values win; see [the build environment]({{< relref "reference/manifest.md#the-build-environment" >}}). |
+| What `[run.env]` of the packages sets | Programs and test programs that `fracht run` and `fracht test` start | The values of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}), added after Conan's run environment, except a variable already set in fracht's own environment. |
 | `LC_MESSAGES` | Compilers, linkers, CMake, clang-tidy and the other clang tools | `C`, so that their messages are in English, which fracht reads and keeps. If `LC_ALL` is set to something other than `C` or `POSIX`, fracht removes it and gives its value to every other category (`LC_CTYPE`, `LC_COLLATE`, …), so only the language of messages changes; `LANGUAGE` is then ignored by GNU gettext. |
 
 ## Passed to a build
 
-The compilers, the archiver, the linker and CMake run with only these variables of fracht's environment, also while fracht finds out what the compiler can do:
+The compilers, the archiver, the linker and CMake run with only these variables of fracht's environment, also while fracht finds out what the compiler can do. The tools of [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) steps get the same, and, in a package with `[conan]`, what Conan's run and build environments set over them; compilers, the archiver, the linker and CMake never get Conan's environments.
 
 | Variable | Why |
 |---|---|

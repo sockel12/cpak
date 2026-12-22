@@ -114,7 +114,7 @@ Because c 1.0.0 depends on a ^2 and b 1.0.0 depends on a ^1, b 1.0.0 is incompat
 And because app depends on b ^1.0.0 and c ^1.0.0, the dependencies of app cannot be satisfied.
 ```
 
-A tool of `[[generate]]` that is not installed. Install it, put its directory into `PATH`, or name its file in `tool`:
+A tool of `[[generate]]` that is not installed. Install it, put its directory into `PATH`, or name its file in `tool`. With `[conan]`, a tool of the conanfile's `[tool_requires]` is found by name, and `moc` of Conan's Qt runs, without anything exported: do not source `conanbuild.sh` or `conanrun.sh` for them:
 
 ```text
 error: tool `moc` of [[generate]] `moc` in package `app` was not found
@@ -135,7 +135,7 @@ error: Fracht.lock is out of date and `--locked` forbids changing it
   run without `--locked` to update it
 ```
 
-A system dependency that is missing. Install the development package of the library, or add the directory of its `.pc` file to `PKG_CONFIG_PATH`; if the package has `[conan]`, add the library to its conanfile instead. Never set `LD_LIBRARY_PATH` and never source a Conan `activate.sh` or `conanrun.sh`: fracht gives programs the run paths of the libraries they use and, with `[conan]`, Conan's run environment. See [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}}) and [`[conan]`]({{< relref "reference/manifest.md#conan" >}}):
+A system dependency that is missing. Install the development package of the library, or add the directory of its `.pc` file to `PKG_CONFIG_PATH`; if the package has `[conan]`, add the library to its conanfile instead. Never set `LD_LIBRARY_PATH` and never source a Conan `activate.sh`, `conanrun.sh` or `conanbuild.sh`: fracht gives programs the run paths of the libraries they use and, with `[conan]`, Conan's run environment, and the tools of `[[generate]]` steps Conan's run and build environments. See [`[system-dependencies]`]({{< relref "reference/manifest.md#system-dependencies" >}}) and [`[conan]`]({{< relref "reference/manifest.md#conan" >}}):
 
 ```text
 error: system dependency `zlib` of package `app` was not found

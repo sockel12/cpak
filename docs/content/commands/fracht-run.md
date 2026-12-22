@@ -26,7 +26,7 @@ error: package `app` has several programs: app, pack, zip, pe_pack
 
 A package without any program has nothing to run, and the command fails.
 
-The program gets fracht's environment. In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), it also gets the variables of the run environment Conan generated, such as `LD_LIBRARY_PATH` or `QT_PLUGIN_PATH`, as after `source conanrun.sh`; see [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}). It also gets the variables of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) of the packages of the build. A variable that is already set in fracht's own environment keeps its value, and neither `[run.env]` nor Conan changes it; otherwise `[run.env]` wins over Conan's run environment.
+The program gets fracht's environment. In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), Conan's run environment is applied to it as a shell would apply `source conanrun.sh`: a variable that Conan sets, such as `QT_PLUGIN_PATH`, has Conan's value even if the shell set another, and lists such as `LD_LIBRARY_PATH` get Conan's directories in front of the shell's; see [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}). Then the variables of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) of the packages of the build are added, except those already set in fracht's own environment, which keep the shell's value.
 
 With `--target`, the program is `build/target/<triple>/<profile>/bin/<name>`. If this machine cannot execute it, the error says that it was built for that target and where it is; see [Cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}).
 
