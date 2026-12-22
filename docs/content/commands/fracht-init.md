@@ -1,9 +1,9 @@
 ---
 title: fracht init
 weight: 2
-summary: Create a package in an existing directory, keeping the files it has.
+summary: Create a package or a workspace in an existing directory, keeping the files it has.
 ---
-Create a package in an existing directory, keeping the files it has.
+Create a package or a workspace in an existing directory, keeping the files it has.
 
 ## Synopsis
 
@@ -19,13 +19,33 @@ fracht init [OPTIONS] [PATH]
 
 The options are those of `fracht new`, except `--eject-template`.
 
-Below the top of a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht init` notes whether the package is a member and, when it writes `Fracht.toml`, takes from the workspace what the top's `[workspace.package]` sets, as `fracht new` does.
+Below the top of a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht init` makes the package a member and takes from the workspace what the top's `[workspace.package]` sets when it writes `Fracht.toml`, and it adds the directory to `members` in the top's `Fracht.toml` when no entry covers it, all as `fracht new` does.
+
+## Workspaces
+
+`fracht init --workspace` turns the directory into a [workspace]({{< relref "reference/workspaces.md" >}}) instead of a package, and never overwrites a file. `--lib`, `--name` and `--template` cannot be combined with it. What it does depends on the `Fracht.toml` it finds:
+
+- None: it writes a top manifest with `[workspace]`, whose `members` lists every directory below that has a `Fracht.toml`, and a `[workspace.package]` table as `fracht new --workspace` writes it (`--cxx-std` and `--license` set it). That turns a repository of several packages into a workspace in one step. The paths are relative, sorted and written with `/`. Hidden directories, `build/`, `vendor/` and `upstream/` are not searched, nor is a package; a directory whose manifest has a `[workspace]` of its own is left out, with a note. The packages' manifests are not changed; they can take `version`, `license` and `cxx-std` from `[workspace.package]` by writing `{ workspace = true }`.
+- One with `[package]` and no `[workspace]`: it appends a `[workspace]` table with the same `members` to it and leaves everything else in the file as it is. The package is then a member of its own workspace. `--cxx-std` and `--license` are an error here, since there is no `[workspace.package]` to set.
+- One with `[workspace]`: it says so and changes nothing.
+
+It adds the `.gitignore`, `.clang-format` and `.clang-tidy` that are missing, appends the entries a `.gitignore` lacks, and creates a git repository as `fracht new` does. In a directory below another workspace it is an error, as for `fracht new --workspace`.
+
+```text
+     Created workspace in /src/shop; added Fracht.toml, .clang-format, .clang-tidy, .gitignore entries /build, /.cache
+note: `members` lists the packages below it: app, libs/core
+  they keep their own `version`, `license` and `cxx-std`; `{ workspace = true }` in a package takes the value from [workspace.package]
+```
+
+```text
+note: /src/shop/Fracht.toml already has [workspace]; nothing was changed
+```
 
 ## Options
 
 | Option | Description |
 |---|---|
-| `[PATH]` | Directory to turn into a package. Default: `.`. |
+| `[PATH]` | Directory to turn into a package, or into a workspace with `--workspace`. Default: `.`. |
 | `-C, --directory <DIR>` | Run as if started in this directory. |
 | `--lib` | Create a library: no src/main.cpp. |
 | `--name <NAME>` | Package name; defaults to the directory's name. |
@@ -34,6 +54,7 @@ Below the top of a [workspace]({{< relref "reference/workspaces.md" >}}), `frach
 | `--license <SPDX>` | License of the package, as an SPDX expression such as "MIT OR Apache-2.0"; defaults to MIT. |
 | `--template <NAME>` | Use this template from the templates directory in fracht's home. |
 | `--vcs <VCS>` | Version control: git creates a repository unless the package lies in one [default: git] [possible values: git, none]. |
+| `--workspace` | Create a workspace, without a package, instead of a package. |
 | `-h, --help` | Print help. |
 
 The options `-C`, `-v` and `-h` are described on the [command overview]({{< relref "commands/_index.md" >}}).
@@ -57,6 +78,12 @@ $ fracht init --name widget --cxx-std 20
 ```
 
 Sets the package name and the standard.
+
+```console
+$ fracht init --workspace
+```
+
+Turns a directory with several packages into a workspace that lists them.
 
 ## See also
 

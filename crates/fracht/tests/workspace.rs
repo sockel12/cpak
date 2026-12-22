@@ -517,8 +517,9 @@ fn new_and_init_in_a_workspace_take_what_the_top_sets() {
     p.fracht("new tools/gen --vcs none")
         .assert()
         .success()
-        .stderr_has("warning: `gen` is below the workspace in [..] but not one of its members, so commands in it fail");
-    assert!(p.read("tools/gen/Fracht.toml").contains("version = \"0.1.0\"\n"));
+        .stderr_has("added \"tools/gen\" to `members` of [workspace] in [..]/Fracht.toml");
+    assert!(p.read("tools/gen/Fracht.toml").contains("version = { workspace = true }\n"));
+    assert!(p.read("Fracht.toml").contains("members = [\"app\", \"libs/*\", \"tools/gen\"]"));
 }
 
 /// A virtual top with `tables` over `app`, which uses `core` by path, and

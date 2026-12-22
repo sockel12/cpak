@@ -7,6 +7,7 @@ pub mod fmt;
 pub mod lsp;
 pub mod metadata;
 pub mod new;
+pub mod new_workspace;
 pub mod publish;
 pub mod self_test;
 pub mod tidy;
