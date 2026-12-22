@@ -280,6 +280,24 @@ fn a_missing_tool_is_an_error_before_anything_runs() {
     assert!(failed.stderr().contains(&expected), "{}", failed.stderr());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_tool_file_that_is_not_executable_says_what_to_do() {
+    let tables = MOC.replace("tool = \"moc\"", "tool = \"tools/gen.sh\"");
+    let p = app(&tables);
+    p.write("tools/gen.sh", "#!/bin/sh\n");
+    let script = p.root().join("tools/gen.sh");
+    let tools = tools(&p);
+    let failed = build(&p, &tools).assert().failure();
+    let expected = format!(
+        "Generating app moc include/app/window.hpp failed (cannot run {}: Permission denied (os error 13))\n  \
+         the file is not executable; run `chmod +x {}`, and commit the change: git records a file's mode",
+        script.display(),
+        script.display()
+    );
+    assert!(failed.stderr().contains(&expected), "{}", failed.stderr());
+}
+
 #[test]
 fn the_tool_can_be_a_file_that_a_pc_file_names() {
     let tables = MOC.replace("tool = \"moc\"", "tool = \"${pkg-config:Qt6Core:libexecdir}/moc\"");

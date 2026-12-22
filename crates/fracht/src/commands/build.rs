@@ -393,10 +393,10 @@ fn pairs(environment: &[(OsString, OsString)]) -> impl Iterator<Item = (&OsStrin
 }
 
 fn cannot_run(target: Option<&TargetName>, executable: &Path, error: &std::io::Error) -> String {
-    let path = executable.display();
+    let text = fracht_core::tools::cannot_run(executable, error);
     match target.filter(|_| is_foreign(error, executable)) {
-        Some(target) => format!("cannot run {path}: {error}\n  {}", not_here(target)),
-        None => format!("cannot run {path}: {error}"),
+        Some(target) => format!("{text}\n  {}", not_here(target)),
+        None => text,
     }
 }
 

@@ -69,7 +69,10 @@ impl ExecuteError {
 fn summarize(failures: &[Failure]) -> String {
     let lines: Vec<String> = failures
         .iter()
-        .map(|failure| format!("{} failed ({})", failure.title, failure.reason))
+        .map(|failure| match failure.reason.split_once('\n') {
+            Some((reason, advice)) => format!("{} failed ({reason})\n{advice}", failure.title),
+            None => format!("{} failed ({})", failure.title, failure.reason),
+        })
         .collect();
     lines.join("\n")
 }
@@ -436,7 +439,7 @@ fn perform(
         .stdin(Stdio::null())
         .output()
         .map_err(|error| {
-            failure(String::new(), format!("cannot run {}: {error}", command.program.display()))
+            failure(String::new(), fracht_core::tools::cannot_run(&command.program, &error))
         })?;
     let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stdout));
