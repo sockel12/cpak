@@ -88,7 +88,7 @@ Hello from app! Hello from core!
 
 A status line names a file relative to the directory the command was started in when the file lies below it, else relative to the top of the workspace, so `fracht run` prints `Running build/dev/app/bin/app` in `app/` as well.
 
-`core` is compiled once, in `build/dev/core/`, and `app` links that library; the build of `core` as a member then has nothing left to do. The same holds for `fracht build -p app` and then `fracht build -p core`. `core` is compiled with `-Wall -Wextra` also for `app`, so its warnings show up when you build `app`. `Fracht.lock` and `build/` are at the top. The program is in `build/dev/app/bin/`, the dependencies of all members in `build/dev/deps/`.
+`core` is compiled once, in `build/dev/core/`, and `app` links that library. The members are built together, `-j N` steps at a time, so `app` compiles while `core` does. The same holds for `fracht build -p app` and then `fracht build -p core`. `core` is compiled with `-Wall -Wextra` also for `app`, so its warnings show up when you build `app`. `Fracht.lock` and `build/` are at the top. The program is in `build/dev/app/bin/`, the dependencies of all members in `build/dev/deps/`.
 
 `fracht test` runs the tests of every member, one member after the other:
 

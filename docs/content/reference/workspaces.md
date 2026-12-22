@@ -188,7 +188,7 @@ Features are not unified across members: a dependency that two members use with 
 
 ## Members that use each other
 
-A member that depends on another member, by `path`, uses that member's own build: `core` is compiled and archived, or linked as a shared library, once per profile, in `build/<profile>/core/`, whether the command runs at the top, with `-p`, or inside a member, and in whatever order. `fracht build -p app` followed by `fracht build -p core` compiles `core` once. A command builds its members one after another under one lock, and another fracht process waits for it, so two members never write to `build/<profile>/core/` at the same time.
+A member that depends on another member, by `path`, uses that member's own build: `core` is compiled and archived, or linked as a shared library, once per profile, in `build/<profile>/core/`, whether the command runs at the top, with `-p`, or inside a member, and in whatever order. `fracht build -p app` followed by `fracht build -p core` compiles `core` once. A command builds the members it selects together, as one set of steps under one lock and one `-j`: a step that two members need, such as compiling a source of `core`, runs once, and another fracht process waits for the lock, so nothing writes to `build/<profile>/core/` twice at the same time. While `core` is archived, the sources of `app` compile; `app` is linked once the library is there.
 
 A member is compiled with its own warnings, `-Wall -Wextra`, also as the dependency of another member, because its code is yours: building `app` shows the warnings in the sources of `core`. Other dependencies, path dependencies that are no member among them, are compiled with `-w`.
 

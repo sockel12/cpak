@@ -72,9 +72,7 @@ pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
     let builds = Builds::open(context, &args.options)?;
     let plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(false)).collect();
     if args.dry_run {
-        let tools = builds.sessions.iter().flat_map(|build| build.tool_builds(false));
-        let tool_plans: Vec<BuildPlan> = tools.map(|tool| tool.plan(false)).collect();
-        for action in tool_plans.iter().chain(&plans).flat_map(|plan| &plan.actions) {
+        for action in builds.actions(&plans)? {
             if !shell::stdout(&format!("{}\n", shell::display(&action.command))) {
                 break;
             }
@@ -479,10 +477,7 @@ pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
     let path = builds.write_compile_commands()?;
     context.shell.status("Wrote", context.shown(&path).display());
     // clangd cannot read a source whose generated header is not there yet.
-    for build in &builds.sessions {
-        build.generate(context, &build.plan(true))?;
-    }
-    Ok(())
+    builds.generate(context)
 }
 
 #[cfg(test)]
