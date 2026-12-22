@@ -623,7 +623,7 @@ fn a_tool_that_is_not_found_before_the_install_points_to_fetch() {
 /// The variables of Conan's run environment, as a user's shell has them
 /// after sourcing `conanrun.sh`.
 fn sourced_by_the_user(cmd: Cmd, lib: &str, modules: &str) -> Cmd {
-    cmd.env("LD_LIBRARY_PATH", lib).env("OUR_MODULE_PATH", modules)
+    cmd.env("LD_LIBRARY_PATH", lib).env("OUR_MODULE_PATH", modules).env("OUR_FONTS", "/opt/fonts")
 }
 
 #[test]
@@ -638,8 +638,11 @@ fn the_run_environment_is_the_same_whether_the_shell_sourced_conan_s_scripts_or_
     );
     let modules = p.root().with_file_name("modules");
     p.write("../modules/our.conf", "level=3\n");
-    let conanfile =
-        format!("[requires]\nzlib/1.3.1\n# runenv: OUR_MODULE_PATH={}\n", modules.display());
+    let conanfile = format!(
+        "[requires]\nzlib/1.3.1\n# runenv: OUR_MODULE_PATH={}\n\
+         # runenv: OUR_FONTS=/opt/fonts${{OUR_FONTS:+:$OUR_FONTS}}\n",
+        modules.display()
+    );
     p.write("conanfile.txt", &conanfile);
     let gcc = p.install(fakecc::gcc("13.2.0"));
     let conan = p.install_conan(fakecc::conan(CONAN_2));
@@ -658,6 +661,7 @@ fn the_run_environment_is_the_same_whether_the_shell_sourced_conan_s_scripts_or_
     assert_eq!(fresh_after["run-environment"], sourced["run-environment"]);
     assert_eq!(sourced["run-environment"]["OUR_MODULE_PATH"], modules.display().to_string());
     assert_eq!(sourced["run-environment"]["LD_LIBRARY_PATH"], lib.as_str());
+    assert_eq!(sourced["run-environment"]["OUR_FONTS"], "/opt/fonts");
 
     let bundle = isolated(&p, "bundle", &gcc, &conan);
     sourced_by_the_user(bundle, &lib, &modules.display().to_string())

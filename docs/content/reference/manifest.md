@@ -332,7 +332,7 @@ Conan's `VirtualRunEnv` (and in Conan 1 `virtualenv`) write what the installed p
 
 Variables the scripts remove are not removed. fracht drops empty entries, and entries that an earlier one repeats, from `PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `DYLD_FALLBACK_LIBRARY_PATH` and `DYLD_FRAMEWORK_PATH`, because an empty entry means the current directory, and leaves out one of them that is left empty and was not set before; Conan 1 leaves such an entry when `LD_LIBRARY_PATH` was not set.
 
-Which variables the scripts set does not depend on the shell: `/bin/sh` sources them once in a known environment, with nothing but `PATH=/usr/bin:/bin`, to learn their names, and once in fracht's own environment for the values. So a shell that already sourced `conanrun.sh` gives the same variables, with the same values, as one that did not. Both happen in one start of `/bin/sh`, at most once per command, and only for a command that needs the variables.
+Which variables the scripts set does not depend on the shell: `/bin/sh` sources them once in a known environment, with nothing but `PATH=/usr/bin:/bin`, to learn their names, and once in fracht's own environment for the values. A list that the scripts put their entries in front of, such as `FONTCONFIG_PATH`, does not repeat them behind, where a shell that sourced the scripts before has them already. So a shell that already sourced `conanrun.sh` gives the same variables, with the same values, as one that did not. Both happen in one start of `/bin/sh`, at most once per command, and only for a command that needs the variables.
 
 Compilers, linkers, CMake and the archiver never get them. The tools of [`[[generate]]`](#generate) steps do, with the build environment; see the next section.
 

@@ -127,7 +127,9 @@ pub struct Applied {
 /// fracht's own environment, `own` before and after, so that a search path
 /// keeps the directories it had there behind those of the scripts. A
 /// variable that the scripts change only in fracht's own environment is
-/// among them as well.
+/// among them as well. A list that the scripts put their own entries in
+/// front of does not repeat them behind, where a shell that sourced the
+/// scripts before has them already.
 pub fn applied(known: (&[Variable], &[Variable]), own: (&[Variable], &[Variable])) -> Applied {
     let learnt = changes(known.0, known.1);
     let changed = changes(own.0, own.1);
@@ -136,16 +138,42 @@ pub fn applied(known: (&[Variable], &[Variable]), own: (&[Variable], &[Variable]
         own.1.iter().map(|(name, value)| (name.as_slice(), value.as_slice())).collect();
     let names: BTreeSet<&[u8]> =
         learnt.iter().chain(&changed).map(|(name, _)| name.as_slice()).collect();
+    let own_entries: BTreeMap<&[u8], &[u8]> =
+        learnt.iter().map(|(name, value)| (name.as_slice(), value.as_slice())).collect();
     let variables = names
         .into_iter()
         .filter_map(|name| {
-            let value = cleaned(name, after.get(name)?);
+            let mut value = cleaned(name, after.get(name)?);
+            if let Some(own) = own_entries.get(name) {
+                value = without_repeats_behind(own, value);
+            }
             let unset_and_empty =
                 value.is_empty() && is_search_path(name) && !before.contains(name);
             (!unset_and_empty).then(|| (name.to_vec(), value))
         })
         .collect();
     Applied { variables, known: learnt }
+}
+
+/// `value` without the entries of `own` in what follows `own` and a `:`,
+/// if `value` starts so: the entries the scripts put in front of a list
+/// that held them already. Empty entries stay.
+fn without_repeats_behind(own: &[u8], value: Vec<u8>) -> Vec<u8> {
+    let rest = value.strip_prefix(own).and_then(|rest| rest.strip_prefix(b":"));
+    let Some(rest) = rest.filter(|_| !own.is_empty()) else {
+        return value;
+    };
+    let mine: Vec<&[u8]> = own.split(|byte| *byte == b':').collect();
+    let kept: Vec<&[u8]> = rest
+        .split(|byte| *byte == b':')
+        .filter(|entry| entry.is_empty() || !mine.contains(entry))
+        .collect();
+    let mut result = own.to_vec();
+    if !kept.is_empty() {
+        result.push(b':');
+        result.extend(kept.join(&b':'));
+    }
+    result
 }
 
 /// Lists of directories in which an empty entry means the current
@@ -352,6 +380,34 @@ mod tests {
         let already = sourced(&shell);
         let again = applied((known.0, &known.1), (&already, &sourced(&already)));
         assert_eq!(again, fresh, "the scripts were sourced in the shell before");
+    }
+
+    #[test]
+    fn a_list_does_not_repeat_the_scripts_entries_behind_them() {
+        let own = |value: &str| without_repeats_behind(b"/c/a:/c/b", value.as_bytes().to_vec());
+        assert_eq!(own("/c/a:/c/b"), b"/c/a:/c/b");
+        assert_eq!(own("/c/a:/c/b:/c/a:/c/b"), b"/c/a:/c/b");
+        assert_eq!(own("/c/a:/c/b:/mine:/c/a"), b"/c/a:/c/b:/mine");
+        assert_eq!(own("/c/a:/c/b:"), b"/c/a:/c/b:", "an empty entry of the shell's stays");
+        assert_eq!(own("/c/a:/c/b::/x"), b"/c/a:/c/b::/x");
+        assert_eq!(own("/mine:/c/a:/c/b"), b"/mine:/c/a:/c/b", "not in front: left alone");
+        assert_eq!(own("/c/a:/c/bc"), b"/c/a:/c/bc");
+        assert_eq!(without_repeats_behind(b"", b":x".to_vec()), b":x");
+
+        let known_before = vec![variable("PATH", KNOWN_PATH)];
+        let font = |old: Option<&str>| {
+            let mut environment = vec![variable("PATH", "/usr/bin")];
+            let mut after = environment.clone();
+            let value = old.map_or("/c/fonts".to_owned(), |old| format!("/c/fonts:{old}"));
+            after.push(variable("FONTCONFIG_PATH", &value));
+            if let Some(old) = old {
+                environment.push(variable("FONTCONFIG_PATH", old));
+            }
+            let known_after = [known_before.clone(), vec![variable("FONTCONFIG_PATH", "/c/fonts")]];
+            applied((&known_before, &known_after.concat()), (&environment, &after)).variables
+        };
+        assert_eq!(font(None), font(Some("/c/fonts")), "sourced in the shell before");
+        assert_eq!(font(Some("/mine")), [variable("FONTCONFIG_PATH", "/c/fonts:/mine")]);
     }
 
     #[test]
