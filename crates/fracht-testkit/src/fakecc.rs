@@ -9,7 +9,9 @@
 //! compiler print the text, with `$SOURCE` replaced by the source's path, so
 //! that a test can give it the words of a real compiler. A line
 //! `// fakecc link error: <text>` goes into the object, and linking it fails
-//! with the text. A "linked" program is a copy of this executable,
+//! with the text. A line `// fakecc generator` goes into the object too, and
+//! a program linked from it is a fake generator, see [`Generator`], as is
+//! every other program in its directory. A "linked" program is a copy of this executable,
 //! which prints its name, arguments and directory when run, and fails if its name is
 //! in the comma-separated list of [`FAILING_PROGRAMS`] and aborts if it is
 //! in [`ABORTING_PROGRAMS`]. A compiler made with [`Identity::foreign`]
@@ -56,6 +58,7 @@ const LINK_ELF_FILE: &str = "link-elf";
 const ARCHIVER: &str = "ar";
 const STDERR: &str = "// fakecc stderr:";
 const LINK_ERROR: &str = "// fakecc link error:";
+const GENERATOR_MARK: &str = "// fakecc generator";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -516,6 +519,13 @@ fn link(args: &[String], output: &Path) -> Reply {
         return Reply::default();
     }
     bins::link_fakecc(&myself, output);
+    let objects = args.iter().filter(|arg| arg.ends_with(".o"));
+    let texts = objects.filter_map(|object| fs::read_to_string(object).ok());
+    if texts.into_iter().any(|text| text.lines().any(|line| line == GENERATOR_MARK))
+        && let (Some(dir), Some(name)) = (output.parent(), output.file_name())
+    {
+        generator::write_identity(dir, &name.to_string_lossy());
+    }
     Reply::default()
 }
 
@@ -621,6 +631,9 @@ fn compile(args: &[String], output: &Path) -> Reply {
         }
         if let Some(error) = line.trim_start().strip_prefix(LINK_ERROR) {
             object.push_str(&format!("{LINK_ERROR} {}\n", error.trim()));
+        }
+        if line.trim() == GENERATOR_MARK {
+            object.push_str(&format!("{GENERATOR_MARK}\n"));
         }
         let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
         let line = index + 1;
