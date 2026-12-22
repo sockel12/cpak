@@ -179,7 +179,10 @@ impl Step {
     /// True for a step that hands the work to another build system, which
     /// runs its own parallel jobs and reports in its own words.
     pub fn is_external(&self) -> bool {
-        matches!(self, Self::CMakeConfigure { .. } | Self::CMakeBuild { .. })
+        match self {
+            Self::CMakeConfigure { .. } | Self::CMakeBuild { .. } => true,
+            Self::Compile { .. } | Self::Archive | Self::Link | Self::Generate { .. } => false,
+        }
     }
 }
 

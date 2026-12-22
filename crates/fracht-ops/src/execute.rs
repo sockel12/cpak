@@ -371,18 +371,32 @@ fn perform(
 ) -> Result<Performed, Stop> {
     let command = &action.command;
     let program = command.program.as_os_str().as_encoded_bytes();
-    let generates = matches!(action.step, Step::Generate { .. });
+    let generates = match action.step {
+        Step::Generate { .. } => true,
+        Step::Compile { .. }
+        | Step::Archive
+        | Step::Link
+        | Step::CMakeConfigure { .. }
+        | Step::CMakeBuild { .. } => false,
+    };
     // A generator does not depend on the compiler, but on the environment it runs with.
     let salted = if generates { salt.tools.fingerprint.as_str() } else { salt.build };
     let parts = [salted.as_bytes(), program, command.cwd.as_os_str().as_encoded_bytes()];
     // Files that an action writes for its command belong to the command.
     let written = match &action.step {
         Step::CMakeConfigure { files, .. } => files.as_slice(),
-        _ => &[],
+        Step::Compile { .. }
+        | Step::Archive
+        | Step::Link
+        | Step::Generate { .. }
+        | Step::CMakeBuild { .. } => &[],
     };
     let written = written.iter().map(|file| file.contents.as_bytes());
     // So are the files a CMake build or a generator watches, so that an added one calls for a run.
-    let watches = generates || matches!(action.step, Step::CMakeBuild { .. });
+    let watches = match action.step {
+        Step::Generate { .. } | Step::CMakeBuild { .. } => true,
+        Step::Compile { .. } | Step::Archive | Step::Link | Step::CMakeConfigure { .. } => false,
+    };
     let watched: &[PathBuf] = if watches { &action.inputs } else { &[] };
     let watched = watched.iter().map(|path| path.as_os_str().as_encoded_bytes());
     let command_hash = fingerprint::command_hash(
@@ -396,7 +410,11 @@ fn perform(
 
     let outputs = match &action.step {
         Step::Generate { outputs, .. } => outputs.as_slice(),
-        _ => std::slice::from_ref(&action.output),
+        Step::Compile { .. }
+        | Step::Archive
+        | Step::Link
+        | Step::CMakeConfigure { .. }
+        | Step::CMakeBuild { .. } => std::slice::from_ref(&action.output),
     };
     let missing = || outputs.iter().find(|output| !output.exists());
     let recorded =
@@ -438,7 +456,7 @@ fn perform(
                 fsx::remove_file(output)?;
             }
         }
-        _ => {}
+        Step::Compile { .. } | Step::Link | Step::CMakeBuild { .. } => {}
     }
     // Only the inputs a step reports are compared with the start.
     let (started, _marker) = match action.headers {
@@ -451,7 +469,11 @@ fn perform(
     // The report still names the headers of the last run.
     let built = match &action.step {
         Step::Generate { built, .. } => built.as_slice(),
-        _ => &[],
+        Step::Compile { .. }
+        | Step::Archive
+        | Step::Link
+        | Step::CMakeConfigure { .. }
+        | Step::CMakeBuild { .. } => &[],
     };
     let snapshot = Snapshot::take(started, &action.inputs, &reported_inputs(action), built);
 
