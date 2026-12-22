@@ -68,6 +68,8 @@ $ fracht run
 Hello from app!
 ```
 
+A status line names a file relative to the directory the command was started in when the file lies below it, else relative to the top of the workspace, so `fracht run` prints `Running build/dev/app/bin/app` in `app/` as well.
+
 `geometry` is compiled twice here: once as the dependency of `app`, once as a member of its own. That is a [limitation]({{< relref "reference/limitations.md" >}}) for now. `Fracht.lock` and `build/` are at the top. The program is in `build/dev/app/bin/`, the dependencies of all members in `build/dev/deps/`.
 
 `fracht test` runs the tests of every member, one member after the other:

@@ -264,6 +264,13 @@ error: package `app` has [conan], but conan not found
   looked for `conan` in PATH; set CONAN to point to it
 ```
 
+In a workspace the message names the top, `the workspace in /home/me/shop has [conan], but conan not found`. With a `CONAN` that does not exist:
+
+```text
+error: package `app` has [conan], but CONAN is set to `/nonexistent`, which does not exist
+  set CONAN to a program that exists, or unset it to use the one in PATH
+```
+
 Another major version:
 
 ```text
@@ -311,12 +318,14 @@ A `conanfile.py` whose `layout()` moves the generated files below the output dir
 
 After an install that succeeded, fracht writes `build/conan/fracht-install.json` with the Conan program, its version, the command line, and a SHA-256 digest of each file Conan reads: the conanfile, the profile (both where Conan looks for it: relative to the package root, then in Conan's profiles directory; Conan's `default` profile when `profile` is not set), and `conan.lock` next to the conanfile. Each file that is not there is recorded as missing, so that one that appears counts as a change.
 
-The next command compares that record with what is there now, without starting Conan. If nothing changed, Conan does not run at all. If anything did, Conan runs again. A change of Conan itself, of its remotes, or of its cache is not seen; run [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}), which removes `build/conan/` with the rest of the build output.
+The next command compares that record with what is there now, without starting Conan. If nothing changed, Conan does not run at all, also when a file's modification time changed but not its contents. (`fracht doctor` does start `conan --version`, as it does for every tool it reports.) If anything did, Conan runs again. A change of Conan itself, of its remotes, or of its cache is not seen; run [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}), which removes `build/conan/` with the rest of the build output.
 
-With `--offline`, Conan is never started, because it may download. An install that is current is used; one that is out of date is an error:
+With `--offline`, Conan is never started, because it may download. An install that is current is used; one that is out of date is an error, and so is a build where Conan has installed nothing yet, after `fracht clean` for example:
 
 ```text
 error: what Conan installed in /home/me/app/build/conan is out of date, and --offline runs nothing that may download
+  run `fracht fetch`, or the command without --offline, where the network is available
+error: Conan has installed nothing in /home/me/app/build/conan yet, and --offline runs nothing that may download
   run `fracht fetch`, or the command without --offline, where the network is available
 ```
 
@@ -904,6 +913,21 @@ All packages run their steps, dependencies from a registry or git included; see 
 | A tool not in `PATH` | ``tool `moc` of [[generate]] `moc` in package `app` was not found`` |
 | A tool file that does not exist | ``tool of [[generate]] `moc` in package `app` was not found: /usr/lib/qt6/libexec/moc does not exist`` |
 | A variable the `.pc` file does not set | `` `tool` of [[generate]] `moc` in package `app` reads the variable `libexecdir` of /usr/lib/pkgconfig/Qt6Core.pc, which does not set it `` |
+
+A step that is up to date prints again what its tool printed when it last ran, under a `Fresh` line, as the warnings of a compile are; the tool does not run again:
+
+```text
+       Fresh app resources
+Detected locale "C" with character encoding "ANSI_X3.4-1968", which is not UTF-8.
+    Finished dev profile in 0.02s
+```
+
+A tool that is a file of the package and has no executable mode fails with advice:
+
+```text
+error: Generating app moc include/app/window.hpp failed (cannot run /home/me/app/tools/moc.sh: Permission denied (os error 13))
+  the file is not executable; run `chmod +x /home/me/app/tools/moc.sh`, and commit the change: git records a file's mode
+```
 
 A failing tool stops the build. fracht shows what the tool printed, a note with the command line and the directory, and an error that names the package, the step and the file:
 
