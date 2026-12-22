@@ -92,7 +92,7 @@ note: `fracht run` gives the programs variables that the bundle does not set:
 
 ## A Qt program and its plugins
 
-This is the pattern for a program that loads plugins, such as Qt's. It is not tested: Qt itself was not run for real with fracht.
+This is the pattern for a program that loads plugins, such as Qt's. It was run on Linux with a shared Qt 6 that Conan 2 installed and Qt's offscreen platform plugin, not with Conan 1.
 
 Qt finds its platform plugin through `QT_PLUGIN_PATH`, which the run environment of Conan sets for `fracht run`. The plugins are files that the program opens with `dlopen`, so fracht does not see them as libraries of the program. Copy them, and fracht bundles the libraries they need:
 
