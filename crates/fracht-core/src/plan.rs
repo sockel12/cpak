@@ -132,6 +132,10 @@ pub enum Step {
         dir: PathBuf,
         /// Every file it writes; the action's `output` is the first.
         outputs: Vec<PathBuf>,
+        /// The inputs that fracht built, the programs of `${bin:…}`, which
+        /// are compared by content: built again to the same bytes, they
+        /// leave the step's outputs valid.
+        built: Vec<PathBuf>,
     },
     /// Builds and installs what was configured.
     CMakeBuild {
@@ -594,11 +598,18 @@ impl Planner<'_> {
                     Some(input) => (format!("{label} {step} {input}"), format!("each/{input}")),
                     None => (format!("{label} {step}"), "once".to_owned()),
                 };
+                let built = generator.built_programs();
                 let mut inputs = vec![generator.program.clone()];
+                inputs
+                    .extend(built.iter().filter(|program| **program != generator.program).cloned());
                 inputs.extend(invocation.inputs);
                 let fingerprint = format!("{GENERATED_DIR}/{label}/{step}/{run}");
                 let action = self.push(Action {
-                    step: Step::Generate { dir: dir.clone(), outputs: invocation.outputs.clone() },
+                    step: Step::Generate {
+                        dir: dir.clone(),
+                        outputs: invocation.outputs.clone(),
+                        built,
+                    },
                     package: label.to_owned(),
                     subject,
                     command: CommandSpec {
@@ -1406,6 +1417,7 @@ mod tests {
                     format!("{out}/protoc/proto/m.pb.cc").into(),
                     format!("{out}/protoc/proto/m.pb.h").into()
                 ],
+                built: Vec::new(),
             }
         );
 

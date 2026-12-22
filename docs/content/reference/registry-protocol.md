@@ -55,13 +55,18 @@ The file holds one JSON object per line, one line per version, in any order. Bla
 | `vers` | SemVer 2.0 version. |
 | `cxx-std` | Optional. The oldest C++ standard the version needs of the packages that use it: `98`, `11`, `14`, `17`, `20`, `23` or `26`, or `gnu98` … `gnu26` as the package names it. Only the number counts when versions are chosen. Absent for a package without `cxx-std`, and for a library in C whose only C++ is its tests, its `main` or its programs. A version without it fits any standard. |
 | `deps` | Optional. Dependencies, each with `name`, `req` (a version requirement) and optionally `registry`, the configured name of another registry, `optional` (`true` if it is [optional]({{< relref "reference/manifest.md#optional-dependencies" >}})), `features` (the features asked of it) and `default-features` (`false` if its `default` is left off). Each of the last three is written only where it differs from its default: `false`, empty and `true`. Development dependencies are not listed. |
+| `build-deps` | Optional. The [`[build-dependencies]`]({{< relref "reference/manifest.md#build-dependencies" >}}), the packages whose programs the version's `[[generate]]` steps run, in the form of `deps`. Clients resolve them with the other packages, one version of each for the whole build. |
 | `features` | Optional. The package's [`[features]`]({{< relref "reference/manifest.md#features" >}}) table as written, such as `{"default":["tls"],"tls":["dep:openssl","curl/ssl"]}`. |
 | `sha256` | SHA-256 of the archive, 64 lowercase hexadecimal digits. |
 | `yanked` | Optional, default `false`. `true` hides the version from new resolutions. Lockfiles that name it keep working. |
-| `v` | Optional, default `1`. The format of the line. A line that uses `features`, `optional`, `features` of a dependency or `default-features` says `2`. A client reads `v` before anything else of the line and passes over lines of a format newer than it knows, as if the version were not published, rather than read them wrong; the rest of such a line may have any shape. `fracht publish` and `fracht yank` keep these lines as they are and do not publish a version that one of them has. A line of a format the client knows that it cannot read fails the whole file, so that no version goes missing unnoticed. |
+| `v` | Optional, default `1`. The format of the line. A line that uses `features`, `optional`, `features` of a dependency or `default-features` says `2`; a line with `build-deps` says `3`, so that a client that does not know them passes over the version rather than build it without its tools. A client reads `v` before anything else of the line and passes over lines of a format newer than it knows, as if the version were not published, rather than read them wrong; the rest of such a line may have any shape. `fracht publish` and `fracht yank` keep these lines as they are and do not publish a version that one of them has. A line of a format the client knows that it cannot read fails the whole file, so that no version goes missing unnoticed. |
 
 ```json
 {"name":"http","vers":"1.0.0","cxx-std":"17","deps":[{"name":"openssl","req":"^3","optional":true}],"features":{"tls":["dep:openssl"]},"sha256":"…","yanked":false,"v":2}
+```
+
+```json
+{"name":"greet","vers":"1.0.0","cxx-std":"11","build-deps":[{"name":"schemac","req":"^1.4"}],"sha256":"…","yanked":false,"v":3}
 ```
 
 Clients ignore unknown keys. A dependency without `registry` is looked up in the registry where the entry was found. A `registry` is a name, not an address, with the rules of package names; a line with any other `registry` is invalid. A client looks it up in its own `config.toml`, so publisher and users must use the same name for the same registry. A client that does not know the name stops and says which index line asks for it. `fracht publish` writes `registry` for every dependency that does not come from the registry it publishes to.

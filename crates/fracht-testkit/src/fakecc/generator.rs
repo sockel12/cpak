@@ -65,7 +65,7 @@ pub(crate) fn write_identity(dir: &Path, name: &str) {
 
 impl Generator {
     /// The fake generator `name` that something else put into `dir`.
-    pub(crate) fn at(dir: PathBuf, name: &str) -> Self {
+    pub fn at(dir: PathBuf, name: &str) -> Self {
         Self { dir, name: name.to_owned(), installs: 0.into() }
     }
 

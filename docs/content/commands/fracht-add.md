@@ -13,7 +13,7 @@ fracht add [OPTIONS] <PACKAGE>
 
 ## Description
 
-`fracht add` adds a dependency to `[dependencies]`, or to `[dev-dependencies]` with `--dev`, resolves the dependencies and writes `Fracht.lock`. If resolution fails, the manifest is restored.
+`fracht add` adds a dependency to `[dependencies]`, to `[dev-dependencies]` with `--dev`, or to [`[build-dependencies]`]({{< relref "reference/manifest.md#build-dependencies" >}}) with `--build`, resolves the dependencies and writes `Fracht.lock`. If resolution fails, the manifest is restored.
 
 If the dependency is already there, fracht says `Updated` and changes only the keys the command line names: `features`, `registry`, `optional` and `default-features` that it does not name stay, in the inline form and in a `[dependencies.<name>]` table. The file's comments, layout and line endings (LF or CRLF) are kept. A new `--path`, `--git`, `--url` or `--registry` replaces the old source.
 
@@ -32,6 +32,7 @@ In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht add` edits t
 | `<PACKAGE>` | Package to add, optionally with a requirement: fmt or fmt@10.2 |
 | `-C, --directory <DIR>` | Run as if started in this directory. |
 | `--dev` | Add to [dev-dependencies]: needed for the tests only. |
+| `--build` | Add to [build-dependencies]: a package whose programs [[generate]] steps run. Not with `--dev` or `--build`. |
 | `--registry <NAME>` | Take the package from this registry instead of the default one. |
 | `-v, --verbose` | Show the commands that are run. |
 | `--path <DIR>` | Take the package from a directory. |

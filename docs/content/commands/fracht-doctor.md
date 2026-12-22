@@ -35,11 +35,12 @@ system   boost-filesystem >=1.80: found boost_filesystem 1.86.0 at /opt/conan/bo
 system   png *: not usable; see Problems
 ```
 
-Each [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) step of the package gets a row with the program that runs. A tool that is not found is a problem, as for `fracht build`:
+Each [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) step of the package gets a row with the program that runs, or, for `${bin:…}`, the [build-dependency]({{< relref "reference/manifest.md#build-dependencies" >}}) that fracht builds it from. A tool that is not found is a problem, as for `fracht build`:
 
 ```text
 generate  moc: /usr/lib/qt6/libexec/moc
 generate  resources: not found; see Problems
+generate  schema: built from package `schemac`
 ```
 
 With [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), a row says whether what Conan installed is current; Conan's program and version are under Tools. doctor does not run Conan, and searches the `.pc` files of the last install first:

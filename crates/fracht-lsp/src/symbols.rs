@@ -94,7 +94,7 @@ pub fn links(kind: FileKind, text: &str) -> Vec<Link> {
     let mut links = Vec::new();
     match kind {
         FileKind::Manifest => {
-            for section in ["dependencies", "dev-dependencies"] {
+            for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
                 for (_, dependency) in entries(root, section) {
                     let Some(table) = dependency.get_ref().as_table() else { continue };
                     for (key, value) in table {

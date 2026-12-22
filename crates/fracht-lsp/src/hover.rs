@@ -63,7 +63,7 @@ fn about_dependency(
     name: &str,
     read: ReadPackage<'_>,
 ) -> Option<String> {
-    if section != "dependencies" && section != "dev-dependencies" {
+    if !["dependencies", "dev-dependencies", "build-dependencies"].contains(&section) {
         return None;
     }
     let root = text.parse::<toml::Table>().ok()?;

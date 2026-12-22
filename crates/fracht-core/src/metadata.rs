@@ -11,7 +11,7 @@ use crate::brand;
 use crate::c_std::CStd;
 use crate::cxx_std::CxxStandard;
 use crate::feature::{FeatureName, FeatureSet, Features};
-use crate::generate::{GENERATED_DIR, Generator};
+use crate::generate::{GENERATED_DIR, Generator, StepTool};
 use crate::layout::{self, Linked, Sources};
 use crate::libraries::{self, Decision, LibrariesTable, LibraryKind, Reason, Soversion};
 use crate::lockfile::Lockfile;
@@ -120,6 +120,9 @@ pub struct GenerateStep {
     /// The program found for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    /// The build-dependency that fracht builds it from, if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_from: Option<String>,
     /// Why it cannot run, if it cannot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -294,7 +297,7 @@ pub struct Input<'a> {
     pub system_dependencies: &'a [SystemDependency],
     pub run_environment: &'a [(String, String)],
     /// The steps, each with the program found for it or why none was.
-    pub generate: &'a [(Generator, Result<PathBuf, String>)],
+    pub generate: &'a [(Generator, Result<StepTool, String>)],
     /// The workspace the package is a member of, which it builds into.
     pub workspace: Option<&'a WorkspaceInput<'a>>,
     /// The system the build is for, which names shared libraries.
@@ -404,7 +407,14 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
                 Ok(GenerateStep {
                     name: generator.name.to_string(),
                     tool: generator.tool.to_string(),
-                    program: program.as_ref().ok().map(|path| text(path)).transpose()?,
+                    program: match program {
+                        Ok(StepTool::Found(path)) => Some(text(path)?),
+                        _ => None,
+                    },
+                    built_from: match program {
+                        Ok(StepTool::Built { package }) => Some(package.clone()),
+                        _ => None,
+                    },
                     problem: program.as_ref().err().cloned(),
                     directory: text(&dir)?,
                     outputs: outputs
@@ -425,7 +435,8 @@ fn dependencies(
     lockfile: Option<&Lockfile>,
     libraries: &BTreeMap<String, Decision>,
 ) -> Option<Vec<LockedDependency>> {
-    let mut direct = manifest.dependencies.iter().chain(&manifest.dev_dependencies).peekable();
+    let direct = manifest.dependencies.iter().chain(&manifest.dev_dependencies);
+    let mut direct = direct.chain(&manifest.build_dependencies).peekable();
     let Some(lockfile) = lockfile else {
         return direct.peek().is_none().then(Vec::new);
     };
@@ -455,7 +466,7 @@ fn dependencies(
 fn has_code(
     manifest: &Manifest,
     sources: &Sources,
-    generate: &[(Generator, Result<PathBuf, String>)],
+    generate: &[(Generator, Result<StepTool, String>)],
 ) -> bool {
     match manifest.build.system {
         BuildSystem::Cmake => !manifest.exports.libs.is_empty(),
@@ -829,7 +840,7 @@ mod tests {
             })
             .collect();
         let found = [
-            (generators[0].clone(), Ok(PathBuf::from("/usr/bin/moc"))),
+            (generators[0].clone(), Ok(StepTool::Found(PathBuf::from("/usr/bin/moc")))),
             (generators[1].clone(), Err("rcc was not found".to_owned())),
         ];
         let sources = Sources::default();

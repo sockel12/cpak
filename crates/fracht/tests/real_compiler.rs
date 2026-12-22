@@ -1177,3 +1177,63 @@ fn a_workspace_top_makes_a_member_shared_for_the_others() {
         .success()
         .stdout_has("counted 2");
 }
+
+#[test]
+fn a_generator_built_from_a_build_dependency_writes_a_header_the_program_uses() {
+    if machine::cxx().is_none() {
+        return;
+    }
+    let generator = "#include <fstream>\n#include <string>\n\
+                     int main(int argc, char** argv) {\n\
+                     \x20   if (argc != 4) return 2;\n\
+                     \x20   std::ifstream in(argv[1]);\n\
+                     \x20   std::string name;\n\
+                     \x20   std::getline(in, name);\n\
+                     \x20   std::ofstream out(argv[3]);\n\
+                     \x20   out << \"#pragma once\\ninline const char* \" << name << \"() { return \\\"\" << name << \" v1\\\"; }\\n\";\n\
+                     }\n";
+    let p = project()
+        .file("Fracht.toml", "[workspace]\nmembers = [\"app\", \"tools/schemac\"]\n")
+        .file(
+            "tools/schemac/Fracht.toml",
+            "[package]\nname = \"schemac\"\nversion = \"0.1.0\"\ncxx-std = \"98\"\n",
+        )
+        .file("tools/schemac/src/main.cpp", generator)
+        .file("tools/schemac/include/.keep", "")
+        .file("tools/schemac/tests/.keep", "")
+        .file(
+            "app/Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"98\"\n\n\
+             [build-dependencies]\nschemac = { path = \"../tools/schemac\" }\n\n\
+             [[generate]]\nname = \"schema\"\ntool = \"${bin:schemac}\"\nfor-each = \"schemas/*.schema\"\n\
+             args = [\"${input}\", \"-o\", \"${output}\"]\noutputs = [\"${stem}.hpp\"]\n",
+        )
+        .file("app/schemas/greeting.schema", "greeting\n")
+        .file(
+            "app/src/main.cpp",
+            "#include <iostream>\n#include \"greeting.hpp\"\nint main() { std::cout << greeting() << '\\n'; }\n",
+        )
+        .file("app/include/.keep", "")
+        .file("app/tests/.keep", "")
+        .build();
+    p.fracht("run -p app")
+        .assert()
+        .success()
+        .stderr_has("     Linking schemac")
+        .stderr_has("  Generating app schema schemas/greeting.schema")
+        .stdout_has("greeting v1");
+    p.fracht("build -p app")
+        .assert()
+        .success()
+        .stderr_lacks("Generating")
+        .stderr_lacks("Compiling");
+
+    p.write("tools/schemac/src/main.cpp", &generator.replace(" v1", " v2"));
+    p.fracht("run -p app")
+        .assert()
+        .success()
+        .stderr_has("   Compiling schemac src/main.cpp")
+        .stderr_has("  Generating app schema schemas/greeting.schema")
+        .stderr_has("   Compiling app src/main.cpp")
+        .stdout_has("greeting v2");
+}

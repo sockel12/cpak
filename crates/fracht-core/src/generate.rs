@@ -34,6 +34,32 @@ enum Piece {
         module: ModuleName,
         variable: String,
     },
+    Bin(BinRef),
+}
+
+/// `${bin:<package>}` or `${bin:<package>:<program>}`: a program that fracht
+/// builds from a build-dependency.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BinRef {
+    pub package: PackageName,
+    /// Written only for a program not named like the package.
+    pub program: Option<PackageName>,
+}
+
+impl BinRef {
+    /// The name of the program.
+    pub fn program(&self) -> &PackageName {
+        self.program.as_ref().unwrap_or(&self.package)
+    }
+}
+
+impl fmt::Display for BinRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.program {
+            Some(program) => write!(f, "${{bin:{}:{program}}}", self.package),
+            None => write!(f, "${{bin:{}}}", self.package),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,11 +73,12 @@ impl Field {
     fn known(self) -> &'static str {
         match self {
             Self::Tool => {
-                "the placeholders of `tool` are `${pkg-config:<module>:<variable>}` and `${package-dir}`"
+                "the placeholders of `tool` are `${pkg-config:<module>:<variable>}`, \
+                 `${bin:<package>}` and `${package-dir}`"
             }
             Self::Args => {
                 "the placeholders of `args` are `${input}`, `${stem}`, `${output}`, \
-                 `${output:<n>}`, `${output-dir}` and `${package-dir}`"
+                 `${output:<n>}`, `${output-dir}`, `${bin:<package>}` and `${package-dir}`"
             }
             Self::Outputs => "the placeholder of `outputs` is `${stem}`",
         }
@@ -86,6 +113,28 @@ fn placeholder(name: &str, field: Field, text: &str) -> Result<Piece, String> {
                 )
             })?;
             Some((Piece::Output(at - 1), field == Field::Args))
+        }
+        (None, Some(("bin", rest))) => {
+            let (package, program) = match rest.split_once(':') {
+                Some((package, program)) => (package, Some(program)),
+                None => (rest, None),
+            };
+            let invalid = |what: &str, problem: String| {
+                format!(
+                    "`${{{name}}}` in {text:?} names {what}: {problem}\n  \
+                     write `${{bin:<package>}}` for the program named like the package, \
+                     or `${{bin:<package>:<program>}}` for another one"
+                )
+            };
+            let package = package
+                .parse::<PackageName>()
+                .map_err(|problem| invalid("no package", problem.to_string()))?;
+            let program = program
+                .map(|program| program.parse::<PackageName>())
+                .transpose()
+                .map_err(|problem| invalid("no program", problem.to_string()))?;
+            // In `outputs` it is refused where the step's name is known.
+            Some((Piece::Bin(BinRef { package, program }), true))
         }
         (None, Some(("pkg-config", rest))) => {
             let (module, variable) = rest.split_once(':').ok_or_else(|| {
@@ -196,6 +245,8 @@ pub enum ToolKind<'a> {
     Program(&'a str),
     /// A path, relative to the package directory unless it is absolute.
     File,
+    /// A program that fracht builds from a build-dependency.
+    Built(&'a BinRef),
 }
 
 impl Tool {
@@ -204,6 +255,9 @@ impl Tool {
     }
 
     pub fn kind(&self) -> ToolKind<'_> {
+        if let [Piece::Bin(bin)] = self.0.pieces.as_slice() {
+            return ToolKind::Built(bin);
+        }
         let plain = self.0.pieces.iter().all(|piece| matches!(piece, Piece::Text(_)));
         if plain && !self.0.text.contains('/') {
             ToolKind::Program(&self.0.text)
@@ -214,7 +268,7 @@ impl Tool {
 
     /// The file of a tool that lies in the package, relative to its directory.
     pub fn in_package(&self) -> Option<String> {
-        if let ToolKind::Program(_) = self.kind() {
+        if let ToolKind::Program(_) | ToolKind::Built(_) = self.kind() {
             return None;
         }
         const DIR: &str = "\0";
@@ -222,7 +276,7 @@ impl Tool {
             .0
             .expand(|piece| match piece {
                 Piece::PackageDir => Ok(DIR.to_owned()),
-                Piece::PkgConfig { .. } => Err(()),
+                Piece::PkgConfig { .. } | Piece::Bin(_) => Err(()),
                 _ => Ok(String::new()),
             })
             .ok()?;
@@ -433,6 +487,32 @@ impl TryFrom<RawTable> for GenerateTable {
             }
             (None, Some(inputs)) => Form::Inputs(inputs),
         };
+        let bin_in_tool = tool.0.pieces.iter().any(|piece| matches!(piece, Piece::Bin(_)));
+        if bin_in_tool && !matches!(tool.kind(), ToolKind::Built(_)) {
+            let bin = tool.0.pieces.iter().find_map(|piece| match piece {
+                Piece::Bin(bin) => Some(bin.to_string()),
+                _ => None,
+            });
+            return Err(format!(
+                "`tool` of [[generate]] `{name}` is {:?}, but a program that fracht builds stands alone in `tool`\n  \
+                 write tool = \"{}\", and put what else the tool needs into `args`",
+                tool.0.text,
+                bin.unwrap_or_default()
+            ));
+        }
+        let bin_in_output = outputs.iter().find_map(|output| {
+            output.0.pieces.iter().find_map(|piece| match piece {
+                Piece::Bin(bin) => Some((bin.to_string(), output.0.text.clone())),
+                _ => None,
+            })
+        });
+        if let Some((bin, text)) = bin_in_output {
+            return Err(format!(
+                "`{bin}` in `outputs` of [[generate]] `{name}` stands for a program, \
+                 but {text:?} names a file the tool writes\n  \
+                 `${{bin:…}}` stands in `tool` and `args` only; name the output relative to the step's directory"
+            ));
+        }
         if outputs.is_empty() {
             return Err(format!(
                 "[[generate]] `{name}` lists no `outputs`\n  \
@@ -507,6 +587,129 @@ pub enum GenerateError {
         first: String,
         second: String,
     },
+    #[error(
+        "`{bin}` of [[generate]] `{step}` in package `{package}` names the program `{program}` of \
+         `{tool}` {version}, which has no such program\n  {advice}"
+    )]
+    NoSuchProgram {
+        step: PackageName,
+        package: PackageName,
+        bin: String,
+        program: PackageName,
+        tool: PackageName,
+        version: String,
+        advice: String,
+    },
+    #[error(
+        "`{bin}` of [[generate]] `{step}` in package `{package}` names `{tool}`, which was not built for this build\n  \
+         check that `{tool}` is under [build-dependencies] of package `{package}`"
+    )]
+    ToolNotBuilt { step: PackageName, package: PackageName, bin: String, tool: PackageName },
+}
+
+/// The programs that fracht built from a build-dependency, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuiltTool {
+    pub version: String,
+    pub programs: Vec<(String, PathBuf)>,
+}
+
+/// What runs as the tool of a `[[generate]]` step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepTool {
+    Found(PathBuf),
+    /// A program that fracht builds, from this build-dependency.
+    Built {
+        package: String,
+    },
+}
+
+/// Gives every `${bin:…}` of the steps of `units` the program that fracht
+/// built for it, from `built`, by package; a step whose `tool` is one runs it.
+pub fn assign_built(
+    units: &mut [crate::plan::Unit],
+    built: &BTreeMap<PackageName, BuiltTool>,
+) -> Result<(), GenerateError> {
+    for unit in units {
+        let Some(package) = unit.name.clone() else { continue };
+        for generator in &mut unit.generate {
+            let refs: Vec<BinRef> = generator.bin_refs().into_iter().cloned().collect();
+            for bin in refs {
+                let path = built_program(&bin, built)
+                    .map_err(|missing| missing.of(generator, &package))?;
+                if let ToolKind::Built(tool) = generator.tool.kind()
+                    && *tool == bin
+                {
+                    generator.program = path.clone();
+                }
+                generator.bins.insert(bin, path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Why a `${bin:…}` has no program, before the step is known.
+enum Missing {
+    Tool(BinRef),
+    Program { bin: BinRef, version: String, programs: Vec<String> },
+}
+
+impl Missing {
+    fn of(self, generator: &Generator, package: &PackageName) -> GenerateError {
+        let (step, package) = (generator.name.clone(), package.clone());
+        match self {
+            Self::Tool(bin) => GenerateError::ToolNotBuilt {
+                step,
+                package,
+                bin: bin.to_string(),
+                tool: bin.package,
+            },
+            Self::Program { bin, version, programs } => {
+                let advice = match programs.as_slice() {
+                    [] => format!(
+                        "`{}` has no program at all: a program is src/main.cpp, a file in src/bin/ \
+                         or a [[bin]] table; give it one, or name another build-dependency",
+                        bin.package
+                    ),
+                    _ => {
+                        let names: Vec<String> =
+                            programs.iter().map(|name| format!("`{name}`")).collect();
+                        let first = programs.first().cloned().unwrap_or_default();
+                        let fix = BinRef {
+                            package: bin.package.clone(),
+                            program: (first != bin.package.as_str())
+                                .then(|| first.parse().ok())
+                                .flatten(),
+                        };
+                        format!("its programs are {}; write `{fix}`", names.join(", "))
+                    }
+                };
+                GenerateError::NoSuchProgram {
+                    step,
+                    package,
+                    bin: bin.to_string(),
+                    program: bin.program().clone(),
+                    tool: bin.package.clone(),
+                    version,
+                    advice,
+                }
+            }
+        }
+    }
+}
+
+fn built_program(
+    bin: &BinRef,
+    built: &BTreeMap<PackageName, BuiltTool>,
+) -> Result<PathBuf, Missing> {
+    let tool = built.get(&bin.package).ok_or_else(|| Missing::Tool(bin.clone()))?;
+    let found = tool.programs.iter().find(|(name, _)| name == bin.program().as_str());
+    found.map(|(_, path)| path.clone()).ok_or_else(|| Missing::Program {
+        bin: bin.clone(),
+        version: tool.version.clone(),
+        programs: tool.programs.iter().map(|(name, _)| name.clone()).collect(),
+    })
 }
 
 /// One run of a step.
@@ -531,6 +734,8 @@ pub struct Generator {
     pub package_dir: PathBuf,
     pub args: Vec<Arg>,
     pub runs: Vec<Run>,
+    /// The programs of `${bin:…}`, once they are known.
+    pub bins: BTreeMap<BinRef, PathBuf>,
 }
 
 /// What one run of a step executes.
@@ -668,6 +873,17 @@ impl GenerateTable {
         }
     }
 
+    /// Every `${bin:…}` of the step, with the key it is in.
+    pub fn bins(&self) -> impl Iterator<Item = (&'static str, &BinRef)> {
+        let tool = self.tool.0.pieces.iter().map(|piece| ("tool", piece));
+        let args =
+            self.args.iter().flat_map(|arg| arg.0.pieces.iter().map(|piece| ("args", piece)));
+        tool.chain(args).filter_map(|(field, piece)| match piece {
+            Piece::Bin(bin) => Some((field, bin)),
+            _ => None,
+        })
+    }
+
     /// Whether the step needs `file`, relative to the package directory, to
     /// run: as a file it may read or as its tool.
     pub fn reads(&self, file: &str) -> bool {
@@ -704,7 +920,29 @@ impl Generator {
             package_dir: package_dir.to_owned(),
             args: table.args.clone(),
             runs,
+            bins: BTreeMap::new(),
         }
+    }
+
+    /// Every `${bin:…}` of the step, in `tool` and `args`, each once.
+    pub fn bin_refs(&self) -> Vec<&BinRef> {
+        let pieces =
+            self.tool.0.pieces.iter().chain(self.args.iter().flat_map(|arg| &arg.0.pieces));
+        let mut refs: Vec<&BinRef> = pieces
+            .filter_map(|piece| match piece {
+                Piece::Bin(bin) => Some(bin),
+                _ => None,
+            })
+            .collect();
+        refs.sort();
+        refs.dedup();
+        refs
+    }
+
+    /// The programs that fracht built for the step, which are compared by
+    /// content to tell whether the step runs again.
+    pub fn built_programs(&self) -> Vec<PathBuf> {
+        self.bins.values().cloned().collect()
     }
 
     /// The commands of the runs, for a package whose code is in `root`, with
@@ -731,6 +969,9 @@ impl Generator {
                                 }
                                 Piece::OutputDir => text(dir),
                                 Piece::PackageDir => text(&self.package_dir),
+                                Piece::Bin(bin) => {
+                                    self.bins.get(bin).map(|path| text(path)).unwrap_or_default()
+                                }
                                 Piece::Text(_) | Piece::PkgConfig { .. } => String::new(),
                             })
                         });
@@ -771,6 +1012,7 @@ pub fn sources(generators: &[Generator]) -> impl Iterator<Item = &String> + Clon
 mod tests {
     use super::*;
     use crate::manifest::testing::parse_with;
+    use crate::plan::Unit;
 
     fn table(text: &str) -> Result<GenerateTable, String> {
         let manifest = parse_with(&format!("[[generate]]\n{text}")).map_err(|e| e.to_string())?;
@@ -1036,6 +1278,64 @@ mod tests {
         assert_eq!(first.args, ["--cpp_out=/o", "proto/a/b.proto", "/o/proto/a/b.pb.h"]);
         let sources: Vec<&String> = generator.sources().collect();
         assert_eq!(sources, ["proto/a/b.pb.cc", "proto/c.pb.cc"]);
+    }
+
+    #[test]
+    fn a_program_that_fracht_builds_stands_alone_in_tool_and_writes_no_output_name() {
+        let deps = "[build-dependencies]\ngen = { path = \"../gen\" }\n";
+        let built = table(&format!("{}{deps}", with(&[("tool", "\"${bin:gen}\"")]))).unwrap();
+        let bin = BinRef { package: "gen".parse().unwrap(), program: None };
+        assert_eq!(built.tool.kind(), ToolKind::Built(&bin));
+        let error =
+            table(&format!("{}{deps}", with(&[("tool", "\"bin/${bin:gen}\"")]))).unwrap_err();
+        assert!(error.contains("stands alone in `tool`"), "{error}");
+        assert!(error.contains("tool = \"${bin:gen}\""), "{error}");
+        let outputs = with(&[("outputs", "[\"${bin:gen}.cpp\"]")]);
+        let error = table(&format!("{outputs}{deps}")).unwrap_err();
+        assert!(error.contains("`outputs`"), "{error}");
+    }
+
+    #[test]
+    fn the_programs_built_for_a_step_are_its_tool_and_its_arguments() {
+        let step = with(&[
+            ("tool", "\"${bin:gen}\""),
+            ("args", "[\"--plugin=${bin:gen:gen-x}\", \"${input}\"]"),
+        ]);
+        let deps = "[build-dependencies]\ngen = { path = \"../gen\" }\n";
+        let table = table(&format!("{step}{deps}")).unwrap();
+        let runs = table
+            .runs(&"app".parse().unwrap(), &files(&["a/s"]), |_| Ok::<_, GenerateError>(Vec::new()))
+            .unwrap();
+        let unit = |programs: &[&str]| {
+            let generator = Generator::new(&table, Path::new("/p"), runs.clone());
+            let unit = Unit {
+                name: Some("app".parse().unwrap()),
+                generate: vec![generator],
+                ..Unit::default()
+            };
+            let programs = programs
+                .iter()
+                .map(|name| ((*name).to_owned(), PathBuf::from(format!("/t/{name}"))));
+            let built = BuiltTool { version: "1.0.0".to_owned(), programs: programs.collect() };
+            (vec![unit], BTreeMap::from([("gen".parse().unwrap(), built)]))
+        };
+
+        let (mut units, built) = unit(&["gen", "gen-x"]);
+        assign_built(&mut units, &built).unwrap();
+        let generator = &units[0].generate[0];
+        assert_eq!(generator.program, Path::new("/t/gen"));
+        let invocation = &generator.invocations(Path::new("/p"), Path::new("/o"))[0];
+        assert_eq!(invocation.args, ["--plugin=/t/gen-x", "a/s"]);
+        assert_eq!(generator.built_programs(), [Path::new("/t/gen"), Path::new("/t/gen-x")]);
+
+        let (mut units, built) = unit(&["gen"]);
+        let error = assign_built(&mut units, &built).unwrap_err().to_string();
+        assert!(error.starts_with("`${bin:gen:gen-x}` of [[generate]] `g` in package `app` names the program `gen-x` of `gen` 1.0.0, which has no such program"), "{error}");
+        assert!(error.contains("its programs are `gen`; write `${bin:gen}`"), "{error}");
+
+        let (mut units, _) = unit(&[]);
+        let error = assign_built(&mut units, &BTreeMap::new()).unwrap_err().to_string();
+        assert!(error.contains("names `gen`, which was not built for this build"), "{error}");
     }
 
     #[test]

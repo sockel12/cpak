@@ -13,7 +13,7 @@ fracht remove [OPTIONS] <PACKAGE>
 
 ## Description
 
-`fracht remove` removes a dependency from whichever table holds it, then resolves again and updates `Fracht.lock`. It also removes the entries of [`[features]`]({{< relref "reference/manifest.md#features" >}}) that name the dependency, `dep:<name>` and `<name>/<feature>`, and says which features it changed; a feature left empty stays, as `name = []`.
+`fracht remove` removes a dependency from whichever of `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]` holds it, then resolves again and updates `Fracht.lock`. It also removes the entries of [`[features]`]({{< relref "reference/manifest.md#features" >}}) that name the dependency, `dep:<name>` and `<name>/<feature>`, and says which features it changed; a feature left empty stays, as `name = []`.
 
 In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht remove` edits the member it runs in, or the one `-p` names; `[workspace.dependencies]` stays as it is.
 

@@ -11,7 +11,7 @@ use crate::checksum::Sha256;
 use crate::conan::ConanTable;
 use crate::cxx_std::CxxStandard;
 use crate::feature::{FeatureEntry, Features, listed};
-use crate::generate::GenerateTable;
+use crate::generate::{BinRef, GenerateTable};
 use crate::layout;
 use crate::libraries::{LibrariesTable, LibraryKind};
 use crate::name::PackageName;
@@ -45,6 +45,9 @@ pub struct Manifest {
     pub dependencies: BTreeMap<PackageName, Dependency>,
     #[serde(default)]
     pub dev_dependencies: BTreeMap<PackageName, Dependency>,
+    /// Packages whose programs the `[[generate]]` steps run; never linked.
+    #[serde(default)]
+    pub build_dependencies: BTreeMap<PackageName, Dependency>,
     /// Libraries already on the machine, by pkg-config module.
     #[serde(default)]
     pub system_dependencies: BTreeMap<ModuleName, SystemDependency>,
@@ -161,6 +164,18 @@ pub enum ManifestError {
     )]
     OptionalDevDependency { name: PackageName },
     #[error(
+        "`{name}` under [build-dependencies] is optional, but only [dependencies] can be\n  \
+         a build-dependency is there for the [[generate]] steps, which run on every build; \
+         remove `optional = true`"
+    )]
+    OptionalBuildDependency { name: PackageName },
+    #[error(
+        "`{name}` under [build-dependencies] is the package itself\n  \
+         its steps run before it is compiled, so none of its programs can be a tool; \
+         move the tool into a package of its own and name that package instead"
+    )]
+    BuildDependsOnItself { name: PackageName },
+    #[error(
         "the feature `{feature}` under [features] lists `dep:{name}`, but `{name}` is not optional\n  \
          it is always on; add `optional = true` to it under [dependencies], or remove `dep:{name}`"
     )]
@@ -189,6 +204,14 @@ pub enum ManifestError {
          so that fracht finds it and checks its version"
     )]
     GenerateModuleNotDeclared { name: String, module: String },
+    #[error("{placeholder} in `{field}` of [[generate]] `{step}` names {found}\n  {advice}")]
+    GenerateBinUnknown {
+        step: String,
+        field: &'static str,
+        placeholder: String,
+        found: String,
+        advice: String,
+    },
     #[error("{0}")]
     Workspace(String),
 }
@@ -270,8 +293,73 @@ impl Manifest {
                     module: module.to_string(),
                 });
             }
+            for (field, bin) in step.bins() {
+                self.check_bin(&name, field, bin)?;
+            }
         }
         Ok(())
+    }
+
+    /// A `${bin:…}` must name a build-dependency of the package.
+    fn check_bin(
+        &self,
+        step: &str,
+        field: &'static str,
+        bin: &BinRef,
+    ) -> Result<(), ManifestError> {
+        let name = &bin.package;
+        if self.build_dependencies.contains_key(name) {
+            return Ok(());
+        }
+        let own = &self.package.name;
+        let in_table = |table: &str| {
+            format!("`{name}`, which is under [{table}], not under [build-dependencies]")
+        };
+        let (found, advice) = if name == own {
+            (
+                "the package itself".to_owned(),
+                "the steps run before the package is compiled, so none of its programs can be a tool; \
+                 move the tool into a package of its own and add that under [build-dependencies]"
+                    .to_owned(),
+            )
+        } else if self.dependencies.contains_key(name) || self.dev_dependencies.contains_key(name) {
+            let table = if self.dependencies.contains_key(name) {
+                "dependencies"
+            } else {
+                "dev-dependencies"
+            };
+            (
+                in_table(table),
+                format!(
+                    "a step runs the programs of build-dependencies only; \
+                     add `{name}` under [build-dependencies] too, with the same entry"
+                ),
+            )
+        } else if self.build_dependencies.is_empty() {
+            (
+                format!("`{name}`, but the package has no [build-dependencies]"),
+                format!(
+                    "add `{name}` under [build-dependencies], such as {name} = {{ path = \"../{name}\" }} \
+                     or {name} = \"1\""
+                ),
+            )
+        } else {
+            let known = listed(self.build_dependencies.keys().map(PackageName::as_str));
+            (
+                format!("`{name}`, which is not under [build-dependencies]"),
+                format!(
+                    "its build-dependencies are {known}; correct the name, \
+                     or add `{name}` under [build-dependencies]"
+                ),
+            )
+        };
+        Err(ManifestError::GenerateBinUnknown {
+            step: step.to_owned(),
+            field,
+            placeholder: format!("`{bin}`"),
+            found,
+            advice,
+        })
     }
 
     fn check_cfg_features(&self) -> Result<(), ManifestError> {
@@ -301,6 +389,13 @@ impl Manifest {
         if let Some((name, _)) = self.dev_dependencies.iter().find(|(_, dev)| dev.optional) {
             return Err(ManifestError::OptionalDevDependency { name: name.clone() });
         }
+        if let Some((name, _)) = self.build_dependencies.iter().find(|(_, build)| build.optional) {
+            return Err(ManifestError::OptionalBuildDependency { name: name.clone() });
+        }
+        if let Some(name) = self.build_dependencies.keys().find(|name| **name == self.package.name)
+        {
+            return Err(ManifestError::BuildDependsOnItself { name: name.clone() });
+        }
         for (feature, entry) in self.features.entries() {
             let Some(name) = entry.dependency() else { continue };
             match self.dependencies.get(name) {
@@ -309,6 +404,11 @@ impl Manifest {
                         format!(
                             "a feature cannot switch on anything of a dev-dependency; \
                              move `{name}` to [dependencies], or remove `{entry}`"
+                        )
+                    } else if self.build_dependencies.contains_key(name) {
+                        format!(
+                            "a feature cannot switch on anything of a build-dependency; \
+                             ask for its features under [build-dependencies], or remove `{entry}`"
                         )
                     } else if self.dependencies.is_empty() {
                         format!(
@@ -432,6 +532,70 @@ mod tests {
         assert!(manifest.uses_fixed_layout());
         assert_eq!(manifest.profile(ProfileKind::Dev).opt_level, OptLevel::O0);
         assert!(!manifest.profile(ProfileKind::Release).debug);
+    }
+
+    #[test]
+    fn build_dependencies_are_read_and_a_step_runs_their_programs() {
+        let manifest = parse_with(
+            "[build-dependencies]\nschemac = { path = \"../schemac\" }\ngen = \"1.4\"\n\
+             [[generate]]\nname = \"schema\"\ntool = \"${bin:schemac}\"\ninputs = [\"a.schema\"]\n\
+             args = [\"--plugin=${bin:gen:gen-x}\", \"a.schema\"]\noutputs = [\"a.hpp\"]\n",
+        )
+        .unwrap();
+        let names: Vec<&str> =
+            manifest.build_dependencies.keys().map(PackageName::as_str).collect();
+        assert_eq!(names, ["gen", "schemac"]);
+        let bins: Vec<String> =
+            manifest.generate[0].bins().map(|(field, bin)| format!("{field} {bin}")).collect();
+        assert_eq!(bins, ["tool ${bin:schemac}", "args ${bin:gen:gen-x}"]);
+    }
+
+    #[test]
+    fn a_build_dependency_is_neither_optional_nor_the_package_itself() {
+        let error =
+            parse_with("[build-dependencies]\ngen = { version = \"1\", optional = true }\n")
+                .unwrap_err();
+        assert!(matches!(error, ManifestError::OptionalBuildDependency { .. }), "{error}");
+        let error = parse_with("[build-dependencies]\nhello = { path = \".\" }\n").unwrap_err();
+        assert!(matches!(error, ManifestError::BuildDependsOnItself { .. }), "{error}");
+        let error =
+            parse_with("[features]\nfast = [\"gen/fast\"]\n[build-dependencies]\ngen = \"1\"\n")
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("ask for its features under [build-dependencies]"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_program_placeholder_names_a_build_dependency_of_the_package() {
+        let step = |tool: &str| {
+            format!(
+                "[[generate]]\nname = \"s\"\ntool = \"{tool}\"\ninputs = [\"a\"]\noutputs = [\"a.h\"]\n"
+            )
+        };
+        for (extra, expected) in [
+            (
+                step("${bin:hello}"),
+                "`${bin:hello}` in `tool` of [[generate]] `s` names the package itself\n  the steps run before",
+            ),
+            (
+                format!("[dependencies]\ngen = \"1\"\n{}", step("${bin:gen}")),
+                "names `gen`, which is under [dependencies], not under [build-dependencies]\n  \
+                 a step runs the programs of build-dependencies only",
+            ),
+            (
+                step("${bin:gen}"),
+                "names `gen`, but the package has no [build-dependencies]\n  add `gen` under [build-dependencies]",
+            ),
+            (
+                format!("[build-dependencies]\nother = \"1\"\n{}", step("${bin:gen}")),
+                "names `gen`, which is not under [build-dependencies]\n  its build-dependencies are `other`",
+            ),
+        ] {
+            let error = parse_with(&extra).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 
     #[test]

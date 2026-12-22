@@ -42,6 +42,7 @@ pub mod settings;
 pub mod size;
 pub mod target;
 pub mod template;
+pub mod tool_packages;
 pub mod toolchain;
 pub mod tools;
 pub mod version;

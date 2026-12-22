@@ -36,8 +36,11 @@ pub fn check_path_dependencies(manifest: &Path) -> Vec<Located> {
         return Vec::new();
     };
     let Ok(parsed) = Manifest::parse(&text) else { return Vec::new() };
-    let sections =
-        [("dependencies", &parsed.dependencies), ("dev-dependencies", &parsed.dev_dependencies)];
+    let sections = [
+        ("dependencies", &parsed.dependencies),
+        ("dev-dependencies", &parsed.dev_dependencies),
+        ("build-dependencies", &parsed.build_dependencies),
+    ];
     let mut found = Vec::new();
     for (section, dependencies) in sections {
         for (name, dependency) in dependencies {

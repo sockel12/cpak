@@ -25,7 +25,7 @@ pub const KEY: &str = "workspace";
 pub const INHERITABLE_FIELDS: [&str; 4] = ["version", "license", "cxx-std", "c-std"];
 /// What a member can add to a dependency it takes from `[workspace.dependencies]`.
 pub const DEPENDENCY_ADDITIONS: [&str; 2] = ["features", "optional"];
-const DEPENDENCY_TABLES: [&str; 2] = ["dependencies", "dev-dependencies"];
+const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 
 /// The tables that only the root manifest has a say in: of the workspace's
 /// top in a workspace, else of the package a command runs in. The same

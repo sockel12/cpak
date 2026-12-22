@@ -462,7 +462,8 @@ fn check_name(name: &PackageName, files: &[TemplateFile]) -> crate::Result<()> {
     let manifest = text.and_then(|text| Manifest::parse(text).ok());
     if let Some(manifest) = manifest
         && (manifest.dependencies.contains_key(name)
-            || manifest.dev_dependencies.contains_key(name))
+            || manifest.dev_dependencies.contains_key(name)
+            || manifest.build_dependencies.contains_key(name))
     {
         reason = Some(format!(
             "the package name `{name}` cannot be used: the template makes `{name}` a dependency, \

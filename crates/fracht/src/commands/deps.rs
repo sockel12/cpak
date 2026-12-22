@@ -4,7 +4,7 @@ use fracht_core::brand;
 use fracht_core::feature::{self, FeatureEntry, FeatureName, FeatureSet, Selection};
 use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{
-    self, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
+    self, BUILD_DEPENDENCIES, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
 };
 use fracht_core::name::{PackageName, RegistryName, package_id};
 use fracht_core::settings::DEFAULT_REGISTRY;
@@ -50,6 +50,9 @@ pub struct AddArgs {
     /// Add to [dev-dependencies]: needed for the tests only
     #[arg(long)]
     dev: bool,
+    /// Add to [build-dependencies]: a package whose programs [[generate]] steps run
+    #[arg(long, conflicts_with = "dev")]
+    build: bool,
     /// Take the package from this registry instead of the default one
     #[arg(long, value_name = "NAME")]
     registry: Option<RegistryName>,
@@ -81,7 +84,7 @@ pub struct AddArgs {
     #[arg(long)]
     no_default_features: bool,
     /// Switch the package on only through a feature, which is added with its name
-    #[arg(long, conflicts_with = "dev")]
+    #[arg(long, conflicts_with_all = ["dev", "build"])]
     optional: bool,
     /// The member of the workspace to add the dependency to
     #[arg(short = 'p', long = "package", value_name = "MEMBER")]
@@ -324,7 +327,11 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         optional: args.optional,
     };
     let dependency = dependency.with(&choices);
-    let table = if args.dev { DEV_DEPENDENCIES } else { DEPENDENCIES };
+    let table = match (args.dev, args.build) {
+        (true, _) => DEV_DEPENDENCIES,
+        (_, true) => BUILD_DEPENDENCIES,
+        _ => DEPENDENCIES,
+    };
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_to_string(&manifest_path)?;
     let addition = manifest_edit::add(&original, table, &name, &dependency)?;
@@ -503,7 +510,8 @@ fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> boo
 /// The packages that `fracht test` builds, each with its dependencies where it
 /// is first shown. A package shown again has `(*)` instead. A package's features are those
 /// of `fracht build`, followed by those of `fracht test` where they differ;
-/// a dependency that only the tests switch on is marked `[tests]`.
+/// a dependency that only the tests switch on is marked `[tests]`, a
+/// build-dependency `[build]`.
 fn render(graph: &Graph, libraries: &Libraries) -> String {
     fn names(features: &FeatureSet) -> String {
         if features.is_empty() {
@@ -569,7 +577,8 @@ fn render(graph: &Graph, libraries: &Libraries) -> String {
             .iter()
             .map(|&dependency| (dependency, if in_build(&dependency) { "" } else { " [tests]" }));
         let dev = node.dev_dependencies.iter().map(|&dependency| (dependency, " [dev]"));
-        let children: Vec<(usize, &str)> = dependencies.chain(dev).collect();
+        let tools = node.build_dependencies.iter().map(|&dependency| (dependency, " [build]"));
+        let children: Vec<(usize, &str)> = dependencies.chain(dev).chain(tools).collect();
         let shown = std::mem::replace(&mut out.seen[index], true);
         if shown && !children.is_empty() {
             out.repeated = true;

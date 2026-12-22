@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fracht_core::brand;
+use fracht_core::generate::{StepTool, ToolKind};
 use fracht_core::libraries::Decision;
 use fracht_core::lockfile::Lockfile;
 use fracht_core::manifest::ProfileKind;
@@ -143,6 +144,10 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         .generators
         .iter()
         .map(|generator| {
+            if let ToolKind::Built(bin) = generator.tool.kind() {
+                let package = bin.package.to_string();
+                return (generator.clone(), Ok(StepTool::Built { package }));
+            }
             let found = search.locate(&Asker {
                 step: &generator.name,
                 tool: &generator.tool,
@@ -150,7 +155,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
                 package_dir: &generator.package_dir,
                 system: &system,
             });
-            (generator.clone(), found.map_err(|error| error.to_string()))
+            (generator.clone(), found.map(StepTool::Found).map_err(|error| error.to_string()))
         })
         .collect();
     let metadata = metadata::describe(&Input {

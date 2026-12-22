@@ -427,7 +427,11 @@ fn perform(
         None => (SystemTime::now(), None),
     };
     // The dependency file still names the headers of the last run.
-    let snapshot = Snapshot::take(started, &action.inputs, &reported_inputs(action));
+    let built = match &action.step {
+        Step::Generate { built, .. } => built.as_slice(),
+        _ => &[],
+    };
+    let snapshot = Snapshot::take(started, &action.inputs, &reported_inputs(action), built);
 
     let failure = |output: String, reason: String| {
         let title = action.title();

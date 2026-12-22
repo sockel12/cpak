@@ -115,6 +115,16 @@ pub struct BuildSession {
     /// What the tools of `[[generate]]` steps get besides a build step's environment.
     tools: ToolEnvironment,
     jobs: usize,
+    /// The builds of the build-dependencies whose programs the steps run,
+    /// each after those it needs.
+    tool_builds: Vec<ToolSession>,
+}
+
+/// The build of a build-dependency, for the machine that builds.
+pub struct ToolSession {
+    pub session: BuildSession,
+    /// Whether the build needs it, rather than only the tests.
+    for_build: bool,
 }
 
 /// The environments that Conan generated for `[conan]` of the root
@@ -543,11 +553,21 @@ impl Builds {
             profile_kind,
             profile: &profile,
             homes: &no_homes,
+            beside: None,
         };
         let mut toolchains = Toolchains::new(&env);
         let homes = home_keys(&homes, &placing, &mut toolchains);
         let placing = Placing { homes: &homes, ..placing };
         let conan = Rc::new(ConanEnvironments::new(&scope));
+        // Tools run on the machine that builds: its compiler, which CXX, CC
+        // and AR do not name in a cross build, since there they name the target's.
+        let host_env = match &options.target {
+            Some(_) => Env { cxx: None, cc: None, ar: None, target: None, path: env.path.clone() },
+            None => env.clone(),
+        };
+        let mut host_toolchains = Toolchains::new(&host_env);
+        let host = options.target.is_some().then_some(&mut host_toolchains);
+        let mut compilers = Compilers { target: &mut toolchains, host };
         let sessions = graphs
             .into_iter()
             .map(|graph| {
@@ -555,8 +575,7 @@ impl Builds {
                     context,
                     graph,
                     &placing,
-                    &mut toolchains,
-                    &env,
+                    &mut compilers,
                     (&generated, Rc::clone(&conan)),
                     options,
                 )
@@ -613,6 +632,9 @@ impl Builds {
         let _lock = self.lock(context)?;
         self.write_compile_commands()?;
         for (build, plan) in self.sessions.iter().zip(plans) {
+            build.build_tools(context, plan)?;
+        }
+        for (build, plan) in self.sessions.iter().zip(plans) {
             build.execute(context, plan)?;
         }
         if let Some(build) = self.sessions.first() {
@@ -663,6 +685,26 @@ struct Placing<'a> {
     profile: &'a Profile,
     /// The key of each member, by its directory, as it is built on its own.
     homes: &'a BTreeMap<PathBuf, Option<Key>>,
+    /// For the build of a tool: where the build of the root of the command
+    /// has each package, with its key, if that build is for the same machine
+    /// and in no workspace.
+    beside: Option<&'a BTreeMap<PackageName, (PathBuf, Key)>>,
+}
+
+/// The compilers of a command: for the target, and for the machine that
+/// builds where that is another.
+struct Compilers<'t, 'e> {
+    target: &'t mut Toolchains<'e>,
+    host: Option<&'t mut Toolchains<'e>>,
+}
+
+impl<'e> Compilers<'_, 'e> {
+    fn host(&mut self) -> &mut Toolchains<'e> {
+        match &mut self.host {
+            Some(host) => host,
+            None => self.target,
+        }
+    }
 }
 
 /// The units of a graph, with their directories, apart from those of the
@@ -678,11 +720,16 @@ struct Laid {
 }
 
 impl Placing<'_> {
-    fn lay_out(&self, graph: &Graph, toolchain: &Toolchain) -> crate::Result<Laid> {
+    fn lay_out(&self, graph: &Graph, toolchain: &Toolchain, tool: bool) -> crate::Result<Laid> {
         let identity = toolchain.identity();
         let configuration = self.profile.fingerprint();
-        let (out_dir, shared_dir) =
-            self.scope.out_dirs(graph.root(), self.target, self.profile_kind);
+        let (out_dir, shared_dir) = if tool {
+            // Placed with the others below; until then, where its key leads.
+            let shared = layout::out_dir(&self.scope.dir, None, self.profile_kind);
+            (shared.join(plan::DEPENDENCIES_DIR), shared)
+        } else {
+            self.scope.out_dirs(graph.root(), self.target, self.profile_kind)
+        };
         // The identity names the target and the compiler, so a dependency's
         // directory also stands for the target tables that applied to it.
         let target = toolchain.target.target();
@@ -702,8 +749,10 @@ impl Placing<'_> {
 
     /// In a workspace, gives the units of the other members, and those of
     /// the other packages whose source can change, their directories, which
-    /// depend on what each is built as. Returns the key of the root.
-    fn place_members(&self, graph: &Graph, laid: &mut Laid) -> Option<Key> {
+    /// depend on what each is built as. In the build of a tool, every unit
+    /// whose source can change, the tool's included, gets one so. Returns
+    /// the key of each unit.
+    fn place_members(&self, graph: &Graph, laid: &mut Laid, tool: bool) -> Vec<Key> {
         let test_dir = laid.out_dir.join(layout::TEST_VARIANT_DIR);
         let places: Vec<Option<placement::Place>> = laid
             .units
@@ -713,28 +762,40 @@ impl Placing<'_> {
             .map(|(&node, unit)| {
                 let package = &graph.nodes.get(node)?.package;
                 let fixed = unit.out_dir.as_ref().is_some_and(|dir| *dir != test_dir);
-                if node == 0 || fixed || self.scope.workspace.is_none() {
+                if fixed || (!tool && (node == 0 || self.scope.workspace.is_none())) {
                     return None;
                 }
-                let Some(member) = self.scope.members.iter().find(|m| m.root == package.root)
-                else {
-                    let package = &package.manifest.package;
-                    let deps_dir = laid.shared_dir.join(plan::DEPENDENCIES_DIR);
-                    let id = package_id(&package.name, &package.version);
-                    return Some(placement::Place::Shared { deps_dir, id });
-                };
-                let name = &member.manifest.package.name;
-                let dir =
-                    layout::member_out_dir(&self.scope.dir, self.target, self.profile_kind, name);
-                let key = self.homes.get(&member.root).cloned().flatten();
-                Some(placement::Place::Member(placement::Home { dir, key }))
+                let name = &package.manifest.package.name;
+                let deps_dir = laid.shared_dir.join(plan::DEPENDENCIES_DIR);
+                let id = package_id(name, &package.manifest.package.version);
+                let member = self.scope.members.iter().find(|m| m.root == package.root);
+                if let (Some(member), Some(_)) = (member, &self.scope.workspace) {
+                    let name = &member.manifest.package.name;
+                    let target = if tool { None } else { self.target };
+                    let dir =
+                        layout::member_out_dir(&self.scope.dir, target, self.profile_kind, name);
+                    let key = self.homes.get(&member.root).cloned().flatten();
+                    return Some(placement::Place::Member(placement::Home { dir, key }));
+                }
+                // The tool itself keeps a directory of its own for its programs.
+                let beside = self.beside.filter(|_| node != 0).and_then(|beside| beside.get(name));
+                Some(match beside {
+                    Some((dir, key)) => {
+                        let home = placement::Home { dir: dir.clone(), key: Some(key.clone()) };
+                        placement::Place::Beside { home, deps_dir, id }
+                    }
+                    None => placement::Place::Shared { deps_dir, id },
+                })
             })
             .collect();
         let units = &mut laid.units.units;
         let pic = plan::position_independent(units);
         let common = format!("{}\0{}\0pic={pic}", laid.identity, self.profile.fingerprint());
         let keys = placement::place(units, &laid.units.described, &common, &laid.out_dir, &places);
-        keys.into_iter().next()
+        if tool && let Some(dir) = units.first().and_then(|unit| unit.out_dir.clone()) {
+            laid.out_dir = dir;
+        }
+        keys
     }
 }
 
@@ -773,28 +834,73 @@ fn home_keys(
 fn home_key(graph: &Graph, placing: &Placing<'_>, toolchains: &mut Toolchains<'_>) -> Option<Key> {
     let level = graph.root().manifest.package.cxx_std.map(|std| std.level);
     let (toolchain, _) = toolchains.for_level(level).ok()?;
-    let mut laid = placing.lay_out(graph, &toolchain).ok()?;
+    let mut laid = placing.lay_out(graph, &toolchain, false).ok()?;
     laid.libraries.mark(graph, &mut laid.units.units);
-    placing.place_members(graph, &mut laid)
+    placing.place_members(graph, &mut laid, false).into_iter().next()
 }
 
 impl BuildSession {
+    /// The build of `graph`, with the builds of the tools its steps run.
     fn new(
+        context: &Context,
+        mut graph: Graph,
+        placing: &Placing<'_>,
+        compilers: &mut Compilers<'_, '_>,
+        (generated, conan): (&[PathBuf], Rc<ConanEnvironments>),
+        options: &BuildOptions,
+    ) -> crate::Result<Self> {
+        let tool_graphs = std::mem::take(&mut graph.tools);
+        let shared = (generated, Rc::clone(&conan));
+        let (mut session, keys) =
+            Self::lay_down(context, graph, placing, compilers.target, shared, options, false)?;
+        // Outside a workspace a path dependency that a tool shares with the
+        // build has its directory there, which the tool's build reuses where
+        // it builds the package alike.
+        let beside = (placing.scope.workspace.is_none() && options.target.is_none())
+            .then(|| session.directories(&keys));
+        let tool_placing = Placing { target: None, beside: beside.as_ref(), ..*placing };
+        let mut built = BTreeMap::new();
+        let mut tool_builds = Vec::new();
+        for tool in tool_graphs {
+            let shared = (generated, Rc::clone(&conan));
+            let host = compilers.host();
+            let (mut build, _) =
+                Self::lay_down(context, tool.graph, &tool_placing, host, shared, options, true)?;
+            generate::assign_built(&mut build.units, &built)?;
+            let package = &build.root().manifest.package;
+            let programs = build.plan(false).programs;
+            let programs = programs.into_iter().map(|program| (program.name, program.path));
+            let made = generate::BuiltTool {
+                version: package.version.to_string(),
+                programs: programs.collect(),
+            };
+            built.insert(package.name.clone(), made);
+            tool_builds.push(ToolSession { session: build, for_build: tool.for_build });
+        }
+        generate::assign_built(&mut session.units, &built)?;
+        session.tool_builds = tool_builds;
+        Ok(session)
+    }
+
+    /// The build of `graph` alone, with the key of each of its units; with
+    /// `tool`, as a tool for the machine that builds.
+    fn lay_down(
         context: &Context,
         graph: Graph,
         placing: &Placing<'_>,
         toolchains: &mut Toolchains<'_>,
-        env: &Env,
         (generated, conan): (&[PathBuf], Rc<ConanEnvironments>),
         options: &BuildOptions,
-    ) -> crate::Result<Self> {
+        tool: bool,
+    ) -> crate::Result<(Self, Vec<Key>)> {
+        let env = toolchains.env;
         let manifest = &graph.root().manifest;
         let level = manifest.package.cxx_std.map(|std| std.level);
         let (mut toolchain, missing_cxx) = toolchains.for_level(level)?;
         let (profile_kind, profile) = (placing.profile_kind, placing.profile.clone());
         let target = toolchain.target.target();
         profile.check_target(&target, profile_kind)?;
-        let mut laid = placing.lay_out(&graph, &toolchain)?;
+        let mut laid = placing.lay_out(&graph, &toolchain, tool)?;
         let test_root = laid.units.test_root;
         let triple = toolchain.target.as_str().to_owned();
         let kind = (&profile, profile_kind);
@@ -810,7 +916,7 @@ impl BuildSession {
         let without_install = false;
         let mut search = ToolSearch { finder: &mut finder, path: path.as_deref(), without_install };
         generators::locate_tools(&mut search, units)?;
-        placing.place_members(&graph, &mut laid);
+        let keys = placing.place_members(&graph, &mut laid, tool);
         let out_dir = laid.out_dir;
         let units = laid.units.units;
         language::check(&units, 0)?;
@@ -824,8 +930,8 @@ impl BuildSession {
         let cmake = find_cmake(&graph, env)?;
         let cpus = || std::thread::available_parallelism().ok().map(usize::from);
         let jobs = options.jobs.or_else(cpus).unwrap_or(1).max(1);
-        let target = options.target.clone();
-        Ok(Self {
+        let target = if tool { None } else { options.target.clone() };
+        let session = Self {
             graph,
             toolchain,
             units,
@@ -838,7 +944,35 @@ impl BuildSession {
             conan,
             tools,
             jobs,
-        })
+            tool_builds: Vec::new(),
+        };
+        Ok((session, keys))
+    }
+
+    /// Where the build has each package it builds, with the key it builds it as.
+    fn directories(&self, keys: &[Key]) -> BTreeMap<PackageName, (PathBuf, Key)> {
+        let mut directories = BTreeMap::new();
+        for (unit, key) in self.units.iter().zip(keys) {
+            let Some(name) = &unit.name else { continue };
+            let dir = unit.out_dir.clone().unwrap_or_else(|| self.out_dir.clone());
+            directories.entry(name.clone()).or_insert((dir, key.clone()));
+        }
+        directories
+    }
+
+    /// The builds of the tools whose programs the steps run, in the order
+    /// they are built; without `tests`, only those the build needs.
+    pub fn tool_builds(&self, tests: bool) -> impl Iterator<Item = &BuildSession> {
+        let needed = self.tool_builds.iter().filter(move |tool| tests || tool.for_build);
+        needed.map(|tool| &tool.session)
+    }
+
+    /// Builds the tools that the steps of `plan` run; the caller holds the lock.
+    pub fn build_tools(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
+        for tool in self.tool_builds(!plan.tests.is_empty()) {
+            tool.execute(context, &tool.plan(false))?;
+        }
+        Ok(())
     }
 
     pub fn root(&self) -> &Package {
@@ -940,6 +1074,9 @@ impl BuildSession {
     /// so that clangd and clang-tidy find the files they write.
     pub fn generate(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
         let alone = generate::only_generation(plan);
+        if !alone.actions.is_empty() {
+            self.build_tools(context, plan)?;
+        }
         if alone.actions.is_empty() {
             generators::remove_stale(plan, &self.generated_dirs())?;
             return Ok(());
