@@ -11,6 +11,7 @@ use fracht_core::doctor::{
 };
 use fracht_core::environment;
 use fracht_core::environment::ToolEnvironment;
+use fracht_core::generate::{StepTool, ToolKind};
 use fracht_core::target::{CfgFacts, CompilerKind, TargetName};
 use fracht_core::tools::{self as tool, Tool};
 
@@ -186,6 +187,10 @@ fn package(
             .generators
             .iter()
             .map(|generator| {
+                if let ToolKind::Built(bin) = generator.tool.kind() {
+                    let package = bin.package.to_string();
+                    return (generator.name.to_string(), Ok(StepTool::Built { package }));
+                }
                 let found = search.locate(&Asker {
                     step: &generator.name,
                     tool: &generator.tool,
@@ -193,7 +198,8 @@ fn package(
                     package_dir: &generator.package_dir,
                     system: &manifest.system_dependencies,
                 });
-                (generator.name.to_string(), found.map_err(|error| error.to_string()))
+                let found = found.map(StepTool::Found).map_err(|error| error.to_string());
+                (generator.name.to_string(), found)
             })
             .collect();
         let requirement = |(program, versions): (String, _)| {

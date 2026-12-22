@@ -25,6 +25,7 @@ fn written(original: &str, document: &DocumentMut) -> String {
 
 pub const DEPENDENCIES: &str = "dependencies";
 pub const DEV_DEPENDENCIES: &str = "dev-dependencies";
+pub const BUILD_DEPENDENCIES: &str = "build-dependencies";
 
 /// A dependency as it is written into a manifest. Keys keep their order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -295,7 +296,7 @@ pub struct Removal {
 pub fn remove(manifest: &str, name: &PackageName) -> Result<Removal, EditError> {
     let mut document: DocumentMut = manifest.parse()?;
     let mut removed = false;
-    for table in [DEPENDENCIES, DEV_DEPENDENCIES] {
+    for table in [DEPENDENCIES, DEV_DEPENDENCIES, BUILD_DEPENDENCIES] {
         if let Some(item) = document.get_mut(table) {
             removed |= table_like(item, table)?.remove(name.as_str()).is_some();
         }

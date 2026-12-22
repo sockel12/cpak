@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::brand;
 use crate::c_std::{CStd, CYear};
 use crate::cxx_std::{CxxStandard, CxxStd};
+use crate::generate::StepTool;
 use crate::pkg_config::{Found, ModuleName};
 use crate::target::{CompilerKind, Os};
 use crate::toolchain::{CompilerId, Toolchain, Vendor};
@@ -103,7 +104,7 @@ pub struct Package {
     pub conan: Option<(String, Result<Installed, String>)>,
     /// The name of each `[[generate]]` step with the program found for its tool,
     /// or the message that says why none was.
-    pub generate: Vec<(String, Result<PathBuf, String>)>,
+    pub generate: Vec<(String, Result<StepTool, String>)>,
 }
 
 /// What Conan installed for `[conan]`.
@@ -514,7 +515,8 @@ fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<Strin
     }
     for (name, found) in &package.generate {
         let finding = match found {
-            Ok(program) => program.display().to_string(),
+            Ok(StepTool::Found(program)) => program.display().to_string(),
+            Ok(StepTool::Built { package }) => format!("built from package `{package}`"),
             Err(_) => "not found; see Problems".to_owned(),
         };
         rows.push(row(["generate", &format!("{name}: {finding}")]));
@@ -772,13 +774,15 @@ Problems
         let missing = "tool `rcc` of [[generate]] `resources` in package `app` was not found\n  looked for it …";
         let mut package = package(CxxStd::Cxx98, Vec::new());
         package.generate = vec![
-            ("moc".to_owned(), Ok("/opt/qt/libexec/moc".into())),
+            ("moc".to_owned(), Ok(StepTool::Found("/opt/qt/libexec/moc".into()))),
             ("resources".to_owned(), Err(missing.to_owned())),
+            ("schema".to_owned(), Ok(StepTool::Built { package: "schemac".to_owned() })),
         ];
         let report = Report { package: Some(Ok(package)), ..report() };
         let expected = "
   generate  moc: /opt/qt/libexec/moc
   generate  resources: not found; see Problems
+  generate  schema: built from package `schemac`
 
 Problems
   tool `rcc` of [[generate]] `resources` in package `app` was not found
