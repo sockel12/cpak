@@ -677,7 +677,7 @@ mod tests {
 
         let result = execute(
             &plan,
-            &Options { jobs: 1, salt: "", tools: &ToolEnvironment::default() },
+            &Options { jobs: 1, salts: unsalted(1, &ToolEnvironment::default()) },
             &Quiet,
         );
 
