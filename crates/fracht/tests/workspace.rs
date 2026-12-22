@@ -357,6 +357,43 @@ fn status_lines_name_files_relative_to_the_directory_or_the_top() {
 }
 
 #[test]
+fn what_a_member_printed_is_repeated_once_per_command() {
+    let (p, _registry) = shop();
+    let core = format!(
+        "{CORE}\n[[generate]]\nname = \"gen\"\ntool = \"gen\"\nfor-each = \"data/*.txt\"\n\
+         args = [\"${{input}}\", \"-o\", \"${{output}}\"]\noutputs = [\"${{stem}}.hpp\"]\n"
+    );
+    p.write("libs/core/Fracht.toml", &core);
+    p.write("libs/core/data/a.txt", "// fakegen prints: gen ran for a\n");
+    p.write("libs/core/src/core.cpp", "#warning from core\nint core() { return 1; }\n");
+    let gcc = gcc(&p);
+    let generator = p.install_generator(fakecc::generator("gen"));
+    let count = |command: &str, text: &str| {
+        let done = p.fracht(command).toolchain(&gcc).generators(&[&generator]).assert().success();
+        let stderr = done.stderr().to_string();
+        (stderr.matches(text).count(), stderr)
+    };
+    for command in ["build", "build", "build", "build -p app", "test", "test"] {
+        for text in ["gen ran for a", "from core", "Fresh core gen"] {
+            let (found, stderr) = count(command, text);
+            assert!(found <= 1, "{command}: `{text}` {found} times: {stderr}");
+        }
+    }
+    let (found, stderr) = count("build", "gen ran for a");
+    assert_eq!(found, 1, "{stderr}");
+    let (found, stderr) = count("build", "from core");
+    assert_eq!(found, 1, "{stderr}");
+
+    let json = p.fracht("build --message-format json").toolchain(&gcc).generators(&[&generator]);
+    let done = json.assert().success();
+    let lines = done.json_lines(true);
+    let warnings = lines.iter().filter(|line| line["reason"] == "compiler-message").count();
+    assert_eq!(warnings, 1, "{lines:?}");
+    let printed = lines.iter().filter(|line| line.to_string().contains("gen ran for a")).count();
+    assert_eq!(printed, 1, "{lines:?}");
+}
+
+#[test]
 fn metadata_names_the_workspace() {
     let (p, _registry) = shop();
     let top = p.fracht("metadata").assert().success().stdout_json();
