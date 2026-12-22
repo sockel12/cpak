@@ -187,6 +187,7 @@ impl Http {
             move |error: ureq::Error| transport_error(url, &error, self.ca_bundle.as_deref())
         };
         let mut current = url.to_owned();
+        let (mut method, mut body, mut headers) = (method, body, headers);
         for _ in 0..=MAX_REDIRECTS {
             let mut request = ureq::http::Request::builder().method(method).uri(&current);
             // Credentials belong to the host they were issued for and follow
@@ -210,6 +211,11 @@ impl Http {
             let etag = header("etag").map(str::to_owned);
             if let (301 | 302 | 303 | 307 | 308, Some(location)) = (status, location) {
                 current = resolve(&current, location);
+                // 303 See Other points to a result to be fetched, not to
+                // where the body belongs: it is followed with a GET alone.
+                if status == 303 && method != "HEAD" {
+                    (method, body, headers) = ("GET", None, &[]);
+                }
                 continue;
             }
             let body = response
