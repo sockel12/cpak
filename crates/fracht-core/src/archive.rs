@@ -28,15 +28,20 @@ pub enum Limit {
     /// 512 MiB for a package archive from a registry, which holds one package's sources.
     Package,
     /// 4 GiB for an archive whose `sha256` the user wrote down: upstream
-    /// sources such as Boost's are larger than any package.
+    /// sources such as Boost's are larger than any package. 1 GiB where
+    /// addresses have 32 bits: what is unpacked is held in memory, beside
+    /// the archive, and more would not fit.
     Pinned,
 }
+
+/// The limit of [`Limit::Pinned`] in GiB.
+const PINNED_GIB: u64 = if usize::BITS < 64 { 1 } else { 4 };
 
 impl Limit {
     pub fn bytes(self) -> u64 {
         match self {
             Self::Package => 512 * 1024 * 1024,
-            Self::Pinned => 4 * 1024 * 1024 * 1024,
+            Self::Pinned => PINNED_GIB * 1024 * 1024 * 1024,
         }
     }
 
@@ -61,8 +66,8 @@ impl Limit {
 impl fmt::Display for Limit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let size = match self {
-            Self::Package => "512 MiB",
-            Self::Pinned => "4 GiB",
+            Self::Package => "512 MiB".to_owned(),
+            Self::Pinned => format!("{PINNED_GIB} GiB"),
         };
         write!(f, "{size}, the limit for {}", self.kind())
     }
@@ -95,6 +100,12 @@ pub enum ArchiveError {
     CaseConflict(String, String),
     #[error("the archive unpacks to more than {0}")]
     TooLarge(Limit),
+    #[error(
+        "there is not enough memory to unpack `{0}` of the archive\n  \
+         fracht holds what an archive unpacks to in memory; free memory, or fetch it on a \
+         machine with more"
+    )]
+    NoMemory(String),
     #[error("the archive has more than {} entries, the limit for {}", .0.entries(), .0.kind())]
     TooManyEntries(Limit),
     #[error("the archive has no {} at its top level", brand::MANIFEST_FILE)]
@@ -201,8 +212,7 @@ fn read_entries(tar: impl Read, links: Links, limit: Limit) -> Result<Vec<Entry>
         }
         unpacked_bytes = add(unpacked_bytes, file.size(), limit)?;
         let executable = file.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
-        let mut contents = Vec::new();
-        file.read_to_end(&mut contents)?;
+        let contents = read_all(&mut file, &path)?;
         entries.push(Entry { path, contents, executable });
     }
     let files: HashMap<&str, usize> =
@@ -212,12 +222,34 @@ fn read_entries(tar: impl Read, links: Links, limit: Limit) -> Result<Vec<Entry>
         if let Some(&at) = files.get(target.as_str()) {
             let original = &entries[at];
             unpacked_bytes = add(unpacked_bytes, original.contents.len() as u64, limit)?;
-            copies.push(Entry { path, ..original.clone() });
+            let mut contents = Vec::new();
+            contents
+                .try_reserve_exact(original.contents.len())
+                .map_err(|_| ArchiveError::NoMemory(path.clone()))?;
+            contents.extend_from_slice(&original.contents);
+            copies.push(Entry { path, contents, executable: original.executable });
         }
     }
     entries.extend(copies);
     check_names(&entries)?;
     Ok(entries)
+}
+
+/// Reads a file of the archive with an allocation that fails as an error,
+/// not as an abort, where the address space runs out, as on 32-bit systems.
+fn read_all(file: &mut impl Read, path: &str) -> Result<Vec<u8>, ArchiveError> {
+    let mut contents = Vec::new();
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        let read = match file.read(&mut chunk) {
+            Ok(0) => return Ok(contents),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        contents.try_reserve(read).map_err(|_| ArchiveError::NoMemory(path.to_owned()))?;
+        contents.extend_from_slice(chunk.get(..read).unwrap_or_default());
+    }
 }
 
 fn add(total: u64, bytes: u64, limit: Limit) -> Result<u64, ArchiveError> {
@@ -471,11 +503,15 @@ mod tests {
             assert!(matches!(result, Err(ArchiveError::Damaged(_))), "the size is allowed");
         }
 
-        let over_pinned = claiming(4096 * mib + 1);
+        let over_pinned = claiming(Limit::Pinned.bytes() + 1);
         let error = unpack_upstream(&over_pinned).unwrap_err().to_string();
+        let expected = if cfg!(target_pointer_width = "64") { "4 GiB" } else { "1 GiB" };
         assert_eq!(
             error,
-            "the archive unpacks to more than 4 GiB, the limit for an archive pinned by `sha256`"
+            format!(
+                "the archive unpacks to more than {expected}, the limit for an archive pinned by \
+                 `sha256`"
+            )
         );
         assert!(matches!(unpack_pinned(&over_pinned), Err(ArchiveError::TooLarge(Limit::Pinned))));
     }

@@ -140,6 +140,7 @@ The programs link the first form, the test programs the second. Neither overwrit
 | `src/upstream/` | Downloaded sources of recipes. |
 | `src/git/<key>-<commit>/` | Exported trees of git dependencies. |
 | `git/<key>/` | Bare clones of git repositories. |
+| `conan/<digest>.json` | The proof of each install that `[conan]` had Conan make, one per output directory, named after the SHA-256 of its path: the digests of the install record and of the scripts fracht sources. See [When Conan runs again]({{< relref "reference/manifest.md#when-conan-runs-again" >}}). Deleting it only makes Conan install once more. |
 
 Each of `registry/`, `src/` and `git/` holds a file `.fracht-cache`, written when fracht created the directory. [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes only directories that have it or that are empty.
 
@@ -151,6 +152,6 @@ The home directory holds no build output. A build reads the unpacked sources and
 
 ## Cleaning up
 
-`fracht clean` removes the build output of the package, in a workspace that of every member, wherever it runs: `build/dev/`, `build/release/`, `build/target/`, `build/package/`, `build/conan/`, `build/compile_commands.json` and `build/.lock`. It removes `build/` itself only if nothing else is left in it, so a CMake project or any other file of yours below `build/` stays. If a build is running, `clean` waits until it has finished. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and says so; if it is a file, `clean` stops with an error, as a build does. The next build compiles the package and its dependencies again.
+`fracht clean` removes the build output of the package, in a workspace that of every member, wherever it runs: `build/dev/`, `build/release/`, `build/target/`, `build/package/`, `build/conan/`, `build/compile_commands.json` and `build/.lock`. The proof of a Conan install in the home directory stays and no longer matches anything, so the next build installs again. It removes `build/` itself only if nothing else is left in it, so a CMake project or any other file of yours below `build/` stays. If a build is running, `clean` waits until it has finished. If `build` is a symbolic link that leads out of the package, `clean` leaves it alone and says so; if it is a file, `clean` stops with an error, as a build does. The next build compiles the package and its dependencies again.
 
 [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes `registry/`, `src/` and `git/` from the home directory and keeps `config.toml`, `credentials.toml` and `templates/`. You can also delete any of the three directories by hand. fracht downloads and unpacks again what it needs. After that, a build usually compiles the dependencies again, because the unpacked sources are new files.

@@ -713,14 +713,14 @@ fn pinned_sources_may_unpack_to_4_gib() {
     };
     let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n";
     let gcc = p.install(fakecc::gcc("13.2.0"));
-    for (version, size, expected) in [
-        ("1.0.0", 600 << 20, "the archive is damaged"),
-        (
-            "2.0.0",
-            5 << 30,
-            "the archive unpacks to more than 4 GiB, the limit for an archive pinned by `sha256`",
-        ),
-    ] {
+    // The 32-bit binary holds at most 1 GiB in memory.
+    let limit = if cfg!(target_pointer_width = "64") { "4 GiB" } else { "1 GiB" };
+    let too_large = format!(
+        "the archive unpacks to more than {limit}, the limit for an archive pinned by `sha256`"
+    );
+    for (version, size, expected) in
+        [("1.0.0", 600 << 20, "the archive is damaged"), ("2.0.0", 5 << 30, too_large.as_str())]
+    {
         let tarball = claiming(size);
         let path = p.root().with_file_name(format!("tiny-{version}.tar.gz"));
         fs::write(&path, &tarball).unwrap();

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use fracht_core::environment;
 use fracht_core::generate::{Tool, ToolKind};
 use fracht_core::name::PackageName;
 use fracht_core::pkg_config::{Finder, ModuleName, SystemDependency, SystemDependencyError};
@@ -92,7 +93,7 @@ impl ToolSearch<'_> {
         }
         if let ToolKind::Program(name) = tool.kind() {
             let mut found =
-                self.path.into_iter().flat_map(std::env::split_paths).map(|dir| dir.join(name));
+                self.path.into_iter().flat_map(environment::program_dirs).map(|dir| dir.join(name));
             return found.find(|path| path.is_file()).ok_or_else(|| ToolError::NotOnPath {
                 tool: name.to_owned(),
                 step: asker.step.clone(),

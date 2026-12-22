@@ -256,7 +256,7 @@ impl Placement {
             Membership::Excluded => Some(Self::Excluded),
             Membership::Outside => {
                 let path = standing.top.join(brand::MANIFEST_FILE);
-                let edited = fsx::read_to_string(&path)
+                let edited = fsx::read_small_text(&path, fsx::Small::MANIFEST)
                     .ok()
                     .and_then(|text| workspace_edit::add_member(&text, &standing.relative).ok());
                 Some(match edited {
@@ -318,7 +318,7 @@ fn warn_not_a_member(context: &Context, top: &Path, relative: &str, name: &str) 
 /// lines added.
 pub(super) fn extend_gitignore(dir: &Path, wanted: &[u8]) -> crate::Result<Option<String>> {
     let path = dir.join(GITIGNORE);
-    let existing = fsx::read_to_string(&path)?;
+    let existing = fsx::read_small_text(&path, fsx::Small::MANIFEST)?;
     let missing =
         template::missing_lines(&existing, std::str::from_utf8(wanted).unwrap_or_default());
     if missing.is_empty() {
@@ -430,7 +430,7 @@ fn existing_manifest(dir: &Path) -> crate::Result<Option<Manifest>> {
     if fs::symlink_metadata(&path).is_err() {
         return Ok(None);
     }
-    let manifest = Manifest::parse(&fsx::read_to_string(&path)?)
+    let manifest = Manifest::parse(&fsx::read_small_text(&path, fsx::Small::MANIFEST)?)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(Some(manifest))
 }

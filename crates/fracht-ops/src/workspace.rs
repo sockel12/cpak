@@ -107,7 +107,7 @@ fn table_in(dir: &Path) -> Result<Option<WorkspaceTable>, WorkspaceError> {
     if !path.is_file() {
         return Ok(None);
     }
-    let text = fsx::read_to_string(&path)?;
+    let text = fsx::read_small_text(&path, fsx::Small::MANIFEST)?;
     // A manifest that is no valid TOML is reported when it is read as a package.
     if text.parse::<toml::Table>().is_err() {
         return Ok(None);
@@ -173,7 +173,7 @@ pub fn find(start: &Path) -> Result<Found, WorkspaceError> {
 fn open(top: &Path, table: WorkspaceTable) -> Result<Workspace, WorkspaceError> {
     refuse_outer(top)?;
     let path = top.join(brand::MANIFEST_FILE);
-    let text = fsx::read_to_string(&path)?;
+    let text = fsx::read_small_text(&path, fsx::Small::MANIFEST)?;
     let top_is_package = core::has_package(&text);
     let root_tables = if top_is_package {
         // Read in full when the top is loaded as a package; here only its own tables.

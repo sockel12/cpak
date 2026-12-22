@@ -164,6 +164,11 @@ pub(crate) enum RunError {
 impl Git {
     pub(crate) fn new() -> Self {
         let mut command = Command::new("git");
+        // Searched as the compiler is, so that no `git` of the project's directory runs.
+        if let Some(path) = std::env::var_os("PATH") {
+            let dirs = fracht_core::environment::program_dirs(&path);
+            command.env("PATH", std::env::join_paths(dirs).unwrap_or(path));
+        }
         // No prompt may appear in the middle of a build; missing credentials are an error.
         command.env("GIT_TERMINAL_PROMPT", "0");
         Self { command }
@@ -208,7 +213,8 @@ mod tests {
     fn git_never_prompts_and_speaks_english_where_its_words_are_read() {
         let envs = |git: Git| -> Vec<(String, Option<String>)> {
             let text = |value: &OsStr| value.to_string_lossy().into_owned();
-            git.command.get_envs().map(|(name, value)| (text(name), value.map(text))).collect()
+            let all = git.command.get_envs().map(|(name, value)| (text(name), value.map(text)));
+            all.filter(|(name, _)| name != "PATH").collect()
         };
         let prompt = ("GIT_TERMINAL_PROMPT".to_owned(), Some("0".to_owned()));
         assert_eq!(envs(Git::new()), std::slice::from_ref(&prompt));

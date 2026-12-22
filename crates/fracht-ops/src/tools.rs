@@ -292,3 +292,33 @@ impl Drop for FixesDir {
         let _ = fsx::remove_dir_all(&self.path);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testdir::TestDir;
+
+    #[cfg(unix)]
+    #[test]
+    fn fixes_that_change_a_file_outside_the_package_are_withdrawn() {
+        let root = TestDir::new("tools-fixes");
+        let package = root.join("app");
+        fsx::write(&package.join("src/main.cpp"), "").unwrap();
+        fsx::write(&root.join("outside/shared.hpp"), "").unwrap();
+        std::os::unix::fs::symlink("../../outside", package.join("src/shared")).unwrap();
+        let fixes = FixesDir::create(&package.join("build")).unwrap();
+        fsx::write(&fixes.file(0), "---\nMainSourceFile: 'src/main.cpp'\n...\n").unwrap();
+        fsx::write(
+            &fixes.file(1),
+            "---\nMainSourceFile: 'src/main.cpp'\nDiagnostics:\n  - FilePath: 'src/shared/shared.hpp'\n...\n",
+        )
+        .unwrap();
+
+        assert!(fixes.withdraw_outside(0, &package).unwrap().is_empty());
+        assert!(fixes.file(0).is_file());
+        let outside = fixes.withdraw_outside(1, &package).unwrap();
+        assert_eq!(outside, [fs::canonicalize(root.join("outside/shared.hpp")).unwrap()]);
+        assert!(!fixes.file(1).exists());
+        assert!(fixes.withdraw_outside(2, &package).unwrap().is_empty());
+    }
+}

@@ -39,6 +39,8 @@ pub struct HostRules {
     /// A URL path prefix and the origin that requests below it are sent to
     /// with 302, as Artifactory sends folder URLs to its custom base URL.
     pub redirect: Option<(String, String)>,
+    /// Redirects with 303 See Other instead of 302.
+    pub see_other: bool,
     /// Sends an `ETag` and refuses a `PUT` with 412 whose `If-Match` or
     /// `If-None-Match: *` does not hold.
     pub conditional: bool,
@@ -211,6 +213,7 @@ impl Served {
                 ("401 Unauthorized", ARTIFACTORY_401.as_bytes().to_vec())
             }
             _ if !allowed => ("404 Not Found", b"Not found.".to_vec()),
+            _ if redirect.is_some() && self.rules.see_other => ("303 See Other", Vec::new()),
             _ if redirect.is_some() => ("302 Found", Vec::new()),
             _ if artifactory && path.split('/').any(|segment| matches!(segment, "." | "..")) => {
                 ("404 Not Found", b"{}".to_vec())

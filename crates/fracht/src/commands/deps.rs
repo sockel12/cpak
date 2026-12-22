@@ -158,7 +158,7 @@ pub fn vendor(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let (scope, graphs, _) = load_everything(context, &args.network, &Locking::Keep, false)?;
     let vendor_dir = scope.dir.join(VENDOR_DIR);
     let lock_file = scope.dir.join(brand::LOCK_FILE);
-    let locked = Lockfile::parse(&fsx::read_to_string(&lock_file)?)?;
+    let locked = Lockfile::parse(&fsx::read_small_text(&lock_file, fsx::Small::LOCKFILE)?)?;
     let (mut copied, mut already) = (0, 0);
     for node in all_nodes(&scope, &graphs) {
         // A copy in vendor/ is used only while it matches what it was copied from.
@@ -333,7 +333,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         _ => DEPENDENCIES,
     };
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
-    let original = fsx::read_to_string(&manifest_path)?;
+    let original = fsx::read_small_text(&manifest_path, fsx::Small::MANIFEST)?;
     let addition = manifest_edit::add(&original, table, &name, &dependency)?;
     let mut edited = addition.text;
     let switched_on = args.optional
@@ -396,7 +396,7 @@ fn no_version(
 pub fn remove(context: &Context, args: &RemoveArgs) -> crate::Result<()> {
     let (_, root) = edited_package(context, args.member.as_ref(), "remove")?;
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
-    let original = fsx::read_to_string(&manifest_path)?;
+    let original = fsx::read_small_text(&manifest_path, fsx::Small::MANIFEST)?;
     let removal = manifest_edit::remove(&original, &args.package)?;
     rewrite_manifest(context, &args.network, &manifest_path, &original, &removal.text)?;
     context.shell.status("Removed", format!("{} from the dependencies", args.package));

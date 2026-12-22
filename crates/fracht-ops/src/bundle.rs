@@ -51,6 +51,15 @@ pub enum BundleError {
     )]
     LinkOutside { package: String, from: CopySource, link: PathBuf, target: PathBuf },
     #[error(
+        "[[bundle.copy]] of package `{package}` copies from `{from}`, which is {}, outside the \
+         package's directory {}\n  \
+         a dependency's entries may copy only what lies inside its own directory; \
+         if the bundle needs it, copy it with an entry of your own package",
+        path.display(),
+        root.display()
+    )]
+    CopiesOutside { package: String, from: CopySource, path: PathBuf, root: PathBuf },
+    #[error(
         "two different files would be `{path}` in the bundle: {first} and {second}\n  \
          give one of them another `to` under [[bundle.copy]]"
     )]
@@ -60,6 +69,12 @@ pub enum BundleError {
          give one of them another `to` under [[bundle.copy]]"
     )]
     FileAndDir { path: String, file: Owner, inside: Owner },
+    #[error(
+        "{owner} would be `{place}` in the bundle, which is not a path inside it\n  \
+         a path in the bundle is relative and has no empty part, `.` or `..`; \
+         rename what gives it that name"
+    )]
+    Outside { place: String, owner: Owner },
     #[error(
         "{} is not a directory, but fracht writes the bundle into a directory of that name\n  \
          move or rename it",
@@ -146,6 +161,32 @@ pub fn source_of(
     }
 }
 
+/// `source`, where `from` of a dependency copies from, if it lies inside
+/// `package_dir`, the dependency's own directory, once symbolic links are
+/// resolved: a dependency may not put the user's other files into the bundle.
+pub fn inside_package(
+    package: &str,
+    package_dir: &Path,
+    from: &CopySource,
+    source: &Path,
+) -> Result<PathBuf, BundleError> {
+    let resolved = fs::canonicalize(source).map_err(|_| BundleError::Missing {
+        package: package.to_owned(),
+        from: from.clone(),
+        path: source.to_owned(),
+    })?;
+    let root = fs::canonicalize(package_dir).map_err(error("inspect", package_dir))?;
+    if !resolved.starts_with(&root) {
+        return Err(BundleError::CopiesOutside {
+            package: package.to_owned(),
+            from: from.clone(),
+            path: resolved,
+            root,
+        });
+    }
+    Ok(source.to_owned())
+}
+
 /// What goes into the bundle, by path inside it.
 #[derive(Debug, Default)]
 pub struct Contents {
@@ -210,6 +251,9 @@ impl Contents {
     }
 
     fn add(&mut self, place: String, content: Content, owner: Owner) -> Result<(), BundleError> {
+        if !bundle::is_place(&place) {
+            return Err(BundleError::Outside { place, owner });
+        }
         if let Some((existing, first)) = self.files.get(&place) {
             if !same(existing, &content)? {
                 let first = first.clone();
@@ -377,6 +421,30 @@ mod tests {
             to: BundlePath::try_from(to.to_owned()).unwrap(),
             source: source.to_owned(),
         }
+    }
+
+    #[test]
+    fn nothing_is_placed_outside_the_bundle_whoever_names_it() {
+        let root = TestDir::new("bundle-outside");
+        let library = root.join("libfoo.so");
+        fsx::write(&library, "elf").unwrap();
+        let mut contents = Contents::default();
+        let error = contents.library("../../../escaped", &library).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!(
+                "the library {} would be `lib/../../../escaped` in the bundle, which is not a \
+                 path inside it\n  a path in the bundle is relative and has no empty part, \
+                 `.` or `..`; rename what gives it that name",
+                library.display()
+            )
+        );
+        assert!(contents.program("", &library).is_err());
+        assert!(contents.script("/etc/profile", String::new()).is_err());
+        assert!(contents.is_empty());
+        contents.library("libfoo.so.1", &library).unwrap();
+        contents.write(&root.join("bundle")).unwrap();
+        assert!(root.join("bundle/lib/libfoo.so.1").is_file());
     }
 
     #[test]

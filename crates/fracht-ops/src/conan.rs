@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use fracht_core::checksum::Sha256;
-use fracht_core::conan::{self, ConanTable, Dialect, Record, UnsupportedVersion};
+use fracht_core::conan::{self, ConanTable, Dialect, Proof, Record, UnsupportedVersion};
 use fracht_core::environment::ToolEnvironment;
 use fracht_core::layout;
 use fracht_core::plan::CommandSpec;
@@ -19,11 +19,14 @@ use fracht_core::version::{Version, VersionReq};
 
 use crate::detect::Env;
 use crate::fsx::{self, IoError};
+use crate::home::Home;
 use crate::script_env::{self, ScriptEnvError};
 use crate::tools::{self, ToolError};
 
 /// How deep a conanfile's `layout()` may put the generated files below the output directory.
 const LAYOUT_DEPTH: usize = 4;
+/// The directory of fracht's home that holds a [`Proof`] for every install.
+const PROOFS_DIR: &str = "conan";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConanError {
@@ -71,6 +74,13 @@ pub enum ConanError {
          run `fracht clean` to have Conan generate them again"
     )]
     RunEnvironment { source: ScriptEnvError },
+    #[error(
+        "Conan installed into {}, but fracht cannot record that in its home: {reason}\n  \
+         fracht sources the scripts Conan generated only once it has recorded them there; \
+         make {proofs} writable, or set {} to a directory that is",
+        dir.display(), fracht_core::brand::HOME_ENV
+    )]
+    Proof { dir: PathBuf, proofs: String, reason: String },
     #[error(transparent)]
     Io(#[from] IoError),
 }
@@ -208,9 +218,76 @@ impl Install {
                 cwd: command.cwd,
             });
         }
-        fsx::write(&record, self.record.render())?;
-        Ok(())
+        let rendered = self.record.render();
+        fsx::write(&record, &rendered)?;
+        prove(&dir, &Sha256::of(rendered.as_bytes()))
     }
+}
+
+/// Where fracht's home keeps the proofs of installs, if there is a home.
+fn proofs_dir() -> Option<PathBuf> {
+    Home::from_env().ok().map(|home| home.root().join(PROOFS_DIR))
+}
+
+/// Records in fracht's home that Conan, run by fracht, wrote the scripts
+/// in `output`, whose record has the digest `record`.
+fn prove(output: &Path, record: &Sha256) -> Result<(), ConanError> {
+    let failed = |proofs: &Path, reason: String| ConanError::Proof {
+        dir: output.to_owned(),
+        proofs: proofs.display().to_string(),
+        reason,
+    };
+    let Some(proofs) = proofs_dir() else {
+        return Err(ConanError::Proof {
+            dir: output.to_owned(),
+            proofs: "a home directory".to_owned(),
+            reason: crate::home::NoHome.to_string(),
+        });
+    };
+    let canonical = fs::canonicalize(output).map_err(|error| failed(&proofs, error.to_string()))?;
+    let generators_dir = generators_dir_in(&canonical);
+    let mut names: Vec<PathBuf> = match fs::read_dir(&generators_dir) {
+        Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+        Err(error) => {
+            return Err(failed(&proofs, fsx::error("list", &generators_dir)(error).to_string()));
+        }
+    };
+    names.sort();
+    let mut scripts = Vec::new();
+    for path in names {
+        let is_script =
+            path.file_name().and_then(|name| name.to_str()).is_some_and(conan::is_script);
+        if !is_script || !path.is_file() {
+            continue;
+        }
+        let digest = script_digest(&path)
+            .ok_or_else(|| failed(&proofs, format!("cannot read {}", path.display())))?;
+        scripts.push((path, digest));
+    }
+    let proof =
+        Proof { output_dir: canonical.clone(), record: record.clone(), generators_dir, scripts };
+    fsx::replace(&proofs.join(Proof::file_name(&canonical)), proof.render())
+        .map_err(|error| failed(&proofs, error.to_string()))
+}
+
+fn script_digest(path: &Path) -> Option<Sha256> {
+    fsx::read_small(path, fsx::Small::SCRIPT).ok().map(|bytes| Sha256::of(&bytes))
+}
+
+/// The record and the directory of the generated files of the install in
+/// `root`, if fracht's home holds the proof that fracht ran it and its
+/// scripts are those Conan wrote then; else there is no install.
+fn proven(root: &Path) -> Option<(Record, Proof)> {
+    let output = fs::canonicalize(output_dir(root)).ok()?;
+    let text = fsx::read_small_text(&output.join(conan::RECORD_FILE), fsx::Small::RECORD).ok()?;
+    let proofs = proofs_dir()?;
+    let proof =
+        fsx::read_small_text(&proofs.join(Proof::file_name(&output)), fsx::Small::RECORD).ok()?;
+    let proof = Proof::parse(&proof)?;
+    if !proof.proves(&output, &Sha256::of(text.as_bytes()), script_digest) {
+        return None;
+    }
+    Some((Record::parse(&text)?, proof))
 }
 
 fn digest(path: &Path) -> Result<Option<Sha256>, IoError> {
@@ -225,10 +302,10 @@ fn digest(path: &Path) -> Result<Option<Sha256>, IoError> {
     }
 }
 
-/// What the last install that succeeded in `root` left, if it left anything readable.
+/// What the last install that succeeded in `root` left, if it left
+/// anything readable and fracht's home proves that fracht ran it.
 pub fn recorded(root: &Path) -> Option<Record> {
-    let text = fs::read_to_string(output_dir(root).join(conan::RECORD_FILE)).ok()?;
-    Record::parse(&text)
+    proven(root).map(|(record, _)| record)
 }
 
 /// Whether the install recorded in `root` would be made again from what is
@@ -242,12 +319,14 @@ pub fn is_current(root: &Path, table: &ConanTable, program: &Path) -> Result<boo
     Ok(install.record == record)
 }
 
-/// The directory of the files Conan generated in `root`, if it installed there.
+/// The directory of the files Conan generated in `root`, if fracht had it install there.
 pub fn generators_dir(root: &Path) -> Option<PathBuf> {
-    let output = output_dir(root);
-    if !output.is_dir() {
-        return None;
-    }
+    proven(root).map(|(_, proof)| proof.generators_dir)
+}
+
+/// Where the files are that Conan has just generated in `output`.
+fn generators_dir_in(output: &Path) -> PathBuf {
+    let output = output.to_owned();
     let mut dirs = vec![output.clone()];
     let mut level = vec![output.clone()];
     for _ in 0..LAYOUT_DEPTH {
@@ -262,7 +341,7 @@ pub fn generators_dir(root: &Path) -> Option<PathBuf> {
         dirs.extend(next.iter().cloned());
         level = next;
     }
-    Some(conan::generators_dir(&output, &dirs, Path::is_file))
+    conan::generators_dir(&output, &dirs, Path::is_file)
 }
 
 /// What Conan's scripts make of fracht's environment.
@@ -282,16 +361,18 @@ pub struct Environments {
 }
 
 /// The environments that Conan generated in `root`, learnt with one start
-/// of the shell; none if Conan has not installed there.
+/// of the shell; none if fracht has not had Conan install there, or if a
+/// script is no longer the one Conan wrote.
 pub fn environments(root: &Path) -> Result<Environments, ConanError> {
-    let (Some(record), Some(dir)) = (recorded(root), generators_dir(root)) else {
+    let Some((record, proof)) = proven(root) else {
         return Ok(Environments::default());
     };
     let Ok(dialect) = Dialect::of(&record.program, &record.conan) else {
         return Ok(Environments::default());
     };
-    let stages =
-        [dialect.run_scripts(&dir, Path::is_file), dialect.build_scripts(&dir, Path::is_file)];
+    let dir = &proof.generators_dir;
+    let listed = |path: &Path| proof.lists(path);
+    let stages = [dialect.run_scripts(dir, listed), dialect.build_scripts(dir, listed)];
     let sourced =
         script_env::sourced(&stages).map_err(|source| ConanError::RunEnvironment { source })?;
     let (Some(run), Some(tools)) = (sourced.first(), sourced.get(1)) else {
