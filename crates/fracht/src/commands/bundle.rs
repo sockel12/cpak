@@ -7,7 +7,9 @@ use fracht_core::bundle::{self, BUNDLE_DIR};
 use fracht_core::elf::{Start, Walk};
 use fracht_core::pkg_config::Defaults;
 use fracht_core::run_env::{self, Origin};
-use fracht_ops::bundle::{BundleError, Contents, CopyRequest, MachineFiles, dynamic, source_of};
+use fracht_ops::bundle::{
+    BundleError, Contents, CopyRequest, MachineFiles, dynamic, inside_package, source_of,
+};
 
 use crate::Context;
 use crate::build_session::{self, BuildOptions, Builds};
@@ -103,6 +105,12 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
         let name = package.manifest.package.name.as_str();
         for entry in &package.manifest.bundle.copy {
             let (source, several) = source_of(name, &package.root, &entry.from, &variables)?;
+            let is_own = builds.scope.members.iter().any(|member| member.root == package.root);
+            let source = if is_own {
+                source
+            } else {
+                inside_package(name, &package.root, &entry.from, &source)?
+            };
             if several {
                 context.shell.note(format!(
                     "`{}` names several directories; [[bundle.copy]] of package `{name}` copies \

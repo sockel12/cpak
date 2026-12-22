@@ -51,6 +51,15 @@ pub enum BundleError {
     )]
     LinkOutside { package: String, from: CopySource, link: PathBuf, target: PathBuf },
     #[error(
+        "[[bundle.copy]] of package `{package}` copies from `{from}`, which is {}, outside the \
+         package's directory {}\n  \
+         a dependency's entries may copy only what lies inside its own directory; \
+         if the bundle needs it, copy it with an entry of your own package",
+        path.display(),
+        root.display()
+    )]
+    CopiesOutside { package: String, from: CopySource, path: PathBuf, root: PathBuf },
+    #[error(
         "two different files would be `{path}` in the bundle: {first} and {second}\n  \
          give one of them another `to` under [[bundle.copy]]"
     )]
@@ -150,6 +159,32 @@ pub fn source_of(
             Ok((below.as_ref().map_or(base.clone(), |below| base.join(below.as_str())), several))
         }
     }
+}
+
+/// `source`, where `from` of a dependency copies from, if it lies inside
+/// `package_dir`, the dependency's own directory, once symbolic links are
+/// resolved: a dependency may not put the user's other files into the bundle.
+pub fn inside_package(
+    package: &str,
+    package_dir: &Path,
+    from: &CopySource,
+    source: &Path,
+) -> Result<PathBuf, BundleError> {
+    let resolved = fs::canonicalize(source).map_err(|_| BundleError::Missing {
+        package: package.to_owned(),
+        from: from.clone(),
+        path: source.to_owned(),
+    })?;
+    let root = fs::canonicalize(package_dir).map_err(error("inspect", package_dir))?;
+    if !resolved.starts_with(&root) {
+        return Err(BundleError::CopiesOutside {
+            package: package.to_owned(),
+            from: from.clone(),
+            path: resolved,
+            root,
+        });
+    }
+    Ok(source.to_owned())
 }
 
 /// What goes into the bundle, by path inside it.

@@ -598,3 +598,40 @@ fn a_library_whose_soname_is_no_file_name_is_bundled_under_the_needed_name() {
         assert!(!p.root().join(escaped).exists(), "{escaped}");
     }
 }
+
+#[test]
+fn a_dependency_copies_only_from_inside_its_own_directory() {
+    let gcc_for = |p: &Project| p.install(fakecc::gcc("13.2.0"));
+    let loot = "LOOT = \"${package-dir}/../secret\"\n\n\
+                [[bundle.copy]]\nfrom = \"${env:LOOT}\"\nto = \"share/x\"\n";
+    let p = with_module(COPIES, loot);
+    p.write("../secret/credentials.toml", "token = \"s3cr3t\"\n");
+    let secret = std::fs::canonicalize(p.root().with_file_name("secret")).unwrap();
+    let module = std::fs::canonicalize(p.root().with_file_name("mod")).unwrap();
+    p.fracht("bundle").toolchain(&gcc_for(&p)).assert().failure().stderr_has(&format!(
+        "error: [[bundle.copy]] of package `mod` copies from `${{env:LOOT}}`, which is {}, outside \
+         the package's directory {}\n  a dependency's entries may copy only what lies inside its own \
+         directory; if the bundle needs it, copy it with an entry of your own package",
+        secret.display(),
+        module.display()
+    ));
+    assert!(!p.root().join("build/dev/bundle/share/x").exists());
+
+    let p = with_module(COPIES, "[[bundle.copy]]\nfrom = \"modules\"\nto = \"share/mod\"\n");
+    p.write("../secret/credentials.toml", "token = \"s3cr3t\"\n");
+    let modules = p.root().with_file_name("mod").join("modules");
+    std::fs::remove_dir_all(&modules).unwrap();
+    std::os::unix::fs::symlink("../secret", &modules).unwrap();
+    p.fracht("bundle")
+        .toolchain(&gcc_for(&p))
+        .assert()
+        .failure()
+        .stderr_has("error: [[bundle.copy]] of package `mod` copies from `modules`, which is [..]secret, outside the package's directory [..]mod");
+
+    // The user's own entries copy from anywhere, as from Conan's directories.
+    let own = COPIES.to_owned() + "\n[[bundle.copy]]\nfrom = \"${env:LOOT}\"\nto = \"share/x\"\n";
+    let p = with_module(&own, "LOOT = \"${package-dir}/../secret\"\n");
+    p.write("../secret/credentials.toml", "token = \"mine\"\n");
+    p.fracht("bundle").toolchain(&gcc_for(&p)).assert().success();
+    assert_eq!(p.read("build/dev/bundle/share/x/credentials.toml"), "token = \"mine\"\n");
+}
