@@ -380,3 +380,93 @@ fn with_a_target_the_tool_is_built_by_the_compiler_of_this_machine() {
     let app_compile = arm.compilation_of("app/src/main.cpp");
     assert!(app_compile.program.ends_with(&format!("{ARM}-g++")), "{app_compile:?}");
 }
+
+#[test]
+fn a_tool_that_only_the_tests_reach_is_built_and_run_by_fracht_test_alone() {
+    let checker = "[build-dependencies]\nschemac = { path = \"../schemac\" }\n\n\
+                   [[generate]]\nname = \"schema\"\ntool = \"${bin:schemac}\"\n\
+                   inputs = [\"check.schema\"]\nargs = [\"check.schema\", \"-o\", \"${output}\"]\n\
+                   outputs = [\"check.hpp\"]\n";
+    let builder = project()
+        .file(
+            "app/Fracht.toml",
+            &manifest("app", "[dev-dependencies]\nchecker = { path = \"../checker\" }\n"),
+        )
+        .file("app/src/main.cpp", "int main() {}\n")
+        .file("app/include/.keep", "")
+        .file("app/tests/app_test.cpp", "int main() {}\n")
+        .file("checker/Fracht.toml", &manifest("checker", checker))
+        .file("checker/check.schema", "// fakegen output: #define CHECKED 1\n")
+        .file("checker/src/checker.cpp", "#include \"check.hpp\"\n")
+        .file("checker/include/.keep", "")
+        .file("checker/tests/.keep", "");
+    let p = tool(builder, "schemac", "schemac", "").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let app_dir = p.root().join("app");
+    p.fracht("build")
+        .dir(&app_dir)
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_lacks("schemac")
+        .stderr_lacks("Generating");
+    p.fracht("test")
+        .dir(&app_dir)
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("     Linking schemac")
+        .stderr_has("  Generating checker schema");
+}
+
+#[test]
+fn fetch_downloads_a_build_dependency_for_an_offline_build() {
+    let p = project()
+        .file("Fracht.toml", &manifest("app", "[dependencies]\ngreet = \"1\"\n"))
+        .file("src/main.cpp", "int main() {}\n")
+        .file("include/.keep", "")
+        .file("tests/.keep", "")
+        .build();
+    let registry = greet_registry(&p);
+    p.fracht("fetch").assert().success().stderr_has("Fetched 2 packages[..]");
+    assert!(p.read("Fracht.lock").contains("name = \"schemac\""));
+
+    fs::remove_dir_all(registry.dir()).unwrap();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build --offline")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("     Linking schemac")
+        .stderr_has("  Generating greet schema schemas/greeting.schema");
+}
+
+#[test]
+fn locked_refuses_a_new_build_dependency_and_update_keeps_one() {
+    let p = project()
+        .file("Fracht.toml", &manifest("app", "[dependencies]\ngreet = \"1\"\n"))
+        .file("src/main.cpp", "int main() {}\n")
+        .file("include/.keep", "")
+        .file("tests/.keep", "")
+        .build();
+    greet_registry(&p);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    p.fracht("build").toolchain(&gcc).assert().success();
+    p.fracht("update").assert().success();
+    let lock = p.read("Fracht.lock");
+    assert!(lock.contains("name = \"schemac\"\nversion = \"1.4.0\""), "{lock}");
+    p.fracht("build --locked").toolchain(&gcc).assert().success();
+
+    let tables =
+        "[dependencies]\ngreet = \"1\"\n\n[build-dependencies]\nhelper = { path = \"helper\" }\n";
+    p.write("Fracht.toml", &manifest("app", tables));
+    p.write("helper/Fracht.toml", &manifest("helper", ""));
+    p.write("helper/src/main.cpp", TOOL_MAIN);
+    p.fracht("build --locked")
+        .toolchain(&gcc)
+        .assert()
+        .failure()
+        .stderr_has("error: Fracht.lock is out of date and `--locked` forbids changing it")
+        .stderr_has("  run without `--locked` to update it");
+    assert_eq!(p.read("Fracht.lock"), lock);
+}
