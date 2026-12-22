@@ -16,7 +16,8 @@ use fracht_ops::scaffold::{self, Mode};
 use fracht_ops::workspace as workspace_ops;
 
 use super::new::{
-    ONCE_PER_REPOSITORY, Options, Vcs, default_standard, extend_gitignore, repository_created,
+    ONCE_PER_REPOSITORY, Options, Vcs, clean, default_standard, extend_gitignore,
+    repository_created,
 };
 use crate::{Context, templates};
 
@@ -26,7 +27,7 @@ pub(super) fn create(
     options: &Options,
     mode: Mode,
 ) -> crate::Result<()> {
-    let dir = context.cwd.join(path);
+    let dir = clean(&context.cwd.join(path));
     refuse_inside_workspace(&dir)?;
     let manifest_path = dir.join(brand::MANIFEST_FILE);
     let existing = match mode {

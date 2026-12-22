@@ -227,6 +227,13 @@ fn init_in_a_directory_below_a_workspace_adds_it_to_members_too() {
         .stderr_has("added \"legacy\" to `members` of [workspace] in [..]/Fracht.toml");
     assert!(p.read("Fracht.toml").contains("members = [\"legacy\"]"));
     assert!(p.read("legacy/Fracht.toml").contains("version = { workspace = true }\n"));
+
+    p.write("inplace/src/inplace.cpp", "int inplace() { return 1; }\n");
+    p.fracht("-C inplace init --vcs none")
+        .assert()
+        .success()
+        .stderr_has("added \"inplace\" to `members` of [workspace] in [..]/Fracht.toml")
+        .stderr_lacks("/.");
 }
 
 #[test]
@@ -319,4 +326,17 @@ fn init_workspace_in_a_new_directory_and_with_git() {
         .assert()
         .success()
         .stderr_has("already has [workspace]; nothing was changed");
+    let here = project().build();
+    here.fracht("init --workspace --cxx-std 17 --vcs none")
+        .assert()
+        .success()
+        .stderr_has("Created workspace in ")
+        .stderr_lacks("/.;")
+        .stderr_lacks("/. ")
+        .stderr_lacks("/.\n");
+    here.fracht("init --workspace --vcs none")
+        .assert()
+        .success()
+        .stderr_lacks("/.\n")
+        .stderr_lacks("/./");
 }

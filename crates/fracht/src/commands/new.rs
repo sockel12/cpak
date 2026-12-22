@@ -106,7 +106,7 @@ pub fn init(context: &Context, args: &InitArgs) -> crate::Result<()> {
 }
 
 fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crate::Result<()> {
-    let dir = context.cwd.join(path);
+    let dir = clean(&context.cwd.join(path));
     let existing = match mode {
         Mode::Create => None,
         Mode::AddMissing => existing_manifest(&dir)?,
@@ -518,4 +518,9 @@ pub(super) fn default_standard(context: &Context) -> CxxStd {
         brand::MANIFEST_FILE
     ));
     newest
+}
+
+/// `dir` without the `.` parts of a path such as `/work/.`, which `init` gets by default.
+pub(super) fn clean(dir: &Path) -> PathBuf {
+    dir.components().collect()
 }
