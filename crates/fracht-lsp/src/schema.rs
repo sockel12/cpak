@@ -152,6 +152,10 @@ const MANIFEST_TOP: &[KeyDoc] = &[
     key("dependencies", "The packages this one needs, by name."),
     key("dev-dependencies", "The packages only the tests need."),
     key(
+        "build-dependencies",
+        "The packages whose programs `[[generate]]` steps run, as `${bin:<package>}`. Never linked.",
+    ),
+    key(
         "system-dependencies",
         "Libraries already on the machine, by the name of their pkg-config file, such as `zlib` for `zlib.pc`.",
     ),
@@ -478,7 +482,7 @@ const GENERATE: &[KeyDoc] = &[
     ),
     key(
         "tool",
-        "Required. A program found in `PATH`, such as `\"moc\"`, or a file, relative to the package unless absolute; takes `${pkg-config:<module>:<variable>}` and `${package-dir}`.",
+        "Required. A program found in `PATH`, such as `\"moc\"`, or a file, relative to the package unless absolute; takes `${pkg-config:<module>:<variable>}` and `${package-dir}`. Or `\"${bin:<package>}\"` alone: a program that fracht builds from `[build-dependencies]`.",
     ),
     key(
         "for-each",
@@ -494,7 +498,7 @@ const GENERATE: &[KeyDoc] = &[
     ),
     key(
         "args",
-        "The arguments, one per entry, no shell. Takes `${input}`, `${stem}`, `${output}`, `${output:<n>}`, `${output-dir}` and `${package-dir}`.",
+        "The arguments, one per entry, no shell. Takes `${input}`, `${stem}`, `${output}`, `${output:<n>}`, `${output-dir}`, `${package-dir}` and `${bin:<package>}` or `${bin:<package>:<program>}`.",
     ),
     key(
         "outputs",
@@ -644,6 +648,12 @@ static TABLES: &[TableDoc] = &[
         "The packages only the tests need. They are not passed on to dependents.",
         Keys::Free("a package name"),
     ),
+    manifest(
+        &["build-dependencies"],
+        "build-dependencies",
+        "The packages whose programs `[[generate]]` steps run. fracht builds them for the machine that builds; they are never linked.",
+        Keys::Free("a package name"),
+    ),
     dependencies(
         &["dependencies", "*"],
         "A dependency: from a registry, a directory, git or an archive.",
@@ -652,6 +662,11 @@ static TABLES: &[TableDoc] = &[
     dependencies(
         &["dev-dependencies", "*"],
         "A dependency of the tests: from a registry, a directory, git or an archive.",
+        Keys::Fixed(DEPENDENCY),
+    ),
+    dependencies(
+        &["build-dependencies", "*"],
+        "A package whose programs the steps run: from a registry, a directory, git or an archive.",
         Keys::Fixed(DEPENDENCY),
     ),
     manifest(
@@ -983,7 +998,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 35);
+        assert_eq!(probed, 36);
     }
 
     #[test]
@@ -991,7 +1006,8 @@ mod tests {
         for table in TABLES {
             let Keys::Free(_) = table.keys else { continue };
             let value = match table.path {
-                ["dependencies" | "dev-dependencies"] | ["workspace", "dependencies"] => "\"1\"",
+                ["dependencies" | "dev-dependencies" | "build-dependencies"]
+                | ["workspace", "dependencies"] => "\"1\"",
                 ["system-dependencies"] | ["target", _, "system-dependencies"] => "\"1\"",
                 ["registries"] if table.kind == FileKind::Settings => "{ index = \"i\" }",
                 ["registries"] => "{ token = \"t\" }",
@@ -1019,16 +1035,16 @@ mod tests {
                     ["registries", "*"] => ("", "index = \"i\"\n"),
                     // An optional dependency needs a feature that switches it on.
                     ["dependencies", "*"] => ("[features]\nf = [\"x/y\"]\n", "version = \"1\"\n"),
-                    ["dev-dependencies", "*"] | ["workspace", "dependencies", "*"] => {
-                        ("", "version = \"1\"\n")
-                    }
+                    ["dev-dependencies" | "build-dependencies", "*"]
+                    | ["workspace", "dependencies", "*"] => ("", "version = \"1\"\n"),
                     _ => ("", ""),
                 };
                 let text = |value: &str| {
                     format!("{before}{}{index}{} = {value}\n", header(table), key.name)
                 };
                 for value in key.values.literals() {
-                    if (table.path[0] == "dev-dependencies" || table.path[0] == "workspace")
+                    if ["dev-dependencies", "build-dependencies", "workspace"]
+                        .contains(&table.path[0])
                         && key.name == "optional"
                         && value == "true"
                     {
