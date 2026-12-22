@@ -318,6 +318,10 @@ fn tidy_fix_checks_and_fixes_no_file_behind_a_link_out_of_the_package() {
         .assert()
         .success()
         .stderr_lacks("shared.cpp")
+        .stderr_has(
+            "note: `src/shared` of package `app` is a symbolic link that leads out of the \
+             package and is not followed; the files behind it are not compiled",
+        )
         .stderr_has("Applying the fixes clang-tidy suggested");
     assert_eq!(p.read("../outside/shared.cpp"), "int shared() { return 1; } // TIDY_WARNING\n");
     assert_eq!(p.read("src/main.cpp"), "int main() { return 0; } // TIDY_FIXED\n");

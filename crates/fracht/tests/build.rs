@@ -814,15 +814,91 @@ fn a_link_out_of_the_package_is_not_followed_for_sources() {
     std::os::unix::fs::symlink(p.root().join("shared"), p.root().join("src/shared")).unwrap();
     std::os::unix::fs::symlink(p.root().join("../outside"), p.root().join("src/out")).unwrap();
     std::os::unix::fs::symlink("/", p.root().join("src/root")).unwrap();
+    std::os::unix::fs::symlink(
+        p.root().join("../outside/stolen.cpp"),
+        p.root().join("src/one.cpp"),
+    )
+    .unwrap();
     let gcc = p.install(fakecc::gcc("13.2.0"));
 
-    p.fracht("build")
+    let built = p
+        .fracht("build")
         .toolchain(&gcc)
         .assert()
         .success()
         .stderr_has("Compiling app src/shared/inside.cpp")
-        .stderr_lacks("stolen.cpp");
+        .stderr_lacks("stolen.cpp")
+        .stderr_lacks("`src/shared`");
     assert!(!gcc.compiled_sources().iter().any(|source| source.contains("stolen")));
+    let stderr = built.stderr();
+    for link in ["src/one.cpp", "src/out", "src/root"] {
+        let note = format!(
+            "note: `{link}` of package `app` is a symbolic link that leads out of the package and \
+             is not followed; the files behind it are not compiled\n  move them into the \
+             package, or make them a package of their own that `app` uses with \
+             `{{ path = \"…\" }}`\n"
+        );
+        assert_eq!(stderr.matches(&note).count(), 1, "{link}: {stderr}");
+    }
+
+    p.fracht("compdb")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_has("note: `src/out` of package `app`[..]");
+    let json = p.fracht("build --message-format json").toolchain(&gcc).assert().success();
+    assert!(!json.stderr().contains("symbolic link"), "{}", json.stderr());
+    assert!(
+        json.stdout().lines().any(|line| line.contains("\"severity\":\"note\"")
+            && line.contains("`src/out` of package `app` is a symbolic link")),
+        "{}",
+        json.stdout()
+    );
+    for quiet in ["metadata", "tree"] {
+        p.fracht(quiet).assert().success().stderr_lacks("symbolic link");
+    }
+}
+
+#[test]
+fn a_link_out_of_a_member_or_path_dependency_is_named_in_a_note() {
+    let p = project()
+        .file("Fracht.toml", "[workspace]\nmembers = [\"app\", \"util\"]\n")
+        .file(
+            "app/Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n[dependencies]\n\
+             util = { path = \"../util\" }\nhelper = { path = \"../helper\" }\n",
+        )
+        .file("app/src/main.cpp", "int main() { return 0; }\n")
+        .file("app/include/.keep", "")
+        .file("app/tests/.keep", "")
+        .file(
+            "util/Fracht.toml",
+            "[package]\nname = \"util\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n",
+        )
+        .file("util/src/util.cpp", "int util() { return 0; }\n")
+        .file("util/include/util.hpp", "")
+        .file("util/tests/.keep", "")
+        .file(
+            "helper/Fracht.toml",
+            "[package]\nname = \"helper\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n",
+        )
+        .file("helper/src/helper.cpp", "int helper() { return 0; }\n")
+        .file("helper/include/helper.hpp", "")
+        .file("helper/tests/.keep", "")
+        .file("common/common.cpp", "int common() { return 0; }\n")
+        .build();
+    std::os::unix::fs::symlink("../../common", p.root().join("util/src/common")).unwrap();
+    std::os::unix::fs::symlink("../../common", p.root().join("helper/src/common")).unwrap();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let built = p.fracht("build").toolchain(&gcc).assert().success();
+    let stderr = built.stderr();
+    for name in ["util", "helper"] {
+        let note = format!(
+            "note: `src/common` of package `{name}` is a symbolic link that leads out of the package"
+        );
+        assert_eq!(stderr.matches(&note).count(), 1, "{name}: {stderr}");
+    }
+    assert!(!gcc.compiled_sources().iter().any(|source| source.contains("common.cpp")));
 }
 
 #[test]
