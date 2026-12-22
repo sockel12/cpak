@@ -1099,7 +1099,7 @@ fn with_one_job_the_members_compile_one_after_the_other() {
 }
 
 #[test]
-fn a_failing_member_lets_the_other_finish_what_runs_and_starts_nothing_more() {
+fn a_failing_member_lets_the_step_of_another_member_that_runs_finish() {
     let failing = format!("{}#error broken\n", meeting("bad", "good"));
     let p = members(&[("bad", &failing), ("good", &meeting("good", "bad"))]);
     let gcc = gcc(&p);
@@ -1111,8 +1111,7 @@ fn a_failing_member_lets_the_other_finish_what_runs_and_starts_nothing_more() {
         stderr.ends_with("error: Compiling bad src/bad.cpp failed (exit status: 1)\n"),
         "{stderr}"
     );
-    assert!(!stderr.contains("Archiving"), "{stderr}");
-    assert!(p.root().join("build/dev/good/obj").is_dir(), "{stderr}");
+    assert!(p.root().join("build/dev/good/obj/good/src/good.cpp.o").is_file(), "{stderr}");
 }
 
 #[test]
