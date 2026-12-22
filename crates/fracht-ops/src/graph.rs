@@ -84,6 +84,11 @@ pub struct Units {
     pub units: Vec<Unit>,
     /// The root as the tests use it: 0, unless it differs.
     pub test_root: usize,
+    /// By unit: the node it is built from.
+    pub nodes: Vec<usize>,
+    /// By unit: its package, where it comes from and the features that are
+    /// on, which together with its dependencies say what it is built from.
+    pub described: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -312,9 +317,20 @@ pub fn load(
     locking: &Locking,
     need: Need<'_>,
 ) -> Result<Graph, GraphError> {
-    let graphs = load_all(Roots::Package(Box::new(root)), session, locking, &[(0, need)])?;
+    let loaded = load_all(Roots::Package(Box::new(root)), session, locking, &[(0, need)], false)?;
     // One need gives one graph.
-    graphs.into_iter().next().ok_or(GraphError::LockOutOfDate)
+    loaded.graphs.into_iter().next().ok_or(GraphError::LockOutOfDate)
+}
+
+/// The graphs of a workspace's members.
+#[derive(Debug, Default)]
+pub struct Loaded {
+    /// One for each need, in their order.
+    pub graphs: Vec<Graph>,
+    /// With `with_homes`: the graph of each member that one of `graphs`
+    /// reaches, directly or through another member, as that member is
+    /// built on its own: with its default features.
+    pub homes: Vec<Graph>,
 }
 
 /// The graphs of the members of a workspace that `needs` names by their
@@ -326,9 +342,10 @@ pub fn load_workspace(
     session: &Session,
     locking: &Locking,
     needs: &[(usize, Need<'_>)],
-) -> Result<Vec<Graph>, GraphError> {
+    with_homes: bool,
+) -> Result<Loaded, GraphError> {
     let roots = Roots::Workspace { dir: dir.to_owned(), members };
-    load_all(roots, session, locking, needs)
+    load_all(roots, session, locking, needs, with_homes)
 }
 
 fn load_all(
@@ -336,7 +353,8 @@ fn load_all(
     session: &Session,
     locking: &Locking,
     needs: &[(usize, Need<'_>)],
-) -> Result<Vec<Graph>, GraphError> {
+    with_homes: bool,
+) -> Result<Loaded, GraphError> {
     let (dir, members, is_workspace) = match roots {
         Roots::Package(root) => (root.root.clone(), vec![*root], false),
         Roots::Workspace { dir, members } => (dir, members, true),
@@ -472,23 +490,51 @@ fn load_all(
         }
     };
 
+    let activate_member = |member: &Package, features: &FeatureSet, dev: bool| {
+        let manifest = &member.manifest;
+        let candidate = candidate_of(member);
+        let dev_dependencies = requirements(manifest.dev_dependencies.iter());
+        let lookup = |name: &PackageName| resolution.candidates.get(name);
+        let dev = dev.then_some(dev_dependencies.as_slice());
+        activate::activate(&manifest.package.name, &candidate, features, dev, lookup)
+    };
     let mut activations = Vec::new();
     for (index, need) in needs {
         let Some(member) = members.get(*index) else { continue };
-        let manifest = &member.manifest;
-        let name = &manifest.package.name;
-        let candidate = candidate_of(member);
-        let dev = requirements(manifest.dev_dependencies.iter());
-        let activate = |features: &FeatureSet, dev: Option<&[Requirement]>| {
-            let lookup = |name: &PackageName| resolution.candidates.get(name);
-            activate::activate(name, &candidate, features, dev, lookup)
-        };
-        let every_feature: FeatureSet = manifest.features.names().cloned().collect();
-        let full = activate(&every_feature, Some(&dev))?;
+        let every_feature: FeatureSet = member.manifest.features.names().cloned().collect();
+        let full = activate_member(member, &every_feature, true)?;
         refuse_cycles(&full)?;
-        let build = activate(need.features, None)?;
-        let test = activate(need.features, Some(&dev))?;
+        let build = activate_member(member, need.features, false)?;
+        let test = activate_member(member, need.features, true)?;
         activations.push((*index, need.everything, build, test));
+    }
+    let selected = activations.len();
+    if with_homes {
+        let mut homes_tried = BTreeSet::new();
+        let mut next = 0;
+        while let Some((root, _, _, test)) = activations.get(next) {
+            next += 1;
+            let reached: Vec<usize> = test
+                .packages
+                .keys()
+                .filter(|name| loader.members.contains(*name))
+                .filter_map(|name| members.iter().position(|m| m.manifest.package.name == *name))
+                .filter(|index| index != root)
+                .collect();
+            for index in reached {
+                if !homes_tried.insert(index) {
+                    continue;
+                }
+                let member = &members[index];
+                let defaults = member.manifest.features.defaults();
+                let build = activate_member(member, &defaults, false)?;
+                let test = activate_member(member, &defaults, true)?;
+                // Its own build refuses the cycle; this one is only compared with.
+                if refuse_cycles(&test).is_ok() {
+                    activations.push((index, false, build, test));
+                }
+            }
+        }
     }
     let wanted = |name: &PackageName| {
         activations
@@ -549,7 +595,8 @@ fn load_all(
         }
         fsx::replace(&lock_path, lockfile.render())?;
     }
-    Ok(graphs)
+    let homes = graphs.split_off(selected.min(graphs.len()));
+    Ok(Loaded { graphs, homes })
 }
 
 /// An activation in terms of the graph's nodes.
@@ -641,6 +688,8 @@ impl Graph {
         };
 
         let mut units = Vec::new();
+        let mut nodes = Vec::new();
+        let mut described = Vec::new();
         let variants = [(&self.build, &build_unit, false), (&self.test, &test_unit, true)];
         for (set, numbering, is_test) in variants {
             for (index, member) in set.members.iter().enumerate() {
@@ -674,9 +723,11 @@ impl Graph {
                     cmake.inputs = node.package.tracked_files()?;
                 }
                 units.push(unit);
+                nodes.push(index);
+                described.push(description(node, &member.features));
             }
         }
-        Ok(Units { units, test_root: test_unit[0].unwrap_or(0) })
+        Ok(Units { units, test_root: test_unit[0].unwrap_or(0), nodes, described })
     }
 
     /// Whether the tests need the node in another form than the build:
@@ -724,6 +775,18 @@ impl Graph {
         }
         Some(inputs)
     }
+}
+
+/// `<name> <version> <source>`, with the source as the lockfile records it
+/// or the directory of a path dependency, and the features that are on.
+fn description(node: &Node, features: &FeatureSet) -> String {
+    let package = &node.package.manifest.package;
+    let source = match node.origin.source() {
+        Some(source) => source.to_string(),
+        None => format!("path {}", node.package.root.display()),
+    };
+    let names: Vec<&str> = features.iter().map(FeatureName::as_str).collect();
+    format!("{} {} {source} features={}", package.name, package.version, names.join(","))
 }
 
 /// `<name> <version> <source>`, with the source as the lockfile records it,

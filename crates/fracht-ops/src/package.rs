@@ -432,6 +432,7 @@ impl Package {
             private_include_dirs,
             quote_own_includes: fixed,
             is_recipe: self.manifest.source.is_some(),
+            warnings: false,
             own: build.lists.map(expand),
             exported: exports.lists.map(expand),
             system_libs: exports.system_libs.iter().map(|lib| lib.as_str().to_owned()).collect(),

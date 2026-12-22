@@ -35,7 +35,7 @@ Every step reports what it printed: a compile step its warnings, a failed step i
 
 A step that is up to date reports again what it printed when it last ran, so a warning appears on every build until its cause is fixed. These come after the steps that ran, in the order of the build plan, the same with any `-j`, and without the `Fresh` line that the text output puts above them. See [Build output]({{< relref "reference/build-output.md#incremental-builds" >}}).
 
-As in text, dependencies are compiled with `-w` and print no warnings, and a package that CMake builds reports its output only when a step fails or with `-v`.
+As in text, dependencies are compiled with `-w` and print no warnings, except the members of a workspace, and a package that CMake builds reports its output only when a step fails or with `-v`.
 
 `build-finished` is the last line of every command that took the option, also after an error.
 

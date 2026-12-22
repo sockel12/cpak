@@ -75,6 +75,20 @@ impl Libraries {
         self.table.unused(&packages).into_iter().cloned().collect()
     }
 
+    /// Marks the units that are built as shared libraries as [`Self::apply`]
+    /// does, but says and refuses nothing: for a build that is only
+    /// compared with, not run.
+    pub fn mark(&self, graph: &Graph, units: &mut [Unit]) {
+        for unit in units.iter_mut() {
+            let Some(name) = unit.name.as_ref() else { continue };
+            let shared = self.decision(name).is_some_and(|decision| decision.is_shared());
+            let node = graph.nodes.iter().find(|node| node.package.manifest.package.name == *name);
+            if let Some(node) = node.filter(|_| shared && plan::has_code(unit)) {
+                unit.shared = Some(Soversion::of(&node.package.manifest.package.version));
+            }
+        }
+    }
+
     /// Marks the units that are built as shared libraries, and refuses
     /// what cannot be built: a shared package with a profile that links
     /// the C++ runtime or everything statically, for a target other than
