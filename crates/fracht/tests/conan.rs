@@ -40,8 +40,8 @@ fn isolated(p: &Project, command: &str, gcc: &Toolchain, conan: &Conan) -> Cmd {
 #[test]
 fn each_major_version_gets_its_command_line_and_its_files_are_used() {
     for (version, output_option, generators) in [
-        (CONAN_1, "-if", "-g pkg_config -g virtualenv -g VirtualRunEnv"),
-        (CONAN_2, "-of", "-g PkgConfigDeps -g VirtualRunEnv"),
+        (CONAN_1, "-if", "-g pkg_config -g virtualenv -g VirtualRunEnv -g VirtualBuildEnv"),
+        (CONAN_2, "-of", "-g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv"),
     ] {
         let tables = "[conan]\nconanfile = \"conanfile.txt\"\nprofile = \"gcc11\"\n\n\
                       [system-dependencies]\nzlib = \">=1.3\"\n";
@@ -141,7 +141,7 @@ fn a_failing_install_shows_conan_s_message_and_the_command_and_compiles_nothing(
         .stderr_has("ERROR: Missing prebuilt package for 'zlib/1.3.1'")
         .stderr_has("error: conan install failed (exit status: 1); its messages are above")
         .stderr_has(&format!(
-            "  the command was, in {}: {} install conanfile.txt -of {} -g PkgConfigDeps -g VirtualRunEnv",
+            "  the command was, in {}: {} install conanfile.txt -of {} -g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv",
             p.root().display(),
             conan.program().display(),
             out.display()
@@ -447,4 +447,263 @@ fn compilers_linkers_and_cmake_never_get_the_run_environment() {
             assert!(!call.env.contains(name), "{name} reached {} {:?}", call.program, call.args);
         }
     }
+}
+
+const PROTO_STEP: &str = "\n[[generate]]\nname = \"proto\"\ntool = \"protoc\"\n\
+                          for-each = \"proto/*.proto\"\n\
+                          args = [\"--cpp_out=${output-dir}\", \"${input}\"]\n\
+                          outputs = [\"${stem}.pb.cc\", \"${stem}.pb.h\"]\n";
+
+/// The input of the step, which has the fake protoc show three variables.
+const PROTO: &str = "// fakegen shows: OUR_MODULE_PATH\n// fakegen shows: PROTOC_HOME\n\
+                     // fakegen shows: LD_LIBRARY_PATH\n";
+
+const WITH_TOOL: &str = "[requires]\nzlib/1.3.1\n[tool_requires]\nprotoc/5.27.0\n\
+                         # runenv: OUR_MODULE_PATH=/opt/modules\n# buildenv: PROTOC_HOME=/opt/protoc\n";
+
+/// Searches no directory for tools but the system's.
+fn without_tools(p: &Project, command: &str, gcc: &Toolchain, conan: &Conan) -> Cmd {
+    isolated(p, command, gcc, conan).env("PATH", "/usr/bin:/bin")
+}
+
+#[test]
+fn a_generate_tool_from_conan_s_build_environment_runs_with_both_environments() {
+    if !machine::shell() {
+        return;
+    }
+    for version in [CONAN_1, CONAN_2] {
+        let p = app(&format!("{WITH_ZLIB}{PROTO_STEP}"), WITH_TOOL);
+        p.write("proto/greet.proto", PROTO);
+        let gcc = p.install(fakecc::gcc("13.2.0"));
+        let conan = p.install_conan(fakecc::conan(version));
+        without_tools(&p, "build", &gcc, &conan)
+            .env("LD_LIBRARY_PATH", "/mine")
+            .env("OUR_MODULE_PATH", "/from/shell")
+            .assert()
+            .success()
+            .stderr_has("  Generating app proto proto/greet.proto")
+            .stderr_has("   Compiling app generated/proto/proto/greet.pb.cc");
+
+        let protoc = conan.tool("protoc");
+        assert_eq!(protoc.calls().len(), 1, "{version}");
+        let lib = conan.package_dir("zlib").join("lib").display().to_string();
+        let generated = p.read("build/dev/generated/app/proto/proto/greet.pb.cc");
+        for line in [
+            "// OUR_MODULE_PATH=/opt/modules".to_owned(),
+            "// PROTOC_HOME=/opt/protoc".to_owned(),
+            format!("// LD_LIBRARY_PATH={lib}:/mine"),
+        ] {
+            assert!(generated.contains(&line), "{version}: {line} in\n{generated}");
+        }
+        for call in gcc.invocations() {
+            for name in ["OUR_MODULE_PATH", "PROTOC_HOME"] {
+                assert!(!call.env.contains(name), "{name} reached {:?}", call.args);
+            }
+        }
+
+        let json = without_tools(&p, "metadata", &gcc, &conan).assert().success().stdout_json();
+        assert_eq!(json["generate"][0]["program"], protoc.program().display().to_string());
+        let environment = &json["run-environment"];
+        assert!(environment.get("PROTOC_HOME").is_none(), "{environment}");
+        let path = environment["PATH"].as_str().unwrap_or_default();
+        assert!(!path.contains("protoc"), "the build environment is not run's: {path}");
+    }
+}
+
+#[test]
+fn a_dependency_s_step_runs_with_conan_s_environments_of_the_root() {
+    if !machine::shell() {
+        return;
+    }
+    let tables = format!("{WITH_ZLIB}\n[dependencies]\nlow = {{ path = \"../low\" }}\n");
+    let p = app(&tables, WITH_TOOL);
+    p.write(
+        "../low/Fracht.toml",
+        &format!("[package]\nname = \"low\"\nversion = \"1.0.0\"\ncxx-std = \"17\"\n{PROTO_STEP}"),
+    );
+    p.write("../low/include/low/low.hpp", "#pragma once\n");
+    p.write("../low/src/low.cpp", "\n");
+    p.write("../low/proto/low.proto", PROTO);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    without_tools(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.tool("protoc").calls().len(), 1);
+    let generated = found_below(&p.root().join("build"), "low.pb.cc").expect("the step's output");
+    let generated = std::fs::read_to_string(generated).unwrap();
+    assert!(generated.contains("// PROTOC_HOME=/opt/protoc"), "{generated}");
+}
+
+fn found_below(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|file| file == name) {
+            return Some(path);
+        }
+        if let Some(found) = path.is_dir().then(|| found_below(&path, name)).flatten() {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[test]
+fn steps_run_again_when_the_install_changes_and_the_shell_starts_once_a_command() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(&format!("{WITH_ZLIB}{PROTO_STEP}"), WITH_TOOL);
+    p.write("proto/greet.proto", PROTO);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    let protoc = || conan.tool("protoc");
+    without_tools(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(protoc().calls().len(), 1);
+
+    // Each start of the shell sources the run script twice: once in a known
+    // environment, once in fracht's own.
+    for command in ["build", "run", "test", "metadata"] {
+        protoc().clear_invocations();
+        conan.clear_sourcings();
+        without_tools(&p, command, &gcc, &conan).assert().success();
+        assert!(protoc().calls().is_empty(), "{command} runs no step");
+        assert_eq!(conan.sourcings(), 2, "{command} starts the shell once");
+    }
+    without_tools(&p, "build", &gcc, &conan)
+        .env("LD_LIBRARY_PATH", "/elsewhere")
+        .env("OUR_MODULE_PATH", "/opt/modules")
+        .assert()
+        .success();
+    assert!(protoc().calls().is_empty(), "what the shell holds is no change of the install");
+
+    p.write("conanfile.txt", &WITH_TOOL.replace("/opt/protoc", "/opt/protoc-6"));
+    without_tools(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(protoc().calls().len(), 1, "the build environment changed");
+    let generated = p.read("build/dev/generated/app/proto/proto/greet.pb.cc");
+    assert!(generated.contains("// PROTOC_HOME=/opt/protoc-6"), "{generated}");
+
+    p.write("Fracht.toml", &format!("{PACKAGE}{WITH_ZLIB}"));
+    p.write("conanfile.txt", WITH_TOOL);
+    without_tools(&p, "build", &gcc, &conan).assert().success();
+    conan.clear_sourcings();
+    without_tools(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.sourcings(), 0, "without a step a build needs no environment of Conan");
+}
+
+#[test]
+fn a_tool_that_is_not_found_before_the_install_points_to_fetch() {
+    let p = app(&format!("{WITH_ZLIB}{PROTO_STEP}"), WITH_TOOL);
+    p.write("proto/greet.proto", PROTO);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    let json = without_tools(&p, "metadata", &gcc, &conan).assert().success().stdout_json();
+    let problem = json["generate"][0]["problem"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        problem.contains(
+            "  Conan has not installed what [conan] names yet, and the tools of its build \
+             environment are searched for first once it has; run `fracht fetch` to install it"
+        ),
+        "{problem}"
+    );
+    assert!(conan.installs().is_empty());
+
+    let plain = app(PROTO_STEP, "");
+    plain.write("proto/greet.proto", PROTO);
+    let gcc = plain.install(fakecc::gcc("13.2.0"));
+    let json = plain
+        .fracht("metadata")
+        .toolchain(&gcc)
+        .env("PATH", "/usr/bin:/bin")
+        .assert()
+        .success()
+        .stdout_json();
+    let problem = json["generate"][0]["problem"].as_str().unwrap_or_default();
+    assert!(problem.contains("was not found") && !problem.contains("Conan"), "{problem}");
+}
+
+/// The variables of Conan's run environment, as a user's shell has them
+/// after sourcing `conanrun.sh`.
+fn sourced_by_the_user(cmd: Cmd, lib: &str, modules: &str) -> Cmd {
+    cmd.env("LD_LIBRARY_PATH", lib).env("OUR_MODULE_PATH", modules).env("OUR_FONTS", "/opt/fonts")
+}
+
+#[test]
+fn the_run_environment_is_the_same_whether_the_shell_sourced_conan_s_scripts_or_not() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(
+        "[conan]\nconanfile = \"conanfile.txt\"\n\n\
+         [[bundle.copy]]\nfrom = \"${env:OUR_MODULE_PATH}\"\nto = \"share/our\"\n",
+        "",
+    );
+    let modules = p.root().with_file_name("modules");
+    p.write("../modules/our.conf", "level=3\n");
+    let conanfile = format!(
+        "[requires]\nzlib/1.3.1\n# runenv: OUR_MODULE_PATH={}\n\
+         # runenv: OUR_FONTS=/opt/fonts${{OUR_FONTS:+:$OUR_FONTS}}\n",
+        modules.display()
+    );
+    p.write("conanfile.txt", &conanfile);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    let lib = conan.package_dir("zlib").join("lib").display().to_string();
+    let metadata = |cmd: Cmd| cmd.env_remove("LD_LIBRARY_PATH").assert().success().stdout_json();
+    let fresh = metadata(isolated(&p, "metadata", &gcc, &conan));
+    // `fracht build` installs; metadata only reads.
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    let fresh_after = metadata(isolated(&p, "metadata", &gcc, &conan));
+    let sourced = isolated(&p, "metadata", &gcc, &conan);
+    let sourced = sourced_by_the_user(sourced, &lib, &modules.display().to_string())
+        .assert()
+        .success()
+        .stdout_json();
+    assert!(fresh["run-environment"].get("OUR_MODULE_PATH").is_none(), "nothing installed yet");
+    assert_eq!(fresh_after["run-environment"], sourced["run-environment"]);
+    assert_eq!(sourced["run-environment"]["OUR_MODULE_PATH"], modules.display().to_string());
+    assert_eq!(sourced["run-environment"]["LD_LIBRARY_PATH"], lib.as_str());
+    assert_eq!(sourced["run-environment"]["OUR_FONTS"], "/opt/fonts");
+
+    let bundle = isolated(&p, "bundle", &gcc, &conan);
+    sourced_by_the_user(bundle, &lib, &modules.display().to_string())
+        .assert()
+        .success()
+        .stderr_has("1 copied file");
+    assert_eq!(p.read("build/dev/bundle/share/our/our.conf"), "level=3\n");
+}
+
+#[test]
+fn conan_s_value_wins_over_the_shell_s_and_the_shell_s_over_run_env() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(
+        &format!(
+            "{WITH_ZLIB}\n[run.env]\nAPP_DATA = \"${{package-dir}}/data\"\nOUR_MODULE_PATH = \"/declared\"\n"
+        ),
+        "[requires]\nzlib/1.3.1\n# runenv: OUR_MODULE_PATH=/opt/modules\n",
+    );
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    let shown = "OUR_MODULE_PATH,APP_DATA";
+    isolated(&p, "run", &gcc, &conan)
+        .env(SHOWN_VARIABLES, shown)
+        .assert()
+        .success()
+        .stdout_has("fake program sees OUR_MODULE_PATH=/declared");
+    isolated(&p, "run", &gcc, &conan)
+        .env(SHOWN_VARIABLES, shown)
+        .env("OUR_MODULE_PATH", "/from/shell")
+        .env("APP_DATA", "/from/shell")
+        .assert()
+        .success()
+        .stdout_has("fake program sees OUR_MODULE_PATH=/opt/modules")
+        .stdout_has("fake program sees APP_DATA=/from/shell");
+    let json = isolated(&p, "metadata", &gcc, &conan)
+        .env("OUR_MODULE_PATH", "/from/shell")
+        .env("APP_DATA", "/from/shell")
+        .assert()
+        .success()
+        .stdout_json();
+    assert_eq!(json["run-environment"]["OUR_MODULE_PATH"], "/opt/modules");
+    assert!(json["run-environment"].get("APP_DATA").is_none(), "{}", json["run-environment"]);
 }

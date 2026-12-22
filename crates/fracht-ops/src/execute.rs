@@ -10,8 +10,9 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::SystemTime;
 
+use fracht_core::environment::{self, ToolEnvironment};
 use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
-use fracht_core::{depfile, environment, layout};
+use fracht_core::{depfile, layout};
 
 use crate::fingerprint::{self, Fingerprint, Snapshot, Verdict};
 use crate::fsx::{self, FileLock, IoError};
@@ -21,6 +22,9 @@ pub struct Options<'a> {
     pub jobs: usize,
     /// Anything outside the commands that invalidates outputs, such as the compiler's version.
     pub salt: &'a str,
+    /// What the tools of `[[generate]]` steps get besides a build step's
+    /// environment; its fingerprint invalidates their outputs.
+    pub tools: &'a ToolEnvironment,
 }
 
 /// Receives events from worker threads.
@@ -343,8 +347,8 @@ fn perform(
     let command = &action.command;
     let program = command.program.as_os_str().as_encoded_bytes();
     let generates = matches!(action.step, Step::Generate { .. });
-    // A generator does not depend on the compiler.
-    let salt = if generates { "" } else { options.salt };
+    // A generator does not depend on the compiler, but on the environment it runs with.
+    let salt = if generates { options.tools.fingerprint.as_str() } else { options.salt };
     let parts = [salt.as_bytes(), program, command.cwd.as_os_str().as_encoded_bytes()];
     // Files that an action writes for its command belong to the command.
     let written = match &action.step {
@@ -428,7 +432,12 @@ fn perform(
         Stop::Failure(Box::new(Failure { action: index, title, command, output, reason }))
     };
     let mut process = Command::new(&command.program);
-    process.env_clear().envs(environment::for_build_steps(std::env::vars_os()));
+    process.env_clear();
+    if generates {
+        process.envs(environment::for_tools(std::env::vars_os(), options.tools));
+    } else {
+        process.envs(environment::for_build_steps(std::env::vars_os()));
+    }
     let output = tools::in_english(&mut process)
         .args(&command.args)
         .current_dir(&command.cwd)
@@ -567,7 +576,7 @@ mod tests {
         for jobs in [1, 4] {
             let (sender, receiver) = mpsc::channel();
             thread::spawn(move || {
-                let options = Options { jobs, salt: "" };
+                let options = Options { jobs, salt: "", tools: &ToolEnvironment::default() };
                 let _ = sender.send(execute(&plan(6), &options, &Panicking));
             });
             let result = receiver.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -588,7 +597,11 @@ mod tests {
         fsx::write(&blocked.join("in-the-way"), "").unwrap();
         plan.actions[1].fingerprint = blocked;
 
-        let result = execute(&plan, &Options { jobs: 2, salt: "" }, &BothStarted(Barrier::new(2)));
+        let result = execute(
+            &plan,
+            &Options { jobs: 2, salt: "", tools: &ToolEnvironment::default() },
+            &BothStarted(Barrier::new(2)),
+        );
 
         let Err(error) = result else { panic!("{result:?}") };
         assert!(matches!(error, ExecuteError::Io { .. }), "{error:?}");
@@ -607,7 +620,11 @@ mod tests {
         fsx::write(&fingerprint.join("in-the-way"), "").unwrap();
         plan.actions[0].fingerprint = fingerprint;
 
-        let result = execute(&plan, &Options { jobs: 1, salt: "" }, &Quiet);
+        let result = execute(
+            &plan,
+            &Options { jobs: 1, salt: "", tools: &ToolEnvironment::default() },
+            &Quiet,
+        );
 
         let Err(ExecuteError::Io { error, .. }) = result else { panic!("{result:?}") };
         assert!(error.to_string().starts_with("cannot remove "), "{error}");

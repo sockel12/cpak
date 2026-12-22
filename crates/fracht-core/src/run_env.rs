@@ -220,22 +220,18 @@ fn dependencies_of<T>(packages: &[Declared<'_, T>], start: usize) -> BTreeSet<us
 }
 
 /// The variables a program is started with besides fracht's own
-/// environment, sorted by name: `generated`, such as what a package
-/// manager's run scripts set, with `declared` over it. A variable of
-/// `declared` that `is_set` in fracht's environment keeps that value, and
-/// what `generated` would make of it is dropped as well.
+/// environment, sorted by name: `generated`, what a package manager's run
+/// scripts make of fracht's environment as a shell sourcing them would,
+/// with `declared` over it, except the variables of `declared` that
+/// `is_set` in fracht's own environment.
 pub fn program_environment(
     declared: &BTreeMap<VariableName, Merged<String>>,
     generated: &[(OsString, OsString)],
     is_set: impl Fn(&str) -> bool,
 ) -> Vec<(OsString, OsString)> {
     let mut variables: BTreeMap<OsString, OsString> = generated.iter().cloned().collect();
-    for (name, merged) in declared {
-        if is_set(name.as_str()) {
-            variables.remove(&OsString::from(name.as_str()));
-        } else {
-            variables.insert(name.as_str().into(), merged.value.clone().into());
-        }
+    for (name, merged) in declared.iter().filter(|(name, _)| !is_set(name.as_str())) {
+        variables.insert(name.as_str().into(), merged.value.clone().into());
     }
     variables.into_iter().collect()
 }
@@ -371,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_s_value_wins_over_declared_and_generated_ones() {
+    fn generated_values_stand_and_declared_ones_only_where_the_shell_has_none() {
         let declared: BTreeMap<VariableName, Merged<String>> = [
             (name("OUR_DIR"), Merged { value: "/p/our".to_owned(), package: "app".to_owned() }),
             (name("SHARED"), Merged { value: "/p/shared".to_owned(), package: "low".to_owned() }),
@@ -385,7 +381,12 @@ mod tests {
             environment.iter().map(|(n, v)| (n.to_str().unwrap(), v.to_str().unwrap())).collect();
         assert_eq!(
             shown,
-            [("LD_LIBRARY_PATH", "/c/lib"), ("OUR_DIR", "/p/our"), ("SHARED", "/p/shared")]
+            [
+                ("LD_LIBRARY_PATH", "/c/lib"),
+                ("MINE", "/c/m"),
+                ("OUR_DIR", "/p/our"),
+                ("SHARED", "/p/shared")
+            ]
         );
 
         let bundled: BTreeSet<&str> = ["OUR_DIR"].into();

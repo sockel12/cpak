@@ -251,11 +251,12 @@ fracht runs the program that `CONAN` names, or else `conan` in `PATH`, and asks 
 | | Conan 1.x | Conan 2.x |
 |---|---|---|
 | Output option | `-if` | `-of` |
-| Generators added | `pkg_config`, `virtualenv`, `VirtualRunEnv` | `PkgConfigDeps`, `VirtualRunEnv` |
+| Generators added | `pkg_config`, `virtualenv`, `VirtualRunEnv`, `VirtualBuildEnv` | `PkgConfigDeps`, `VirtualRunEnv`, `VirtualBuildEnv` |
 | Run environment read | `environment.sh.env`, then `conanrun.sh` | `conanrun.sh` |
+| Build environment read | `conanbuild.sh` | `conanbuild.sh` |
 | Profiles looked for in | `$CONAN_USER_HOME/.conan/profiles`, else `~/.conan/profiles` | `$CONAN_HOME/profiles`, else `~/.conan2/profiles` |
 
-Conan 1's `virtualenv` holds what recipes set with `env_info`, the way of Conan 1 recipes; `VirtualRunEnv` holds what they set with `runenv_info`, and the library and program directories of the packages.
+Conan 1's `virtualenv` holds what recipes set with `env_info`, the way of Conan 1 recipes; `VirtualRunEnv` holds what they set with `runenv_info`, and the library and program directories of the packages. `VirtualBuildEnv` holds the program directories of the packages under `[tool_requires]` (`[build_requires]` in Conan 1) and what their recipes set with `buildenv_info`; Conan 1's legacy `virtualbuildenv` holds compiler flags instead, and is not used.
 
 Without Conan:
 
@@ -290,7 +291,7 @@ error: `conanfile` under [conan] is `deps/conanfile.py`, which does not exist
 `fracht build`, `run`, `test`, `compdb` and `fetch` run, in the package root, before they look for system dependencies:
 
 ```console
-conan install conanfile.txt -of /home/me/app/build/conan -g PkgConfigDeps -g VirtualRunEnv -pr gcc11
+conan install conanfile.txt -of /home/me/app/build/conan -g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv -pr gcc11
 ```
 
 (Conan 1: `-if` and its generators.) fracht adds no settings, options or `--build`: the conanfile and the profile decide everything, also whether a library is static or shared. Conan gets fracht's whole environment, with its own configuration (`CONAN_HOME`, `CONAN_USER_HOME`, proxies, credentials), not the short list that build steps get. Its output goes to standard error while it runs, after a line `Installing conanfile.txt with profile gcc11 (Conan 2.35.0)`; `--verbose` shows the command line too.
@@ -299,7 +300,7 @@ A failed install shows Conan's messages and then:
 
 ```text
 error: conan install failed (exit status: 1); its messages are above
-  the command was, in /home/me/app: /usr/local/bin/conan install conanfile.txt -of /home/me/app/build/conan -g PkgConfigDeps -g VirtualRunEnv
+  the command was, in /home/me/app: /usr/local/bin/conan install conanfile.txt -of /home/me/app/build/conan -g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv
   if Conan names a missing binary, build it once with that command and `--build=missing`; Conan keeps it in its cache
 ```
 
@@ -324,16 +325,50 @@ error: what Conan installed in /home/me/app/build/conan is out of date, and --of
 
 ### The run environment
 
-Conan's `VirtualRunEnv` (and in Conan 1 `virtualenv`) write what the installed packages need at run time: `PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH` and what recipes set, such as `QT_PLUGIN_PATH`. When `fracht run` or `fracht test` is about to start a program, `/bin/sh` sources those files and fracht takes every variable that they set or change. The programs and test programs get these variables on top of fracht's own environment; `PATH`-like values then include the current value, as after `source conanrun.sh`. Variables the files remove are not removed. fracht drops empty entries from `PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `DYLD_FALLBACK_LIBRARY_PATH` and `DYLD_FRAMEWORK_PATH`, because an empty entry means the current directory, and leaves out one of them that is left empty and was not set before; Conan 1 leaves such an entry when `LD_LIBRARY_PATH` was not set. Compilers, CMake and other build steps never get them.
+Conan's `VirtualRunEnv` (and in Conan 1 `virtualenv`) write what the installed packages need at run time: `PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH` and what recipes set, such as `QT_PLUGIN_PATH`. The programs that `fracht run` and `fracht test` start get these variables, by one rule:
 
-[`[run.env]`](#runenv) combines with them: a variable that is set in fracht's own environment, the shell's, keeps its value, and neither `[run.env]` nor Conan's run environment changes it. Otherwise a variable of `[run.env]` wins over a variable of the same name in Conan's run environment. A variable that only Conan sets is as described above.
+1. Conan's scripts are applied to fracht's own environment as a shell would apply them: they set some variables, which then have Conan's value even if the shell had another, and put directories in front of others, such as `PATH` and `LD_LIBRARY_PATH`, which keep the shell's directories behind Conan's.
+2. [`[run.env]`](#runenv) then adds its variables, except those already set in fracht's own environment.
+
+Variables the scripts remove are not removed. fracht drops empty entries, and entries that an earlier one repeats, from `PATH`, `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `DYLD_FALLBACK_LIBRARY_PATH` and `DYLD_FRAMEWORK_PATH`, because an empty entry means the current directory, and leaves out one of them that is left empty and was not set before; Conan 1 leaves such an entry when `LD_LIBRARY_PATH` was not set.
+
+Which variables the scripts set does not depend on the shell: `/bin/sh` sources them once in a known environment, with nothing but `PATH=/usr/bin:/bin`, to learn their names, and once in fracht's own environment for the values. A list that the scripts put their entries in front of, such as `FONTCONFIG_PATH`, does not repeat them behind, where a shell that sourced the scripts before has them already. So a shell that already sourced `conanrun.sh` gives the same variables, with the same values, as one that did not. Both happen in one start of `/bin/sh`, at most once per command, and only for a command that needs the variables.
+
+Compilers, linkers, CMake and the archiver never get them. The tools of [`[[generate]]`](#generate) steps do, with the build environment; see the next section.
 
 [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) lists them under `run-environment`, for a debugger that starts a program itself. A file that cannot be sourced is an error:
 
 ```text
-error: cannot read the run environment that Conan generated: /bin/sh could not source /home/me/app/build/conan/conanrun.sh (exit status: 2):
+error: cannot read the environments that Conan generated: /bin/sh could not source /home/me/app/build/conan/conanrun.sh (exit status: 2):
 …
-  run `fracht clean` to have Conan generate it again
+  run `fracht clean` to have Conan generate them again
+```
+
+### The build environment
+
+Conan's `VirtualBuildEnv` writes `conanbuild.sh`: the program directories of the packages under `[tool_requires]` in front of `PATH`, the library directories those programs need, and what their recipes set for building. The tool of every [`[[generate]]`](#generate) step, a dependency's included, runs with:
+
+1. what compilers get (see [Passed to a build]({{< relref "reference/environment-variables.md#passed-to-a-build" >}})),
+2. with the run environment and then the build environment applied to it, as above. The build environment comes second, so for a variable that both set, its value wins, and its directories come first in `PATH`: in a cross build, the tools of `[tool_requires]` run on the build machine, while a package under `[requires]` may bring programs of the same name for the target.
+
+So `moc` from Conan's shared Qt finds its libraries, and `tool = "protoc"` finds `protoc` of `[tool_requires]`, with nothing exported in the shell:
+
+```ini
+# conanfile.txt
+[requires]
+qt/6.12.1
+[tool_requires]
+protobuf/5.27.0
+```
+
+`[run.env]` is not part of it: it is for the package's programs, not for tools. Compilers, linkers, CMake and the archiver get neither environment.
+
+What Conan's scripts set, learnt in the known environment, is part of each step's fingerprint: an install that changes it runs the steps again; what the shell holds does not. A build without `[[generate]]` steps does not source the scripts.
+
+Without an install, as with no `[conan]`, the tools run with what compilers get alone. A tool given by name that is not found, while `[conan]` has no current install, gets this hint after the error:
+
+```text
+  Conan has not installed what [conan] names yet, and the tools of its build environment are searched for first once it has; run `fracht fetch` to install it
 ```
 
 ## [libraries]
@@ -477,9 +512,9 @@ error: packages `mod` and `other` both set `MOD_LEVEL` under [run.env], to diffe
   `mod` sets "3", `other` sets "4"; set `MOD_LEVEL` under [run.env] of a package that depends on both, whose value wins
 ```
 
-When a program starts, a variable that is already set in fracht's own environment keeps its value. Otherwise `[run.env]` wins over a variable of the same name in [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}) that Conan generated.
+When a program starts, [the run environment]({{< relref "reference/manifest.md#the-run-environment" >}}) that Conan generated is applied to fracht's own environment first, as a shell would apply it; `[run.env]` then adds its variables, except those already set in fracht's own environment. So a variable of `[run.env]` wins over one of the same name that Conan sets, unless the shell sets it: then the shell's value stays, or Conan's, if Conan sets it too.
 
-[`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) lists the variables under `run-environment`, with the same rule that a variable set in the environment `fracht metadata` runs in is left out. It merges the `[run.env]` of the dependencies as `fracht run` does if their sources are on the machine; otherwise it lists the root's alone and warns.
+[`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) lists the variables under `run-environment`, by the same rule: a variable of `[run.env]` that is set in the environment `fracht metadata` runs in is left out. It merges the `[run.env]` of the dependencies as `fracht run` does if their sources are on the machine; otherwise it lists the root's alone and warns.
 
 ## [bundle]
 
@@ -821,7 +856,7 @@ A step that runs a program to write sources or headers before the package is com
 # runs once per matching file
 [[generate]]
 name = "moc"
-tool = "${pkg-config:Qt6Core:libexecdir}/moc"   # or a plain name found in PATH: "moc"
+tool = "${pkg-config:Qt6Core:libexecdir}/moc"   # or a plain name: "moc"
 for-each = "include/**/*.hpp"
 containing = ["Q_OBJECT", "Q_GADGET"]
 args = ["${input}", "-o", "${output}"]
@@ -839,7 +874,7 @@ outputs = ["qrc_app.cpp"]
 | Key | Type | Meaning |
 |---|---|---|
 | `name` | string | Required. The rules of a package name apply. Unique among the `[[generate]]` tables. Names the step in messages and its directory. |
-| `tool` | string | Required. The program that runs. A plain name, such as `"moc"`, is searched for in `PATH`. A value with a `/` or a placeholder is a file, relative to the package directory unless it is absolute. |
+| `tool` | string | Required. The program that runs. A plain name, such as `"moc"`, is searched for in the `PATH` the tool runs with: with [`[conan]`](#the-build-environment), the directories of Conan's build and run environments first, then fracht's own `PATH`. A value with a `/` or a placeholder is a file, relative to the package directory unless it is absolute. |
 | `for-each` | string | A pattern relative to the package directory, like those of `exclude` in [`[build]`](#build). The tool runs once for each file it matches. |
 | `containing` | list of strings | With `for-each` only. The tool runs only for the files that hold one of these words as a whole identifier, such as `Q_OBJECT`; a comment or a string counts too. |
 | `inputs` | list of strings | Paths or patterns relative to the package directory. The tool runs once for all of them. |
@@ -875,12 +910,13 @@ The outputs of a step go to `build/<profile>/generated/<package>/<name>/`, the s
 The steps run before anything is compiled, also for `fracht compdb` and `fracht tidy`, so that `compile_commands.json` names files that exist. A step runs again when one of these changes:
 
 - the tool: its path, size or modification time.
+- what Conan's scripts set, with [`[conan]`](#the-build-environment).
 - the arguments, with the placeholders filled in.
 - the inputs: the file of a `for-each` run, or the files `inputs` match, by size and modification time, and the set of files a pattern matches.
 
 A file that `for-each` no longer chooses, and a step that is removed, take their outputs with them. A source that includes a generated header is compiled again when the header changes. A tool that also reads files it is not told about, such as a header that a `.proto` file imports, does not run again when they change: list them in `inputs`, or use `inputs` instead of `for-each`.
 
-The tool runs in the package directory, with the variables that compilers get (see [Passed to a build]({{< relref "reference/environment-variables.md#passed-to-a-build" >}})). It must write every output; a step whose tool fails, or does not write an output, stops the build. A tool that is not found is an error before anything runs.
+The tool runs in the package directory, with the variables that compilers get (see [Passed to a build]({{< relref "reference/environment-variables.md#passed-to-a-build" >}})) and, with [`[conan]`](#the-build-environment), Conan's run and build environments over them. It must write every output; a step whose tool fails, or does not write an output, stops the build. A tool that is not found is an error before anything runs.
 
 All packages run their steps, dependencies from a registry or git included; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
 

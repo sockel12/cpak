@@ -177,19 +177,30 @@ Conan 1.x and 2.x both work; fracht asks `conan --version` and adds the generato
 fracht passes no settings of its own: the profile decides compiler, build type and architecture. A binary that the remote does not have makes the install fail with Conan's own message. Build it once yourself, with the command fracht shows and `--build=missing`; Conan keeps it in its cache, and the next `fracht build` finds it:
 
 ```console
-$ conan install conanfile.txt -of build/conan -g PkgConfigDeps -g VirtualRunEnv --build=missing
+$ conan install conanfile.txt -of build/conan -g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv --build=missing
 ```
 
-The run environment that the packages define (`LD_LIBRARY_PATH`, `PATH`, and what recipes set, such as `QT_PLUGIN_PATH`) is given to the programs that `fracht run` and `fracht test` start. Compilers and other build steps do not get it. See [`[conan]`]({{< relref "reference/manifest.md#conan" >}}) for the details.
+The run environment that the packages define (`LD_LIBRARY_PATH`, `PATH`, and what recipes set, such as `QT_PLUGIN_PATH`) is given to the programs that `fracht run` and `fracht test` start. fracht applies Conan's scripts to its own environment as a shell would: a variable they set has Conan's value even if your shell set another, and `PATH`-like lists keep your shell's directories behind Conan's. `[run.env]` then adds its variables, except those your shell already sets.
+
+The tools of [`[[generate]]`]({{< relref "guide/generating-code.md" >}}) steps get the run environment too, so that `moc` of a shared Qt finds its libraries, and the build environment of `[tool_requires]`, so that `tool = "protoc"` finds Conan's `protoc`:
+
+```ini
+[requires]
+qt/6.12.1
+[tool_requires]
+protobuf/5.27.0
+```
+
+Compilers, linkers and CMake get neither. See [`[conan]`]({{< relref "reference/manifest.md#conan" >}}) for the details.
 
 ### Coming from a Conan virtualenv
 
 If your project is built after `source activate.sh` or `source conanrun.sh`:
 
 1. Add `[conan]` with your conanfile and the profile you used with `conan install -pr`, and list the libraries under `[system-dependencies]` by the name of their `.pc` file.
-2. Delete `conan install …` and `source activate*.sh`/`conanrun.sh` from your scripts, `README` and CI. `fracht build` installs, `fracht run` and `fracht test` set the run environment.
+2. Delete `conan install …` and `source activate*.sh`/`conanrun.sh`/`conanbuild.sh` from your scripts, `README` and CI. `fracht build` installs and gives the tools of `[[generate]]` steps Conan's environments, `fracht run` and `fracht test` set the run environment.
 3. Leave `[generators]` in the conanfile if other tools use them; fracht adds its own on the command line.
-4. An environment still activated in the shell does not change which libraries are linked: fracht searches the files of its own install before `PKG_CONFIG_PATH`.
+4. An environment still activated in the shell does not change which libraries are linked: fracht searches the files of its own install before `PKG_CONFIG_PATH`. Nor does it change which variables fracht takes from Conan: `fracht metadata`, `${env:NAME}` in `[[bundle.copy]]` and the start script of a bundle are the same with and without it.
 
 A program started outside fracht, from a debugger or a script, does not get the run environment; `fracht metadata` lists it under `run-environment`. The program finds its shared libraries anyway, through the run paths fracht links into it.
 
@@ -198,7 +209,7 @@ A program started outside fracht, from a debugger or a script, does not get the 
 Depending on a package means running its code on your machine, with your permissions, before you have run anything yourself:
 
 - A package that CMake builds, `system = "cmake"` in its manifest or its recipe, runs whatever its `CMakeLists.txt` says when fracht configures and builds it. CMake can run any program, read and write any file you can, and reach the network. fracht keeps CMake's search for packages inside the dependencies and tells it to download nothing, but it does not sandbox it.
-- A package with [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) tables runs their tools before it is compiled, whether it is your own package or a dependency from a path, git or a registry. A tool is any program in `PATH`, any file the manifest names, such as a script that the package itself brings, or one that a pkg-config variable points to. It runs in the dependency's directory, with your permissions and the variables that compilers get; fracht does not sandbox it. `fracht metadata` in your package lists only your own steps; read the `[[generate]]` tables of a dependency's `Fracht.toml` before you add it.
+- A package with [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) tables runs their tools before it is compiled, whether it is your own package or a dependency from a path, git or a registry. A tool is any program in `PATH`, any file the manifest names, such as a script that the package itself brings, or one that a pkg-config variable points to. It runs in the dependency's directory, with your permissions and the variables that compilers get, and, if your package has `[conan]`, with Conan's run and build environments over them, so that the programs of your `[tool_requires]` are found by name; fracht does not sandbox it. Compilers, the archiver, the linker and CMake never get Conan's environments. `fracht metadata` in your package lists only your own steps; read the `[[generate]]` tables of a dependency's `Fracht.toml` before you add it.
 - Compiling a native package runs only the compiler, but its code becomes part of your library and programs: `fracht run`, `fracht test` and any program you start from `build/` run it.
 - A dependency can set variables for the programs that `fracht run` and `fracht test` start, with `[run.env]`. That gives it nothing new, since its code already runs inside those programs; build steps never see these variables.
 - `exports.flags` and `exports.link-flags` of a dependency reach the compiler and linker of every package that depends on it, yours included.

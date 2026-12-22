@@ -38,6 +38,7 @@ outputs = ["qrc_app.cpp"]
 ```
 
 - Qt 6 installs `moc` and `rcc` outside `PATH`, in the directory that the variable `libexecdir` of `Qt6Core.pc` names. `${pkg-config:Qt6Core:libexecdir}` reads it from the `.pc` file that fracht found for `Qt6Core`, so the module must be under `[system-dependencies]`. Where `moc` is in `PATH`, as with Qt 5, `tool = "moc"` is enough.
+- The same works for a Qt from Conan, shared or static, with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}): the tools run with Conan's run environment, so `moc` and `rcc` find Qt's shared libraries without anything exported in the shell. See [Tools from Conan](#tools-from-conan).
 - `containing` chooses the headers that need `moc`. A header without the words is not passed to it, and adding `Q_OBJECT` to one later runs `moc` for it on the next build.
 - `moc_window.cpp` for `include/viewer/window.hpp` is in `build/dev/generated/viewer/moc/include/viewer/`, and it is compiled into the library with the package's flags.
 - `resources/**` lists the files that `app.qrc` names, so that a changed icon runs `rcc` again. fracht does not read the `.qrc` file.
@@ -61,8 +62,62 @@ outputs = ["${stem}.pb.cc", "${stem}.pb.h"]
 
 - `${output-dir}` is the step's directory. `protoc` writes `proto/app/message.pb.cc` and `.pb.h` there for `proto/app/message.proto`, the place fracht expects, because the outputs of a file mirror its directory.
 - The `.pb.cc` files are compiled into the library. The `.pb.h` files are headers: the step's directory is on the package's own include path, so `#include "proto/app/message.pb.h"` finds one, and so does `#include "message.pb.h"` next to it.
-- `protobuf = "*"` links the protobuf library. Use the `protoc` of the same version.
+- `protobuf = "*"` links the protobuf library. Use the `protoc` of the same version, such as the one of the same Conan package (below).
 - A `.proto` file that imports another runs again only when it changes itself. If the files import each other, list them all with `inputs` and run `protoc` once: `inputs = ["proto/**/*.proto"]` with the files named in `args` and in `outputs` one by one.
+
+## Tools from Conan
+
+In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), the tools of the steps run with Conan's run environment and its build environment over it. A tool given by name is searched for in Conan's directories first, so a program of `[tool_requires]` needs no path:
+
+```ini
+# conanfile.txt
+[requires]
+qt/6.12.1
+protobuf/5.27.0
+[tool_requires]
+protobuf/5.27.0
+```
+
+```toml
+[conan]
+conanfile = "conanfile.txt"
+
+[system-dependencies]
+Qt6Core = "6"
+protobuf = "*"
+
+[[generate]]
+name = "moc"
+tool = "${pkg-config:Qt6Core:libexecdir}/moc"
+for-each = "include/**/*.hpp"
+containing = ["Q_OBJECT"]
+args = ["${input}", "-o", "${output}"]
+outputs = ["moc_${stem}.cpp"]
+
+[[generate]]
+name = "proto"
+tool = "protoc"      # found in Conan's build environment
+for-each = "proto/*.proto"
+args = ["--cpp_out=${output-dir}", "${input}"]
+outputs = ["${stem}.pb.cc", "${stem}.pb.h"]
+```
+
+```console
+$ fracht build
+  Installing conanfile.txt (Conan 2.35.0)
+…
+  Generating app moc include/app/window.hpp
+  Generating app proto proto/greet.proto
+   Compiling app generated/moc/include/app/moc_window.cpp
+   Compiling app generated/proto/proto/greet.pb.cc
+…
+```
+
+- Both tools start with nothing exported in the shell: `moc` finds Qt's shared libraries through the run environment, and `protoc` is found in `PATH` of the build environment.
+- For a variable that both environments set, the build environment wins, and its directories come first in `PATH`: the programs of `[tool_requires]` are those meant to run during a build.
+- The steps of dependencies get the same environments, those of the root package's `[conan]`, or of the workspace's top.
+- Compilers, the linker and CMake get neither; `[run.env]` is not part of a tool's environment.
+- What Conan's scripts set is part of each step's fingerprint: a new install that changes it runs the steps again. `fracht metadata` reports, under `generate[].program`, the program a build would run.
 
 ## A script of your own
 
@@ -92,7 +147,7 @@ with open(source, "w") as out:
 
 - The script is in `inputs`, so editing it runs it again. fracht does not know what a tool reads unless `for-each` or `inputs` says so.
 - `${output}` and `${output:2}` are the absolute paths of the two outputs; the sources of the package include `"colors.hpp"`.
-- `tool = "python3"` is searched for in `PATH`. Name a file, such as `tool = "tools/make_colors.py"` with a `#!` line, to run the script itself.
+- `tool = "python3"` is searched for in `PATH`, with [`[conan]`](#tools-from-conan) after Conan's directories. Name a file, such as `tool = "tools/make_colors.py"` with a `#!` line, to run the script itself.
 - `fracht package` packs the files that `inputs` and `for-each` match and a tool file in the package, even outside `include/`, `src/` and `tests/`, so the step runs where the package is built.
 
 ## What fracht does with generated files

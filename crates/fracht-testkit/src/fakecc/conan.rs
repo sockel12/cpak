@@ -7,12 +7,16 @@
 //!   (`runenv_info`), written by `VirtualRunEnv`.
 //! - `# env: NAME=value` is one set the Conan 1 way (`env_info`), written
 //!   by Conan 1's `virtualenv`.
+//! - `# buildenv: NAME=value` is one set for building (`buildenv_info`),
+//!   written by `VirtualBuildEnv`.
 //! - `# layout: <dir>` puts the generated files of Conan 2 into that
 //!   directory below the output directory, as a conanfile's `layout()` does.
 //!
 //! A package `name` lives in `p/<name>` next to the program, and its
-//! `.pc` file links `-l<name>`. Options of the other major version are
-//! refused, as Conan refuses them.
+//! `.pc` file links `-l<name>`. A package under `[tool_requires]` is a fake
+//! generator, `p/<name>/bin/<name>`, whose directory `VirtualBuildEnv` puts
+//! in front of `PATH`. Every sourcing of a generated script is counted.
+//! Options of the other major version are refused, as Conan refuses them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,12 +24,15 @@ use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 
+use super::generator::{self, Generator};
 use super::{Invocation, LOG_FILE, Reply, record, write_output};
 use crate::bins;
 
 const IDENTITY_FILE: &str = "conan.json";
 const PROGRAM: &str = "conan";
 const PACKAGES_DIR: &str = "p";
+/// A line for each time a generated script was sourced.
+const SOURCINGS_FILE: &str = "sourcings.log";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConanIdentity {
@@ -70,6 +77,23 @@ impl Conan {
         };
         let calls = log.lines().map(|line| serde_json::from_str(line).expect("parse log"));
         calls.filter(|call: &Invocation| call.has("install")).collect()
+    }
+
+    /// The fake generator that the package `name` of `[tool_requires]` installs.
+    pub fn tool(&self, name: &str) -> Generator {
+        Generator::at(self.package_dir(name).join("bin"), name)
+    }
+
+    /// How often a shell sourced the scripts Conan generated, each run
+    /// script counting once.
+    pub fn sourcings(&self) -> usize {
+        fs::read_to_string(self.dir.join(SOURCINGS_FILE))
+            .map(|log| log.lines().count())
+            .unwrap_or(0)
+    }
+
+    pub fn clear_sourcings(&self) {
+        let _ = fs::remove_file(self.dir.join(SOURCINGS_FILE));
     }
 
     /// Every call, `--version` included.
@@ -161,12 +185,14 @@ impl ConanIdentity {
             .map(|(name, _)| package_dir(name).join("lib").display().to_string())
             .collect();
         // Conan 1 appends the old value unguarded and leaves an empty entry.
-        let old = if self.major() == 1 {
-            ":$LD_LIBRARY_PATH"
-        } else {
-            "${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        let old = |name: &str| {
+            if self.major() == 1 { format!(":${name}") } else { format!("${{{name}:+:${name}}}") }
         };
-        let mut exports = vec![format!("export LD_LIBRARY_PATH=\"{}{old}\"", lib_dirs.join(":"))];
+        let counted = format!("echo sourced >> \"{}\"", dir.join(SOURCINGS_FILE).display());
+        let mut exports = vec![
+            counted.clone(),
+            format!("export LD_LIBRARY_PATH=\"{}{}\"", lib_dirs.join(":"), old("LD_LIBRARY_PATH")),
+        ];
         for (name, value) in assignments(conanfile, "runenv") {
             exports.push(format!("export {name}=\"{value}\""));
         }
@@ -176,6 +202,25 @@ impl ConanIdentity {
             write_output(&script, exports);
             write_output(&out.join("conanrun.sh"), format!(". \"{}\"\n", script.display()));
         }
+        if generators.contains(&"VirtualBuildEnv") {
+            let tools = section(conanfile, "tool_requires");
+            let mut bin_dirs = Vec::new();
+            for (name, _) in &tools {
+                let bin = package_dir(name).join("bin");
+                install_tool(&bin, name);
+                bin_dirs.push(bin.display().to_string());
+            }
+            let mut exports = Vec::new();
+            if !bin_dirs.is_empty() {
+                exports.push(format!("export PATH=\"{}{}\"", bin_dirs.join(":"), old("PATH")));
+            }
+            for (name, value) in assignments(conanfile, "buildenv") {
+                exports.push(format!("export {name}=\"{value}\""));
+            }
+            let script = out.join("conanbuildenv-release-x86_64.sh");
+            write_output(&script, format!("{}\n", exports.join("\n")));
+            write_output(&out.join("conanbuild.sh"), format!(". \"{}\"\n", script.display()));
+        }
         if self.major() == 1 && generators.contains(&"virtualenv") {
             let lines: Vec<String> = assignments(conanfile, "env")
                 .into_iter()
@@ -184,6 +229,19 @@ impl ConanIdentity {
             write_output(&out.join("environment.sh.env"), format!("{}\n", lines.join("\n")));
         }
     }
+}
+
+/// Puts a fake generator named `name` into `bin`, as the package of a tool installs it.
+fn install_tool(bin: &Path, name: &str) {
+    fs::create_dir_all(bin).expect("create the tool's directory");
+    let program = bin.join(name);
+    if !program.exists() {
+        let own = std::env::current_exe().expect("find the fake conan's own program");
+        if fs::hard_link(&own, &program).is_err() {
+            fs::copy(&own, &program).expect("copy the fake tool");
+        }
+    }
+    generator::write_identity(bin, name);
 }
 
 fn directives(text: &str, key: &str) -> Vec<String> {
@@ -202,12 +260,18 @@ fn assignments(text: &str, key: &str) -> Vec<(String, String)> {
 }
 
 fn requires(text: &str) -> Vec<(String, String)> {
-    let mut in_requires = false;
+    section(text, "requires")
+}
+
+/// The `name/version` lines of the section `[name]`.
+fn section(text: &str, name: &str) -> Vec<(String, String)> {
+    let header = format!("[{name}]");
+    let mut inside = false;
     let mut found = Vec::new();
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
-            in_requires = line == "[requires]";
-        } else if in_requires
+            inside = line == header;
+        } else if inside
             && !line.starts_with('#')
             && let Some((name, version)) = line.split_once('/')
         {
