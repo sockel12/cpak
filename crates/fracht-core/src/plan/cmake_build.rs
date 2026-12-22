@@ -1,14 +1,12 @@
 use std::path::PathBuf;
 
-use super::link::run_path_args;
-use super::lists::{List, system_lib_flags};
+use super::lists::{List, system_libs};
 use super::{
     Action, Built, CMAKE_BUILD_DIR, CMAKE_DESCRIBED_DIR, CMAKE_DIR, CMAKE_PREFIX_DIR, CommandSpec,
-    GeneratedFile, Planner, Step, has_library, is_gnu, link_order, path_arg, profile_flags,
+    GeneratedFile, Planner, Step, has_library, is_gnu, link_order, path_arg,
 };
 use crate::cmake::{self, ImportedPackage, ToolchainFile};
-use crate::layout;
-use crate::libraries;
+use crate::compiler::{CodeGeneration, SystemLibraries};
 use crate::manifest::LinkMode;
 
 impl Planner<'_> {
@@ -38,8 +36,9 @@ impl Planner<'_> {
         prefix_path.extend(system.prefixes.iter().cloned());
         let toolchain_file = base.join("toolchain.cmake");
         let profile = input.profile;
-        let mut flags = profile_flags(profile);
-        flags.extend(profile.lists.defines.iter().map(|define| format!("-D{define}")));
+        let defines: Vec<&str> = profile.lists.defines.iter().map(String::as_str).collect();
+        let mut flags = self.family.code_generation(CodeGeneration::of(profile));
+        flags.extend(self.family.defines(&defines));
         flags.extend(profile.lists.flags.iter().cloned());
         let contents = ToolchainFile {
             toolchain: input.toolchain,
@@ -69,7 +68,7 @@ impl Planner<'_> {
             command: CommandSpec { program: program.clone(), args, cwd: build_dir.clone() },
             inputs: vec![build.source_dir.join(cmake::LISTS_FILE)],
             output: build_dir.join(cmake::CACHE_FILE),
-            depfile: None,
+            headers: None,
             fingerprint: self
                 .fingerprint(index, &format!("{CMAKE_DIR}/{}/configure", unit.label())),
             needs,
@@ -80,8 +79,8 @@ impl Planner<'_> {
         let shared = unit.shared.is_some();
         let os = self.os();
         let file_name = |lib: &str| match shared {
-            true => libraries::linker_name(lib, os),
-            false => layout::static_library(lib),
+            true => self.family.linker_name(lib, os),
+            false => self.family.static_library(lib),
         };
         let libraries: Vec<PathBuf> =
             build.libs.iter().map(|lib| installed_libs.join(file_name(lib))).collect();
@@ -94,7 +93,7 @@ impl Planner<'_> {
             command: CommandSpec { program, args: args.to_vec(), cwd: build_dir.clone() },
             inputs: build.inputs.iter().map(|file| unit.root.join(file)).collect(),
             output: installed.unwrap_or_else(|| build_dir.join(cmake::INSTALL_MANIFEST)),
-            depfile: None,
+            headers: None,
             fingerprint: self.fingerprint(index, &format!("{CMAKE_DIR}/{}/build", unit.label())),
             needs: vec![configure],
             after: Vec::new(),
@@ -111,18 +110,22 @@ impl Planner<'_> {
         let mut libraries = self.linked_libraries(&closure, &reached, None).into_iter();
         let own = if has_library(&units[index]) { libraries.next() } else { None };
         let system = self.system(&closure);
-        let mut links: Vec<String> = libraries.map(|library| path_arg(&library)).collect();
-        links.extend(system.link_args());
-        links.extend(system_lib_flags(units, &closure));
-        if self.input.profile.link != LinkMode::Static {
-            links.extend(run_path_args(&self.run_paths(&closure)));
-        }
+        let libraries: Vec<PathBuf> = libraries.collect();
+        let names = system_libs(units, &closure);
+        let run_paths = match self.input.profile.link {
+            LinkMode::Static => Vec::new(),
+            LinkMode::Dynamic | LinkMode::StaticRuntime => self.run_paths(&closure),
+        };
+        let links = self.family.link_interface(
+            &libraries,
+            &SystemLibraries { search_dirs: &system.link_dirs, link: &system.link, names: &names },
+            &run_paths,
+        );
         let mut include_dirs: Vec<PathBuf> =
             closure.iter().flat_map(|&unit| self.include_dirs(unit)).collect();
         include_dirs.extend(system.include_dirs.iter().cloned());
         let mut defines = self.inherited(List::Defines, &closure);
-        let system_defines = system.compile.iter().filter_map(|flag| flag.strip_prefix("-D"));
-        defines.extend(system_defines.filter(|define| !define.is_empty()).map(str::to_owned));
+        defines.extend(system.defines().map(str::to_owned));
         ImportedPackage {
             name: units[index].label(),
             shared: units[index].shared.is_some(),

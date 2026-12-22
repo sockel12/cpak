@@ -10,6 +10,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::SystemTime;
 
+use fracht_core::compiler::HeaderReport;
 use fracht_core::environment::{self, ToolEnvironment};
 use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
 use fracht_core::{depfile, layout};
@@ -414,7 +415,7 @@ fn perform(
     progress.started(action);
     // Without its fingerprint, the output of an interrupted run is never taken for valid.
     fsx::remove_file(fingerprint_path)?;
-    for path in outputs.iter().chain(&action.depfile) {
+    for path in outputs.iter().map(PathBuf::as_path).chain(report_file(action)) {
         if let Some(parent) = path.parent() {
             fsx::create_dir_all(parent)?;
         }
@@ -439,15 +440,15 @@ fn perform(
         }
         _ => {}
     }
-    // Only a dependency file reports inputs, which are compared with the start.
-    let (started, _marker) = match action.depfile {
+    // Only the inputs a step reports are compared with the start.
+    let (started, _marker) = match action.headers {
         Some(_) => {
             let (started, marker) = StartMarker::write(fingerprint_path)?;
             (started, Some(marker))
         }
         None => (SystemTime::now(), None),
     };
-    // The dependency file still names the headers of the last run.
+    // The report still names the headers of the last run.
     let built = match &action.step {
         Step::Generate { built, .. } => built.as_slice(),
         _ => &[],
@@ -526,11 +527,24 @@ impl Drop for StartMarker {
     }
 }
 
+/// The file the step writes its report of further inputs into.
+fn report_file(action: &Action) -> Option<&Path> {
+    match action.headers.as_ref()? {
+        HeaderReport::Depfile(path) => Some(path),
+    }
+}
+
 /// The headers and other files the compiler reports having read.
 fn reported_inputs(action: &Action) -> Vec<PathBuf> {
-    let reported = action.depfile.as_ref().and_then(|depfile| fs::read_to_string(depfile).ok());
+    let reported = match &action.headers {
+        Some(HeaderReport::Depfile(path)) => {
+            let text = fs::read_to_string(path).ok();
+            text.iter().flat_map(|text| depfile::prerequisites(text)).collect()
+        }
+        None => Vec::new(),
+    };
     let mut inputs: Vec<PathBuf> = Vec::new();
-    for prerequisite in reported.iter().flat_map(|text| depfile::prerequisites(text)) {
+    for prerequisite in reported {
         let path = action.command.cwd.join(prerequisite);
         if !inputs.contains(&path) {
             inputs.push(path);
@@ -595,7 +609,7 @@ mod tests {
             command: CommandSpec { program: dir.join("tool"), args: Vec::new(), cwd: dir.clone() },
             inputs: Vec::new(),
             output: dir.join(format!("{index}.out")),
-            depfile: None,
+            headers: None,
             fingerprint: dir.join(format!("{index}.fingerprint")),
             needs: Vec::new(),
             after: Vec::new(),

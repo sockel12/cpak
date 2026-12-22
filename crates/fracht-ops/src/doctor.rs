@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fracht_core::compiler;
 use fracht_core::conan::ConanTable;
 use fracht_core::cxx_std::CxxStd;
 use fracht_core::doctor::{
@@ -64,14 +65,17 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
 fn compiler(env: &Env) -> Result<Compiler, DetectError> {
     // Every compiler accepts C++98, so this finds the tools whatever a package asks for.
     let toolchain = detect::detect(env, Some(CxxStd::Cxx98))?;
-    let standards = detect::supported_standards(&toolchain.cxx)?
+    let standards = detect::supported_standards(&toolchain.cxx, toolchain.family())?
         .into_iter()
         .map(|Support { standard, complete }| Standard { standard, complete })
         .collect();
     // A C compiler that does not answer is reported as knowing no standard.
     let c_id = detect::identify_c(&toolchain.cc).ok();
-    let c_standards = match c_id {
-        Some(_) => detect::supported_c_standards(&toolchain.cc).unwrap_or_default(),
+    let c_standards = match &c_id {
+        Some(id) => {
+            let family = compiler::family_of(id.vendor);
+            detect::supported_c_standards(&toolchain.cc, family).unwrap_or_default()
+        }
         None => Vec::new(),
     };
     let c_standards =

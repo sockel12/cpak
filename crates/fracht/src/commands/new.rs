@@ -487,7 +487,7 @@ fn init_c_standard() -> (CStd, Option<String>) {
     let toolchain =
         detect::detect(&env, None).or_else(|missing| detect::detect_c_only(&env, missing));
     let Ok(toolchain) = toolchain else { return (INIT_C_STANDARD, None) };
-    let Ok(supported) = detect::supported_c_standards(&toolchain.cc) else {
+    let Ok(supported) = detect::supported_c_standards(&toolchain.cc, toolchain.family()) else {
         return (INIT_C_STANDARD, None);
     };
     let newest = supported

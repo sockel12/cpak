@@ -94,11 +94,9 @@ impl Planner<'_> {
 /// In link order: each package's libraries as written, a package before its
 /// dependencies. A library named twice keeps its last place, so that it
 /// comes after everything that needs it, as a single-pass linker requires.
-pub(super) fn system_lib_flags(units: &[Unit], linked: &[usize]) -> Vec<String> {
+pub(super) fn system_libs<'u>(units: &'u [Unit], linked: &[usize]) -> Vec<&'u str> {
     let libs: Vec<&str> =
         linked.iter().flat_map(|&unit| &units[unit].system_libs).map(String::as_str).collect();
     let last = |(index, lib): &(usize, &&str)| !libs[index + 1..].contains(lib);
-    let flag =
-        |lib: &str| if lib == "pthread" { "-pthread".to_owned() } else { format!("-l{lib}") };
-    libs.iter().enumerate().filter(last).map(|(_, lib)| flag(lib)).collect()
+    libs.iter().enumerate().filter(last).map(|(_, &lib)| lib).collect()
 }

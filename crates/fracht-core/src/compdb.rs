@@ -104,7 +104,7 @@ mod tests {
             },
             inputs: Vec::new(),
             output: directory.join("a.o"),
-            depfile: None,
+            headers: None,
             fingerprint: directory.join("a.fp"),
             needs: Vec::new(),
             after: Vec::new(),

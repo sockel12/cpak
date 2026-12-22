@@ -128,7 +128,7 @@ fn same_work(one: &Action, other: &Action) -> bool {
         && one.command == other.command
         && one.inputs == other.inputs
         && one.output == other.output
-        && one.depfile == other.depfile
+        && one.headers == other.headers
         && one.fingerprint == other.fingerprint
 }
 
@@ -189,7 +189,7 @@ mod tests {
             },
             inputs: Vec::new(),
             output: PathBuf::from(format!("/out/{output}")),
-            depfile: None,
+            headers: None,
             fingerprint: PathBuf::from(format!("/fp/{output}")),
             needs: needs.to_vec(),
             after: Vec::new(),

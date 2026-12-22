@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use super::lists::{List, layers};
 use super::{
     Action, CMAKE_PREFIX_DIR, CommandSpec, OBJ_DIR, Planner, Role, Step, is_gnu, link_order,
-    path_arg, profile_flags, uses_threads,
+    uses_threads,
 };
+use crate::compiler::{CodeGeneration, Compile, IncludeDir, Language, Warnings};
 use crate::layout;
 
 impl Planner<'_> {
@@ -39,75 +40,80 @@ impl Planner<'_> {
         let input = self.input;
         let unit = &input.units[index];
         let toolchain = input.toolchain;
-        let profile = input.profile;
         let is_root = index == input.root || index == input.test_root;
         let is_test = role == Role::Test;
-        let is_c = layout::is_c_source(name);
-        let relative = format!("{OBJ_DIR}/{}/{name}.o", unit.label());
+        let language = if layout::is_c_source(name) { Language::C } else { Language::Cxx };
+        let relative = format!("{OBJ_DIR}/{}/{}", unit.label(), self.family.object_file(name));
         let object = self.out_dir(index).join(&relative);
-        let depfile = object.with_extension("d");
 
-        let mut args = Vec::new();
-        let cxx_std = if is_gnu(unit) { &toolchain.cxx_std_gnu } else { &toolchain.cxx_std };
-        let std_flag = if is_c { self.c_std_flag(index) } else { cxx_std.as_ref() };
-        args.extend(std_flag.map(|std| std.flag.clone()));
-        args.extend(profile_flags(profile));
-        if self.position_independent {
-            args.push("-fPIC".to_owned());
-        }
+        let standard = match language {
+            Language::C => self.c_std_flag(index),
+            Language::Cxx if is_gnu(unit) => toolchain.cxx_std_gnu.as_ref(),
+            Language::Cxx => toolchain.cxx_std.as_ref(),
+        };
         // Warnings in someone else's code are not the user's to fix.
-        args.extend(if (is_root || unit.warnings) && !unit.is_recipe {
-            vec!["-Wall".to_owned(), "-Wextra".to_owned()]
-        } else {
-            vec!["-w".to_owned()]
-        });
+        let warnings = match (is_root || unit.warnings) && !unit.is_recipe {
+            true => Warnings::Shown,
+            false => Warnings::Suppressed,
+        };
 
-        let own_flag = if unit.quote_own_includes { "-iquote" } else { "-I" };
+        let own =
+            if unit.quote_own_includes { IncludeDir::QuotesOnly } else { IncludeDir::Searched };
         // Helpers of the tests, such as tests/support/temp_dir.hpp.
         let test_dir = is_test.then(|| unit.root.join(layout::TEST_DIR));
         let own_dirs = unit.include_dirs.iter().chain(&unit.private_include_dirs);
-        for dir in own_dirs.chain(&generated.include_dirs).chain(&test_dir) {
-            args.extend([own_flag.to_owned(), path_arg(dir)]);
-        }
+        let own_dirs = own_dirs.chain(&generated.include_dirs).chain(&test_dir);
 
         let closure = link_order(input.units, index, is_test);
         let dependencies = closure.iter().filter(|&&other| other != index);
         // Headers that CMake installs are not there before it has run. Which
-        // of them the source reads, and whether they changed, the depfile says.
+        // of them the source reads, and whether they changed, the compiler reports.
         let mut after: Vec<usize> = generated
             .other_files
             .iter()
             .copied()
             .filter(|&action| Some(action) != writer)
             .collect();
+        let mut dependency_dirs = Vec::new();
         for &dependency in dependencies {
-            for dir in self.include_dirs(dependency) {
-                args.extend(["-isystem".to_owned(), path_arg(&dir)]);
-            }
+            dependency_dirs.extend(self.include_dirs(dependency));
             if input.units[dependency].cmake.is_some() {
                 after.extend(self.built[dependency].as_ref().map(|built| built.action));
             }
         }
-        args.extend(self.system(&closure).compile_args());
+        let system = self.system(&closure);
+        let mut include_dirs: Vec<IncludeDir<'_>> = own_dirs.map(|dir| own(dir)).collect();
+        let system_dirs = dependency_dirs.iter().chain(&system.include_dirs);
+        include_dirs.extend(system_dirs.map(|dir| IncludeDir::System(dir)));
         let list = |list| self.entries(&layers(list, &closure, role), list);
-        args.extend(list(List::Defines).map(|define| format!("-D{define}")));
-        if closure.iter().any(|&unit| uses_threads(&input.units[unit])) {
-            args.push("-pthread".to_owned());
-        }
-        args.extend(list(List::Flags).cloned());
-        args.extend(["-MD".to_owned(), "-MF".to_owned(), path_arg(&depfile)]);
-        args.extend(["-c".to_owned(), path_arg(&source_path), "-o".to_owned(), path_arg(&object)]);
+        let defines: Vec<&str> = list(List::Defines).map(String::as_str).collect();
+        let flags: Vec<&str> = list(List::Flags).map(String::as_str).collect();
 
-        let driver = toolchain.driver(is_c);
-        let args = driver.args.iter().cloned().chain(args).collect();
+        let compiled = self.family.compile(
+            toolchain,
+            &Compile {
+                language,
+                standard,
+                code: CodeGeneration::of(input.profile),
+                position_independent: self.position_independent,
+                warnings,
+                include_dirs: &include_dirs,
+                system_flags: &system.compile,
+                defines: &defines,
+                threads: closure.iter().any(|&unit| uses_threads(&input.units[unit])),
+                flags: &flags,
+                source: &source_path,
+                object: &object,
+            },
+        );
         self.push(Action {
             step: Step::Compile { source: source_path.clone() },
             package: unit.label().to_owned(),
             subject: format!("{} {name}", unit.label()),
-            command: CommandSpec { program: driver.program.clone(), args, cwd: unit.root.clone() },
+            command: CommandSpec::of(compiled.invocation, unit.root.clone()),
             inputs: vec![source_path],
             output: object,
-            depfile: Some(depfile),
+            headers: Some(compiled.headers),
             fingerprint: self.fingerprint(index, &relative),
             needs: writer.into_iter().collect(),
             after,

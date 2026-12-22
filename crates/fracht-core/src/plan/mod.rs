@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use crate::c_std::CStd;
 use crate::checksum::Sha256;
+use crate::compiler::{CompilerFamily, HeaderReport, Invocation};
 use crate::cxx_std::{CxxStandard, CxxStd};
 use crate::generate::{self, Generator};
 use crate::layout::{self, Program};
 use crate::libraries::{self, Soversion};
-use crate::manifest::{LinkMode, Lists, OptLevel, Profile};
+use crate::manifest::{LinkMode, Lists, Profile};
 use crate::name::PackageName;
 use crate::pkg_config::{ModuleName, SystemDependency, SystemFlags};
 use crate::target::Os;
@@ -122,6 +123,12 @@ pub struct CommandSpec {
     pub cwd: PathBuf,
 }
 
+impl CommandSpec {
+    fn of(invocation: Invocation, cwd: PathBuf) -> Self {
+        Self { program: invocation.program, args: invocation.args, cwd }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Compile {
@@ -186,7 +193,8 @@ pub struct Action {
     pub command: CommandSpec,
     pub inputs: Vec<PathBuf>,
     pub output: PathBuf,
-    pub depfile: Option<PathBuf>,
+    /// How the step reports the further files it read.
+    pub headers: Option<HeaderReport>,
     /// Where the executor records what the output was made from.
     pub fingerprint: PathBuf,
     /// Indices of the actions whose output this one reads.
@@ -281,7 +289,7 @@ struct Built {
 }
 
 pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
-    plan_with(input, None)
+    plan_with(input, None, input.toolchain.family())
 }
 
 /// The plan of [`plan`] without tests, but with each program linked for a
@@ -292,12 +300,17 @@ pub fn plan(input: &PlanInput<'_>) -> BuildPlan {
 /// searched for in that library's run path, which may lead to where it
 /// was built. The other actions are those of the build and are fresh after it.
 pub fn bundle(input: &PlanInput<'_>, libraries: &BTreeMap<String, Vec<PathBuf>>) -> BuildPlan {
-    plan_with(&PlanInput { with_tests: false, ..*input }, Some(libraries))
+    plan_with(&PlanInput { with_tests: false, ..*input }, Some(libraries), input.toolchain.family())
 }
 
-fn plan_with(input: &PlanInput<'_>, bundled: Option<&BTreeMap<String, Vec<PathBuf>>>) -> BuildPlan {
+fn plan_with<'a>(
+    input: &'a PlanInput<'a>,
+    bundled: Option<&'a BTreeMap<String, Vec<PathBuf>>>,
+    family: &'a dyn CompilerFamily,
+) -> BuildPlan {
     let mut planner = Planner {
         input,
+        family,
         plan: BuildPlan::default(),
         built: vec![None; input.units.len()],
         generated: vec![None; input.units.len()],
@@ -365,12 +378,13 @@ fn link_order(units: &[Unit], start: usize, with_dev: bool) -> Vec<usize> {
 
 struct Planner<'a> {
     input: &'a PlanInput<'a>,
+    family: &'a dyn CompilerFamily,
     plan: BuildPlan,
     built: Vec<Option<Built>>,
     generated: Vec<Option<Generated>>,
     /// The libraries each program names when it is linked for a bundle.
     bundled: Option<&'a BTreeMap<String, Vec<PathBuf>>>,
-    /// Whether everything is compiled with `-fPIC`, because some unit is shared.
+    /// Whether everything is compiled as position-independent code, because some unit is shared.
     position_independent: bool,
 }
 
@@ -451,27 +465,6 @@ fn has_library(unit: &Unit) -> bool {
 
 fn uses_threads(unit: &Unit) -> bool {
     unit.system_libs.iter().any(|lib| lib == "pthread")
-}
-
-fn profile_flags(profile: &Profile) -> Vec<String> {
-    let mut flags = vec![optimization_flag(profile.opt_level).to_owned()];
-    if profile.debug {
-        flags.push("-g".to_owned());
-    }
-    if profile.opt_level != OptLevel::O0 {
-        flags.push("-DNDEBUG".to_owned());
-    }
-    flags
-}
-
-fn optimization_flag(level: OptLevel) -> &'static str {
-    match level {
-        OptLevel::O0 => "-O0",
-        OptLevel::O1 => "-O1",
-        OptLevel::O2 => "-O2",
-        OptLevel::O3 => "-O3",
-        OptLevel::Size => "-Os",
-    }
 }
 
 fn path_arg(path: &Path) -> String {

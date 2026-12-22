@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use fracht_core::c_std::{CStd, CYear};
+use fracht_core::compiler::{self, CompilerFamily, Language, Standard, gnu};
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::environment;
 use fracht_core::target::{Mismatch, TargetName, Triple};
@@ -300,7 +301,7 @@ fn target_of(
     driver: &Driver,
     chosen_by: Option<&'static str>,
 ) -> Result<Triple, DetectError> {
-    let target = Triple::new(run(driver, &["-dumpmachine"], "")?.stdout.trim().to_owned());
+    let target = Triple::new(run(driver, &gnu::TARGET_ARGS, "")?.stdout.trim().to_owned());
     let Some(wanted) = env.target.as_ref() else { return Ok(target) };
     match wanted.mismatch(&target) {
         Some(mismatch) => Err(DetectError::WrongTarget {
@@ -365,11 +366,12 @@ pub fn detect_c_only(env: &Env, missing_cxx: DetectError) -> Result<Toolchain, D
 
 /// The flag for `required`, or the error that names the newest standard in its dialect.
 fn cxx_flag(cxx: &Driver, id: &CompilerId, required: CxxStandard) -> Result<StdFlag, DetectError> {
-    if let Some((flag, complete)) = accepted_flag(cxx, required)? {
+    let family = compiler::family_of(id.vendor);
+    if let Some((flag, complete)) = accepted_flag(cxx, family, required)? {
         return Ok(StdFlag { flag, complete });
     }
     let older = CxxStd::ALL.iter().rev().copied().filter(|standard| *standard < required.level);
-    let newest = newest_among(cxx, older.map(|level| CxxStandard { level, ..required }))?;
+    let newest = newest_among(cxx, family, older.map(|level| CxxStandard { level, ..required }))?;
     Err(DetectError::UnsupportedStandard {
         compiler: id.clone(),
         program: cxx.program.clone(),
@@ -397,13 +399,14 @@ pub fn add_c_standards<'p>(
         if toolchain.c_stds.contains_key(&standard) {
             continue;
         }
-        let Some(flag) = accepted_c_flag(&toolchain.cc, standard)? else {
+        let family = toolchain.family();
+        let Some(flag) = accepted_c_flag(&toolchain.cc, family, standard)? else {
             let cc = &toolchain.cc;
             let older = CYear::ALL.into_iter().rev().filter(|year| *year < standard.year);
             let mut newest = None;
             for year in older {
                 let candidate = CStd { year, ..standard };
-                if let Some(flag) = accepted_c_flag(cc, candidate)? {
+                if let Some(flag) = accepted_c_flag(cc, family, candidate)? {
                     newest = Some((candidate, flag.complete));
                     break;
                 }
@@ -422,10 +425,13 @@ pub fn add_c_standards<'p>(
 }
 
 /// Every edition of C the C compiler accepts, oldest first.
-pub fn supported_c_standards(cc: &Driver) -> Result<Vec<(CYear, bool)>, DetectError> {
+pub fn supported_c_standards(
+    cc: &Driver,
+    family: &dyn CompilerFamily,
+) -> Result<Vec<(CYear, bool)>, DetectError> {
     let mut supported = Vec::new();
     for year in CYear::ALL {
-        if let Some(flag) = accepted_c_flag(cc, CStd::strict(year))? {
+        if let Some(flag) = accepted_c_flag(cc, family, CStd::strict(year))? {
             supported.push((year, flag.complete));
         }
     }
@@ -433,25 +439,24 @@ pub fn supported_c_standards(cc: &Driver) -> Result<Vec<(CYear, bool)>, DetectEr
 }
 
 pub fn identify_c(cc: &Driver) -> Result<CompilerId, DetectError> {
-    identify_as(cc, "c", "C")
+    identify_as(cc, Language::C, "C")
 }
 
-fn accepted_c_flag(cc: &Driver, standard: CStd) -> Result<Option<StdFlag>, DetectError> {
-    for (position, name) in standard.flag_names().iter().enumerate() {
-        let flag = format!("-std={name}");
-        if run(cc, &[&flag, "-E", "-x", "c", "-"], "")?.success {
-            return Ok(Some(StdFlag { flag, complete: position == 0 }));
-        }
-    }
-    Ok(None)
+fn accepted_c_flag(
+    cc: &Driver,
+    family: &dyn CompilerFamily,
+    standard: CStd,
+) -> Result<Option<StdFlag>, DetectError> {
+    Ok(accepted(cc, family, Standard::C(standard))?
+        .map(|(flag, complete)| StdFlag { flag, complete }))
 }
 
 /// The newest standard the compiler knows under its final name, for choosing
 /// a new project's default.
 pub fn newest_complete_standard(cxx: &Driver) -> Result<Option<CxxStd>, DetectError> {
-    identify(cxx)?;
+    let family = compiler::family_of(identify(cxx)?.vendor);
     for standard in CxxStd::ALL.into_iter().rev() {
-        if accepted_flag(cxx, standard.into())?.is_some_and(|(_, complete)| complete) {
+        if accepted_flag(cxx, family, standard.into())?.is_some_and(|(_, complete)| complete) {
             return Ok(Some(standard));
         }
     }
@@ -459,10 +464,13 @@ pub fn newest_complete_standard(cxx: &Driver) -> Result<Option<CxxStd>, DetectEr
 }
 
 /// Every standard the compiler accepts, oldest first.
-pub fn supported_standards(cxx: &Driver) -> Result<Vec<Support>, DetectError> {
+pub fn supported_standards(
+    cxx: &Driver,
+    family: &dyn CompilerFamily,
+) -> Result<Vec<Support>, DetectError> {
     let mut supported = Vec::new();
     for standard in CxxStd::ALL {
-        if let Some((_, complete)) = accepted_flag(cxx, standard.into())? {
+        if let Some((_, complete)) = accepted_flag(cxx, family, standard.into())? {
             supported.push(Support { standard, complete });
         }
     }
@@ -471,10 +479,11 @@ pub fn supported_standards(cxx: &Driver) -> Result<Vec<Support>, DetectError> {
 
 fn newest_among(
     cxx: &Driver,
+    family: &dyn CompilerFamily,
     standards: impl Iterator<Item = CxxStandard>,
 ) -> Result<Option<Support>, DetectError> {
     for standard in standards {
-        if let Some((_, complete)) = accepted_flag(cxx, standard)? {
+        if let Some((_, complete)) = accepted_flag(cxx, family, standard)? {
             return Ok(Some(Support { standard: standard.level, complete }));
         }
     }
@@ -482,30 +491,45 @@ fn newest_among(
 }
 
 fn identify(cxx: &Driver) -> Result<CompilerId, DetectError> {
-    identify_as(cxx, "c++", "C++")
+    identify_as(cxx, Language::Cxx, "C++")
 }
 
+/// Identifies a GCC-like driver, the only kind fracht knows to find.
 fn identify_as(
     cxx: &Driver,
-    option: &str,
-    language: &'static str,
+    language: Language,
+    language_name: &'static str,
 ) -> Result<CompilerId, DetectError> {
-    let probe = run(cxx, &["-E", "-x", option, "-"], toolchain::PROBE)?;
+    let probe = run(cxx, &gnu::preprocess_args(language), toolchain::PROBE)?;
     let id = probe.success.then(|| toolchain::identify(&probe.stdout)).flatten();
     id.ok_or_else(|| DetectError::NotACompiler {
         program: cxx.program.clone(),
-        language,
+        language: language_name,
         output: probe.stderr,
     })
 }
 
 fn accepted_flag(
     cxx: &Driver,
+    family: &dyn CompilerFamily,
     standard: CxxStandard,
 ) -> Result<Option<(String, bool)>, DetectError> {
-    for (position, name) in standard.flag_names().iter().enumerate() {
-        let flag = format!("-std={name}");
-        if run(cxx, &[&flag, "-E", "-x", "c++", "-"], "")?.success {
+    accepted(cxx, family, Standard::Cxx(standard))
+}
+
+/// The first flag of `standard` the compiler accepts, and whether it is
+/// the final name, which means its support is complete.
+fn accepted(
+    driver: &Driver,
+    family: &dyn CompilerFamily,
+    standard: Standard,
+) -> Result<Option<(String, bool)>, DetectError> {
+    let language = match standard {
+        Standard::C(_) => Language::C,
+        Standard::Cxx(_) => Language::Cxx,
+    };
+    for (position, flag) in family.standard_flags(standard).into_iter().enumerate() {
+        if run(driver, &gnu::probe_args(&flag, language), "")?.success {
             return Ok(Some((flag, position == 0)));
         }
     }
@@ -518,7 +542,7 @@ struct Output {
     stderr: String,
 }
 
-fn run(driver: &Driver, args: &[&str], stdin: &str) -> Result<Output, DetectError> {
+fn run(driver: &Driver, args: &[impl AsRef<OsStr>], stdin: &str) -> Result<Output, DetectError> {
     let spawn_error = |source| DetectError::Spawn { program: driver.program.clone(), source };
     // As the build steps run it, so that what is found holds for them.
     let mut child = Command::new(&driver.program)

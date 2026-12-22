@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use fracht_core::c_std::CStd;
 use fracht_core::combine::{self, Combined, Part};
+use fracht_core::compiler::CompilerFamily;
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::diagnostic::Place;
 use fracht_core::environment::ToolEnvironment;
@@ -25,7 +26,7 @@ use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::workspace::RootTables;
-use fracht_core::{brand, cmake, compdb, generate, language, layout, libraries};
+use fracht_core::{brand, cmake, compdb, generate, language, layout};
 use fracht_ops::conan::{self, ConanError, Environments};
 use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, Options, Progress, Salt};
@@ -743,15 +744,17 @@ fn execute(context: &Context, parts: &[(&BuildSession, &BuildPlan)]) -> crate::R
         let Some(action) = actions.get(index) else { continue };
         let Step::CMakeBuild { prefix, libs, shared } = &action.step else { continue };
         let build = combined.part.get(index).and_then(|&part| parts.get(part));
-        let os = build.and_then(|(build, _)| build.toolchain.target.target().os);
+        let Some((build, _)) = build else { continue };
+        let family = build.toolchain.family();
+        let os = build.toolchain.target.target().os;
         let package = &action.subject;
         let installed = fsx::files_below(&prefix.join("lib"))?;
-        if *shared && let Some(error) = static_instead(package, &installed, libs, os) {
+        if *shared && let Some(error) = static_instead(family, package, &installed, libs, os) {
             return Err(error.into());
         }
-        let unnamed = cmake::unnamed_libraries(&installed, libs);
+        let unnamed = cmake::unnamed_libraries(family, &installed, libs);
         if !unnamed.is_empty() {
-            shell.warn(unnamed_libraries(package, &unnamed, libs));
+            shell.warn(unnamed_libraries(family, package, &unnamed, libs));
         }
     }
     executed?;
@@ -1296,8 +1299,13 @@ impl Progress for Watching<'_> {
     }
 }
 
-fn unnamed_libraries(package: &str, unnamed: &[String], libs: &[String]) -> String {
-    let files: Vec<String> = unnamed.iter().map(|name| format!("lib{name}.a")).collect();
+fn unnamed_libraries(
+    family: &dyn CompilerFamily,
+    package: &str,
+    unnamed: &[String],
+    libs: &[String],
+) -> String {
+    let files: Vec<String> = unnamed.iter().map(|name| family.static_library(name)).collect();
     let all: Vec<String> = libs.iter().chain(unnamed).map(|name| format!("{name:?}")).collect();
     format!(
         "package `{package}` installed {}, which `libs` under [exports] does not name, \
@@ -1313,22 +1321,23 @@ fn unnamed_libraries(package: &str, unnamed: &[String], libs: &[String]) -> Stri
 /// an archive instead of one of them, as a project does that ignores
 /// `BUILD_SHARED_LIBS`. `installed` are the files below the prefix's `lib/`.
 fn static_instead(
+    family: &dyn CompilerFamily,
     package: &str,
     installed: &[String],
     libs: &[String],
     os: Option<fracht_core::target::Os>,
 ) -> Option<String> {
     let lib = libs.iter().find(|lib| {
-        let shared = libraries::linker_name(lib, os);
-        !installed.contains(&shared) && installed.contains(&layout::static_library(lib))
+        let shared = family.linker_name(lib, os);
+        !installed.contains(&shared) && installed.contains(&family.static_library(lib))
     })?;
     Some(format!(
         "package `{package}` is built as a shared library, but its CMake project installed {} \
          and no {}: it builds a static library even with BUILD_SHARED_LIBS on\n  \
          add `{package}` to `static` under [libraries], or have its CMakeLists.txt build \
          `{lib}` with add_library({lib} SHARED …) or without a type",
-        layout::static_library(lib),
-        libraries::linker_name(lib, os)
+        family.static_library(lib),
+        family.linker_name(lib, os)
     ))
 }
 

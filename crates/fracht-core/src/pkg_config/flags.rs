@@ -11,11 +11,11 @@ pub struct LinkItem(pub Vec<String>);
 /// What the system dependencies of a package add to compiling and linking.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemFlags {
-    /// Passed as `-isystem`; none of the compiler's own.
+    /// Searched for headers as the system's; none of the compiler's own.
     pub include_dirs: Vec<PathBuf>,
     /// Defines and other compile flags, in the order of their modules.
     pub compile: Vec<String>,
-    /// Passed as `-L`; none of the linker's own.
+    /// Searched for libraries; none of the linker's own.
     pub link_dirs: Vec<PathBuf>,
     /// Libraries and other link arguments, each module's before those of the modules it requires.
     pub link: Vec<LinkItem>,
@@ -56,24 +56,32 @@ impl SystemFlags {
         merged
     }
 
-    /// `-isystem` for each directory, then the other compile flags.
-    pub fn compile_args(&self) -> Vec<String> {
+    /// The macros that the compile flags define, as `NAME` or `NAME=value`.
+    pub fn defines(&self) -> impl Iterator<Item = &str> {
+        let defines = self.compile.iter().filter_map(|flag| flag.strip_prefix("-D"));
+        defines.filter(|define| !define.is_empty())
+    }
+}
+
+/// The flags as GCC-like drivers take them, which the tests compare.
+#[cfg(test)]
+impl SystemFlags {
+    pub(crate) fn compile_args(&self) -> Vec<String> {
         let dirs = self.include_dirs.iter().flat_map(|dir| ["-isystem".to_owned(), path(dir)]);
         dirs.chain(self.compile.iter().cloned()).collect()
     }
 
-    /// `-L` for each directory, then the libraries.
-    pub fn link_args(&self) -> Vec<String> {
+    pub(crate) fn link_args(&self) -> Vec<String> {
         let dirs = self.link_dirs.iter().map(|dir| format!("-L{}", path(dir)));
         dirs.chain(self.link.iter().flat_map(|item| item.0.iter().cloned())).collect()
     }
 
-    /// A run path for each directory of a shared library.
-    pub fn run_path_args(&self) -> Vec<String> {
+    pub(crate) fn run_path_args(&self) -> Vec<String> {
         self.run_paths.iter().map(|dir| format!("-Wl,-rpath,{}", path(dir))).collect()
     }
 }
 
+#[cfg(test)]
 fn path(dir: &std::path::Path) -> String {
     dir.to_string_lossy().into_owned()
 }

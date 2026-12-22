@@ -26,7 +26,7 @@ impl CYear {
         }
     }
 
-    /// Values for `-std=` without the dialect, the final name first.
+    /// The names compilers know it by without the dialect, the final name first.
     /// Compilers released before a standard was finished only know its draft name.
     fn flag_years(self) -> &'static [&'static str] {
         match self {
@@ -74,7 +74,7 @@ impl CStd {
         format!("{prefix}{}", self.year.year())
     }
 
-    /// Values for `-std=`, the final name first.
+    /// The names compilers know it by, the final name first.
     pub fn flag_names(self) -> Vec<String> {
         let prefix = if self.gnu { "gnu" } else { "c" };
         self.year.flag_years().iter().map(|year| format!("{prefix}{year}")).collect()

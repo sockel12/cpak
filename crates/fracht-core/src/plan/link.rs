@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::lists::{List, layers, system_lib_flags};
+use super::lists::{List, layers, system_libs};
 use super::{
     Action, BUNDLE_LINK_DIR, CommandSpec, Executable, FINGERPRINT_DIR, Planner, Role, Step,
-    is_c_only, library_nodes, path_arg,
+    is_c_only, library_nodes,
 };
+use crate::compiler::{Language, Link, LinkKind, RunPaths, SystemLibraries};
 use crate::layout::{self, Linked};
 use crate::libraries;
 use crate::manifest::LinkMode;
@@ -88,83 +89,69 @@ impl Planner<'_> {
     ) {
         let input = self.input;
         let root = &input.units[input.root];
-        let mut inputs: Vec<PathBuf> =
+        let mut linked: Vec<PathBuf> =
             objects.iter().map(|&object| self.plan.actions[object].output.clone()).collect();
         let mut needs = objects.to_vec();
         for &unit in units {
-            let linked = reached.contains(&unit) || input.units[unit].shared.is_some();
-            if let Some(built) = self.built[unit].as_ref().filter(|_| linked) {
-                inputs.extend(built.libraries.iter().cloned());
+            let links = reached.contains(&unit) || input.units[unit].shared.is_some();
+            if let Some(built) = self.built[unit].as_ref().filter(|_| links) {
+                linked.extend(built.libraries.iter().cloned());
                 needs.push(built.action);
             }
         }
 
-        let mut args: Vec<String> = inputs.iter().map(|input| path_arg(input)).collect();
         let system = self.system(units);
+        let mut inputs = linked.clone();
         inputs.extend(system.libraries.iter().cloned());
         let link_flags = layers(List::LinkFlags, units, Role::Main);
-        args.extend(self.entries(&link_flags, List::LinkFlags).cloned());
-        match input.profile.link {
-            LinkMode::Dynamic => {}
-            LinkMode::StaticRuntime if c_only => args.push("-static-libgcc".to_owned()),
-            LinkMode::StaticRuntime => {
-                args.extend(["-static-libstdc++".to_owned(), "-static-libgcc".to_owned()])
-            }
-            LinkMode::Static => args.push("-static".to_owned()),
-        }
-        args.extend(system.link_args());
-        args.extend(system_lib_flags(input.units, units));
+        let flags: Vec<&str> =
+            self.entries(&link_flags, List::LinkFlags).map(String::as_str).collect();
+        let names = system_libs(input.units, units);
         let file_name = output.file_name().unwrap_or_default().to_string_lossy();
         // A fully static program loads no library, so it needs no run path.
-        if input.profile.link != LinkMode::Static {
-            let run_paths = self.run_paths(units);
-            match self.bundled {
-                None => args.extend(run_path_args(&run_paths)),
-                Some(bundled) => {
-                    let libraries = bundled.get(file_name.as_ref()).map_or(&[][..], Vec::as_slice);
-                    args.extend(bundle_link_args(&run_paths, libraries));
-                }
-            }
-        }
-        args.extend(["-o".to_owned(), path_arg(output)]);
+        let dirs = match input.profile.link {
+            LinkMode::Static => Vec::new(),
+            LinkMode::Dynamic | LinkMode::StaticRuntime => self.run_paths(units),
+        };
+        let run_paths = match (input.profile.link, self.bundled) {
+            (LinkMode::Static, _) | (_, None) => RunPaths::Absolute(&dirs),
+            (LinkMode::Dynamic | LinkMode::StaticRuntime, Some(bundled)) => RunPaths::Bundle {
+                link_dirs: &dirs,
+                libraries: bundled.get(file_name.as_ref()).map_or(&[][..], Vec::as_slice),
+            },
+        };
+        let link = self.family.link(
+            input.toolchain,
+            &Link {
+                kind: LinkKind::Program { mode: input.profile.link },
+                language: if c_only { Language::C } else { Language::Cxx },
+                inputs: &linked,
+                flags: &flags,
+                system: SystemLibraries {
+                    search_dirs: &system.link_dirs,
+                    link: &system.link,
+                    names: &names,
+                },
+                run_paths,
+                output,
+            },
+        );
         let (bin_dir, subject) = match self.bundled {
             Some(_) => (BUNDLE_LINK_DIR, format!("{file_name} for the bundle")),
             None => (layout::BIN_DIR, file_name.to_string()),
         };
 
-        let driver = input.toolchain.driver(c_only);
         self.push(Action {
             step: Step::Link,
             package: root.label().to_owned(),
             subject,
-            command: CommandSpec {
-                program: driver.program.clone(),
-                args: driver.args.iter().cloned().chain(args).collect(),
-                cwd: root.root.clone(),
-            },
+            command: CommandSpec::of(link, root.root.clone()),
             inputs,
             output: output.to_owned(),
-            depfile: None,
+            headers: None,
             fingerprint: input.out_dir.join(FINGERPRINT_DIR).join(bin_dir).join(file_name.as_ref()),
             needs,
             after: Vec::new(),
         });
     }
-}
-
-/// The run path of a program in a bundle, the directories the linker finds
-/// what the libraries need in, and the libraries, kept even where the
-/// toolchain links only what is needed.
-pub(super) fn bundle_link_args(run_paths: &[PathBuf], libraries: &[PathBuf]) -> Vec<String> {
-    let mut args = vec![format!("-Wl,-rpath,{}", crate::bundle::RUN_PATH)];
-    args.extend(run_paths.iter().map(|dir| format!("-Wl,-rpath-link,{}", path_arg(dir))));
-    if !libraries.is_empty() {
-        args.push("-Wl,--no-as-needed".to_owned());
-        args.extend(libraries.iter().map(|library| path_arg(library)));
-    }
-    args
-}
-
-pub(super) fn run_path_args(dirs: &[PathBuf]) -> Vec<String> {
-    dirs.iter().map(|dir| format!("-Wl,-rpath,{}", path_arg(dir))).collect()
 }

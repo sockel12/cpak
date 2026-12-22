@@ -43,7 +43,7 @@ impl Planner<'_> {
                     },
                     inputs,
                     output: invocation.outputs.first().cloned().unwrap_or_else(|| dir.clone()),
-                    depfile: None,
+                    headers: None,
                     fingerprint: self.fingerprint(index, &fingerprint),
                     needs: Vec::new(),
                     after: Vec::new(),

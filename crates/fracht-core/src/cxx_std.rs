@@ -37,7 +37,7 @@ impl CxxStd {
         }
     }
 
-    /// Values for `-std=`, the final name first. Compilers released before a
+    /// The names compilers know it by, the final name first. Compilers released before a
     /// standard was finished only know its draft name.
     pub fn flag_names(self) -> &'static [&'static str] {
         match self {
@@ -121,7 +121,7 @@ impl CxxStandard {
         format!("{prefix}{}", self.level.year())
     }
 
-    /// Values for `-std=`, the final name first.
+    /// The names compilers know it by, the final name first.
     pub fn flag_names(self) -> Vec<String> {
         let names = self.level.flag_names().iter();
         let gnu = |name: &&str| name.replacen("c++", "gnu++", 1);
