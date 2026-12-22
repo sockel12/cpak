@@ -33,6 +33,7 @@ pub mod path;
 pub mod pattern;
 pub mod pkg_config;
 pub mod placeholder;
+pub mod placement;
 pub mod plan;
 pub mod resolve;
 pub mod run_env;

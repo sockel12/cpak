@@ -77,18 +77,16 @@ $ fracht build
    Compiling core src/core.cpp
    Compiling app src/app.cpp
    Compiling app src/main.cpp
+   Archiving libcore.a
    Archiving libapp.a
-   Archiving libcore.a
      Linking app
-   Compiling core src/core.cpp
-   Archiving libcore.a
-    Finished dev profile in 1.06s
+    Finished dev profile in 0.71s
 $ fracht run
      Running build/dev/app/bin/app
 Hello from app! Hello from core!
 ```
 
-`core` is compiled twice here: once as the dependency of `app`, once as a member of its own. That is a [limitation]({{< relref "reference/limitations.md" >}}) for now. `Fracht.lock` and `build/` are at the top. The program is in `build/dev/app/bin/`, the dependencies of all members in `build/dev/deps/`.
+`core` is compiled once, in `build/dev/core/`, and `app` links that library; the build of `core` as a member then has nothing left to do. The same holds for `fracht build -p app` and then `fracht build -p core`. `core` is compiled with `-Wall -Wextra` also for `app`, so its warnings show up when you build `app`. `Fracht.lock` and `build/` are at the top. The program is in `build/dev/app/bin/`, the dependencies of all members in `build/dev/deps/`.
 
 `fracht test` runs the tests of every member, one member after the other:
 
@@ -119,6 +117,7 @@ Either way, the whole workspace is resolved into the one `Fracht.lock`, so it is
 ## Where things stay apart
 
 - Each member has its own `[features]`, `[tools]` and `[build]`; `--features` needs one member, chosen with `-p`.
+- A member that another member uses with other features, or with a higher `cxx-std`, is built for it apart, in `build/dev/<member>/as-<hash>/`; see [Members that use each other]({{< relref "reference/workspaces.md#members-that-use-each-other" >}}).
 - `[conan]` and `[profile]` belong at the top; in a member they are ignored with a warning.
 - `fracht package -p core` packs one member, with the values it takes from the workspace written out.
 - A package below the top that should stay on its own goes into `exclude`.

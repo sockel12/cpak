@@ -14,6 +14,7 @@ use fracht_core::feature::Selection;
 use fracht_core::manifest::{LinkMode, ManifestError, Profile, ProfileKind};
 use fracht_core::message;
 use fracht_core::name::{PackageName, package_id};
+use fracht_core::placement::{self, Key};
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::run_env::{self, BundleValue, Declared, Merged, VariableName};
 use fracht_core::target::{CompilerKind, TargetName};
@@ -25,7 +26,7 @@ use fracht_ops::conan::{self, ConanError};
 use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, Options, Progress};
 use fracht_ops::generate::{self as generators, ToolSearch};
-use fracht_ops::graph::{self, Graph, GraphError, Locking, Need, Origin};
+use fracht_ops::graph::{self, Graph, GraphError, Loaded, Locking, Need, Origin};
 use fracht_ops::home::Home;
 use fracht_ops::package::{Package, PackageError, VENDOR_DIR};
 use fracht_ops::session::Session;
@@ -305,8 +306,22 @@ pub fn load_graphs(
     locking: &Locking,
     features: Option<&FeatureOptions>,
 ) -> crate::Result<(Vec<Graph>, Session)> {
-    let (graphs, session) =
-        load_graphs_ignoring_vendor_state(context, scope, network, locking, features)?;
+    let (loaded, session) =
+        load_checking_vendor(context, scope, network, locking, features, false)?;
+    Ok((loaded.graphs, session))
+}
+
+/// Like [`load_graphs`], with `with_homes` also the graphs of the members
+/// that the selected ones reach, as they are built on their own.
+fn load_checking_vendor(
+    context: &Context,
+    scope: &Scope,
+    network: &NetworkOptions,
+    locking: &Locking,
+    features: Option<&FeatureOptions>,
+    with_homes: bool,
+) -> crate::Result<(Loaded, Session)> {
+    let (graphs, session) = load(context, scope, network, locking, features, with_homes)?;
     let stale = vendor::stale(&scope.dir, session.vendor_checks())?;
     if !stale.is_empty() {
         context.shell.warn(format!(
@@ -347,6 +362,18 @@ pub fn load_graphs_ignoring_vendor_state(
     locking: &Locking,
     features: Option<&FeatureOptions>,
 ) -> crate::Result<(Vec<Graph>, Session)> {
+    let (loaded, session) = load(context, scope, network, locking, features, false)?;
+    Ok((loaded.graphs, session))
+}
+
+fn load(
+    context: &Context,
+    scope: &Scope,
+    network: &NetworkOptions,
+    locking: &Locking,
+    features: Option<&FeatureOptions>,
+    with_homes: bool,
+) -> crate::Result<(Loaded, Session)> {
     if let Some(options) = features
         && !options.features.is_empty()
         && scope.selected.len() > 1
@@ -384,10 +411,12 @@ pub fn load_graphs_ignoring_vendor_state(
         None => {
             let root = scope.members.first().cloned().ok_or("no package to load")?;
             let need = needs.first().map(|(_, need)| *need).ok_or("no package to load")?;
-            graph::load(root, &session, locking, need).map(|graph| vec![graph])
+            graph::load(root, &session, locking, need)
+                .map(|graph| Loaded { graphs: vec![graph], homes: Vec::new() })
         }
         Some(_) => {
-            graph::load_workspace(&scope.dir, scope.members.clone(), &session, locking, &needs)
+            let members = scope.members.clone();
+            graph::load_workspace(&scope.dir, members, &session, locking, &needs, with_homes)
         }
     };
     let graphs = loaded.map_err(|error| -> crate::Error {
@@ -458,16 +487,41 @@ impl Builds {
     pub fn open(context: &Context, options: &BuildOptions) -> crate::Result<Self> {
         let scope = Scope::find(context, &options.selection)?;
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
-        let (graphs, session) =
-            load_graphs(context, &scope, &options.network, &locking, Some(&options.features))?;
+        let features = Some(&options.features);
+        let (loaded, session) =
+            load_checking_vendor(context, &scope, &options.network, &locking, features, true)?;
+        let Loaded { graphs, homes } = loaded;
         check_build_dir(&scope.dir.join(layout::BUILD_DIR))?;
         let env = Env::from_process().with_target(options.target.clone());
         note_unused_conan(context, &graphs, &scope);
         crate::libraries::warn(context, &graphs, &scope);
         let generated = install_conan(context, &scope, &env, session.http.offline())?;
+        let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
+        let profile = scope.root_tables.profile.profile(profile_kind);
+        let no_homes = BTreeMap::new();
+        let placing = Placing {
+            scope: &scope,
+            target: options.target.as_ref(),
+            profile_kind,
+            profile: &profile,
+            homes: &no_homes,
+        };
+        let mut toolchains = Toolchains::new(&env);
+        let homes = home_keys(&homes, &placing, &mut toolchains);
+        let placing = Placing { homes: &homes, ..placing };
         let sessions = graphs
             .into_iter()
-            .map(|graph| BuildSession::new(context, graph, &scope, &env, &generated, options))
+            .map(|graph| {
+                BuildSession::new(
+                    context,
+                    graph,
+                    &placing,
+                    &mut toolchains,
+                    &env,
+                    &generated,
+                    options,
+                )
+            })
             .collect::<crate::Result<_>>()?;
         Ok(Self { scope, sessions })
     }
@@ -490,10 +544,13 @@ impl Builds {
     pub fn write_compile_commands(&self) -> crate::Result<PathBuf> {
         let path = layout::compile_commands_file(&self.scope.dir);
         let plans: Vec<BuildPlan> = self.sessions.iter().map(|build| build.plan(true)).collect();
-        let plans: Vec<&BuildPlan> = plans.iter().collect();
+        let names = self.sessions.iter().map(|build| build.root().manifest.package.name.as_str());
+        let plans: Vec<(&BuildPlan, &str)> = plans.iter().zip(names).collect();
         let previous = fsx::read_to_string(&path).ok();
         let contents = match &self.scope.workspace {
-            None => compdb::database(plans.first().copied().unwrap_or(&BuildPlan::default()))?,
+            None => {
+                compdb::database(plans.first().map_or(&BuildPlan::default(), |(plan, _)| plan))?
+            }
             Some(workspace) => {
                 let built: Vec<&Path> =
                     self.sessions.iter().map(|build| build.root().root.as_path()).collect();
@@ -526,58 +583,194 @@ impl Builds {
     }
 }
 
-impl BuildSession {
-    fn new(
-        context: &Context,
-        graph: Graph,
-        scope: &Scope,
-        env: &Env,
-        generated: &[PathBuf],
-        options: &BuildOptions,
-    ) -> crate::Result<Self> {
-        let manifest = &graph.root().manifest;
-        let level = manifest.package.cxx_std.map(|std| std.level);
+/// The toolchain for each C++ standard a graph's root names, found once
+/// for all the graphs of a command.
+struct Toolchains<'a> {
+    env: &'a Env,
+    /// With the message to give if the graph turns out to compile C++
+    /// without a C++ compiler.
+    found: BTreeMap<Option<CxxStd>, (Toolchain, Option<String>)>,
+}
+
+impl<'a> Toolchains<'a> {
+    fn new(env: &'a Env) -> Self {
+        Self { env, found: BTreeMap::new() }
+    }
+
+    fn for_level(&mut self, level: Option<CxxStd>) -> crate::Result<(Toolchain, Option<String>)> {
+        if let Some(found) = self.found.get(&level) {
+            return Ok(found.clone());
+        }
+        let env = self.env;
         // Which languages are compiled is known only once the target is, so a
         // missing C++ compiler is an error only if the graph turns out to need one.
-        let (mut toolchain, missing_cxx) = match detect::detect(env, level) {
+        let found = match detect::detect(env, level) {
             Err(error @ (DetectError::NoCompiler | DetectError::NoCrossCompiler { .. })) => {
                 let message = error.to_string();
                 (detect::detect_c_only(env, error)?, Some(message))
             }
             detected => (detected?, None),
         };
+        self.found.insert(level, found.clone());
+        Ok(found)
+    }
+}
 
-        let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
-        let profile = scope.root_tables.profile.profile(profile_kind);
+/// What places the units of a graph besides the graph and the toolchain.
+struct Placing<'a> {
+    scope: &'a Scope,
+    target: Option<&'a TargetName>,
+    profile_kind: ProfileKind,
+    profile: &'a Profile,
+    /// The key of each member, by its directory, as it is built on its own.
+    homes: &'a BTreeMap<PathBuf, Option<Key>>,
+}
+
+/// The units of a graph, with their directories, apart from those of the
+/// members of the workspace other than the root, which [`Placing::place_members`]
+/// gives them once it is known what each unit is built as.
+struct Laid {
+    units: graph::Units,
+    libraries: Libraries,
+    out_dir: PathBuf,
+    /// The profile's directory, which every member shares.
+    shared_dir: PathBuf,
+    identity: String,
+}
+
+impl Placing<'_> {
+    fn lay_out(&self, graph: &Graph, toolchain: &Toolchain) -> crate::Result<Laid> {
         let identity = toolchain.identity();
-        let configuration = profile.fingerprint();
+        let configuration = self.profile.fingerprint();
         let (out_dir, shared_dir) =
-            scope.out_dirs(graph.root(), options.target.as_ref(), profile_kind);
+            self.scope.out_dirs(graph.root(), self.target, self.profile_kind);
         // The identity names the target and the compiler, so a dependency's
         // directory also stands for the target tables that applied to it.
         let target = toolchain.target.target();
-        profile.check_target(&target, profile_kind)?;
         let compiler = CompilerKind::from(toolchain.id.vendor);
         let test_dir = out_dir.join(layout::TEST_VARIANT_DIR);
-        let libraries = Libraries::new(&graph, scope);
+        let libraries = Libraries::new(graph, self.scope);
         let pic = libraries.position_independent().then_some("position-independent");
-        let graph::Units { mut units, test_root } =
-            graph.units(&target, compiler, &test_dir, |node, fixed_inputs| {
-                let package = &node.package.manifest.package;
-                let id = package_id(&package.name, &package.version);
-                let mut built_from = vec![identity.as_str(), &configuration, fixed_inputs];
-                built_from.extend(pic);
-                plan::dependency_out_dir(&shared_dir, &id, &built_from)
-            })?;
+        let units = graph.units(&target, compiler, &test_dir, |node, fixed_inputs| {
+            let package = &node.package.manifest.package;
+            let id = package_id(&package.name, &package.version);
+            let mut built_from = vec![identity.as_str(), &configuration, fixed_inputs];
+            built_from.extend(pic);
+            plan::dependency_out_dir(&shared_dir, &id, &built_from)
+        })?;
+        Ok(Laid { units, libraries, out_dir, shared_dir, identity })
+    }
+
+    /// In a workspace, gives the units of the other members, and those of
+    /// the other packages whose source can change, their directories, which
+    /// depend on what each is built as. Returns the key of the root.
+    fn place_members(&self, graph: &Graph, laid: &mut Laid) -> Option<Key> {
+        let test_dir = laid.out_dir.join(layout::TEST_VARIANT_DIR);
+        let places: Vec<Option<placement::Place>> = laid
+            .units
+            .nodes
+            .iter()
+            .zip(&laid.units.units)
+            .map(|(&node, unit)| {
+                let package = &graph.nodes.get(node)?.package;
+                let fixed = unit.out_dir.as_ref().is_some_and(|dir| *dir != test_dir);
+                if node == 0 || fixed || self.scope.workspace.is_none() {
+                    return None;
+                }
+                let Some(member) = self.scope.members.iter().find(|m| m.root == package.root)
+                else {
+                    let package = &package.manifest.package;
+                    let deps_dir = laid.shared_dir.join(plan::DEPENDENCIES_DIR);
+                    let id = package_id(&package.name, &package.version);
+                    return Some(placement::Place::Shared { deps_dir, id });
+                };
+                let name = &member.manifest.package.name;
+                let dir =
+                    layout::member_out_dir(&self.scope.dir, self.target, self.profile_kind, name);
+                let key = self.homes.get(&member.root).cloned().flatten();
+                Some(placement::Place::Member(placement::Home { dir, key }))
+            })
+            .collect();
+        let units = &mut laid.units.units;
+        let pic = plan::position_independent(units);
+        let common = format!("{}\0{}\0pic={pic}", laid.identity, self.profile.fingerprint());
+        let keys = placement::place(units, &laid.units.described, &common, &laid.out_dir, &places);
+        keys.into_iter().next()
+    }
+}
+
+/// The key of each member that the graphs reach, as `homes`, its graphs on
+/// its own, have it; `None` where it cannot be known, so that the member is
+/// built for the others apart from its own build.
+fn home_keys(
+    homes: &[Graph],
+    placing: &Placing<'_>,
+    toolchains: &mut Toolchains<'_>,
+) -> BTreeMap<PathBuf, Option<Key>> {
+    let mut keys: BTreeMap<PathBuf, Option<Key>> = BTreeMap::new();
+    let is_member = |root: &Path| placing.scope.members.iter().any(|m| m.root == root);
+    let mut pending: Vec<&Graph> = homes.iter().collect();
+    // A member's key takes those of the members it reaches; they form no cycle.
+    while !pending.is_empty() {
+        let ready =
+            |graph: &&Graph| {
+                graph.nodes.iter().skip(1).all(|node| {
+                    !is_member(&node.package.root) || keys.contains_key(&node.package.root)
+                })
+            };
+        let (now, later): (Vec<&Graph>, Vec<&Graph>) = pending.into_iter().partition(ready);
+        if now.is_empty() {
+            break;
+        }
+        for graph in now {
+            let key = home_key(graph, &Placing { homes: &keys, ..*placing }, toolchains);
+            keys.insert(graph.root().root.clone(), key);
+        }
+        pending = later;
+    }
+    keys
+}
+
+fn home_key(graph: &Graph, placing: &Placing<'_>, toolchains: &mut Toolchains<'_>) -> Option<Key> {
+    let level = graph.root().manifest.package.cxx_std.map(|std| std.level);
+    let (toolchain, _) = toolchains.for_level(level).ok()?;
+    let mut laid = placing.lay_out(graph, &toolchain).ok()?;
+    laid.libraries.mark(graph, &mut laid.units.units);
+    placing.place_members(graph, &mut laid)
+}
+
+impl BuildSession {
+    fn new(
+        context: &Context,
+        graph: Graph,
+        placing: &Placing<'_>,
+        toolchains: &mut Toolchains<'_>,
+        env: &Env,
+        generated: &[PathBuf],
+        options: &BuildOptions,
+    ) -> crate::Result<Self> {
+        let scope = placing.scope;
+        let manifest = &graph.root().manifest;
+        let level = manifest.package.cxx_std.map(|std| std.level);
+        let (mut toolchain, missing_cxx) = toolchains.for_level(level)?;
+        let (profile_kind, profile) = (placing.profile_kind, placing.profile.clone());
+        let target = toolchain.target.target();
+        profile.check_target(&target, profile_kind)?;
+        let mut laid = placing.lay_out(&graph, &toolchain)?;
+        let test_root = laid.units.test_root;
         let triple = toolchain.target.as_str().to_owned();
         let kind = (&profile, profile_kind);
-        libraries.apply(context, &graph, &mut units, test_root, kind, (&triple, target.os))?;
+        let units = &mut laid.units.units;
+        laid.libraries.apply(context, &graph, units, test_root, kind, (&triple, target.os))?;
         let link_static = profile.link == LinkMode::Static;
         let mut finder = pkg_config::finder(&target, generated);
-        pkg_config::resolve_units(&mut finder, &mut units, link_static)?;
+        pkg_config::resolve_units(&mut finder, units, link_static)?;
         let path = env.path.clone();
         let mut search = ToolSearch { finder: &mut finder, path: path.as_deref() };
-        generators::locate_tools(&mut search, &mut units)?;
+        generators::locate_tools(&mut search, units)?;
+        placing.place_members(&graph, &mut laid);
+        let out_dir = laid.out_dir;
+        let units = laid.units.units;
         language::check(&units, 0)?;
         let compiles_cxx =
             units.iter().enumerate().any(|(index, unit)| language::compiles_cxx(unit, index == 0));

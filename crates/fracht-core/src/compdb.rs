@@ -25,21 +25,28 @@ fn text(path: &Path) -> Result<&str, NotUtf8> {
 /// Each source once: where a plan compiles one twice, for the programs and
 /// in another form for the tests, the first command is the one listed.
 pub fn database(plan: &BuildPlan) -> Result<String, NotUtf8> {
-    database_of(&[plan], None, |_| false)
+    database_of(&[(plan, "")], None, |_| false)
 }
 
-/// The database of several plans, each source once, the first plan's
-/// command first. Of `previous`, the database written before, the entries
-/// for sources that `keep` accepts and none of the plans compiles stay, so
-/// that a build of some members of a workspace keeps the others.
+/// The database of several plans, each given with the package it is the
+/// plan of, each source once: the command of its own package's plan,
+/// else of the first plan that compiles it. Of `previous`, the database
+/// written before, the entries for sources that `keep` accepts and none of
+/// the plans compiles stay, so that a build of some members of a workspace
+/// keeps the others.
 pub fn database_of(
-    plans: &[&BuildPlan],
+    plans: &[(&BuildPlan, &str)],
     previous: Option<&str>,
     keep: impl Fn(&str) -> bool,
 ) -> Result<String, NotUtf8> {
     let mut seen = BTreeSet::new();
     let mut entries = Vec::new();
-    for action in plans.iter().flat_map(|plan| &plan.actions) {
+    let actions = |own: bool| {
+        plans.iter().flat_map(move |(plan, package)| {
+            plan.actions.iter().filter(move |action| (action.package == *package) == own)
+        })
+    };
+    for action in actions(true).chain(actions(false)) {
         let Step::Compile { source } = &action.step else { continue };
         let directory = text(&action.command.cwd)?;
         let file = text(source)?;
@@ -119,16 +126,33 @@ mod tests {
         let before = database(&compiling(PathBuf::from("/w/core"))).unwrap();
         let stale = database(&compiling(PathBuf::from("/w/gone"))).unwrap();
         let both = format!("{}{}", &before[..before.len() - 3], stale.replacen('[', ",", 1));
-        let json = database_of(&[&app], Some(&both), |file| file.starts_with("/w/core/")).unwrap();
+        let json = database_of(&[(&app, "app")], Some(&both), |file| file.starts_with("/w/core/"))
+            .unwrap();
         assert!(json.contains("\"file\": \"/w/app/src/a.cpp\""), "{json}");
         assert!(json.contains("\"file\": \"/w/core/src/a.cpp\""), "{json}");
         assert!(!json.contains("/w/gone/"), "{json}");
-        let again = database_of(&[&app], Some(&json), |_| true).unwrap();
+        let again = database_of(&[(&app, "app")], Some(&json), |_| true).unwrap();
         assert_eq!(again, json, "a source compiled now is listed once");
         assert_eq!(
-            database_of(&[&app], Some("not json"), |_| true).unwrap(),
+            database_of(&[(&app, "app")], Some("not json"), |_| true).unwrap(),
             database(&app).unwrap()
         );
+    }
+
+    #[test]
+    fn a_source_is_listed_as_its_own_members_plan_compiles_it() {
+        let mut core_for_app = compiling(PathBuf::from("/w/core"));
+        core_for_app.actions[0].package = "core".to_owned();
+        core_for_app.actions[0].output = PathBuf::from("/w/build/dev/core/as-1234/a.o");
+        let mut core = compiling(PathBuf::from("/w/core"));
+        core.actions[0].package = "core".to_owned();
+        core.actions[0].output = PathBuf::from("/w/build/dev/core/a.o");
+        let json =
+            database_of(&[(&core_for_app, "app"), (&core, "core")], None, |_| false).unwrap();
+        assert!(json.contains("\"output\": \"/w/build/dev/core/a.o\""), "{json}");
+        assert!(!json.contains("as-1234"), "{json}");
+        let alone = database_of(&[(&core_for_app, "app")], None, |_| false).unwrap();
+        assert!(alone.contains("as-1234"), "what is built now: {alone}");
     }
 
     #[test]

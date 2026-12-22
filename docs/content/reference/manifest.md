@@ -749,7 +749,7 @@ link-flags = ["-L${package-dir}/prebuilt", "-lextra"]
 A compile command lists, in this order:
 
 1. the standard, such as `-std=c++17` (not for C), and the profile's optimization flags: `-O0 -g`, or `-O2 -DNDEBUG`;
-2. `-Wall -Wextra` for the package you build, `-w` for a dependency;
+2. `-Wall -Wextra` for the package you build and for a member of its workspace that it uses, `-w` for any other dependency;
 3. the package's own include directories with `-iquote`, `include/` then `src/`, and for a test source `tests/` after them;
 4. the include directories of the dependencies with `-isystem`;
 5. the defines: the profile's `defines`, the exported defines of the dependencies, deepest first, the package's own `[exports] defines`, `[build] defines`, then for a test source `[build.test] defines`;

@@ -1148,9 +1148,16 @@ fn a_workspace_top_makes_a_member_shared_for_the_others() {
         .success()
         .stderr_has(&format!("Linking {file}"))
         .stdout_has("counted 2");
-    p.fracht("test").assert().success();
-    assert!(p.root().join("build/dev/app/lib").join(file).is_file());
-    assert!(p.root().join("build/dev/core/lib").join(file).is_file());
+    p.fracht("test").assert().success().stderr_lacks("Compiling core src/core.cpp");
+    p.fracht("build").assert().success().stderr_lacks("Compiling").stderr_lacks("Linking");
+    let built = p.files_below("build");
+    let libraries: Vec<&String> = built
+        .iter()
+        .filter(|path| path.rsplit('/').next().is_some_and(|name| name.starts_with("libcore")))
+        .filter(|path| !path.split('/').any(|part| part == "fingerprint"))
+        .collect();
+    assert_eq!(libraries, [&format!("dev/core/lib/{file}")], "{built:#?}");
+    p.fracht("run -p app").assert().success().stdout_has("counted 2");
 
     if !machine::linux() || !machine::env() {
         return;
