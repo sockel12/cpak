@@ -995,7 +995,11 @@ pub fn install_conan(
     let program = conan::locate(&owner, env)?;
     if !conan::is_current(root, table, &program)? {
         if offline {
-            return Err(Box::new(ConanError::Offline { dir: conan::output_dir(root) }));
+            let dir = conan::output_dir(root);
+            return Err(Box::new(match conan::recorded(root) {
+                Some(_) => ConanError::OfflineOutOfDate { dir },
+                None => ConanError::OfflineNothingInstalled { dir },
+            }));
         }
         let conan = conan::require(&owner, env, tools)?;
         let install = conan::Install::new(&conan, root, table)?;

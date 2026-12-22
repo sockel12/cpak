@@ -54,11 +54,17 @@ pub enum ConanError {
     )]
     Failed { status: String, command: String, cwd: PathBuf },
     #[error(
+        "Conan has installed nothing in {} yet, and --offline runs nothing that may download\n  \
+         run `fracht fetch`, or the command without --offline, where the network is available",
+        dir.display()
+    )]
+    OfflineNothingInstalled { dir: PathBuf },
+    #[error(
         "what Conan installed in {} is out of date, and --offline runs nothing that may download\n  \
          run `fracht fetch`, or the command without --offline, where the network is available",
         dir.display()
     )]
-    Offline { dir: PathBuf },
+    OfflineOutOfDate { dir: PathBuf },
     #[error(
         "cannot read the run environment that Conan generated: {source}\n  \
          run `fracht clean` to have Conan generate it again"
