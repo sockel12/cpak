@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::c_std::CStd;
+use crate::compiler::{self, CompilerFamily};
 use crate::target::Triple;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +100,7 @@ impl fmt::Display for Driver {
 /// How a compiler is asked for a standard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StdFlag {
-    /// The complete flag, e.g. `-std=c++17`.
+    /// The complete flag, as the compiler family spells it, e.g. `-std=c++17`.
     pub flag: String,
     /// False if the compiler only knows the standard under its draft name,
     /// which means its support is partial.
@@ -122,6 +123,10 @@ pub struct Toolchain {
 }
 
 impl Toolchain {
+    pub fn family(&self) -> &'static dyn CompilerFamily {
+        compiler::family_of(self.id.vendor)
+    }
+
     /// The C compiler for C, the C++ compiler for anything else.
     pub fn driver(&self, c: bool) -> &Driver {
         if c { &self.cc } else { &self.cxx }

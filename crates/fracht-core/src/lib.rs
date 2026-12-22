@@ -8,6 +8,7 @@ pub mod cmake;
 pub mod combine;
 pub mod commit;
 pub mod compdb;
+pub mod compiler;
 pub mod conan;
 pub mod cxx_std;
 pub mod cycle;
