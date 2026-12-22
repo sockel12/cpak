@@ -40,6 +40,9 @@ pub struct Unit {
     pub quote_own_includes: bool,
     /// A recipe's code is someone else's: it is compiled with `-w` also as the root.
     pub is_recipe: bool,
+    /// Compiled with warnings like the root, as a member of the workspace
+    /// is, whose code is the user's; other dependencies get `-w`.
+    pub warnings: bool,
     /// Its link flags are used only when the unit is the root of the plan.
     pub own: Lists<String>,
     pub exported: Lists<String>,
@@ -214,7 +217,7 @@ pub struct Executable {
 
 /// Below the plan's output directory, or a unit's own.
 const FINGERPRINT_DIR: &str = "fingerprint";
-const DEPENDENCIES_DIR: &str = "deps";
+pub const DEPENDENCIES_DIR: &str = "deps";
 const LIB_DIR: &str = "lib";
 const OBJ_DIR: &str = "obj";
 const CMAKE_DIR: &str = "cmake";
@@ -673,7 +676,7 @@ impl Planner<'_> {
             args.push("-fPIC".to_owned());
         }
         // Warnings in someone else's code are not the user's to fix.
-        args.extend(if is_root && !unit.is_recipe {
+        args.extend(if (is_root || unit.warnings) && !unit.is_recipe {
             vec!["-Wall".to_owned(), "-Wextra".to_owned()]
         } else {
             vec!["-w".to_owned()]
@@ -1675,6 +1678,24 @@ mod tests {
             "{link}"
         );
         assert!(link.ends_with("-pthread -lrt -o /work/app/build/dev/bin/app"), "{link}");
+    }
+
+    #[test]
+    fn a_dependency_with_warnings_is_compiled_as_the_root_is() {
+        let app = Unit { dependencies: vec![1, 2], ..native("app") };
+        let member = Unit { warnings: true, ..native("core") };
+        let recipe = Unit { warnings: true, is_recipe: true, ..native("zlib") };
+        let plan = planned(&[app, member, recipe], false);
+        let compile = |subject: &str| {
+            let action = plan.actions.iter().find(|a| a.subject == subject).unwrap();
+            joined(action)
+        };
+        assert!(compile("app src/app.cpp").contains(" -Wall -Wextra "));
+        assert!(compile("core src/core.cpp").contains(" -Wall -Wextra "));
+        assert!(
+            compile("zlib src/zlib.cpp").contains(" -w "),
+            "a recipe's code is never the user's"
+        );
     }
 
     #[test]

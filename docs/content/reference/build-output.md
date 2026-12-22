@@ -65,11 +65,18 @@ build/
 ├── conan/                  # of [conan] in the top manifest
 └── dev/                    # or release/, or target/<triple>/dev/
     ├── app/                # bin/, lib/, obj/, fingerprint/, … of member `app`
-    ├── geometry/
+    ├── geometry/           # of member `geometry`, also as `app` uses it
+    │   └── as-<hash>/      # lib/, obj/, … of `geometry` as another member builds it otherwise
     └── deps/               # one entry per dependency and set of features, for all members
 ```
 
-A member's path dependencies, other members among them, are built in its own directory. A package that is no member of any workspace keeps the layout above, without the directory of the member.
+A member that another member depends on is built once, in its own directory, for both: `fracht build` at the top compiles `geometry` once, and so do `fracht build -p app` followed by `fracht build -p geometry`, in either order, or the same inside the members. The library of `geometry` is `build/dev/geometry/lib/libgeometry.a`, or its one shared library there, whichever member's build made it. A member is compiled with `-Wall -Wextra` also when another member uses it, because its code is yours; see [Workspaces]({{< relref "reference/workspaces.md#members-that-use-each-other" >}}).
+
+Where another member builds it otherwise, the member is built for that member in `build/<profile>/<member>/as-<hash>/`, laid out like `lib/`, `obj/` and `fingerprint/` above. That is the case when the other member switches on features of it that its own build leaves off, when the other member has a higher `cxx-std`, with which every package of its build is compiled, when only the other member's build has a shared library and so compiles everything with `-fPIC`, or when one of its own dependencies is built otherwise in the other member's build. The hash covers all of that. Neither build overwrites the other, so going back and forth between the two members compiles nothing. The test programs of a member that need it in another form use its `test/`, which other members never load.
+
+A path dependency that is no member is built in `build/<profile>/deps/<name>-<version>-<hash>/`, with a hash of the same kind, so that the members that use it share one build of it. It is still compiled with `-w`, and since its source can change, it is built again when it changes. The other dependencies are in `deps/` as described under [Dependencies](#dependencies).
+
+A package that is no member of any workspace keeps the layout above, without the directory of the member, with its path dependencies directly in `build/<profile>/`.
 
 ## Incremental builds
 
@@ -101,7 +108,7 @@ Every package compiles its dependencies itself, once per profile. Nothing that i
 
 A dependency whose source cannot change is built in `build/<profile>/deps/<name>-<version>-<hash>/`. This applies to packages from a registry, including the built-in googletest, to `url` dependencies and to `git` dependencies, as long as all their own dependencies are of that kind too. The hash covers the compiler, target, standard, profile settings, including the profile's `defines`, `flags` and `link-flags`, and the exact dependencies with the place each comes from and the features that are on for each. It also covers whether the build compiles with `-fPIC`, which it does for every package once [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) makes one of them shared; a dependency built as a shared library and as a static library uses the same directory, with `lib<name>.a` or the shared library in its `lib/`. A different compiler or a different version of a dependency gets its own directory, and the directory of the old one stays until `fracht clean`.
 
-Path dependencies and vendored packages are built directly in `build/<profile>/`, because their source can change. No two packages of a build have the same name, so `obj/<package>/` and `cmake/<package>/` are unambiguous.
+Path dependencies and vendored packages are built directly in `build/<profile>/`, because their source can change; in a workspace they are in `deps/` too, as [In a workspace](#in-a-workspace) says. No two packages of a build have the same name, so `obj/<package>/` and `cmake/<package>/` are unambiguous.
 
 ## Features
 
