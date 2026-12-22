@@ -46,3 +46,4 @@ pub mod toolchain;
 pub mod tools;
 pub mod version;
 pub mod workspace;
+pub mod workspace_edit;

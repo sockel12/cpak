@@ -8,6 +8,7 @@ use fracht_core::manifest::Manifest;
 use fracht_core::name::PackageName;
 use fracht_core::template::TemplateFile;
 use fracht_core::workspace::{self as workspace_core, Membership};
+use fracht_core::workspace_edit;
 use fracht_core::{brand, layout, manifest_edit, template};
 use fracht_ops::detect::{self, Env};
 use fracht_ops::fsx;
@@ -16,6 +17,7 @@ use fracht_ops::scaffold::{self, Mode};
 use fracht_ops::vcs::{self, Repository};
 use fracht_ops::workspace::{self, Standing};
 
+use super::new_workspace;
 use crate::{Context, templates};
 
 const DEFAULT_STANDARD: CxxStd = CxxStd::Cxx17;
@@ -24,9 +26,11 @@ const DEFAULT_STANDARD: CxxStd = CxxStd::Cxx17;
 /// functions such as `strdup`.
 const INIT_C_STANDARD: CStd = CStd::gnu(CYear::C11);
 const GITIGNORE: &str = ".gitignore";
+/// The files of the template that a repository needs once, not once per package.
+pub(super) const ONCE_PER_REPOSITORY: [&str; 3] = [GITIGNORE, ".clang-format", ".clang-tidy"];
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum Vcs {
+pub(super) enum Vcs {
     Git,
     None,
 }
@@ -41,16 +45,19 @@ pub struct Options {
     name: Option<String>,
     /// C++ standard, such as 17; defaults to 17 or the newest the compiler knows
     #[arg(long, value_name = "STD")]
-    cxx_std: Option<CxxStd>,
+    pub(super) cxx_std: Option<CxxStd>,
     /// License of the package, as an SPDX expression such as "MIT OR Apache-2.0"; defaults to MIT
     #[arg(long, value_name = "SPDX")]
-    license: Option<License>,
+    pub(super) license: Option<License>,
     /// Use this template from the templates directory in fracht's home
     #[arg(long, value_name = "NAME")]
     template: Option<String>,
     /// Version control: git creates a repository unless the package lies in one
     #[arg(long, value_name = "VCS", default_value = "git")]
-    vcs: Vcs,
+    pub(super) vcs: Vcs,
+    /// Create a workspace, without a package, instead of a package
+    #[arg(long, conflicts_with_all = ["lib", "name", "template"])]
+    pub(super) workspace: bool,
 }
 
 #[derive(clap::Args)]
@@ -61,13 +68,13 @@ pub struct NewArgs {
     #[command(flatten)]
     options: Options,
     /// Instead of creating a package, write the built-in template to DIR
-    #[arg(long, value_name = "DIR", conflicts_with = "path")]
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["path", "workspace"])]
     eject_template: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
 pub struct InitArgs {
-    /// Directory to turn into a package
+    /// Directory to turn into a package, or into a workspace with `--workspace`
     #[arg(default_value = ".")]
     path: PathBuf,
     #[command(flatten)]
@@ -85,15 +92,21 @@ pub fn new(context: &Context, args: &NewArgs) -> crate::Result<()> {
         return Ok(());
     }
     let Some(path) = &args.path else { return Ok(()) };
+    if args.options.workspace {
+        return new_workspace::create(context, path, &args.options, Mode::Create);
+    }
     create(context, path, &args.options, Mode::Create)
 }
 
 pub fn init(context: &Context, args: &InitArgs) -> crate::Result<()> {
+    if args.options.workspace {
+        return new_workspace::create(context, &args.path, &args.options, Mode::AddMissing);
+    }
     create(context, &args.path, &args.options, Mode::AddMissing)
 }
 
 fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crate::Result<()> {
-    let dir = context.cwd.join(path);
+    let dir = clean(&context.cwd.join(path));
     let existing = match mode {
         Mode::Create => None,
         Mode::AddMissing => existing_manifest(&dir)?,
@@ -133,9 +146,11 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         context.shell.warn(error.to_string());
         None
     });
+    let placement = standing.as_ref().and_then(Placement::of);
+    let inherits = matches!(placement, Some(Placement::Member | Placement::Add { .. }));
     // A value given on the command line is kept.
     let taken: Vec<&str> = match &standing {
-        Some(Standing { membership: Membership::Member, table, .. }) => table
+        Some(Standing { table, .. }) if inherits => table
             .package_keys()
             .into_iter()
             .filter(|key| match *key {
@@ -151,6 +166,12 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
     {
         let text = String::from_utf8_lossy(&manifest.contents).into_owned();
         manifest.contents = workspace_core::take_from_workspace(&text, &taken).into_bytes();
+    }
+    // The tools look for these files above the source, so the top's serve the member.
+    if let (true, Some(Standing { top, .. })) = (inherits, &standing) {
+        rendered.retain(|file| {
+            !(ONCE_PER_REPOSITORY.contains(&file.path.as_str()) && top.join(&file.path).is_file())
+        });
     }
     let gitignore = rendered
         .iter()
@@ -210,32 +231,92 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
             c_std.year.year()
         ));
     }
-    note_workspace(context, standing.as_ref(), name.as_str());
+    note_workspace(context, standing.as_ref(), placement, name.as_str());
     Ok(())
 }
 
-fn note_workspace(context: &Context, standing: Option<&Standing>, name: &str) {
-    let Some(Standing { top, relative, membership, .. }) = standing else { return };
-    match membership {
-        Membership::Member => context.shell.note(format!(
-            "`{name}` is a member of the workspace in {}; it shares its {} and build/",
-            top.display(),
-            brand::LOCK_FILE
-        )),
-        Membership::Outside => context.shell.warn(format!(
-            "`{name}` is below the workspace in {} but not one of its members, so commands in it fail\n  \
-             add \"{relative}\" to `members` of [workspace] in {}, or to `exclude` to keep it apart",
-            top.display(),
-            top.join(brand::MANIFEST_FILE).display()
-        )),
-        Membership::Top | Membership::Excluded => {}
+/// What the workspace above a new package makes of it.
+pub(super) enum Placement {
+    Member,
+    Excluded,
+    /// Not covered by `members`: this is the top manifest with it added.
+    Add {
+        path: PathBuf,
+        text: String,
+    },
+    /// Not covered, and the top manifest cannot be edited.
+    Manual,
+}
+
+impl Placement {
+    fn of(standing: &Standing) -> Option<Self> {
+        match standing.membership {
+            Membership::Top => None,
+            Membership::Member => Some(Self::Member),
+            Membership::Excluded => Some(Self::Excluded),
+            Membership::Outside => {
+                let path = standing.top.join(brand::MANIFEST_FILE);
+                let edited = fsx::read_to_string(&path)
+                    .ok()
+                    .and_then(|text| workspace_edit::add_member(&text, &standing.relative).ok());
+                Some(match edited {
+                    Some(text) => Self::Add { path, text },
+                    None => Self::Manual,
+                })
+            }
+        }
     }
+}
+
+fn note_workspace(
+    context: &Context,
+    standing: Option<&Standing>,
+    placement: Option<Placement>,
+    name: &str,
+) {
+    let (Some(Standing { top, relative, .. }), Some(placement)) = (standing, placement) else {
+        return;
+    };
+    let manifest = top.join(brand::MANIFEST_FILE);
+    let shares = format!("it shares its {} and build/", brand::LOCK_FILE);
+    match placement {
+        Placement::Member => context.shell.note(format!(
+            "`{name}` is a member of the workspace in {}; {shares}",
+            top.display()
+        )),
+        Placement::Add { path, text } => match fsx::replace(&path, text) {
+            Ok(()) => context.shell.note(format!(
+                "`{name}` is a member of the workspace in {}; {shares}\n  \
+                 added \"{relative}\" to `members` of [workspace] in {}",
+                top.display(),
+                manifest.display()
+            )),
+            Err(error) => {
+                context.shell.warn(error.to_string());
+                warn_not_a_member(context, top, relative, name);
+            }
+        },
+        Placement::Excluded => context.shell.note(format!(
+            "`{name}` is below the workspace in {} but `exclude` there keeps it a package of its own",
+            top.display()
+        )),
+        Placement::Manual => warn_not_a_member(context, top, relative, name),
+    }
+}
+
+fn warn_not_a_member(context: &Context, top: &Path, relative: &str, name: &str) {
+    context.shell.warn(format!(
+        "`{name}` is below the workspace in {} but not one of its members, so commands in it fail\n  \
+         add \"{relative}\" to `members` of [workspace] in {}, or to `exclude` to keep it apart",
+        top.display(),
+        top.join(brand::MANIFEST_FILE).display()
+    ));
 }
 
 /// Appends what the template's `.gitignore` has and the user's lacks, such
 /// as `/build`, which would otherwise end up in the repository. Returns the
 /// lines added.
-fn extend_gitignore(dir: &Path, wanted: &[u8]) -> crate::Result<Option<String>> {
+pub(super) fn extend_gitignore(dir: &Path, wanted: &[u8]) -> crate::Result<Option<String>> {
     let path = dir.join(GITIGNORE);
     let existing = fsx::read_to_string(&path)?;
     let missing =
@@ -309,7 +390,7 @@ impl Code {
 }
 
 /// A package without a repository is still a package: failing to create one only warns.
-fn repository_created(context: &Context, dir: &Path) -> bool {
+pub(super) fn repository_created(context: &Context, dir: &Path) -> bool {
     match vcs::init_git(dir) {
         Ok(repository) => repository == Repository::Created,
         Err(error) => {
@@ -423,7 +504,7 @@ fn init_c_standard() -> (CStd, Option<String>) {
 
 /// C++17, or less if the compiler on this machine cannot do it, so that a
 /// new project builds where it was created.
-fn default_standard(context: &Context) -> CxxStd {
+pub(super) fn default_standard(context: &Context) -> CxxStd {
     let env = Env::from_process();
     let Ok(cxx) = detect::compiler(&env) else { return DEFAULT_STANDARD };
     let Ok(Some(newest)) = detect::newest_complete_standard(&cxx) else { return DEFAULT_STANDARD };
@@ -437,4 +518,9 @@ fn default_standard(context: &Context) -> CxxStd {
         brand::MANIFEST_FILE
     ));
     newest
+}
+
+/// `dir` without the `.` parts of a path such as `/work/.`, which `init` gets by default.
+pub(super) fn clean(dir: &Path) -> PathBuf {
+    dir.components().collect()
 }
