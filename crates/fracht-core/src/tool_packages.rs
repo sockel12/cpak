@@ -149,7 +149,7 @@ pub fn needed_by<'a, 'r>(
     let mut needed = BTreeSet::new();
     let mut pending: Vec<PackageName> = reached
         .into_iter()
-        .filter_map(|name| lookup(name))
+        .filter_map(&lookup)
         .flat_map(|candidate| candidate.build_dependencies.iter().map(|r| r.name.clone()))
         .collect();
     while let Some(tool) = pending.pop() {
