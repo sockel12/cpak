@@ -321,6 +321,29 @@ fn every_command_says_a_warning_about_a_member_once() {
 }
 
 #[test]
+fn status_lines_name_files_relative_to_the_directory_or_the_top() {
+    let (p, _registry) = shop();
+    let gcc = gcc(&p);
+    let shown = |command: &str, dir: &str| {
+        let done = p.fracht(command).dir(p.root().join(dir)).toolchain(&gcc).assert().success();
+        done.stderr().to_string()
+    };
+    for dir in [".", "app", "libs/core"] {
+        let stderr = shown("run -p app", dir);
+        assert!(stderr.contains("Running build/dev/app/bin/app\n"), "run in {dir}: {stderr}");
+        let stderr = shown("test -p core", dir);
+        assert!(
+            stderr.contains("Running build/dev/core/bin/core-tests\n"),
+            "test in {dir}: {stderr}"
+        );
+    }
+    let stderr = shown("compdb", "libs/core");
+    assert!(stderr.contains("Wrote build/compile_commands.json\n"), "{stderr}");
+    let stderr = shown("run -p app", "build/dev/app");
+    assert!(stderr.contains("Running bin/app\n"), "{stderr}");
+}
+
+#[test]
 fn metadata_names_the_workspace() {
     let (p, _registry) = shop();
     let top = p.fracht("metadata").assert().success().stdout_json();

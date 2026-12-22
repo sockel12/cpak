@@ -132,6 +132,12 @@ impl Scope {
     /// members `selection` chooses. Warns about tables of members that only
     /// the top manifest has a say in.
     pub fn find(context: &Context, selection: &PackageSelection) -> crate::Result<Self> {
+        let scope = Self::load(context, selection)?;
+        let _ = context.top.set(scope.dir.clone());
+        Ok(scope)
+    }
+
+    fn load(context: &Context, selection: &PackageSelection) -> crate::Result<Self> {
         match workspaces::find(&context.cwd)? {
             Found::Package(dir) => {
                 let package = Package::load(&dir)?;
