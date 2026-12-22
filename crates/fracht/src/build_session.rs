@@ -1,15 +1,18 @@
 //! The steps most commands share: load the package and its dependencies,
 //! find the compiler, plan, write the compilation database, build.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use fracht_core::c_std::CStd;
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::diagnostic::Place;
+use fracht_core::environment::ToolEnvironment;
 use fracht_core::feature::Selection;
 use fracht_core::manifest::{LinkMode, ManifestError, Profile, ProfileKind};
 use fracht_core::message;
@@ -22,7 +25,7 @@ use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
 use fracht_core::workspace::RootTables;
 use fracht_core::{brand, cmake, compdb, generate, language, layout, libraries};
-use fracht_ops::conan::{self, ConanError};
+use fracht_ops::conan::{self, ConanError, Environments};
 use fracht_ops::detect::{self, DetectError, Env};
 use fracht_ops::execute::{self, BuildLock, Options, Progress};
 use fracht_ops::generate::{self as generators, ToolSearch};
@@ -108,9 +111,38 @@ pub struct BuildSession {
     profile: Profile,
     target: Option<TargetName>,
     out_dir: PathBuf,
-    /// Where `[conan]` of the root manifest installed, if it has one.
-    conan_dir: Option<PathBuf>,
+    conan: Rc<ConanEnvironments>,
+    /// What the tools of `[[generate]]` steps get besides a build step's environment.
+    tools: ToolEnvironment,
     jobs: usize,
+}
+
+/// The environments that Conan generated for `[conan]` of the root
+/// manifest, read when a build of the command first needs them, so that
+/// the shell starts at most once.
+#[derive(Default)]
+pub struct ConanEnvironments {
+    /// Where `[conan]` installed, if it applies.
+    dir: Option<PathBuf>,
+    read: OnceCell<Environments>,
+}
+
+impl ConanEnvironments {
+    pub fn new(scope: &Scope) -> Self {
+        let dir = scope.root_tables.conan.as_ref().map(|_| scope.dir.clone());
+        Self { dir, read: OnceCell::new() }
+    }
+
+    pub fn get(&self) -> Result<&Environments, ConanError> {
+        if let Some(read) = self.read.get() {
+            return Ok(read);
+        }
+        let read = match &self.dir {
+            Some(dir) => conan::environments(dir)?,
+            None => Environments::default(),
+        };
+        Ok(self.read.get_or_init(|| read))
+    }
 }
 
 /// The packages a command acts on, and where what they share is.
@@ -515,6 +547,7 @@ impl Builds {
         let mut toolchains = Toolchains::new(&env);
         let homes = home_keys(&homes, &placing, &mut toolchains);
         let placing = Placing { homes: &homes, ..placing };
+        let conan = Rc::new(ConanEnvironments::new(&scope));
         let sessions = graphs
             .into_iter()
             .map(|graph| {
@@ -524,7 +557,7 @@ impl Builds {
                     &placing,
                     &mut toolchains,
                     &env,
-                    &generated,
+                    (&generated, Rc::clone(&conan)),
                     options,
                 )
             })
@@ -752,10 +785,9 @@ impl BuildSession {
         placing: &Placing<'_>,
         toolchains: &mut Toolchains<'_>,
         env: &Env,
-        generated: &[PathBuf],
+        (generated, conan): (&[PathBuf], Rc<ConanEnvironments>),
         options: &BuildOptions,
     ) -> crate::Result<Self> {
-        let scope = placing.scope;
         let manifest = &graph.root().manifest;
         let level = manifest.package.cxx_std.map(|std| std.level);
         let (mut toolchain, missing_cxx) = toolchains.for_level(level)?;
@@ -771,8 +803,12 @@ impl BuildSession {
         let link_static = profile.link == LinkMode::Static;
         let mut finder = pkg_config::finder(&target, generated);
         pkg_config::resolve_units(&mut finder, units, link_static)?;
-        let path = env.path.clone();
-        let mut search = ToolSearch { finder: &mut finder, path: path.as_deref() };
+        let generates = units.iter().any(|unit| !unit.generate.is_empty());
+        let tools = if generates { conan.get()?.tools.clone() } else { ToolEnvironment::default() };
+        let path = tools.path(env.path.clone());
+        // A build installs what [conan] names before it gets here.
+        let without_install = false;
+        let mut search = ToolSearch { finder: &mut finder, path: path.as_deref(), without_install };
         generators::locate_tools(&mut search, units)?;
         placing.place_members(&graph, &mut laid);
         let out_dir = laid.out_dir;
@@ -789,7 +825,6 @@ impl BuildSession {
         let cpus = || std::thread::available_parallelism().ok().map(usize::from);
         let jobs = options.jobs.or_else(cpus).unwrap_or(1).max(1);
         let target = options.target.clone();
-        let conan_dir = scope.root_tables.conan.as_ref().map(|_| scope.dir.clone());
         Ok(Self {
             graph,
             toolchain,
@@ -800,7 +835,8 @@ impl BuildSession {
             profile,
             target,
             out_dir,
-            conan_dir,
+            conan,
+            tools,
             jobs,
         })
     }
@@ -849,13 +885,14 @@ impl BuildSession {
     /// The variables that programs, or with `tests` test programs, of the
     /// package are started with besides fracht's own: `[run.env]` of the
     /// packages they are built from over the run environment that Conan
-    /// generated for `[conan]`. A variable of `[run.env]` already set in
-    /// fracht's environment keeps its value.
+    /// generated for `[conan]`, which applies to fracht's environment as a
+    /// shell would apply it. A variable of `[run.env]` already set in
+    /// fracht's own environment keeps its value.
     pub fn run_environment(&self, tests: bool) -> crate::Result<Vec<(OsString, OsString)>> {
         let declared = self.declared_run_env(tests)?;
-        let generated = self.generated_run_env()?;
+        let generated = &self.conan_environments()?.run;
         let is_set = |name: &str| std::env::var_os(name).is_some();
-        Ok(run_env::program_environment(&declared, &generated, is_set))
+        Ok(run_env::program_environment(&declared, generated, is_set))
     }
 
     /// `[run.env]` of the packages the programs, or with `tests` the test
@@ -867,12 +904,9 @@ impl BuildSession {
         declared_run_env(&self.graph, tests)
     }
 
-    /// The run environment that Conan generated for `[conan]` of the root manifest.
-    pub fn generated_run_env(&self) -> crate::Result<Vec<(OsString, OsString)>> {
-        match &self.conan_dir {
-            None => Ok(Vec::new()),
-            Some(dir) => Ok(conan::run_environment(dir)?),
-        }
+    /// What Conan generated for `[conan]` of the root manifest.
+    pub fn conan_environments(&self) -> crate::Result<&Environments> {
+        Ok(self.conan.get()?)
     }
 
     /// `[bundle.env]` of the packages the programs are built from, merged.
@@ -928,7 +962,7 @@ impl BuildSession {
         generators::remove_stale(plan, &self.generated_dirs())?;
         let shell = &context.shell;
         let identity = self.toolchain.identity();
-        let options = Options { jobs: self.jobs, salt: &identity };
+        let options = Options { jobs: self.jobs, salt: &identity, tools: &self.tools };
         let progress = Watching { shell, cmake_builds: Mutex::new(Vec::new()) };
         let executed = execute::execute(plan, &options, &progress);
         if let Err(error) = &executed {

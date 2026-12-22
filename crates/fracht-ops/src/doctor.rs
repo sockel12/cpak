@@ -10,6 +10,7 @@ use fracht_core::doctor::{
     self, CStandard, Compiler, Facts, Installed, Lookup, Report, Requirement, Standard,
 };
 use fracht_core::environment;
+use fracht_core::environment::ToolEnvironment;
 use fracht_core::target::{CfgFacts, CompilerKind, TargetName};
 use fracht_core::tools::{self as tool, Tool};
 
@@ -172,8 +173,15 @@ fn package(
                 (key.clone(), dependency.version.clone(), found)
             })
             .collect();
-        let path = env.path.clone();
-        let mut search = ToolSearch { finder: &mut finder, path: path.as_deref() };
+        // Where a build looks for the tools: in Conan's environments first.
+        let tools = match conan_table {
+            Some(_) => conan::environments(conan_dir).unwrap_or_default().tools,
+            None => ToolEnvironment::default(),
+        };
+        let path = tools.path(env.path.clone());
+        let without_install =
+            conan_table.is_some_and(|table| !conan::has_current_install(conan_dir, table));
+        let mut search = ToolSearch { finder: &mut finder, path: path.as_deref(), without_install };
         let generate = package
             .generators
             .iter()

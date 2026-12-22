@@ -1,5 +1,5 @@
 //! Runs `conan install` for `[conan]` when what it reads has changed, and
-//! reads the run environment it generated.
+//! reads the run and build environments it generated.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 
 use fracht_core::checksum::Sha256;
 use fracht_core::conan::{self, ConanTable, Dialect, Record, UnsupportedVersion};
+use fracht_core::environment::ToolEnvironment;
 use fracht_core::layout;
 use fracht_core::plan::CommandSpec;
 use fracht_core::tools::CONAN;
@@ -66,8 +67,8 @@ pub enum ConanError {
     )]
     OfflineOutOfDate { dir: PathBuf },
     #[error(
-        "cannot read the run environment that Conan generated: {source}\n  \
-         run `fracht clean` to have Conan generate it again"
+        "cannot read the environments that Conan generated: {source}\n  \
+         run `fracht clean` to have Conan generate them again"
     )]
     RunEnvironment { source: ScriptEnvError },
     #[error(transparent)]
@@ -264,15 +265,50 @@ pub fn generators_dir(root: &Path) -> Option<PathBuf> {
     Some(conan::generators_dir(&output, &dirs, Path::is_file))
 }
 
-/// The variables that the run environment Conan generated in `root` sets,
-/// sorted by name; none if Conan has not installed there.
-pub fn run_environment(root: &Path) -> Result<Vec<(OsString, OsString)>, ConanError> {
+/// What Conan's scripts make of fracht's environment.
+#[derive(Clone, Debug, Default)]
+pub struct Environments {
+    /// The variables that the run environment sets, sorted by name, with
+    /// the values they have once it is applied to fracht's environment.
+    pub run: Vec<(OsString, OsString)>,
+    /// The same with the values the run environment sets in a known
+    /// environment: lists such as `LD_LIBRARY_PATH` without the entries
+    /// that fracht's own environment adds.
+    pub run_alone: Vec<(OsString, OsString)>,
+    /// For the tools of `[[generate]]` steps: the run environment with the
+    /// build environment sourced after it, so that the build environment
+    /// wins, as its programs are those meant to run during a build.
+    pub tools: ToolEnvironment,
+}
+
+/// The environments that Conan generated in `root`, learnt with one start
+/// of the shell; none if Conan has not installed there.
+pub fn environments(root: &Path) -> Result<Environments, ConanError> {
     let (Some(record), Some(dir)) = (recorded(root), generators_dir(root)) else {
-        return Ok(Vec::new());
+        return Ok(Environments::default());
     };
-    let Ok(dialect) = Dialect::of(&record.program, &record.conan) else { return Ok(Vec::new()) };
-    let scripts = dialect.run_scripts(&dir, Path::is_file);
-    script_env::sourced(&scripts).map_err(|source| ConanError::RunEnvironment { source })
+    let Ok(dialect) = Dialect::of(&record.program, &record.conan) else {
+        return Ok(Environments::default());
+    };
+    let stages =
+        [dialect.run_scripts(&dir, Path::is_file), dialect.build_scripts(&dir, Path::is_file)];
+    let sourced =
+        script_env::sourced(&stages).map_err(|source| ConanError::RunEnvironment { source })?;
+    let (Some(run), Some(tools)) = (sourced.first(), sourced.get(1)) else {
+        return Ok(Environments::default());
+    };
+    Ok(Environments {
+        run: script_env::os_variables(&run.variables),
+        run_alone: script_env::os_variables(&run.known),
+        tools: ToolEnvironment::new(tools, |bytes| script_env::os_string(bytes.to_vec())),
+    })
+}
+
+/// Whether what Conan installed in `root` is there and would be made
+/// again from what is there now, judged with the program it was made with.
+pub fn has_current_install(root: &Path, table: &ConanTable) -> bool {
+    let Some(record) = recorded(root) else { return false };
+    is_current(root, table, &record.program).unwrap_or(false)
 }
 
 #[cfg(test)]

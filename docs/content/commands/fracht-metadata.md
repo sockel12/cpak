@@ -98,11 +98,11 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `system-dependencies[].target` | The condition of the `[target.'cfg(…)'.system-dependencies]` table. Left out for an entry of `[system-dependencies]`. |
 | `system-dependencies[].found` | Present when the entry is usable: `module`, `version` (if the file has one) and `file`. |
 | `system-dependencies[].problem` | Present when it is not: the message, as `fracht build` prints it. |
-| `run-environment` | The variables, by name, that `fracht run` and `fracht test` give programs and test programs besides fracht's own environment: with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), those of the run environment of the last install, and the [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) of the packages the programs are built from, merged as `fracht run` merges them, without a variable that is set in the environment `fracht metadata` runs in. Left out if there are none. A debugger that starts a program itself can set them. |
+| `run-environment` | The variables, by name, that `fracht run` and `fracht test` give programs and test programs on top of fracht's own environment: with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), every variable that the run environment of the last install sets, with the value it has once Conan's scripts are applied to the environment `fracht metadata` runs in, also if that environment already had the same value; then the [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) of the packages the programs are built from, merged as `fracht run` merges them, without a variable of `[run.env]` that is set in the environment `fracht metadata` runs in. Which variables Conan's scripts set does not depend on whether the shell sourced them before. Conan's build environment is not part of it. Left out if there are none. A debugger that starts a program itself can set them. |
 | `generate` | The [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) steps of the package, in the order of the manifest, for a build with the same `--release` and `--target`. Left out if there are none. The steps of dependencies are not listed. |
 | `generate[].name` | The step's `name`. |
 | `generate[].tool` | `tool` as the manifest writes it. |
-| `generate[].program` | Present when the tool was found: the program that runs, searched for in the `PATH` of `fracht metadata`. |
+| `generate[].program` | Present when the tool was found: the program a build would run, searched for in the `PATH` the tool runs with: with [`[conan]`]({{< relref "reference/manifest.md#the-build-environment" >}}) and an install, the directories of Conan's build and run environments first, then the `PATH` of `fracht metadata`. |
 | `generate[].problem` | Present when it was not: the message, as `fracht build` prints it. |
 | `generate[].directory` | The step's directory, `build/<profile>/generated/<package>/<name>`. |
 | `generate[].outputs` | The files the step writes in the next build, sorted. They may not exist yet. |
@@ -130,7 +130,7 @@ A system dependency looks like this:
 ]
 ```
 
-Checking system dependencies reads `.pc` files. It still looks for no compiler and writes nothing, with one exception: with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), it does not run Conan: it searches the `.pc` files of the last install first and reads its run environment through `/bin/sh`, and Conan 2's script then writes its `deactivate_conanrun*.sh` into `build/conan/`. A run environment that cannot be read is a warning, and the output leaves out `run-environment`.
+Checking system dependencies reads `.pc` files. It still looks for no compiler and writes nothing, with one exception: with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), it does not run Conan: it searches the `.pc` files of the last install first and reads its run and build environments through one start of `/bin/sh`, and Conan's scripts then write their `deactivate_conan*.sh` into `build/conan/`. Environments that cannot be read are a warning, and the output leaves out `run-environment`.
 
 For the `[run.env]` of dependencies, `fracht metadata` reads the graph from `Fracht.lock` and the sources already on the machine, as `fracht run --offline --locked` would; it never downloads anything and never changes `Fracht.lock`. If that is not possible, because `Fracht.lock` is missing or a dependency's sources are not on the machine, `run-environment` has the root's `[run.env]` only, and a warning says so:
 

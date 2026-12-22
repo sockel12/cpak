@@ -1,11 +1,16 @@
-//! The environment of the compilers, the archiver and CMake during a build.
+//! The environment of the compilers, the archiver and CMake during a build,
+//! and that of the tools of `[[generate]]` steps.
 //!
 //! Variables such as `CXXFLAGS`, `LDFLAGS`, `CPATH` or `CMAKE_GENERATOR`
 //! change what a build produces, but the fingerprints that decide what is up
 //! to date do not hold them. So a build step gets only what lets the tools
 //! run at all and nothing that says how to build.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
+
+use crate::checksum::Sha256;
+use crate::script_env::{self, Applied};
 
 /// Where programs and the libraries the compilers load are found, where
 /// temporary files go, the language of messages, and where a tool built
@@ -31,6 +36,50 @@ pub fn for_build_steps(
     environment: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, OsString)> {
     environment.into_iter().filter(|(name, _)| is_passed(&name.to_string_lossy())).collect()
+}
+
+/// What the tool of a `[[generate]]` step gets on top of what a build step
+/// gets: the variables that a package manager's scripts set, such as Conan's
+/// run and build environments, which tools such as `moc` need to find
+/// their libraries and which name the directories of tools such as `protoc`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolEnvironment {
+    pub variables: Vec<(OsString, OsString)>,
+    /// Changes when what the scripts set changes, whatever fracht's own
+    /// environment holds; empty without scripts.
+    pub fingerprint: String,
+}
+
+impl ToolEnvironment {
+    /// From what sourcing the scripts made of fracht's environment; `os`
+    /// gives a variable as the system holds it.
+    pub fn new(applied: &Applied, os: impl Fn(&[u8]) -> OsString) -> Self {
+        if applied.variables.is_empty() && applied.known.is_empty() {
+            return Self::default();
+        }
+        let variables =
+            applied.variables.iter().map(|(name, value)| (os(name), os(value))).collect();
+        let fingerprint = Sha256::of(&script_env::dump(applied.known.clone())).to_string();
+        Self { variables, fingerprint }
+    }
+
+    /// The `PATH` a tool is searched for in: this environment's, else `own`.
+    pub fn path(&self, own: Option<OsString>) -> Option<OsString> {
+        let path = self.variables.iter().find(|(name, _)| name == "PATH");
+        path.map(|(_, value)| value.clone()).or(own)
+    }
+}
+
+/// The environment of a `[[generate]]` tool: what a build step gets from
+/// `environment`, with `tools` over it, whose values win.
+pub fn for_tools(
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+    tools: &ToolEnvironment,
+) -> Vec<(OsString, OsString)> {
+    let mut variables: BTreeMap<OsString, OsString> =
+        for_build_steps(environment).into_iter().collect();
+    variables.extend(tools.variables.iter().cloned());
+    variables.into_iter().collect()
 }
 
 /// What tells a build step how to build and is not passed: what the
@@ -215,6 +264,56 @@ mod tests {
         );
         let none = withheld_build_settings([(OsString::from("PATH"), OsString::from("/bin"))]);
         assert!(none.is_empty());
+    }
+
+    fn applied(variables: &[(&str, &str)], known: &[(&str, &str)]) -> Applied {
+        let bytes = |list: &[(&str, &str)]| {
+            list.iter().map(|(n, v)| (n.as_bytes().to_vec(), v.as_bytes().to_vec())).collect()
+        };
+        Applied { variables: bytes(variables), known: bytes(known) }
+    }
+
+    fn os(bytes: &[u8]) -> OsString {
+        OsString::from(String::from_utf8_lossy(bytes).into_owned())
+    }
+
+    #[test]
+    fn a_tool_gets_what_a_build_step_gets_with_the_scripts_variables_over_it() {
+        let tools = ToolEnvironment::new(
+            &applied(
+                &[("PATH", "/c/bin:/usr/bin"), ("LD_LIBRARY_PATH", "/c/lib"), ("QT_X", "1")],
+                &[("PATH", "/c/bin:/usr/bin:/bin")],
+            ),
+            os,
+        );
+        let environment = [("PATH", "/usr/bin"), ("CXXFLAGS", "-O3"), ("HOME", "/h")]
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let shown: Vec<(String, String)> = for_tools(environment, &tools)
+            .into_iter()
+            .map(|(n, v)| (n.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+            .collect();
+        let expected = [
+            ("HOME", "/h"),
+            ("LD_LIBRARY_PATH", "/c/lib"),
+            ("PATH", "/c/bin:/usr/bin"),
+            ("QT_X", "1"),
+        ]
+        .map(|(n, v)| (n.to_owned(), v.to_owned()));
+        assert_eq!(shown, expected);
+        assert_eq!(tools.path(Some("/usr/bin".into())), Some(OsString::from("/c/bin:/usr/bin")));
+        assert_eq!(ToolEnvironment::default().path(Some("/own".into())), Some("/own".into()));
+    }
+
+    #[test]
+    fn the_fingerprint_follows_what_the_scripts_set_in_the_known_environment() {
+        let fingerprint = |variables: &[(&str, &str)], known: &[(&str, &str)]| {
+            ToolEnvironment::new(&applied(variables, known), os).fingerprint
+        };
+        let known = [("PATH", "/c/bin:/usr/bin:/bin"), ("QT_X", "1")];
+        let one = fingerprint(&[("PATH", "/c/bin:/a"), ("QT_X", "1")], &known);
+        assert_eq!(one, fingerprint(&[("PATH", "/c/bin:/b"), ("QT_X", "1")], &known));
+        assert_ne!(one, fingerprint(&[("PATH", "/c/bin:/a")], &[("PATH", "/d/bin:/usr/bin:/bin")]));
+        assert_eq!(fingerprint(&[], &[]), "", "without scripts nothing changes for a tool");
     }
 
     #[test]

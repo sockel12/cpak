@@ -64,10 +64,14 @@ pub struct Dialect {
     /// The option that names the directory the generated files go to.
     output_option: &'static str,
     /// Added on the command line, so that the conanfile can stay as it is:
-    /// first the one that writes `.pc` files, then those of the run environment.
+    /// first the one that writes `.pc` files, then those of the run
+    /// environment, then the one of the build environment.
     generators: &'static [&'static str],
     /// The files of the run environment, sourced in this order.
     run_scripts: &'static [(&'static str, Sourcing)],
+    /// The files of the build environment: the programs of `tool_requires`
+    /// and what their recipes set for building.
+    build_scripts: &'static [(&'static str, Sourcing)],
     /// Where the profiles are: the variable naming Conan's home, the home
     /// below the user's home directory if it is not set, and the profiles
     /// directory below that home.
@@ -82,12 +86,15 @@ const DIALECTS: [Dialect; 2] = [
         output_option: "-if",
         // `virtualenv` holds what recipes set with `env_info`, the way of
         // Conan 1 recipes; `VirtualRunEnv` what they set with `runenv_info`
-        // and the library and program directories.
-        generators: &["pkg_config", "virtualenv", "VirtualRunEnv"],
+        // and the library and program directories. The legacy
+        // `virtualbuildenv` holds compiler flags, not the programs of
+        // `tool_requires`; `VirtualBuildEnv` holds those.
+        generators: &["pkg_config", "virtualenv", "VirtualRunEnv", "VirtualBuildEnv"],
         run_scripts: &[
             ("environment.sh.env", Sourcing::ExportingAssignments),
             ("conanrun.sh", Sourcing::AsItIs),
         ],
+        build_scripts: &[("conanbuild.sh", Sourcing::AsItIs)],
         home_variable: "CONAN_USER_HOME",
         home_in_user_home: "",
         profiles_in_home: ".conan/profiles",
@@ -95,8 +102,9 @@ const DIALECTS: [Dialect; 2] = [
     Dialect {
         major: 2,
         output_option: "-of",
-        generators: &["PkgConfigDeps", "VirtualRunEnv"],
+        generators: &["PkgConfigDeps", "VirtualRunEnv", "VirtualBuildEnv"],
         run_scripts: &[("conanrun.sh", Sourcing::AsItIs)],
+        build_scripts: &[("conanbuild.sh", Sourcing::AsItIs)],
         home_variable: "CONAN_HOME",
         home_in_user_home: ".conan2",
         profiles_in_home: "profiles",
@@ -153,13 +161,19 @@ impl Dialect {
     pub fn run_scripts(
         &self,
         generators_dir: &Path,
-        mut exists: impl FnMut(&Path) -> bool,
+        exists: impl FnMut(&Path) -> bool,
     ) -> Vec<(PathBuf, Sourcing)> {
-        self.run_scripts
-            .iter()
-            .map(|(file, sourcing)| (generators_dir.join(file), *sourcing))
-            .filter(|(path, _)| exists(path))
-            .collect()
+        existing(self.run_scripts, generators_dir, exists)
+    }
+
+    /// The files of the build environment that `generators_dir` holds, in
+    /// the order they are sourced.
+    pub fn build_scripts(
+        &self,
+        generators_dir: &Path,
+        exists: impl FnMut(&Path) -> bool,
+    ) -> Vec<(PathBuf, Sourcing)> {
+        existing(self.build_scripts, generators_dir, exists)
     }
 
     /// The files Conan may read as the profile: the one named, relative to
@@ -184,6 +198,18 @@ impl Dialect {
         let in_home = home.map(|home| home.join(self.profiles_in_home).join(name));
         named.into_iter().chain(in_home).collect()
     }
+}
+
+fn existing(
+    scripts: &[(&str, Sourcing)],
+    generators_dir: &Path,
+    mut exists: impl FnMut(&Path) -> bool,
+) -> Vec<(PathBuf, Sourcing)> {
+    scripts
+        .iter()
+        .map(|(file, sourcing)| (generators_dir.join(file), *sourcing))
+        .filter(|(path, _)| exists(path))
+        .collect()
 }
 
 /// Where the generated files are: the directory with the marker file of
@@ -260,11 +286,12 @@ mod tests {
         assert_eq!(
             dialect("1.66.0").install_args(&table(Some("gcc11")), out).join(" "),
             "install conanfile.txt -if /p/build/conan -g pkg_config -g virtualenv \
-             -g VirtualRunEnv -pr gcc11"
+             -g VirtualRunEnv -g VirtualBuildEnv -pr gcc11"
         );
         assert_eq!(
             dialect("2.35.0").install_args(&table(None), out).join(" "),
-            "install conanfile.txt -of /p/build/conan -g PkgConfigDeps -g VirtualRunEnv"
+            "install conanfile.txt -of /p/build/conan -g PkgConfigDeps -g VirtualRunEnv \
+             -g VirtualBuildEnv"
         );
     }
 
@@ -297,6 +324,13 @@ mod tests {
             dialect("2.0.0").run_scripts(dir, all),
             [(PathBuf::from("/out/conanrun.sh"), Sourcing::AsItIs)]
         );
+        for version in ["1.66.0", "2.35.0"] {
+            assert_eq!(
+                dialect(version).build_scripts(dir, all),
+                [(PathBuf::from("/out/conanbuild.sh"), Sourcing::AsItIs)]
+            );
+            assert!(dialect(version).build_scripts(dir, only_env).is_empty());
+        }
     }
 
     #[test]

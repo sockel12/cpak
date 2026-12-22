@@ -36,7 +36,7 @@ error: 1 of 2 test programs failed
 
 Ctrl-C while several run ends fracht at once, while the test program that is running may still be shutting down; see [Limitations]({{< relref "reference/limitations.md#commands" >}}).
 
-In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), the test programs get the variables of the run environment Conan generated, as `fracht run` gives them to programs. They also get the variables of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) of the packages of the tests, dev-dependencies included. A variable that is already set in fracht's own environment keeps its value; otherwise `[run.env]` wins over Conan's run environment.
+In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), Conan's run environment is applied to fracht's environment for the test programs as `fracht run` applies it for programs: a variable that Conan sets has Conan's value even if the shell set another, and lists such as `LD_LIBRARY_PATH` get Conan's directories in front of the shell's. Then the variables of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) of the packages of the tests, dev-dependencies included, are added, except those already set in fracht's own environment.
 
 Before compiling, it checks the [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) in `tests/` as well as in `include/`, `src/` and the sources of `[[bin]]`.
 
