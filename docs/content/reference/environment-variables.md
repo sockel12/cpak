@@ -21,7 +21,7 @@ This page lists the environment variables fracht reads. An empty value counts as
 | `CLANG_APPLY_REPLACEMENTS` | The `clang-apply-replacements` program. |
 | `CONAN` | The `conan` program, for packages with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}). |
 | `CONAN_HOME`, `CONAN_USER_HOME` | Where Conan 2 and Conan 1 keep their profiles, read to see whether the profile of `[conan]` changed. Conan itself gets them as part of fracht's whole environment. |
-| `PATH` | Where fracht looks for programs. |
+| `PATH` | Where fracht looks for programs: the compiler, the archiver, Conan, CMake, git, clang-format and clang-tidy, and the tools of `[[generate]]` steps. Only its absolute directories are searched; an empty or relative entry, which a shell takes as the current directory, is skipped, so that no program of the project's directory is found by name. |
 | `PKG_CONFIG_PATH` | Directories with `.pc` files for [`[system-dependencies]`]({{< relref "reference/manifest.md#where-the-files-are-searched" >}}), separated by `:`, searched first, after the files of `[conan]`. fracht reads the files itself and does not run `pkg-config`. |
 | `PKG_CONFIG_LIBDIR` | The directories searched after `PKG_CONFIG_PATH`, instead of the built-in ones. Set and empty: none. |
 | `FRACHT_REGISTRY_<NAME>_TOKEN` | The token of registry `<NAME>`, instead of `credentials.toml`. `<NAME>` is upper case, and every character that is not a letter or digit becomes `_`. |

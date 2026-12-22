@@ -20,7 +20,7 @@ The bundle holds:
 | Path | Contents |
 |---|---|
 | `bin/<program>` | Every program of the package: those of `src/main.*`, `src/bin/` and `[[bin]]`. |
-| `lib/<soname>` | The shared libraries the programs load that are not the system's, copied as files, links followed, under the name in their `DT_SONAME`. |
+| `lib/<soname>` | The shared libraries the programs load that are not the system's, copied as files, links followed, under the name in their `DT_SONAME`, or under the name the program needs when the `DT_SONAME` is not a plain file name, such as one with `/` or `..`. |
 | | What the [`[[bundle.copy]]`]({{< relref "reference/manifest.md#bundlecopy" >}}) entries of the packages of the build copy. |
 | `<program>` | A start script per program, only if some package of the build has [`[bundle.env]`]({{< relref "reference/manifest.md#bundleenv" >}}). |
 
@@ -127,6 +127,13 @@ error: [[bundle.copy]] of package `mod` copies /home/me/mod/modules/out, a symbo
   fracht copies a link only as what it points to inside what is copied; copy that with an entry of its own
 ```
 
+An entry of a dependency, from a registry, git, a URL or a path outside the workspace, copies only what lies inside the dependency's own directory, with every symbolic link resolved, that of `from` itself and those above it included. The entries of the package you bundle and of the members of its workspace copy from anywhere, such as Qt's plugins from Conan's cache through `${env:QT_PLUGIN_PATH}`:
+
+```text
+error: [[bundle.copy]] of package `mod` copies from `${env:LOOT}`, which is /home/me/secret, outside the package's directory /home/me/mod
+  a dependency's entries may copy only what lies inside its own directory; if the bundle needs it, copy it with an entry of your own package
+```
+
 Two entries that would write different files to one path:
 
 ```text
@@ -134,7 +141,14 @@ error: two different files would be `etc/app/app.conf` in the bundle: /home/me/a
   give one of them another `to` under [[bundle.copy]]
 ```
 
-Two entries that write the same file with the same content are fine. A path that would be a file and a directory:
+Two entries that write the same file with the same content are fine. Nothing is written outside the bundle, whoever names the path; a path that is not inside it is an error that names what would be written there:
+
+```text
+error: the library /home/me/sys/libfoo.so would be `lib/../escaped` in the bundle, which is not a path inside it
+  a path in the bundle is relative and has no empty part, `.` or `..`; rename what gives it that name
+```
+
+A path that would be a file and a directory:
 
 ```text
 error: `bin/app` in the bundle would be a file, the program `app`, and a directory for /home/me/mod/modules/a.txt from `modules` of package `mod`
