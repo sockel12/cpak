@@ -5,6 +5,7 @@ pub mod bundle;
 pub mod c_std;
 pub mod checksum;
 pub mod cmake;
+pub mod combine;
 pub mod commit;
 pub mod compdb;
 pub mod conan;
