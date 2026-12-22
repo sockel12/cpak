@@ -20,8 +20,15 @@ use crate::tools;
 
 pub struct Options<'a> {
     pub jobs: usize,
-    /// Anything outside the commands that invalidates outputs, such as the compiler's version.
-    pub salt: &'a str,
+    /// One for each action of the plan, by its place.
+    pub salts: Vec<Salt<'a>>,
+}
+
+/// What invalidates the output of an action besides its command.
+#[derive(Clone, Copy, Debug)]
+pub struct Salt<'a> {
+    /// For a build step: such as the compiler's version.
+    pub build: &'a str,
     /// What the tools of `[[generate]]` steps get besides a build step's
     /// environment; its fingerprint invalidates their outputs.
     pub tools: &'a ToolEnvironment,
@@ -60,12 +67,18 @@ pub enum ExecuteError {
     /// With the actions that failed while others still ran.
     #[error("{}", with_failures(.error, .failures))]
     Io { error: IoError, failures: Vec<Failure> },
+    #[error(
+        "fracht failed internally: the plan has {actions} steps, but {salts} salts were given\n  \
+         this is a bug of fracht; please report it"
+    )]
+    Unsalted { actions: usize, salts: usize },
 }
 
 impl ExecuteError {
     pub fn failures(&self) -> &[Failure] {
         match self {
             Self::Failed(failures) | Self::Io { failures, .. } => failures,
+            Self::Unsalted { .. } => &[],
         }
     }
 }
@@ -200,6 +213,10 @@ pub fn execute(
     progress: &dyn Progress,
 ) -> Result<Summary, ExecuteError> {
     let actions = &plan.actions;
+    if options.salts.len() != actions.len() {
+        let (actions, salts) = (actions.len(), options.salts.len());
+        return Err(ExecuteError::Unsalted { actions, salts });
+    }
     // Per action: the actions that wait for it, and whether its running makes them stale.
     let mut dependents: Vec<Vec<(usize, bool)>> = vec![Vec::new(); actions.len()];
     for (index, action) in actions.iter().enumerate() {
@@ -240,7 +257,9 @@ pub fn execute(
                     queue = wake.wait(queue).unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            let outcome = perform_guarded(index, &actions[index], forced, options, progress);
+            let salt = &options.salts[index];
+            let outcome =
+                perform_guarded(index, &actions[index], forced, salt, options.jobs, progress);
 
             let mut queue = lock(&queue);
             queue.unfinished -= 1;
@@ -320,39 +339,41 @@ fn perform_guarded(
     index: usize,
     action: &Action,
     forced: bool,
-    options: &Options<'_>,
+    salt: &Salt<'_>,
+    jobs: usize,
     progress: &dyn Progress,
 ) -> Result<Performed, Stop> {
-    panic::catch_unwind(AssertUnwindSafe(|| perform(index, action, forced, options, progress)))
-        .unwrap_or_else(|payload| {
-            let message = payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_default();
-            Err(Stop::Failure(Box::new(Failure {
-                action: index,
-                title: action.title(),
-                command: action.command.clone(),
-                output: String::new(),
-                reason: format!("fracht failed internally: {message}"),
-            })))
-        })
+    let performed = || perform(index, action, forced, salt, jobs, progress);
+    panic::catch_unwind(AssertUnwindSafe(performed)).unwrap_or_else(|payload| {
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        Err(Stop::Failure(Box::new(Failure {
+            action: index,
+            title: action.title(),
+            command: action.command.clone(),
+            output: String::new(),
+            reason: format!("fracht failed internally: {message}"),
+        })))
+    })
 }
 
 fn perform(
     index: usize,
     action: &Action,
     forced: bool,
-    options: &Options<'_>,
+    salt: &Salt<'_>,
+    jobs: usize,
     progress: &dyn Progress,
 ) -> Result<Performed, Stop> {
     let command = &action.command;
     let program = command.program.as_os_str().as_encoded_bytes();
     let generates = matches!(action.step, Step::Generate { .. });
     // A generator does not depend on the compiler, but on the environment it runs with.
-    let salt = if generates { options.tools.fingerprint.as_str() } else { options.salt };
-    let parts = [salt.as_bytes(), program, command.cwd.as_os_str().as_encoded_bytes()];
+    let salted = if generates { salt.tools.fingerprint.as_str() } else { salt.build };
+    let parts = [salted.as_bytes(), program, command.cwd.as_os_str().as_encoded_bytes()];
     // Files that an action writes for its command belong to the command.
     let written = match &action.step {
         Step::CMakeConfigure { files, .. } => files.as_slice(),
@@ -441,14 +462,14 @@ fn perform(
     let mut process = Command::new(&command.program);
     process.env_clear();
     if generates {
-        process.envs(environment::for_tools(std::env::vars_os(), options.tools));
+        process.envs(environment::for_tools(std::env::vars_os(), salt.tools));
     } else {
         process.envs(environment::for_build_steps(std::env::vars_os()));
     }
     let output = tools::in_english(&mut process)
         .args(&command.args)
         .current_dir(&command.cwd)
-        .env(CMAKE_JOBS_VARIABLE, options.jobs.to_string())
+        .env(CMAKE_JOBS_VARIABLE, jobs.to_string())
         .stdin(Stdio::null())
         .output()
         .map_err(|error| {
@@ -561,6 +582,10 @@ mod tests {
         fn repeated(&self, _: &Action, _: &str) {}
     }
 
+    fn unsalted(actions: usize, tools: &ToolEnvironment) -> Vec<Salt<'_>> {
+        vec![Salt { build: "", tools }; actions]
+    }
+
     fn plan(actions: usize) -> BuildPlan {
         let dir = std::env::temp_dir().join("fracht-execute-test-that-does-not-exist");
         let action = |index: usize| Action {
@@ -583,7 +608,8 @@ mod tests {
         for jobs in [1, 4] {
             let (sender, receiver) = mpsc::channel();
             thread::spawn(move || {
-                let options = Options { jobs, salt: "", tools: &ToolEnvironment::default() };
+                let tools = ToolEnvironment::default();
+                let options = Options { jobs, salts: unsalted(6, &tools) };
                 let _ = sender.send(execute(&plan(6), &options, &Panicking));
             });
             let result = receiver.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -606,7 +632,7 @@ mod tests {
 
         let result = execute(
             &plan,
-            &Options { jobs: 2, salt: "", tools: &ToolEnvironment::default() },
+            &Options { jobs: 2, salts: unsalted(2, &ToolEnvironment::default()) },
             &BothStarted(Barrier::new(2)),
         );
 
@@ -629,7 +655,7 @@ mod tests {
 
         let result = execute(
             &plan,
-            &Options { jobs: 1, salt: "", tools: &ToolEnvironment::default() },
+            &Options { jobs: 1, salts: unsalted(1, &ToolEnvironment::default()) },
             &Quiet,
         );
 
