@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::de::{self, Deserialize, Deserializer};
@@ -249,6 +250,19 @@ fn path_arg(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Why starting `program` failed, with what to do when the file is not executable.
+pub fn cannot_run(program: &Path, error: &io::Error) -> String {
+    let path = program.display();
+    let mut text = format!("cannot run {path}: {error}");
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        text.push_str(&format!(
+            "\n  the file is not executable; run `chmod +x {path}`, and commit the change: \
+             git records a file's mode"
+        ));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +478,21 @@ Error reading /p/.clang-format: Invalid argument
     fn dependents_read_as_a_reason() {
         assert_eq!(CLANG_APPLY_REPLACEMENTS.needed_by.to_string(), "`fracht tidy --fix` needs it");
         assert_eq!(GIT.needed_by.to_string(), "git dependencies need it");
+    }
+
+    #[test]
+    fn a_file_that_is_not_executable_comes_with_advice() {
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            cannot_run(Path::new("tools/gen.sh"), &denied),
+            "cannot run tools/gen.sh: permission denied\n  \
+             the file is not executable; run `chmod +x tools/gen.sh`, and commit the change: \
+             git records a file's mode"
+        );
+        let missing = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(
+            cannot_run(Path::new("tools/gen.sh"), &missing),
+            "cannot run tools/gen.sh: entity not found"
+        );
     }
 }

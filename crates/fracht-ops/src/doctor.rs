@@ -156,8 +156,11 @@ fn package(
             None => (&package.root, manifest.conan.as_ref()),
         };
         let conan = conan_table.map(|table| {
-            let name = manifest.package.name.as_str();
-            (table.to_string(), installed(conan_dir, name, table, env))
+            let owner = match top {
+                Some(top) => conan::Owner::Workspace(top.dir.clone()),
+                None => conan::Owner::Package(manifest.package.name.to_string()),
+            };
+            (table.to_string(), installed(conan_dir, &owner, table, env))
         });
         let generated: Vec<PathBuf> = conan::generators_dir(conan_dir).into_iter().collect();
         let mut finder = pkg_config::finder(&target, &generated);
@@ -211,8 +214,13 @@ fn package(
 }
 
 /// Judged without starting Conan, as a build does.
-fn installed(root: &Path, name: &str, table: &ConanTable, env: &Env) -> Result<Installed, String> {
-    let program = conan::locate(name, env).map_err(|error| error.to_string())?;
+fn installed(
+    root: &Path,
+    owner: &conan::Owner,
+    table: &ConanTable,
+    env: &Env,
+) -> Result<Installed, String> {
+    let program = conan::locate(owner, env).map_err(|error| error.to_string())?;
     if conan::recorded(root).is_none() {
         return Ok(Installed::Nothing);
     }

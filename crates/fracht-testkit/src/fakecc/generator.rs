@@ -14,7 +14,8 @@
 //! something. An input with a line `// fakegen fails: <message>` makes it
 //! print the message and fail, and one with `// fakegen shows: <NAME>`
 //! adds a line `// NAME=<value>`, or `// NAME=<unset>`, with the value of the
-//! variable in the generator's environment.
+//! variable in the generator's environment. A line `// fakegen prints: <text>`
+//! makes it print the text on standard error and succeed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ use crate::bins;
 const IDENTITY_FILE: &str = "fakegen.json";
 const OUTPUT: &str = "// fakegen output: ";
 const FAILS: &str = "// fakegen fails: ";
+const PRINTS: &str = "// fakegen prints: ";
 const SHOWS: &str = "// fakegen shows: ";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -141,6 +143,9 @@ pub(super) fn run(dir: &Path, program: &str, args: &[String]) -> Option<ExitCode
         if let Some(message) = text.lines().find_map(|line| line.strip_prefix(FAILS)) {
             eprintln!("{program}: {input}: {message}");
             return Some(ExitCode::FAILURE);
+        }
+        for message in text.lines().filter_map(|line| line.strip_prefix(PRINTS)) {
+            eprintln!("{message}");
         }
         lines.extend(text.lines().filter_map(|line| line.strip_prefix(OUTPUT)).map(str::to_owned));
         for name in text.lines().filter_map(|line| line.strip_prefix(SHOWS)) {

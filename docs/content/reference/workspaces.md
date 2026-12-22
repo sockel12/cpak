@@ -151,6 +151,8 @@ warning: [profile] of member `text` is ignored: in a workspace only the Fracht.t
   move it to /src/shop/Fracht.toml, where it applies to every member
 ```
 
+Every command says a warning or note once, however often it loads the workspace: `fracht add`, `update`, `tree` and the others print this one once. The same holds for what an up-to-date step printed when it last ran: a member that another member uses is shown once under its `Fresh` line, not once for each member.
+
 When the members need versions of a package that do not fit together, the resolution fails and names the members:
 
 ```text

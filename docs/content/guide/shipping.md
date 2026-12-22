@@ -50,6 +50,8 @@ note: the bundle leaves these libraries to the machine it runs on: libc.so.6, li
   they belong to the system; build the bundle on the oldest system it must run on, since a program built against a newer glibc does not start on an older one
 ```
 
+A bundle of a program that uses Qt still needs the machine's OpenGL and X libraries, which the note lists as the machine's (`libGL.so.1`, `libX11.so.6` and others). On Debian and Ubuntu they come from packages such as `libgl1`, `libopengl0`, `libglx0` and `libx11-6`, `libxkbcommon0` and `libfontconfig1`. A machine without a display can run the program with `QT_QPA_PLATFORM=offscreen`; the libraries must be there all the same.
+
 Build on the oldest system the bundle must run on; see [Portable binaries]({{< relref "guide/portable-binaries.md" >}}) and [Old systems]({{< relref "reference/old-systems.md" >}}). A program linked with `link = "static"` loads no library, and its bundle has no `lib/`.
 
 ## A directory a dependency needs

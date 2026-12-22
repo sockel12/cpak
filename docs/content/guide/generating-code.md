@@ -153,6 +153,7 @@ with open(source, "w") as out:
 ## What fracht does with generated files
 
 - `fracht build`, `run`, `test` and `bundle` run the steps first. `fracht compdb` and `fracht tidy` run them as well, so that `compile_commands.json` lists the generated sources and the files exist when an editor or clang-tidy reads them.
+- A step that is up to date does not run, but prints what its tool printed when it last ran under a `Fresh` line, as a compiler's warnings are repeated: `Fresh app resources` followed by the tool's text on a build where nothing changed does not mean that `rcc` ran again.
 - `fracht fmt` and `fracht tidy --fix` never change them.
 - `fracht clean` removes them with the rest of `build/`.
 - `fracht metadata` lists each step with its tool and directory, and `fracht doctor` shows where each tool was found.

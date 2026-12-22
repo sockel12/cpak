@@ -92,6 +92,10 @@ fn conan_runs_again_only_when_what_it_reads_changes() {
     isolated(&p, "build --release", &gcc, &conan).assert().success();
     assert_eq!(conan.calls(), 0, "Conan is not started when nothing changed");
 
+    p.write("conanfile.txt", ZLIB);
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.calls(), 0, "Conan is not started when only the modification time changed");
+
     let changes = [
         ("conanfile.txt", "[requires]\nzlib/1.3.1\n\n"),
         ("conan.lock", "{}\n"),
@@ -167,6 +171,14 @@ fn conan_must_be_there_be_known_and_have_a_conanfile() {
         .failure()
         .stderr_has("error: package `app` has [conan], but conan not found")
         .stderr_has("  looked for `conan` in PATH; set CONAN to point to it");
+
+    p.fracht("build")
+        .toolchain(&gcc)
+        .env("CONAN", "/nonexistent")
+        .assert()
+        .failure()
+        .stderr_has("error: package `app` has [conan], but CONAN is set to `/nonexistent`, which does not exist")
+        .stderr_has("  set CONAN to a program that exists, or unset it to use the one in PATH");
 
     let future = p.install_conan(fakecc::conan("3.0.0"));
     isolated(&p, "build", &gcc, &future)
@@ -303,7 +315,7 @@ fn offline_runs_no_conan_and_fetch_does() {
         .assert()
         .failure()
         .stderr_has(&format!(
-            "error: what Conan installed in {} is out of date, and --offline runs nothing that may download",
+            "error: Conan has installed nothing in {} yet, and --offline runs nothing that may download",
             p.root().join("build/conan").display()
         ))
         .stderr_has("  run `fracht fetch`, or the command without --offline, where the network is available");
@@ -314,6 +326,16 @@ fn offline_runs_no_conan_and_fetch_does() {
     isolated(&p, "fetch", &gcc, &conan).assert().success();
     assert_eq!(conan.installs().len(), 1);
     isolated(&p, "build --offline", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1);
+
+    p.write("conanfile.txt", "[requires]\nzlib/1.3.1\n\n");
+    isolated(&p, "build --offline", &gcc, &conan)
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: what Conan installed in {} is out of date, and --offline runs nothing that may download",
+            p.root().join("build/conan").display()
+        ));
     assert_eq!(conan.installs().len(), 1);
 }
 

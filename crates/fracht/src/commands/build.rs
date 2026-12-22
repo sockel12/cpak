@@ -226,7 +226,7 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     builds.build(context, &kept_plans)?;
     if args.no_run {
         for (_, test) in &selected {
-            context.shell.status("Built", shown(context, &test.path).display());
+            context.shell.status("Built", context.shown(&test.path).display());
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -266,7 +266,7 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
             } else {
                 String::new()
             };
-            failed.push(format!("{member}{} ({status})", shown(context, &test.path).display()));
+            failed.push(format!("{member}{} ({status})", context.shown(&test.path).display()));
         }
     }
     if failed.is_empty() {
@@ -335,10 +335,6 @@ fn gtest_filter(filter: &str) -> String {
     if is_pattern { filter.to_owned() } else { format!("*{filter}*") }
 }
 
-fn shown<'a>(context: &Context, executable: &'a Path) -> &'a Path {
-    executable.strip_prefix(&context.cwd).unwrap_or(executable)
-}
-
 fn execute(
     context: &Context,
     target: Option<&TargetName>,
@@ -346,7 +342,7 @@ fn execute(
     executable: &Path,
     args: &[String],
 ) -> crate::Result<ExitStatus> {
-    context.shell.status("Running", shown(context, executable).display());
+    context.shell.status("Running", context.shown(executable).display());
     let status = Command::new(executable)
         .args(args)
         .envs(pairs(environment))
@@ -379,7 +375,7 @@ fn hand_over(
     if target.is_none() {
         use std::io::Write;
         use std::os::unix::process::CommandExt;
-        context.shell.status("Running", shown(context, executable).display());
+        context.shell.status("Running", context.shown(executable).display());
         let _ = std::io::stdout().flush();
         let error = Command::new(executable).args(args).envs(pairs(environment)).exec();
         return Err(cannot_run(None, executable, &error).into());
@@ -393,10 +389,10 @@ fn pairs(environment: &[(OsString, OsString)]) -> impl Iterator<Item = (&OsStrin
 }
 
 fn cannot_run(target: Option<&TargetName>, executable: &Path, error: &std::io::Error) -> String {
-    let path = executable.display();
+    let text = fracht_core::tools::cannot_run(executable, error);
     match target.filter(|_| is_foreign(error, executable)) {
-        Some(target) => format!("cannot run {path}: {error}\n  {}", not_here(target)),
-        None => format!("cannot run {path}: {error}"),
+        Some(target) => format!("{text}\n  {}", not_here(target)),
+        None => text,
     }
 }
 
@@ -428,7 +424,7 @@ fn exit_code(context: &Context, executable: &Path, status: ExitStatus) -> ExitCo
     if let Some(code) = status.code() {
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
-    context.shell.error(format!("{} was stopped: {status}", shown(context, executable).display()));
+    context.shell.error(format!("{} was stopped: {status}", context.shown(executable).display()));
     ExitCode::from(signal(status).and_then(|signal| u8::try_from(128 + signal).ok()).unwrap_or(1))
 }
 
@@ -479,7 +475,7 @@ pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
     let builds = Builds::open(context, &args.options)?;
     let _lock = builds.lock(context)?;
     let path = builds.write_compile_commands()?;
-    context.shell.status("Wrote", path.display());
+    context.shell.status("Wrote", context.shown(&path).display());
     // clangd cannot read a source whose generated header is not there yet.
     for build in &builds.sessions {
         build.generate(context, &build.plan(true))?;

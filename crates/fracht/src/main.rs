@@ -6,6 +6,7 @@ mod templates;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use clap::{Parser, Subcommand};
 use fracht_core::brand;
@@ -93,6 +94,18 @@ enum Command {
 pub struct Context {
     pub cwd: PathBuf,
     pub shell: Shell,
+    /// Where the package or workspace that the command acts on keeps `build/`, once known.
+    pub top: OnceLock<PathBuf>,
+}
+
+impl Context {
+    /// A path as a status line shows it: relative to the directory the command
+    /// was started in if it lies below, else relative to the top of the
+    /// package or workspace, as Cargo shows it, else as it is.
+    pub fn shown<'a>(&self, path: &'a Path) -> &'a Path {
+        let below_top = || self.top.get().and_then(|top| path.strip_prefix(top).ok());
+        path.strip_prefix(&self.cwd).ok().or_else(below_top).unwrap_or(path)
+    }
 }
 
 impl Command {
@@ -130,7 +143,7 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
     }
     let cwd = std::env::current_dir()
         .map_err(|error| format!("cannot find the current directory: {error}"))?;
-    let context = Context { cwd, shell };
+    let context = Context { cwd, shell, top: OnceLock::new() };
     match command {
         Command::New(args) => new::new(&context, &args)?,
         Command::Init(args) => new::init(&context, &args)?,
