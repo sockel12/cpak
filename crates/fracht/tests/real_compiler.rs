@@ -1196,14 +1196,14 @@ fn a_generator_built_from_a_build_dependency_writes_a_header_the_program_uses() 
         .file("Fracht.toml", "[workspace]\nmembers = [\"app\", \"tools/schemac\"]\n")
         .file(
             "tools/schemac/Fracht.toml",
-            "[package]\nname = \"schemac\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n",
+            "[package]\nname = \"schemac\"\nversion = \"0.1.0\"\ncxx-std = \"98\"\n",
         )
         .file("tools/schemac/src/main.cpp", generator)
         .file("tools/schemac/include/.keep", "")
         .file("tools/schemac/tests/.keep", "")
         .file(
             "app/Fracht.toml",
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"98\"\n\n\
              [build-dependencies]\nschemac = { path = \"../tools/schemac\" }\n\n\
              [[generate]]\nname = \"schema\"\ntool = \"${bin:schemac}\"\nfor-each = \"schemas/*.schema\"\n\
              args = [\"${input}\", \"-o\", \"${output}\"]\noutputs = [\"${stem}.hpp\"]\n",
