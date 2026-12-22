@@ -12,7 +12,7 @@ use fracht_core::checksum::Sha256;
 use fracht_core::commit::CommitId;
 use fracht_core::cycle;
 use fracht_core::feature::{FeatureName, FeatureSet, Features};
-use fracht_core::index::IndexEntry;
+use fracht_core::index::{IndexDependency, IndexEntry};
 use fracht_core::language;
 use fracht_core::lockfile::{
     self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
@@ -23,6 +23,7 @@ use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, Requirement, ResolveError};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::target::{CfgFacts, CompilerKind, Target};
+use fracht_core::tool_packages::{self, ToolBuild, ToolError};
 use fracht_core::version::{self, Version};
 
 use crate::builtin::{self, Builtin, BuiltinError};
@@ -42,15 +43,31 @@ pub struct Graph {
     /// What `fracht test` builds: the closure of the root's dependencies and
     /// dev-dependencies.
     pub test: Set,
+    /// The builds of the build-dependencies whose programs the steps of
+    /// these packages run, each after those it needs. Their packages are
+    /// among the nodes too, outside both sets.
+    pub tools: Vec<ToolGraph>,
+}
+
+/// The build of a build-dependency: a graph with the tool as its root, the
+/// same in both sets, and without tools of its own.
+#[derive(Debug)]
+pub struct ToolGraph {
+    pub graph: Graph,
+    /// Whether a package of the build set needs it, rather than only the tests.
+    pub for_build: bool,
 }
 
 #[derive(Debug)]
 pub struct Node {
     pub package: Package,
     pub origin: Origin,
-    /// Indices into the graph's nodes, as the test set has them.
+    /// Indices into the graph's nodes, as the test set has them, or for a
+    /// package that only a tool needs, as the tool's build has them.
     pub dependencies: Vec<usize>,
     pub dev_dependencies: Vec<usize>,
+    /// Indices into the graph's nodes.
+    pub build_dependencies: Vec<usize>,
 }
 
 /// The packages one build reaches, with the root's features as selected.
@@ -170,6 +187,8 @@ pub enum GraphError {
     DependsOnItself(PackageName),
     #[error(transparent)]
     Activation(#[from] ActivationError),
+    #[error(transparent)]
+    Tools(#[from] ToolError),
     #[error(transparent)]
     Resolve(#[from] ResolveError<Box<GraphError>>),
     #[error(
@@ -421,8 +440,8 @@ fn load_all(
     let request = match (is_workspace, members.first()) {
         (false, Some(root)) => {
             let manifest = &root.manifest;
-            let direct =
-                requirements(manifest.dependencies.iter().chain(&manifest.dev_dependencies));
+            let own = manifest.dependencies.iter().chain(&manifest.dev_dependencies);
+            let direct = requirements(own.chain(&manifest.build_dependencies));
             (
                 &manifest.package.name,
                 &manifest.package.version,
@@ -490,6 +509,13 @@ fn load_all(
         }
     };
 
+    let root_candidates: BTreeMap<PackageName, Candidate> = members
+        .iter()
+        .map(|member| (member.manifest.package.name.clone(), candidate_of(member)))
+        .collect();
+    // A member is its own candidate, as the root of a package's build is.
+    let lookup =
+        |name: &PackageName| resolution.candidates.get(name).or_else(|| root_candidates.get(name));
     let activate_member = |member: &Package, features: &FeatureSet, dev: bool| {
         let manifest = &member.manifest;
         let candidate = candidate_of(member);
@@ -506,17 +532,20 @@ fn load_all(
         refuse_cycles(&full)?;
         let build = activate_member(member, need.features, false)?;
         let test = activate_member(member, need.features, true)?;
-        activations.push((*index, need.everything, build, test));
+        let tools = tool_packages::tool_builds(test.packages.keys(), lookup)?;
+        activations.push((*index, need.everything, build, test, tools));
     }
     let selected = activations.len();
     if with_homes {
         let mut homes_tried = BTreeSet::new();
         let mut next = 0;
-        while let Some((root, _, _, test)) = activations.get(next) {
+        while let Some((root, _, _, test, tools)) = activations.get(next) {
             next += 1;
+            let in_tools = tools.iter().flat_map(|tool| tool.activation.packages.keys());
             let reached: Vec<usize> = test
                 .packages
                 .keys()
+                .chain(in_tools)
                 .filter(|name| loader.members.contains(*name))
                 .filter_map(|name| members.iter().position(|m| m.manifest.package.name == *name))
                 .filter(|index| index != root)
@@ -531,15 +560,15 @@ fn load_all(
                 let test = activate_member(member, &defaults, true)?;
                 // Its own build refuses the cycle; this one is only compared with.
                 if refuse_cycles(&test).is_ok() {
-                    activations.push((index, false, build, test));
+                    activations.push((index, false, build, test, Vec::new()));
                 }
             }
         }
     }
     let wanted = |name: &PackageName| {
-        activations
-            .iter()
-            .any(|(_, everything, _, test)| *everything || test.packages.contains_key(name))
+        activations.iter().any(|(_, everything, _, test, tools)| {
+            *everything || test.packages.contains_key(name) || in_tools(tools, name)
+        })
     };
 
     let mut fetched: BTreeMap<PackageName, Placed> = BTreeMap::new();
@@ -557,35 +586,40 @@ fn load_all(
     }
 
     let mut graphs = Vec::new();
-    for (index, everything, build, test) in &activations {
+    for (index, everything, build, test, tools) in &activations {
         let Some(root) = members.get(*index) else { continue };
         let root_name = &root.manifest.package.name;
-        let mut nodes = vec![Node {
-            package: root.clone(),
-            origin: Origin::Root,
-            dependencies: Vec::new(),
-            dev_dependencies: Vec::new(),
-        }];
+        let mut nodes = vec![Node::new(root.clone(), Origin::Root)];
         for name in resolution.packages.keys() {
-            if name == root_name || !(*everything || test.packages.contains_key(name)) {
+            let reached = test.packages.contains_key(name) || in_tools(tools, name);
+            if name == root_name || !(*everything || reached) {
                 continue;
             }
             let Some(placed) = fetched.get(name) else { continue };
-            nodes.push(Node {
-                package: placed.package.clone(),
-                origin: placed.origin.clone(),
-                dependencies: Vec::new(),
-                dev_dependencies: Vec::new(),
-            });
+            nodes.push(Node::new(placed.package.clone(), placed.origin.clone()));
         }
-        let build = set_of(&nodes, build);
-        let test = set_of(&nodes, test);
-        for (node, member) in nodes.iter_mut().zip(&test.members) {
-            let member = member.clone().unwrap_or_default();
+        let build_set = set_of(&nodes, build);
+        let test_set = set_of(&nodes, test);
+        let tool_sets: Vec<Set> =
+            tools.iter().map(|tool| set_of(&nodes, &tool.activation)).collect();
+        for (at, node) in nodes.iter_mut().enumerate() {
+            let in_test = test_set.members.get(at).cloned().flatten();
+            let in_tool =
+                || tool_sets.iter().find_map(|set| set.members.get(at).cloned().flatten());
+            let member = in_test.or_else(in_tool).unwrap_or_default();
             node.dependencies = member.dependencies;
             node.dev_dependencies = member.dev_dependencies;
         }
-        graphs.push(Graph { nodes, build, test });
+        link_build_dependencies(&mut nodes, lookup);
+        let for_build = tool_packages::needed_by(build.packages.keys(), tools, lookup);
+        let tool_graphs = tools
+            .iter()
+            .filter_map(|tool| {
+                let graph = tool_graph(tool, &fetched, lookup)?;
+                Some(ToolGraph { graph, for_build: for_build.contains(&tool.tool) })
+            })
+            .collect();
+        graphs.push(Graph { nodes, build: build_set, test: test_set, tools: tool_graphs });
     }
 
     let lockfile = Lockfile::new(lock_entries);
@@ -597,6 +631,60 @@ fn load_all(
     }
     let homes = graphs.split_off(selected.min(graphs.len()));
     Ok(Loaded { graphs, homes })
+}
+
+fn in_tools(tools: &[ToolBuild], name: &PackageName) -> bool {
+    tools.iter().any(|tool| tool.activation.packages.contains_key(name))
+}
+
+/// Gives every node the edges to its build-dependencies.
+fn link_build_dependencies<'a>(
+    nodes: &mut [Node],
+    lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
+) {
+    let names: Vec<PackageName> =
+        nodes.iter().map(|node| node.package.manifest.package.name.clone()).collect();
+    for node in nodes.iter_mut() {
+        let Some(candidate) = lookup(&node.package.manifest.package.name) else { continue };
+        node.build_dependencies = candidate
+            .build_dependencies
+            .iter()
+            .filter_map(|requirement| names.iter().position(|name| *name == requirement.name))
+            .collect();
+    }
+}
+
+/// The graph of a tool's build: the tool and what it reaches, one set for
+/// both builds. None if a package of it was not fetched.
+fn tool_graph<'a>(
+    tool: &ToolBuild,
+    fetched: &BTreeMap<PackageName, Placed>,
+    lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
+) -> Option<Graph> {
+    let root = fetched.get(&tool.tool)?;
+    let mut nodes = vec![Node::new(root.package.clone(), root.origin.clone())];
+    for name in tool.activation.packages.keys().filter(|name| **name != tool.tool) {
+        let placed = fetched.get(name)?;
+        nodes.push(Node::new(placed.package.clone(), placed.origin.clone()));
+    }
+    let set = set_of(&nodes, &tool.activation);
+    for (node, member) in nodes.iter_mut().zip(&set.members) {
+        node.dependencies = member.clone().unwrap_or_default().dependencies;
+    }
+    link_build_dependencies(&mut nodes, lookup);
+    Some(Graph { nodes, build: set.clone(), test: set, tools: Vec::new() })
+}
+
+impl Node {
+    fn new(package: Package, origin: Origin) -> Self {
+        Self {
+            package,
+            origin,
+            dependencies: Vec::new(),
+            dev_dependencies: Vec::new(),
+            build_dependencies: Vec::new(),
+        }
+    }
 }
 
 /// An activation in terms of the graph's nodes.
@@ -865,6 +953,7 @@ fn candidate_of(package: &Package) -> Candidate {
         version: manifest.package.version.clone(),
         cxx_std: language::offered_cxx_std(manifest, &package.sources).map(|std| std.level),
         dependencies: requirements(manifest.dependencies.iter()),
+        build_dependencies: requirements(manifest.build_dependencies.iter()),
         features: manifest.features.clone(),
         yanked: false,
     }
@@ -954,7 +1043,8 @@ impl<'a> Loader<'a> {
     fn collect_placed(&mut self, dependent: &Package, is_root: bool) -> Result<(), GraphError> {
         let manifest = &dependent.manifest;
         let dev = is_root.then_some(&manifest.dev_dependencies);
-        for (name, dependency) in manifest.dependencies.iter().chain(dev.into_iter().flatten()) {
+        let own = manifest.dependencies.iter().chain(dev.into_iter().flatten());
+        for (name, dependency) in own.chain(&manifest.build_dependencies) {
             if let Some(want) = Want::of(dependency, dependent, is_root) {
                 if want.root && want.named {
                     self.pinned.entry(name.clone()).or_insert(want);
@@ -1113,16 +1203,18 @@ impl<'a> Loader<'a> {
         for root in roots {
             note(&root.manifest.dependencies, root, true);
             note(&root.manifest.dev_dependencies, root, true);
+            note(&root.manifest.build_dependencies, root, true);
         }
         let others = self.placed.iter().filter(|(name, _)| !self.members.contains(*name));
         for (_, placed) in others {
             note(&placed.package.manifest.dependencies, &placed.package, false);
+            note(&placed.package.manifest.build_dependencies, &placed.package, false);
         }
         let listings = self.listings.borrow();
         for (name, version) in &resolution.packages {
             let listed = listings.get(name).into_iter().flatten().find(|(at, _)| at == version);
             let Some((_, Listed::Registry { registry, entry })) = listed else { continue };
-            for dependency in &entry.deps {
+            for dependency in entry.deps.iter().chain(&entry.build_deps) {
                 wants.entry(dependency.name.clone()).or_default().push(Want {
                     registry: dependency.registry.clone().unwrap_or_else(|| registry.clone()),
                     by: format!("{name} {version}"),
@@ -1193,7 +1285,7 @@ impl<'a> Loader<'a> {
                 };
                 let entries = client.entries(name, cache_suffices)?;
                 for entry in entries {
-                    for dependency in &entry.deps {
+                    for dependency in entry.deps.iter().chain(&entry.build_deps) {
                         // Without a registry of its own, a dependency comes from where its dependent does.
                         let want = Want {
                             registry: dependency
@@ -1207,20 +1299,18 @@ impl<'a> Loader<'a> {
                         };
                         self.ask(&dependency.name, want);
                     }
+                    let requirement = |dependency: &IndexDependency| Requirement {
+                        name: dependency.name.clone(),
+                        req: dependency.req.clone(),
+                        optional: dependency.optional,
+                        features: dependency.features.clone(),
+                        default_features: dependency.default_features,
+                    };
                     candidates.push(Candidate {
                         version: entry.vers.clone(),
                         cxx_std: entry.cxx_std.map(|std| std.level),
-                        dependencies: entry
-                            .deps
-                            .iter()
-                            .map(|dependency| Requirement {
-                                name: dependency.name.clone(),
-                                req: dependency.req.clone(),
-                                optional: dependency.optional,
-                                features: dependency.features.clone(),
-                                default_features: dependency.default_features,
-                            })
-                            .collect(),
+                        dependencies: entry.deps.iter().map(requirement).collect(),
+                        build_dependencies: entry.build_deps.iter().map(requirement).collect(),
                         features: entry.features.clone(),
                         yanked: entry.yanked,
                     });
@@ -1255,6 +1345,7 @@ impl<'a> Loader<'a> {
                         version: version.clone(),
                         cxx_std: Some(package.cxx_std),
                         dependencies: Vec::new(),
+                        build_dependencies: Vec::new(),
                         features: Default::default(),
                         yanked: false,
                     });

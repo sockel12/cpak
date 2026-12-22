@@ -130,6 +130,18 @@ mod tests {
     }
 
     #[test]
+    fn build_dependencies_are_listed_and_need_a_newer_client() {
+        let tool = format!("{}[build-dependencies]\nschemac = \"1.4\"\n", manifest(""));
+        let entry = check_as("demo", "1.2.3", &archive(&[("Fracht.toml", &tool)])).unwrap();
+        let names: Vec<&str> = entry.build_deps.iter().map(|dep| dep.name.as_str()).collect();
+        assert_eq!(names, ["schemac"]);
+        assert_eq!(entry.v, 3);
+        let local =
+            format!("{}[build-dependencies]\nlocal = {{ path = \"../l\" }}\n", manifest(""));
+        assert!(check_as("demo", "1.2.3", &archive(&[("Fracht.toml", &local)])).is_err());
+    }
+
+    #[test]
     fn name_and_version_must_match_the_upload() {
         let bytes = archive(&[("Fracht.toml", &manifest(""))]);
         let error = check_as("other", "1.2.3", &bytes).unwrap_err();

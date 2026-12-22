@@ -53,6 +53,9 @@ pub struct Candidate {
     /// The oldest C++ standard this version compiles with, if it asks for one.
     pub cxx_std: Option<CxxStd>,
     pub dependencies: Vec<Requirement>,
+    /// The packages whose programs its `[[generate]]` steps run. They are
+    /// chosen with everything else, one version for the whole graph.
+    pub build_dependencies: Vec<Requirement>,
     pub features: Features,
     pub yanked: bool,
 }
@@ -91,8 +94,8 @@ pub struct Request<'a> {
     pub root_version: &'a Version,
     /// The standard the project is compiled with, if it names one.
     pub cxx_std: Option<CxxStd>,
-    /// Those of the dependencies and dev-dependencies alike. Every feature of
-    /// the root counts as switched on.
+    /// Those of the dependencies, dev-dependencies and build-dependencies
+    /// alike. Every feature of the root counts as switched on.
     pub dependencies: &'a [Requirement],
     pub features: &'a Features,
     /// Versions from the lockfile. Each is tried before newer versions when
@@ -284,6 +287,7 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
                 version: self.request.root_version.clone(),
                 cxx_std: self.request.cxx_std,
                 dependencies: self.request.dependencies.to_vec(),
+                build_dependencies: Vec::new(),
                 features: self.request.features.clone(),
                 yanked: false,
             }]
@@ -343,7 +347,8 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
     ) -> Result<Vec<(Node, Constraint)>, ResolveError<E>> {
         let mut requirements = Vec::new();
         let Some(feature) = &node.feature else {
-            for requirement in candidate.dependencies.iter().filter(|r| !r.optional) {
+            let required = candidate.dependencies.iter().filter(|r| !r.optional);
+            for requirement in required.chain(&candidate.build_dependencies) {
                 self.switch_on(node, candidate, requirement, None, &mut requirements)?;
             }
             if node.name == *self.request.root {

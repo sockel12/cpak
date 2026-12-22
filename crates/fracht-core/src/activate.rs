@@ -222,6 +222,7 @@ mod tests {
                 .iter()
                 .map(|(name, dependency)| Requirement::of(name, dependency))
                 .collect(),
+            build_dependencies: Vec::new(),
             features: manifest.features,
             yanked: false,
         }

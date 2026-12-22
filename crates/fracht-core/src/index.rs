@@ -10,7 +10,9 @@ use crate::cxx_std::CxxStd;
 use crate::feature::{FeatureSet, Features};
 use crate::language;
 use crate::layout::{self, Sources};
-use crate::manifest::{DependencySource, Manifest};
+use std::collections::BTreeMap;
+
+use crate::manifest::{Dependency, DependencySource, Manifest};
 use crate::name::{PackageName, RegistryName};
 use crate::version::{Version, VersionReq};
 
@@ -44,6 +46,10 @@ pub struct IndexEntry {
     pub cxx_std: Option<CxxStandard>,
     #[serde(default)]
     pub deps: Vec<IndexDependency>,
+    /// `[build-dependencies]`: the packages whose programs its
+    /// `[[generate]]` steps run.
+    #[serde(rename = "build-deps", default, skip_serializing_if = "Vec::is_empty")]
+    pub build_deps: Vec<IndexDependency>,
     /// `[features]` as written.
     #[serde(default, skip_serializing_if = "Features::is_empty")]
     pub features: Features,
@@ -57,10 +63,12 @@ pub struct IndexEntry {
 }
 
 /// The newest format of an index line that this fracht understands. A line
-/// that needs a reader to know features says `"v": 2`; lines of a newer
-/// format are left out, as if the version were not published, before
-/// anything else of them is read.
-pub const FORMAT: u32 = 2;
+/// that needs a reader to know features says `"v": 2`, one with
+/// build-dependencies `"v": 3`; lines of a newer format are left out, as if
+/// the version were not published, before anything else of them is read.
+pub const FORMAT: u32 = 3;
+/// The format of a line whose reader must know features.
+const FEATURES_FORMAT: u32 = 2;
 
 /// What is read of every line before its format is known.
 #[derive(Deserialize)]
@@ -156,32 +164,40 @@ impl IndexEntry {
         files: &[String],
         archive: Sha256,
     ) -> Result<Self, IndexError> {
-        let deps = manifest
-            .dependencies
-            .iter()
-            .map(|(name, dependency)| match &dependency.source {
-                DependencySource::Registry { req, registry } => Ok(IndexDependency {
-                    name: name.clone(),
-                    req: req.clone(),
-                    registry: registry.clone(),
-                    optional: dependency.optional,
-                    features: dependency.features.clone(),
-                    default_features: dependency.default_features,
-                }),
-                _ => Err(IndexError::UnpublishableDependency(name.clone())),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let listed = |table: &BTreeMap<PackageName, Dependency>| {
+            table
+                .iter()
+                .map(|(name, dependency)| match &dependency.source {
+                    DependencySource::Registry { req, registry } => Ok(IndexDependency {
+                        name: name.clone(),
+                        req: req.clone(),
+                        registry: registry.clone(),
+                        optional: dependency.optional,
+                        features: dependency.features.clone(),
+                        default_features: dependency.default_features,
+                    }),
+                    _ => Err(IndexError::UnpublishableDependency(name.clone())),
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let deps = listed(&manifest.dependencies)?;
+        let build_deps = listed(&manifest.build_dependencies)?;
         let features = manifest.features.clone();
-        let v = if features.is_empty() && !deps.iter().any(IndexDependency::needs_features) {
-            1
-        } else {
-            FORMAT
+        let needs_features = !features.is_empty()
+            || deps.iter().chain(&build_deps).any(IndexDependency::needs_features);
+        // A reader that does not know build-dependencies would build the
+        // package without the tools its steps run.
+        let v = match (build_deps.is_empty(), needs_features) {
+            (false, _) => FORMAT,
+            (true, true) => FEATURES_FORMAT,
+            (true, false) => 1,
         };
         Ok(Self {
             name: manifest.package.name.clone(),
             vers: manifest.package.version.clone(),
             cxx_std: offered_cxx_std(manifest, files),
             deps,
+            build_deps,
             features,
             sha256: archive,
             yanked: false,
@@ -194,7 +210,7 @@ impl IndexEntry {
     /// `registry` for whoever reads the line, so it gets the name written out;
     /// a dependency from `registry` itself names none.
     pub fn published_to(mut self, registry: &RegistryName) -> Self {
-        for dependency in &mut self.deps {
+        for dependency in self.deps.iter_mut().chain(&mut self.build_deps) {
             let source = dependency.registry.take().unwrap_or_else(RegistryName::default_registry);
             dependency.registry = (source != *registry).then_some(source);
         }
@@ -633,6 +649,40 @@ mod tests {
     }
 
     #[test]
+    fn build_dependencies_are_written_and_mark_the_line_as_a_format_older_clients_pass_over() {
+        let manifest = Manifest::parse(
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\ncxx-std = \"14\"\n\
+             [build-dependencies]\nschemac = { version = \"1.4\", registry = \"tools\" }\n",
+        )
+        .unwrap();
+        let entry = IndexEntry::from_manifest(&manifest, &[], Sha256::of(b"x")).unwrap();
+        let line = entry.to_line();
+        for expected in
+            [r#""build-deps":[{"name":"schemac","req":"^1.4","registry":"tools"}]"#, r#""v":3"#]
+        {
+            assert!(line.contains(expected), "{expected} in {line}");
+        }
+        assert_eq!(parse_index(&line).unwrap(), std::slice::from_ref(&entry));
+        let published = entry.published_to(&"tools".parse().unwrap());
+        assert_eq!(published.build_deps[0].registry, None);
+
+        // What fracht 0.6, which knows formats up to 2, does with such a line.
+        let format: Format = serde_json::from_str(&line).unwrap();
+        assert!(format.v > 2, "a reader of format 2 leaves the line out");
+
+        let path = Manifest::parse(
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\n\
+             [build-dependencies]\nschemac = { path = \"../schemac\" }\n",
+        )
+        .unwrap();
+        let error = IndexEntry::from_manifest(&path, &[], Sha256::of(b"x")).unwrap_err();
+        assert!(
+            error.to_string().starts_with("dependency `schemac` is not from a registry"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn line_for_another_registry_names_where_each_dependency_comes_from() {
         let manifest = Manifest::parse(
             "[package]\nname = \"app\"\nversion = \"1.0.0\"\ncxx-std = \"14\"\n[dependencies]\n\
@@ -707,7 +757,7 @@ mod tests {
     /// A line as a format after this one might write it: `deps` changed shape.
     fn newer_line(version: &str) -> String {
         format!(
-            r#"{{"name":"demo","vers":"{version}","deps":{{"zlib":"^1"}},"sha256":"{}","v":3}}"#,
+            r#"{{"name":"demo","vers":"{version}","deps":{{"zlib":"^1"}},"sha256":"{}","v":4}}"#,
             "c".repeat(64)
         )
     }
@@ -718,7 +768,7 @@ mod tests {
         let text = format!("{}\n{}\n", newer_line("1.0.0"), old.to_line());
         assert_eq!(parse_index(&text).unwrap(), std::slice::from_ref(&old));
         assert_eq!(IndexFile::parse(&text).unwrap().entries(), [old]);
-        let unreadable = format!("{}\n", newer_line("1.0.0").replace("\"v\":3", "\"v\":\"3\""));
+        let unreadable = format!("{}\n", newer_line("1.0.0").replace("\"v\":4", "\"v\":\"4\""));
         assert!(parse_index(&unreadable).is_err());
     }
 

@@ -28,6 +28,7 @@ impl Registry {
             version: version.parse().unwrap(),
             cxx_std: Some(cxx_std),
             dependencies: requirements(dependencies),
+            build_dependencies: Vec::new(),
             features: Features::default(),
             yanked: false,
         });
@@ -60,6 +61,7 @@ impl Registry {
                     default_features: dependency.default_features,
                 })
                 .collect(),
+            build_dependencies: Vec::new(),
             features: manifest.features,
             yanked: false,
         });
@@ -656,6 +658,7 @@ fn any_registry() -> impl Strategy<Value = Registry> {
                     version: version.parse().unwrap(),
                     cxx_std,
                     dependencies,
+                    build_dependencies: Vec::new(),
                     features,
                     yanked,
                 });
@@ -703,6 +706,7 @@ fn reached(
         version: Version::new(0, 1, 0),
         cxx_std: None,
         dependencies: project.dependencies.clone(),
+        build_dependencies: Vec::new(),
         features: project.features.clone(),
         yanked: false,
     };
@@ -1032,4 +1036,21 @@ fn a_feature_that_a_dependent_asks_for_in_a_feature_counts_too() {
          the feature `tls` (it declares no features), the dependencies of myapp cannot be \
          satisfied."
     );
+}
+
+#[test]
+fn a_build_dependency_of_a_dependency_shares_its_one_version_with_the_program() {
+    let mut registry = fmt_releases().with("gen", "1.0.0", &[("fmt", "^9")]);
+    registry.packages.entry("lib".parse().unwrap()).or_default().push(Candidate {
+        version: "1.0.0".parse().unwrap(),
+        cxx_std: Some(CxxStd::Cxx11),
+        dependencies: Vec::new(),
+        build_dependencies: requirements(&[("gen", "^1")]),
+        features: Features::default(),
+        yanked: false,
+    });
+    let outcome = project(&[("lib", "^1"), ("fmt", ">=9")]).outcome(&registry);
+    assert_eq!(outcome.unwrap(), "fmt 9.1.0, gen 1.0.0, lib 1.0.0");
+    let explanation = project(&[("lib", "^1"), ("fmt", "^10")]).explanation(&registry);
+    assert!(explanation.contains("gen"), "{explanation}");
 }
