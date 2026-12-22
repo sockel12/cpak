@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[workspace]`, `[workspace.package]`, `[workspace.dependencies]`, `[dependencies]`, `[dev-dependencies]`, `[system-dependencies]`, `[conan]`, `[libraries]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
+Tables: `[package]`, `[workspace]`, `[workspace.package]`, `[workspace.dependencies]`, `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, `[system-dependencies]`, `[conan]`, `[libraries]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
 
 ## [package]
 
@@ -57,6 +57,34 @@ mylib = { path = "../mylib" }
 ```
 
 The forms of a dependency, the rules for combining keys and the choice of versions are in [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}}). In a member of a workspace, `fmt = { workspace = true }` takes the dependency from `[workspace.dependencies]`; see [Workspaces]({{< relref "reference/workspaces.md#the-workspacedependencies-table" >}}).
+
+## [build-dependencies]
+
+The packages whose programs [`[[generate]]`](#generate) steps run. A step names a program of one as `${bin:<package>}`, in `tool` or in `args`; see [Placeholders of [[generate]]](#placeholders-of-generate).
+
+```toml
+[build-dependencies]
+schemac = { path = "../tools/schemac" }
+protoc-gen-x = "1.4"
+
+[[generate]]
+name = "schema"
+tool = "${bin:schemac}"
+for-each = "schemas/*.schema"
+args = ["${input}", "-o", "${output}"]
+outputs = ["${stem}.hpp"]
+```
+
+An entry has the forms of `[dependencies]`: a version, `path`, `git`, `url`, `registry`, `features`, `default-features` and, in a member of a workspace, `{ workspace = true }`. `optional` is an error. A build-dependency is never linked and gives the package nothing to include: its programs only run in the steps. A package may be under both `[dependencies]` and `[build-dependencies]`; it is then linked and its programs run.
+
+- fracht builds every program of a build-dependency, with the dependencies it has, before the steps that run them. It builds them for the machine that builds, with the profile of the build. Without `--target`, it uses the compiler of the build, and a package that the tool and the program both use, alike, is built once. With `--target`, it uses the compiler that it finds without `--target`, from `PATH`; `CXX`, `CC` and `AR` name the target's compiler and are not used.
+- A build-dependency's own steps run too, and the build-dependencies they name are built before it.
+- `Fracht.lock` holds the build-dependencies of every package of the build, those of dependencies included, with the other packages: one version of each package for the whole build. `fracht fetch`, `fracht vendor`, `fracht update` and `--offline` treat them as any other package.
+- The package itself cannot be a build-dependency: its steps run before it is compiled. A program of a package under `[dependencies]` only is no tool either; add the package under `[build-dependencies]` too.
+- A build-dependency is listed when the package is published; see [Registry protocol]({{< relref "reference/registry-protocol.md" >}}).
+- `[target.'cfg(…)'.build-dependencies]` is an error, as for `[dependencies]`.
+
+The tools run with the environment of every tool of a step; `[run.env]` of the build-dependency does not apply. Where a tool is linked with shared libraries, it finds them through the run paths it is linked with.
 
 ## [workspace]
 
@@ -883,7 +911,7 @@ outputs = ["qrc_app.cpp"]
 | Key | Type | Meaning |
 |---|---|---|
 | `name` | string | Required. The rules of a package name apply. Unique among the `[[generate]]` tables. Names the step in messages and its directory. |
-| `tool` | string | Required. The program that runs. A plain name, such as `"moc"`, is searched for in the `PATH` the tool runs with: with [`[conan]`](#the-build-environment), the directories of Conan's build and run environments first, then fracht's own `PATH`. A value with a `/` or a placeholder is a file, relative to the package directory unless it is absolute. |
+| `tool` | string | Required. The program that runs. A plain name, such as `"moc"`, is searched for in the `PATH` the tool runs with: with [`[conan]`](#the-build-environment), the directories of Conan's build and run environments first, then fracht's own `PATH`. A value with a `/` or a placeholder is a file, relative to the package directory unless it is absolute. `"${bin:<package>}"` alone is a program that fracht builds from [`[build-dependencies]`](#build-dependencies). |
 | `for-each` | string | A pattern relative to the package directory, like those of `exclude` in [`[build]`](#build). The tool runs once for each file it matches. |
 | `containing` | list of strings | With `for-each` only. The tool runs only for the files that hold one of these words as a whole identifier, such as `Q_OBJECT`; a comment or a string counts too. |
 | `inputs` | list of strings | Paths or patterns relative to the package directory. The tool runs once for all of them. |
@@ -902,9 +930,13 @@ A step has either `for-each` or `inputs`; the key tells the two forms apart. Wit
 | `${output:<n>}` | `args` | The absolute path of output `<n>`, counted from 1. |
 | `${output-dir}` | `args` | The absolute path of the step's directory, for tools that are told a directory, such as `protoc --cpp_out`. |
 | `${package-dir}` | `tool`, `args` | The absolute path of the package directory. |
+| `${bin:<package>}` | `tool`, `args` | The absolute path of the program named like `<package>`, which fracht builds from that build-dependency. In `tool` it stands alone. |
+| `${bin:<package>:<program>}` | `tool`, `args` | The same for the program `<program>` of the build-dependency, from `src/bin/` or a `[[bin]]`. |
 | `${pkg-config:<module>:<variable>}` | `tool` | A variable of the module's `.pc` file, such as `libexecdir` of `Qt6Core`. The module must be a key of `[system-dependencies]`, or of a `[target.'cfg(…)'.system-dependencies]` table; fracht reads the `.pc` file it found for it. |
 
 `$$` stands for a `$` of its own. A placeholder that is unknown or not allowed where it stands is an error that names it and the line.
+
+`<package>` of `${bin:…}` must be a key of `[build-dependencies]` of the same manifest, and the program must be one of its programs: `src/main.cpp`, a file of `src/bin/` or a `[[bin]]`.
 
 ### Where outputs go
 
@@ -918,7 +950,7 @@ The outputs of a step go to `build/<profile>/generated/<package>/<name>/`, the s
 
 The steps run before anything is compiled, also for `fracht compdb` and `fracht tidy`, so that `compile_commands.json` names files that exist. A step runs again when one of these changes:
 
-- the tool: its path, size or modification time.
+- the tool: its path, size or modification time. A program that fracht builds from a build-dependency, as tool or in `args`, counts by its contents instead: a tool built again to the same bytes runs no step again.
 - what Conan's scripts set, with [`[conan]`](#the-build-environment).
 - the arguments, with the placeholders filled in.
 - the inputs: the file of a `for-each` run, or the files `inputs` match, by size and modification time, and the set of files a pattern matches.
@@ -943,6 +975,11 @@ All packages run their steps, dependencies from a registry or git included; see 
 | Two tables with one name | ``two [[generate]] tables are named `moc` `` |
 | A module that is not declared | `` `tool` of [[generate]] `moc` reads pkg-config module `Qt6Core`, which is not under [system-dependencies] `` |
 | A package that CMake builds | ``[[generate]] `moc` is in a package that CMake builds`` |
+| `${bin:…}` with other text in `tool` | `` `tool` of [[generate]] `schema` is "bin/${bin:schemac}", but a program that fracht builds stands alone in `tool` `` |
+| `${bin:…}` of the package itself | `` `${bin:app}` in `tool` of [[generate]] `schema` names the package itself `` |
+| `${bin:…}` of a package that is no build-dependency | `` `${bin:schemac}` in `tool` of [[generate]] `schema` names `schemac`, which is under [dependencies], not under [build-dependencies] `` |
+| `${bin:…}` of a program the package does not have | `` `${bin:schemac:nope}` of [[generate]] `schema` in package `app` names the program `nope` of `schemac` 0.1.0, which has no such program `` |
+| An optional build-dependency | `` `gen` under [build-dependencies] is optional, but only [dependencies] can be `` |
 | A pattern without a file | `` `for-each` of [[generate]] `moc` in package `app` is `inlude/**/*.hpp`, which matches no file `` |
 | An entry of `inputs` without a file | `` `inputs` of [[generate]] `resources` in package `app` has the entry `resources/app.qrc`, which matches no file `` |
 | Two runs with one output | ``[[generate]] `moc` in package `app` would write include/moc_a.cpp for include/a.hpp and again for include/a.hxx`` |

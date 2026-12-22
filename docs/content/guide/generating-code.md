@@ -150,13 +150,54 @@ with open(source, "w") as out:
 - `tool = "python3"` is searched for in `PATH`, with [`[conan]`](#tools-from-conan) after Conan's directories. Name a file, such as `tool = "tools/make_colors.py"` with a `#!` line, to run the script itself.
 - `fracht package` packs the files that `inputs` and `for-each` match and a tool file in the package, even outside `include/`, `src/` and `tests/`, so the step runs where the package is built.
 
+## A generator of your own, built by fracht
+
+A tool can be a program that fracht builds: one of your own, or one from a registry. Name its package under [`[build-dependencies]`]({{< relref "reference/manifest.md#build-dependencies" >}}) and the program as `${bin:<package>}`. In a workspace, the generator can be a member:
+
+```toml
+# Fracht.toml at the top
+[workspace]
+members = ["app", "tools/schemac"]
+```
+
+```toml
+# app/Fracht.toml
+[build-dependencies]
+schemac = { path = "../tools/schemac" }
+
+[[generate]]
+name = "schema"
+tool = "${bin:schemac}"
+for-each = "schemas/*.schema"
+args = ["${input}", "-o", "${output}"]
+outputs = ["${stem}.hpp"]
+```
+
+```console
+$ fracht run -p app
+   Compiling schemac src/main.cpp
+     Linking schemac
+  Generating app schema schemas/greeting.schema
+   Compiling app src/main.cpp
+     Linking app
+    Finished dev profile in 1.35s
+     Running build/dev/app/bin/app
+greeting v1
+```
+
+- fracht builds `schemac`, with its dependencies, before the step runs, for the machine that builds and with the profile of the build. `${bin:schemac}` is the path of the program it built.
+- A program can also be an argument, such as a plugin of `protoc`: `args = ["--plugin=protoc-gen-x=${bin:protoc-gen-x}", "--x_out=${output-dir}", "proto/app.proto"]`. `${bin:<package>:<program>}` names a program of the package other than the one named like it.
+- An edit of the generator builds it again. The steps that run it run again only if the program it gives differs, byte for byte, from the one they last ran.
+- `fracht compdb` and `fracht tidy` build the generators too, since they run the steps.
+- With `--target`, the generator is built with the compiler that fracht uses without `--target`, found in `PATH`; `CXX`, `CC` and `AR` name the target's compiler and do not apply to it.
+
 ## What fracht does with generated files
 
 - `fracht build`, `run`, `test` and `bundle` run the steps first. `fracht compdb` and `fracht tidy` run them as well, so that `compile_commands.json` lists the generated sources and the files exist when an editor or clang-tidy reads them.
 - A step that is up to date does not run, but prints what its tool printed when it last ran under a `Fresh` line, as a compiler's warnings are repeated: `Fresh app resources` followed by the tool's text on a build where nothing changed does not mean that `rcc` ran again.
 - `fracht fmt` and `fracht tidy --fix` never change them.
 - `fracht clean` removes them with the rest of `build/`.
-- `fracht metadata` lists each step with its tool and directory, and `fracht doctor` shows where each tool was found.
+- `fracht metadata` lists each step with its tool and directory, and `fracht doctor` shows where each tool was found. For a program that fracht builds, both name the build-dependency instead: `built-from` in `fracht metadata`, `built from package` in `fracht doctor`.
 - A dependency's steps run in the dependency's directory and write into its own build directory. Its generated headers are its own: a package that uses it cannot include them.
 
 ## See also

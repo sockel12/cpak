@@ -88,7 +88,7 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `tests[].path` | Where `fracht test` with the same `--release` and `--target` puts the test program. The file may not exist yet. |
 | `tests[].sources` | Its source files, relative to `package.directory`, with `/`. |
 | `tests[].googletest` | `true` if `fracht test` passes its filter to this program as `--gtest_filter`: `googletest` is one of the package's `[dependencies]` or `[dev-dependencies]`. |
-| `dependencies` | The packages `Fracht.lock` records, by name, dependencies of dependencies included. Left out if there is no `Fracht.lock`, if it cannot be read, or if it lacks a dependency that the manifest names or records a version that the manifest's requirement does not accept; a build would then change it. An empty list if the manifest has no dependencies. |
+| `dependencies` | The packages `Fracht.lock` records, by name, dependencies of dependencies and build-dependencies included. Left out if there is no `Fracht.lock`, if it cannot be read, or if it lacks a dependency that the manifest names or records a version that the manifest's requirement does not accept; a build would then change it. An empty list if the manifest has no dependencies. |
 | `dependencies[].name` | The package's name. |
 | `dependencies[].version` | The version that `Fracht.lock` records. |
 | `system-dependencies` | The [system dependencies]({{< relref "reference/manifest.md#system-dependencies" >}}) of the package, conditional ones included, each checked on this machine, for the host or for the triple of `--target`. Left out if the package has none. |
@@ -103,6 +103,7 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `generate[].name` | The step's `name`. |
 | `generate[].tool` | `tool` as the manifest writes it. |
 | `generate[].program` | Present when the tool was found: the program a build would run, searched for in the `PATH` the tool runs with: with [`[conan]`]({{< relref "reference/manifest.md#the-build-environment" >}}) and an install, the directories of Conan's build and run environments first, then the `PATH` of `fracht metadata`. |
+| `generate[].built-from` | Present when the tool is `${bin:…}`: the [build-dependency]({{< relref "reference/manifest.md#build-dependencies" >}}) that fracht builds it from. `program` is then left out: the program exists only once a build made it. |
 | `generate[].problem` | Present when it was not: the message, as `fracht build` prints it. |
 | `generate[].directory` | The step's directory, `build/<profile>/generated/<package>/<name>`. |
 | `generate[].outputs` | The files the step writes in the next build, sorted. They may not exist yet. |

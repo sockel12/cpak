@@ -11,13 +11,14 @@ This page covers adding and removing dependencies, the lockfile, updating, and i
 $ fracht add fmt
 $ fracht add fmt@10.2
 $ fracht add googletest-extras --dev
+$ fracht add schemac --build --path ../tools/schemac
 $ fracht add fmt --registry company
 $ fracht remove fmt
 ```
 
 `fracht add` edits `Fracht.toml`, resolves the dependencies and writes `Fracht.lock`. If resolution fails, the manifest is restored.
 
-Without a requirement, `fracht add` picks the newest version that is not yanked, not a pre-release and does not need a newer C++ standard than your package, and writes it as a requirement. `--dev` writes to `[dev-dependencies]`, which are used only to build the package's tests.
+Without a requirement, `fracht add` picks the newest version that is not yanked, not a pre-release and does not need a newer C++ standard than your package, and writes it as a requirement. `--dev` writes to `[dev-dependencies]`, which are used only to build the package's tests. `--build` writes to [`[build-dependencies]`]({{< relref "reference/manifest.md#build-dependencies" >}}), the packages whose programs `[[generate]]` steps run. `fracht remove` removes a package from whichever of the three tables holds it.
 
 Dependencies are taken from a registry unless you name another source:
 
@@ -115,7 +116,7 @@ app 0.1.0
 └── googletest 1.18.0 (builtin) [dev]
 ```
 
-The text in parentheses is the source: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies.
+The text in parentheses is the source: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies, `[build]` build-dependencies, which are listed with the dependencies of their own build.
 
 ## Using a library that is already installed
 
@@ -228,7 +229,7 @@ A program started outside fracht, from a debugger or a script, does not get the 
 Depending on a package means running its code on your machine, with your permissions, before you have run anything yourself:
 
 - A package that CMake builds, `system = "cmake"` in its manifest or its recipe, runs whatever its `CMakeLists.txt` says when fracht configures and builds it. CMake can run any program, read and write any file you can, and reach the network. fracht keeps CMake's search for packages inside the dependencies and tells it to download nothing, but it does not sandbox it.
-- A package with [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) tables runs their tools before it is compiled, whether it is your own package or a dependency from a path, git or a registry. A tool is any program in `PATH`, any file the manifest names, such as a script that the package itself brings, or one that a pkg-config variable points to. It runs in the dependency's directory, with your permissions and the variables that compilers get, and, if your package has `[conan]`, with Conan's run and build environments over them, so that the programs of your `[tool_requires]` are found by name; fracht does not sandbox it. Compilers, the archiver, the linker and CMake never get Conan's environments. `fracht metadata` in your package lists only your own steps; read the `[[generate]]` tables of a dependency's `Fracht.toml` before you add it.
+- A package with [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) tables runs their tools before it is compiled, whether it is your own package or a dependency from a path, git or a registry. A tool is any program in `PATH`, any file the manifest names, such as a script that the package itself brings, or one that a pkg-config variable points to. A tool can also be a program that fracht builds from a package under the dependency's [`[build-dependencies]`]({{< relref "reference/manifest.md#build-dependencies" >}}): that package, from wherever it comes, is fetched, compiled and then run, and is listed in `Fracht.lock` and by `fracht tree`, marked `[build]`. It runs in the dependency's directory, with your permissions and the variables that compilers get, and, if your package has `[conan]`, with Conan's run and build environments over them, so that the programs of your `[tool_requires]` are found by name; fracht does not sandbox it. Compilers, the archiver, the linker and CMake never get Conan's environments. `fracht metadata` in your package lists only your own steps; read the `[[generate]]` tables of a dependency's `Fracht.toml` before you add it.
 - Compiling a native package runs only the compiler, but its code becomes part of your library and programs: `fracht run`, `fracht test` and any program you start from `build/` run it.
 - A dependency can set variables for the programs that `fracht run` and `fracht test` start, with `[run.env]`. That gives it nothing new, since its code already runs inside those programs; build steps never see these variables.
 - `exports.flags` and `exports.link-flags` of a dependency reach the compiler and linker of every package that depends on it, yours included.
