@@ -441,7 +441,7 @@ fn perform(
     match &action.step {
         // `ar` adds to an existing archive, which would keep objects of deleted sources.
         Step::Archive => {
-            let _ = fs::remove_file(&action.output);
+            fsx::remove_file(&action.output)?;
         }
         Step::CMakeConfigure { dir, files } => {
             fsx::remove_dir_all(dir)?;
@@ -560,7 +560,7 @@ fn report_file(action: &Action) -> Option<&Path> {
 fn reported_inputs(action: &Action) -> Vec<PathBuf> {
     let reported = match &action.headers {
         Some(HeaderReport::Depfile(path)) => {
-            let text = fs::read_to_string(path).ok();
+            let text = fsx::read_small_text(path, fsx::Small::BUILD_STATE).ok();
             text.iter().flat_map(|text| depfile::prerequisites(text)).collect()
         }
         None => Vec::new(),
@@ -697,5 +697,28 @@ mod tests {
 
         let Err(ExecuteError::Io { error, .. }) = result else { panic!("{result:?}") };
         assert!(error.to_string().starts_with("cannot remove "), "{error}");
+    }
+
+    #[test]
+    fn an_old_archive_that_cannot_be_removed_stops_the_build() {
+        let dir = TestDir::new("execute-archive");
+        let mut plan = plan(1);
+        plan.actions[0].fingerprint = dir.join("0.fingerprint");
+        let archive = dir.join("libapp.a");
+        fsx::write(&archive.join("in-the-way"), "").unwrap();
+        plan.actions[0].output = archive.clone();
+
+        let result = execute(
+            &plan,
+            &Options { jobs: 1, salts: unsalted(1, &ToolEnvironment::default()) },
+            &Quiet,
+        );
+
+        let Err(ExecuteError::Io { error, .. }) = result else { panic!("{result:?}") };
+        let message = error.to_string();
+        assert!(
+            message.starts_with(&format!("cannot remove {}: ", archive.display())),
+            "{message}"
+        );
     }
 }

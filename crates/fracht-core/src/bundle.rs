@@ -136,6 +136,12 @@ impl TryFrom<String> for BundlePath {
     }
 }
 
+/// Whether `place` names a file inside the bundle: relative, with `/`
+/// between parts that are neither empty, `.` nor `..`.
+pub fn is_place(place: &str) -> bool {
+    place.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 /// Where a symbolic link at `link` that points to `target` leads, if that
 /// is inside `tree`; `None` if it leads out. Lexical: `..` undoes the
 /// directory before it, as the links of the tree, resolved one by one, do.
@@ -239,6 +245,18 @@ fn quoted(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_in_the_bundle_stays_inside_it() {
+        for place in ["lib/libz.so.1", "bin/app", "app", "share/a b/c.conf"] {
+            assert!(is_place(place), "{place}");
+        }
+        for place in
+            ["lib/../../escaped", "/etc/passwd", "lib//x", "", "lib/", "./lib", "..", "lib/."]
+        {
+            assert!(!is_place(place), "{place}");
+        }
+    }
     use crate::manifest::testing::parse_with;
 
     fn source(text: &str) -> Result<CopySource, String> {

@@ -522,7 +522,8 @@ pub fn place_of(error: &(dyn std::error::Error + 'static)) -> Option<Place> {
         return None;
     };
     let offset = syntax.span()?.start;
-    let (line, column) = message::position(&fsx::read_to_string(path).ok()?, offset);
+    let (line, column) =
+        message::position(&fsx::read_small_text(path, fsx::Small::MANIFEST).ok()?, offset);
     Some(Place { file: path.to_string_lossy().into_owned(), line, column: Some(column) })
 }
 
@@ -544,6 +545,7 @@ impl Builds {
         check_build_dir(&scope.dir.join(layout::BUILD_DIR))?;
         let env = Env::from_process().with_target(options.target.clone());
         note_unused_conan(context, &graphs, &scope);
+        note_links_leading_out(context, &graphs);
         crate::libraries::warn(context, &graphs, &scope);
         let generated = install_conan(context, &scope, &env, session.http.offline())?;
         let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
@@ -606,7 +608,7 @@ impl Builds {
         let plans: Vec<BuildPlan> = self.sessions.iter().map(|build| build.plan(true)).collect();
         let names = self.sessions.iter().map(|build| build.root().manifest.package.name.as_str());
         let plans: Vec<(&BuildPlan, &str)> = plans.iter().zip(names).collect();
-        let previous = fsx::read_to_string(&path).ok();
+        let previous = fsx::read_small_text(&path, fsx::Small::BUILD_STATE).ok();
         let contents = match &self.scope.workspace {
             None => {
                 compdb::database(plans.first().map_or(&BuildPlan::default(), |(plan, _)| plan))?
@@ -1484,6 +1486,23 @@ fn note_unused_conan(context: &Context, graphs: &[Graph], scope: &Scope) {
                 "[conan] of package `{name}` is not used: only the [conan] {decides} installs \
                  anything\n  have the [conan] of {root} install what `{name}` needs under \
                  [system-dependencies]"
+            ));
+        }
+    }
+}
+
+/// Only for the packages of the user, whose links the user can change.
+fn note_links_leading_out(context: &Context, graphs: &[Graph]) {
+    let nodes = graphs.iter().flat_map(|graph| &graph.nodes);
+    let own = nodes.filter(|node| matches!(node.origin, Origin::Root | Origin::Path));
+    for package in own.map(|node| &node.package) {
+        let name = &package.manifest.package.name;
+        for link in &package.leading_out {
+            context.shell.note(format!(
+                "`{link}` of package `{name}` is a symbolic link that leads out of the package \
+                 and is not followed; the files behind it are not compiled\n  \
+                 move them into the package, or make them a package of their own that \
+                 `{name}` uses with `{{ path = \"…\" }}`"
             ));
         }
     }

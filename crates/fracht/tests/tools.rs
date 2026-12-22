@@ -305,7 +305,7 @@ fn tidy_fix_collects_the_fixes_and_applies_them_once_at_the_end() {
 
 #[cfg(unix)]
 #[test]
-fn tidy_fix_applies_no_fix_to_a_file_outside_the_package() {
+fn tidy_fix_checks_and_fixes_no_file_behind_a_link_out_of_the_package() {
     let p =
         package("app").file("src/main.cpp", "int main() { return 0; } // TIDY_WARNING\n").build();
     p.write("../outside/shared.cpp", "int shared() { return 1; } // TIDY_WARNING\n");
@@ -317,9 +317,10 @@ fn tidy_fix_applies_no_fix_to_a_file_outside_the_package() {
         .clang_tools(&tools)
         .assert()
         .success()
+        .stderr_lacks("shared.cpp")
         .stderr_has(
-            "warning: did not apply the fixes clang-tidy suggested for src/shared/shared.cpp, \
-             because they change [..]/outside/shared.cpp, which is outside the package",
+            "note: `src/shared` of package `app` is a symbolic link that leads out of the \
+             package and is not followed; the files behind it are not compiled",
         )
         .stderr_has("Applying the fixes clang-tidy suggested");
     assert_eq!(p.read("../outside/shared.cpp"), "int shared() { return 1; } // TIDY_WARNING\n");

@@ -127,7 +127,12 @@ error: /usr/lib/pkgconfig/x.pc, line 2: `nonsense` is neither a variable such as
   the file was read for system dependency `zlib` of package `app`; correct the file, or take its directory out of PKG_CONFIG_PATH
 ```
 
-A file that cannot be read gives `cannot read <path>: <reason>` and a line that names the system dependency and the package.
+A file that cannot be read gives `cannot read <path>: <reason>` and a line that names the system dependency and the package. A `.pc` file must be a regular file of at most 256 KiB, and a value may be at most 64 KiB long once its variables are expanded, so that a few lines whose variables each hold two others cannot expand into gigabytes:
+
+```text
+error: /home/me/sys/pc/bomb.pc, line 15: variable `v14` would be longer than 64 KiB once its variables are expanded, the most fracht accepts; correct the file
+  the file was read for system dependency `bomb` of package `app`; correct the file, or take its directory out of PKG_CONFIG_PATH
+```
 
 ### Where the files are searched
 
@@ -346,6 +351,13 @@ A `conanfile.py` whose `layout()` moves the generated files below the output dir
 ### When Conan runs again
 
 After an install that succeeded, fracht writes `build/conan/fracht-install.json` with the Conan program, its version, the command line, and a SHA-256 digest of each file Conan reads: the conanfile, the profile (both where Conan looks for it: relative to the package root, then in Conan's profiles directory; Conan's `default` profile when `profile` is not set), and `conan.lock` next to the conanfile. Each file that is not there is recorded as missing, so that one that appears counts as a change.
+
+fracht also keeps a proof of the install in its home directory, outside the project, in `conan/` below [`FRACHT_HOME`]({{< relref "reference/environment-variables.md" >}}), one file per output directory: the digest of the record and of every script that Conan generated next to `conanrun.sh` (`conanrun.sh`, `conanbuild.sh`, the scripts they source and, with Conan 1, `environment.sh.env`), but not the `deactivate` scripts, which sourcing the others writes anew. A record, or scripts, that a checkout brings along in `build/conan/`, or a script changed after the install, do not match a proof, so fracht never sources a script that it has not seen Conan write on this machine. An install without a matching proof counts as no install: the next command that may run Conan installs again, and `fracht metadata`, `fracht doctor`, `fracht tree` and every command with `--offline` treat it as not installed and source nothing. Conan therefore installs once more after an upgrade from a fracht without proofs, in a new home directory, as on a CI machine, and in a project moved to another directory. A home directory that cannot be written stops the command after Conan finished:
+
+```text
+error: Conan installed into /home/me/app/build/conan, but fracht cannot record that in its home: cannot write /home/me/.fracht/conan/…json: Permission denied (os error 13)
+  fracht sources the scripts Conan generated only once it has recorded them there; make /home/me/.fracht/conan writable, or set FRACHT_HOME to a directory that is
+```
 
 The next command compares that record with what is there now, without starting Conan. If nothing changed, Conan does not run at all, also when a file's modification time changed but not its contents. (`fracht doctor` does start `conan --version`, as it does for every tool it reports.) If anything did, Conan runs again. A change of Conan itself, of its remotes, or of its cache is not seen; run [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}), which removes `build/conan/` with the rest of the build output.
 
@@ -577,6 +589,8 @@ to = "plugins/platforms"
 | `to` | string | The path of the copy in the bundle: relative, without `..`, and not the bundle itself. For a file it is the path of the file, for a directory the directory whose contents are those of `from`. |
 
 `NAME` must be a variable of the run environment that fracht computed for `fracht run`: the merged [`[run.env]`](#runenv) and the run environment that Conan generated. A variable of the user's shell does not count, so that a dependency cannot copy `$HOME` into something that gets shipped. If the variable holds a list of directories separated by `:`, the first non-empty one is used and `fracht bundle` says so.
+
+The entries of a dependency, one that is neither the package you bundle nor a member of its workspace, copy only what lies inside the dependency's own directory once symbolic links are resolved; anything else is an error of [`fracht bundle`]({{< relref "commands/fracht-bundle.md#errors-of-copying" >}}) that names the package, the entry and where it leads. Your own entries copy from anywhere.
 
 These errors are found when the manifest is read:
 

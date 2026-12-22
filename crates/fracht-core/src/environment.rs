@@ -31,6 +31,14 @@ const PASSED_PREFIXES: [&str; 4] = ["LC_", "CCACHE_", "SCCACHE_", "DISTCC_"];
 const PASSED_FOR_THE_SYSTEM: [&str; 6] =
     ["SDKROOT", "DEVELOPER_DIR", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"];
 
+/// The directories of a `PATH` value that a program is looked for in: only
+/// absolute ones. An empty or relative entry means the current directory,
+/// which for fracht is the project, so a checkout could put a `cc` or
+/// `conan` there.
+pub fn program_dirs(path: &std::ffi::OsStr) -> Vec<std::path::PathBuf> {
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).collect()
+}
+
 /// The variables of `environment` that a build step gets, in their order.
 pub fn for_build_steps(
     environment: impl IntoIterator<Item = (OsString, OsString)>,
@@ -183,6 +191,13 @@ fn is_passed(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_are_looked_for_only_in_absolute_directories() {
+        let dirs = program_dirs(std::ffi::OsStr::new("/usr/bin::bin:./tools:/opt/x/bin:"));
+        assert_eq!(dirs, [std::path::PathBuf::from("/usr/bin"), "/opt/x/bin".into()]);
+        assert!(program_dirs(std::ffi::OsStr::new("")).is_empty());
+    }
 
     #[test]
     fn only_what_lets_the_tools_run_is_passed() {

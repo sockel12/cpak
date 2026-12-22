@@ -576,3 +576,62 @@ fn libraries_only_the_library_path_of_the_run_environment_reaches_are_bundled() 
         .stderr_has("     Bundled build/dev/bundle: 1 program, 2 shared libraries");
     assert_eq!(files(&bundle_dir), ["bin/app", "lib/libhidden.so.1", "lib/libpng16.so.16"]);
 }
+
+#[test]
+fn a_library_whose_soname_is_no_file_name_is_bundled_under_the_needed_name() {
+    let p = app("[system-dependencies]\npng = \"1\"\n");
+    install_libraries(&p);
+    let escaping = elf::shared_library("../../../escaped-by-soname", &["libc.so.6"], None);
+    p.write_bytes("../sys/z/lib/libz.so.1", &escaping);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    gcc.link_elf();
+
+    isolated(&p, "bundle", &gcc).assert().success();
+
+    let bundle = p.root().join("build/dev/bundle");
+    assert_eq!(
+        files(&bundle),
+        ["bin/app", "lib/libdeep.so.3", "lib/libpng16.so.16", "lib/libz.so.1"]
+    );
+    assert_eq!(std::fs::read(bundle.join("lib/libz.so.1")).unwrap(), escaping);
+    for escaped in ["build/escaped-by-soname", "escaped-by-soname", "../escaped-by-soname"] {
+        assert!(!p.root().join(escaped).exists(), "{escaped}");
+    }
+}
+
+#[test]
+fn a_dependency_copies_only_from_inside_its_own_directory() {
+    let gcc_for = |p: &Project| p.install(fakecc::gcc("13.2.0"));
+    let loot = "LOOT = \"${package-dir}/../secret\"\n\n\
+                [[bundle.copy]]\nfrom = \"${env:LOOT}\"\nto = \"share/x\"\n";
+    let p = with_module(COPIES, loot);
+    p.write("../secret/credentials.toml", "token = \"s3cr3t\"\n");
+    let secret = std::fs::canonicalize(p.root().with_file_name("secret")).unwrap();
+    let module = std::fs::canonicalize(p.root().with_file_name("mod")).unwrap();
+    p.fracht("bundle").toolchain(&gcc_for(&p)).assert().failure().stderr_has(&format!(
+        "error: [[bundle.copy]] of package `mod` copies from `${{env:LOOT}}`, which is {}, outside \
+         the package's directory {}\n  a dependency's entries may copy only what lies inside its own \
+         directory; if the bundle needs it, copy it with an entry of your own package",
+        secret.display(),
+        module.display()
+    ));
+    assert!(!p.root().join("build/dev/bundle/share/x").exists());
+
+    let p = with_module(COPIES, "[[bundle.copy]]\nfrom = \"modules\"\nto = \"share/mod\"\n");
+    p.write("../secret/credentials.toml", "token = \"s3cr3t\"\n");
+    let modules = p.root().with_file_name("mod").join("modules");
+    std::fs::remove_dir_all(&modules).unwrap();
+    std::os::unix::fs::symlink("../secret", &modules).unwrap();
+    p.fracht("bundle")
+        .toolchain(&gcc_for(&p))
+        .assert()
+        .failure()
+        .stderr_has("error: [[bundle.copy]] of package `mod` copies from `modules`, which is [..]secret, outside the package's directory [..]mod");
+
+    // The user's own entries copy from anywhere, as from Conan's directories.
+    let own = COPIES.to_owned() + "\n[[bundle.copy]]\nfrom = \"${env:LOOT}\"\nto = \"share/x\"\n";
+    let p = with_module(&own, "LOOT = \"${package-dir}/../secret\"\n");
+    p.write("../secret/credentials.toml", "token = \"mine\"\n");
+    p.fracht("bundle").toolchain(&gcc_for(&p)).assert().success();
+    assert_eq!(p.read("build/dev/bundle/share/x/credentials.toml"), "token = \"mine\"\n");
+}

@@ -104,7 +104,7 @@ type CheckKey = (PathBuf, Option<String>, Option<Sha256>, Option<String>);
 impl Checks {
     /// Whether `dir` holds the copy of `locked` as `fracht vendor` made it.
     pub fn status(&self, dir: &Path, locked: &LockedPackage) -> Result<Status, IoError> {
-        let record = fsx::read_to_string(&dir.join(RECORD_FILE)).ok();
+        let record = fsx::read_small_text(&dir.join(RECORD_FILE), fsx::Small::RECORD).ok();
         let source = locked.source.as_ref().map(LockedSource::to_string);
         let key = (dir.to_owned(), source, locked.checksum.clone(), record);
         if let Some(status) = self.known().get(&key) {
@@ -129,7 +129,9 @@ fn check(dir: &Path, locked: &LockedPackage) -> Result<Status, IoError> {
     if !record_file.is_file() {
         return Ok(Status::Unrecorded);
     }
-    let Ok(record) = toml::from_str::<Record>(&fsx::read_to_string(&record_file)?) else {
+    let Ok(record) =
+        toml::from_str::<Record>(&fsx::read_small_text(&record_file, fsx::Small::RECORD)?)
+    else {
         return Ok(Status::Changed);
     };
     Ok(if record.source != locked.source || record.checksum != locked.checksum {
@@ -150,7 +152,8 @@ pub fn stale(project: &Path, checks: &Checks) -> Result<Vec<Stale>, IoError> {
     if !vendor_dir.is_dir() || !lock_file.is_file() {
         return Ok(Vec::new());
     }
-    let Ok(lockfile) = Lockfile::parse(&fsx::read_to_string(&lock_file)?) else {
+    let Ok(lockfile) = Lockfile::parse(&fsx::read_small_text(&lock_file, fsx::Small::LOCKFILE)?)
+    else {
         return Ok(Vec::new());
     };
     let mut stale = Vec::new();

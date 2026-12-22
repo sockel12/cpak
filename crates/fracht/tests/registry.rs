@@ -1024,3 +1024,36 @@ fn a_recipe_from_a_registry_on_the_network_cannot_take_its_code_from_a_file() {
              registry `default`, which is on the network, may not take its code from a file on this machine"
         ));
 }
+
+/// 303 See Other answers a request that was handled: it names where the
+/// result is, so fracht fetches that and sends the archive nowhere else.
+#[test]
+fn a_303_after_an_upload_is_followed_without_the_archive() {
+    let lib = package("mylib").build();
+    let hosted = lib.root().with_file_name("host");
+    let base =
+        FileHost::start(&hosted, HostRules { flavor: Flavor::Artifactory, ..HostRules::default() });
+    let entry = FileHost::start(
+        &hosted,
+        HostRules {
+            redirect: Some(("/moved/".to_owned(), base.url().to_owned())),
+            see_other: true,
+            flavor: Flavor::Artifactory,
+            ..HostRules::default()
+        },
+    );
+    let url = entry.url();
+    entry.write(
+        "index/config.json",
+        &format!(r#"{{"dl": "{url}/moved/{{name}}-{{version}}.fracht"}}"#),
+    );
+    lib.write_home("config.toml", &bearer_registry(url));
+    lib.fracht("publish").env(TOKEN_VARIABLE, "s3cret").assert();
+    let at_base: Vec<String> = base
+        .requests()
+        .iter()
+        .map(|request| format!("{} {}", request.method, request.path))
+        .collect();
+    assert_eq!(at_base, ["GET /moved/mylib-0.1.0.fracht"]);
+    assert!(base.requests().iter().all(|request| request.authorization.is_none()));
+}

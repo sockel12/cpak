@@ -9,6 +9,11 @@ use std::path::{Path, PathBuf};
 use super::words;
 use crate::version::Version;
 
+/// The longest a value may be once its variables are expanded. Each
+/// variable may hold two others, so without a limit a file of a few lines
+/// expands into gigabytes.
+pub const MAX_EXPANDED: usize = 64 << 10;
+
 /// A `.pc` file with its variables expanded and its flags split into words.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PcFile {
@@ -169,7 +174,24 @@ impl PcFile {
                     ));
                 }
             };
-            let value = expand(value, &variables).map_err(|problem| error(line, problem))?;
+            let value = expand(value, &variables).map_err(|problem| {
+                let problem = match problem {
+                    Expansion::TooLong => {
+                        let what = if is_variable {
+                            format!("variable `{key}`")
+                        } else {
+                            format!("`{key}:`")
+                        };
+                        format!(
+                            "{what} would be longer than {} KiB once its variables are \
+                             expanded, the most fracht accepts; correct the file",
+                            MAX_EXPANDED >> 10
+                        )
+                    }
+                    Expansion::Invalid(problem) => problem,
+                };
+                error(line, problem)
+            })?;
             if is_variable {
                 if key == "prefix" {
                     file.prefix = Some(value.clone());
@@ -244,11 +266,29 @@ fn logical_lines(text: &str) -> Vec<(usize, String)> {
     lines
 }
 
-fn expand(value: &str, variables: &BTreeMap<String, String>) -> Result<String, String> {
+enum Expansion {
+    Invalid(String),
+    TooLong,
+}
+
+impl From<String> for Expansion {
+    fn from(problem: String) -> Self {
+        Self::Invalid(problem)
+    }
+}
+
+fn expand(value: &str, variables: &BTreeMap<String, String>) -> Result<String, Expansion> {
     let mut expanded = String::new();
     let mut rest = value;
+    let push = |expanded: &mut String, text: &str| {
+        if expanded.len().saturating_add(text.len()) > MAX_EXPANDED {
+            return Err(Expansion::TooLong);
+        }
+        expanded.push_str(text);
+        Ok(())
+    };
     while let Some(dollar) = rest.find('$') {
-        expanded.push_str(&rest[..dollar]);
+        push(&mut expanded, &rest[..dollar])?;
         let after = &rest[dollar + 1..];
         if let Some(after) = after.strip_prefix('$') {
             expanded.push('$');
@@ -259,18 +299,18 @@ fn expand(value: &str, variables: &BTreeMap<String, String>) -> Result<String, S
                 .ok_or_else(|| format!("`${{` without a closing `}}` in `{value}`"))?;
             let name = &name[..end];
             let Some(defined) = variables.get(name) else {
-                return Err(format!(
+                return Err(Expansion::Invalid(format!(
                     "`${{{name}}}` is not defined; define `{name}=…` above this line"
-                ));
+                )));
             };
-            expanded.push_str(defined);
+            push(&mut expanded, defined)?;
             rest = &after[end + 2..];
         } else {
             expanded.push('$');
             rest = after;
         }
     }
-    expanded.push_str(rest);
+    push(&mut expanded, rest)?;
     Ok(expanded)
 }
 
@@ -352,6 +392,29 @@ mod tests {
         let filesystem = fixture("conan1/boost_filesystem.pc");
         let modules: Vec<&str> = filesystem.requires.iter().map(|r| r.module.as_str()).collect();
         assert_eq!(modules, ["boost_atomic", "boost_system", "_libboost"]);
+    }
+
+    #[test]
+    fn a_value_that_expands_beyond_the_limit_is_refused_by_name() {
+        let mut doubling = "v0=xxxxxxxx\n".to_owned();
+        for n in 1..26 {
+            doubling.push_str(&format!("v{n}=${{v{}}}${{v{}}}\n", n - 1, n - 1));
+        }
+        doubling.push_str("Name: bomb\nVersion: 1\nCflags: ${v25}\n");
+        let path = Path::new("/pc/bomb.pc");
+        let started = std::time::Instant::now();
+        let error = PcFile::parse(path, &doubling).unwrap_err().to_string();
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(
+            error,
+            "/pc/bomb.pc, line 15: variable `v14` would be longer than 64 KiB once its \
+             variables are expanded, the most fracht accepts; correct the file"
+        );
+        let field = format!("big={}\nCflags: ${{big}}${{big}}\n", "x".repeat(MAX_EXPANDED / 2 + 1));
+        let error = PcFile::parse(path, &field).unwrap_err().to_string();
+        assert!(error.contains("line 2: `Cflags:` would be longer than 64 KiB"), "{error}");
+        let largest = format!("big={}\n", "x".repeat(MAX_EXPANDED));
+        assert_eq!(PcFile::parse(path, &largest).unwrap().variables["big"].len(), MAX_EXPANDED);
     }
 
     #[test]

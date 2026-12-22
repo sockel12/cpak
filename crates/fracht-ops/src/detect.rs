@@ -47,13 +47,15 @@ impl Env {
         Some(names.iter().map(|name| format!("{target}-{name}")).collect())
     }
 
-    /// A name is searched for in PATH; anything with a directory is taken as it is.
+    /// A name is searched for in the absolute directories of PATH; anything
+    /// with a directory is taken as it is.
     pub fn find(&self, program: &OsStr) -> Option<PathBuf> {
         let as_path = Path::new(program);
         if as_path.components().count() > 1 {
             return as_path.is_file().then(|| as_path.to_owned());
         }
-        std::env::split_paths(self.path.as_ref()?)
+        environment::program_dirs(self.path.as_ref()?)
+            .into_iter()
             .map(|dir| dir.join(program))
             .find(|path| path.is_file())
     }

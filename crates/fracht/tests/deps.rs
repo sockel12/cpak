@@ -235,3 +235,36 @@ fn tree_stays_small_where_diamonds_are_stacked() {
     let lines = output.stdout().lines().count();
     assert!(lines < 4 * layers + 8, "{lines} lines");
 }
+
+#[test]
+fn a_manifest_or_lockfile_that_is_no_regular_file_or_too_large_is_refused_at_once() {
+    let p = app_beside_mathlib("[dependencies]\nmathlib = { path = \"../mathlib\" }\n").build();
+    let manifest = p.root().join("../mathlib/Fracht.toml");
+    std::fs::remove_file(&manifest).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", &manifest).unwrap();
+    let started = std::time::Instant::now();
+    p.fracht("tree").assert().failure().stderr_has(
+        "error: cannot read [..]mathlib/Fracht.toml: it is a character device, not a regular \
+         file; fracht reads a manifest only from a regular file",
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+
+    std::fs::remove_file(&manifest).unwrap();
+    let large = format!(
+        "[package]\nname = \"mathlib\"\nversion = \"2.1.0\"\n{}",
+        "# padding\n".repeat(110_000)
+    );
+    std::fs::write(&manifest, large).unwrap();
+    p.fracht("tree").assert().failure().stderr_has(
+        "error: cannot read [..]mathlib/Fracht.toml: it is larger than 1 MiB, the most fracht \
+         reads of a manifest; check that it is the file meant, and make it smaller",
+    );
+
+    std::fs::write(&manifest, "[package]\nname = \"mathlib\"\nversion = \"2.1.0\"\n").unwrap();
+    p.fracht("tree").assert().success();
+    std::fs::remove_file(p.root().join("Fracht.lock")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", p.root().join("Fracht.lock")).unwrap();
+    p.fracht("tree").assert().failure().stderr_has(
+        "error: cannot read [..]Fracht.lock: it is a character device, not a regular file[..]",
+    );
+}

@@ -32,7 +32,7 @@ pub(super) fn create(
     let manifest_path = dir.join(brand::MANIFEST_FILE);
     let existing = match mode {
         Mode::AddMissing if fs::symlink_metadata(&manifest_path).is_ok() => {
-            Some(fsx::read_to_string(&manifest_path)?)
+            Some(fsx::read_small_text(&manifest_path, fsx::Small::MANIFEST)?)
         }
         _ => None,
     };
@@ -180,7 +180,10 @@ fn packages_below(dir: &Path) -> crate::Result<(Vec<String>, Vec<String>)> {
     let mut members = Vec::new();
     let mut own_workspaces = Vec::new();
     for package in workspace_edit::package_dirs(&found) {
-        let text = fsx::read_to_string(&dir.join(&package).join(brand::MANIFEST_FILE))?;
+        let text = fsx::read_small_text(
+            &dir.join(&package).join(brand::MANIFEST_FILE),
+            fsx::Small::MANIFEST,
+        )?;
         if workspace_edit::has_workspace(&text) {
             own_workspaces.push(package);
         } else {

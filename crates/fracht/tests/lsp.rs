@@ -216,3 +216,25 @@ fn a_client_that_goes_away_or_breaks_the_framing_ends_the_server() {
         .failure()
         .stderr_has("error: the client sent a message without a valid `Content-Length` header");
 }
+
+#[test]
+fn a_path_dependency_whose_manifest_is_a_device_is_reported_at_once() {
+    let text = format!("{MANIFEST}[dependencies]\nzip = {{ path = \"zip\" }}\n");
+    let p = project()
+        .file("Fracht.toml", &text)
+        .file("include/app.hpp", "")
+        .file("src/app.cpp", "")
+        .file("tests/app_test.cpp", "")
+        .build();
+    std::fs::create_dir_all(p.root().join("zip")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", p.root().join("zip/Fracht.toml")).unwrap();
+    let uri = file_uri(&p.root().canonicalize().unwrap().join("Fracht.toml"));
+    let session = input(&[initialize(1), open(&uri, &text), shutdown(2), exit()]);
+    let started = std::time::Instant::now();
+    let lsp = p.fracht("lsp").assert_with_input(&session).success();
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    let messages = messages(lsp.stdout().as_bytes());
+    let found = diagnostics(&messages, &uri);
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains("it is a character device, not a regular file"), "{message}");
+}

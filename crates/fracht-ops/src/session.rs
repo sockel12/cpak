@@ -316,7 +316,11 @@ fn syntax_error_without_source(path: PathBuf, text: &str, error: &toml::de::Erro
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, IoError> {
-    if path.is_file() { fsx::read_to_string(path).map(Some) } else { Ok(None) }
+    if path.exists() {
+        fsx::read_small_text(path, fsx::Small::SETTINGS).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 fn read_settings(path: &Path) -> Result<Settings, SessionError> {

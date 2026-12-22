@@ -6,6 +6,7 @@ use std::path::Path;
 
 use fracht_core::language;
 use fracht_core::manifest::{DependencySource, Manifest};
+use fracht_ops::fsx;
 use fracht_ops::graph::{self, GraphError};
 use fracht_ops::package::{Package, PackageError};
 
@@ -32,7 +33,9 @@ pub fn check(manifest: &Path) -> Option<Located> {
 /// another package than the one named, in the words of the build. Other
 /// dependencies would need the network.
 pub fn check_path_dependencies(manifest: &Path) -> Vec<Located> {
-    let (Some(root), Ok(text)) = (manifest.parent(), std::fs::read_to_string(manifest)) else {
+    let (Some(root), Ok(text)) =
+        (manifest.parent(), fsx::read_small_text(manifest, fsx::Small::MANIFEST))
+    else {
         return Vec::new();
     };
     let Ok(parsed) = Manifest::parse(&text) else { return Vec::new() };
