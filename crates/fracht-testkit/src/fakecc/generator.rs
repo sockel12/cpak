@@ -12,7 +12,9 @@
 //! with `// fakegen output: `, without that prefix, so a test can have a
 //! generated header declare something or a generated source include
 //! something. An input with a line `// fakegen fails: <message>` makes it
-//! print the message and fail.
+//! print the message and fail, and one with `// fakegen shows: <NAME>`
+//! adds a line `// NAME=<value>`, or `// NAME=<unset>`, with the value of the
+//! variable in the generator's environment.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,7 @@ use crate::bins;
 const IDENTITY_FILE: &str = "fakegen.json";
 const OUTPUT: &str = "// fakegen output: ";
 const FAILS: &str = "// fakegen fails: ";
+const SHOWS: &str = "// fakegen shows: ";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GeneratorIdentity {
@@ -52,7 +55,18 @@ impl GeneratorIdentity {
     }
 }
 
+/// Makes the program `name` in `dir` a fake generator.
+pub(crate) fn write_identity(dir: &Path, name: &str) {
+    let identity_json = serde_json::to_string(&generator(name)).expect("serialize identity");
+    fs::write(dir.join(IDENTITY_FILE), identity_json).expect("write identity file");
+}
+
 impl Generator {
+    /// The fake generator `name` that something else put into `dir`.
+    pub(crate) fn at(dir: PathBuf, name: &str) -> Self {
+        Self { dir, name: name.to_owned(), installs: 0.into() }
+    }
+
     pub(crate) fn install(dir: PathBuf, identity: &GeneratorIdentity) -> Self {
         fs::create_dir_all(&dir).expect("create generator directory");
         let identity_json = serde_json::to_string(identity).expect("serialize identity");
@@ -129,6 +143,10 @@ pub(super) fn run(dir: &Path, program: &str, args: &[String]) -> Option<ExitCode
             return Some(ExitCode::FAILURE);
         }
         lines.extend(text.lines().filter_map(|line| line.strip_prefix(OUTPUT)).map(str::to_owned));
+        for name in text.lines().filter_map(|line| line.strip_prefix(SHOWS)) {
+            let value = std::env::var(name).unwrap_or_else(|_| "<unset>".to_owned());
+            lines.push(format!("// {name}={value}"));
+        }
     }
     if let Some(dir) = proto_out {
         for input in &inputs {

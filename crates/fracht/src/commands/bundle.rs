@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -48,20 +49,24 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     let defaults = Defaults::for_host(&build.toolchain.target.target());
     let is_system_dir = |dir: &Path| defaults.is_lib_dir(dir);
     let declared = build.declared_run_env(false)?;
-    let generated = build.generated_run_env()?;
-    let mut variables: BTreeMap<String, String> = generated
-        .iter()
-        .map(|(name, value)| {
-            (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())
-        })
-        .collect();
+    let conan = build.conan_environments()?;
+    let generated = &conan.run;
+    let texts = |variables: &[(OsString, OsString)]| -> BTreeMap<String, String> {
+        variables
+            .iter()
+            .map(|(name, value)| {
+                (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())
+            })
+            .collect()
+    };
+    let mut variables = texts(generated);
+    let mut alone = texts(&conan.run_alone);
     for (name, merged) in &declared {
         variables.insert(name.to_string(), merged.value.clone());
+        alone.insert(name.to_string(), merged.value.clone());
     }
-    let shell = std::env::var(bundle::LIBRARY_PATH).ok();
-    let library_path = variables.get(bundle::LIBRARY_PATH).map(String::as_str);
-    let dirs =
-        bundle::library_dirs(&plan.run_paths, library_path, shell.as_deref(), &is_system_dir);
+    let library_path = alone.get(bundle::LIBRARY_PATH).map(String::as_str);
+    let dirs = bundle::library_dirs(&plan.run_paths, library_path, &is_system_dir);
     let mut walk = Walk::default();
     walk.add(&starts, &dirs, &is_system_dir, &mut MachineFiles);
 
@@ -176,7 +181,7 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
         ));
     }
     let bundled: BTreeSet<&str> = bundle_env.keys().map(|name| name.as_str()).collect();
-    let missing = run_env::not_bundled(&declared, &generated, &bundled);
+    let missing = run_env::not_bundled(&declared, generated, &bundled);
     if !missing.is_empty() {
         let lines: Vec<String> = missing
             .iter()

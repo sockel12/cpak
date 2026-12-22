@@ -567,4 +567,12 @@ fn libraries_only_the_library_path_of_the_run_environment_reaches_are_bundled() 
     let bundled =
         fracht_core::elf::read(&std::fs::read(bundle_dir.join("bin/app")).unwrap()).unwrap();
     assert_eq!(bundled.needed, ["libpng16.so.16", "libhidden.so.1"]);
+
+    // As after `source conanrun.sh` in the shell.
+    bundle(&p)
+        .env("LD_LIBRARY_PATH", format!("{}:{sys}/shell", hidden.display()))
+        .assert()
+        .success()
+        .stderr_has("     Bundled build/dev/bundle: 1 program, 2 shared libraries");
+    assert_eq!(files(&bundle_dir), ["bin/app", "lib/libhidden.so.1", "lib/libpng16.so.16"]);
 }

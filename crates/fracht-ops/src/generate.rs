@@ -18,9 +18,16 @@ pub enum ToolError {
     #[error(
         "tool `{tool}` of [[generate]] `{step}` in package `{package}` was not found\n  \
          looked for it in PATH, which is {path}; install it, put its directory into PATH, \
-         or name its file in `tool`"
+         or name its file in `tool`{}",
+        if *.without_install { NO_INSTALL } else { "" }
     )]
-    NotOnPath { tool: String, step: PackageName, package: PackageName, path: String },
+    NotOnPath {
+        tool: String,
+        step: PackageName,
+        package: PackageName,
+        path: String,
+        without_install: bool,
+    },
     #[error(
         "tool of [[generate]] `{step}` in package `{package}` was not found: {} does not exist\n  \
          `tool` is \"{tool}\"{read}; install the program there, or name another file in `tool`",
@@ -49,11 +56,18 @@ pub enum ToolError {
     SystemDependency(#[from] SystemDependencyError),
 }
 
+const NO_INSTALL: &str = "\n  Conan has not installed what [conan] names yet, and the tools of its \
+                          build environment are searched for first once it has; \
+                          run `fracht fetch` to install it";
+
 /// What a tool is looked for with.
 pub struct ToolSearch<'a> {
     pub finder: &'a mut Finder<Files>,
-    /// `PATH` of the environment fracht runs in.
+    /// `PATH` of the environment the tools run with.
     pub path: Option<&'a OsStr>,
+    /// Whether `[conan]` applies and there is no current install, whose
+    /// environment would come first in `path`.
+    pub without_install: bool,
 }
 
 /// A step and the package that has it, for finding its tool.
@@ -82,6 +96,7 @@ impl ToolSearch<'_> {
                     Some(path) if !path.is_empty() => path.into_owned(),
                     _ => "empty".to_owned(),
                 },
+                without_install: self.without_install,
             });
         }
         let mut read = Vec::new();

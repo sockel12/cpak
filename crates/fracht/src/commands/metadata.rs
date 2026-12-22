@@ -8,6 +8,7 @@ use fracht_core::metadata::{self, Input, WorkspaceInput, WorkspaceMetadata};
 use fracht_core::name::PackageName;
 use fracht_core::run_env::{self, Merged, VariableName};
 use fracht_core::target::{Target, TargetName};
+use fracht_ops::conan::Environments;
 use fracht_ops::generate::{Asker, ToolSearch};
 use fracht_ops::graph::Graph;
 use fracht_ops::package::Package;
@@ -89,13 +90,15 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         Some(_) => conan::generators_dir(&top).into_iter().collect(),
         None => Vec::new(),
     };
-    let conan_environment = match conan {
-        Some(_) => conan::run_environment(&top).unwrap_or_else(|error| {
+    let environments = match &conan {
+        Some(_) => conan::environments(&top).unwrap_or_else(|error| {
             context.shell.warn(format!("{error}\n  the output leaves out `run-environment`"));
-            Vec::new()
+            Environments::default()
         }),
-        None => Vec::new(),
+        None => Environments::default(),
     };
+    let without_install =
+        conan.as_ref().is_some_and(|table| !conan::has_current_install(&top, table));
     let locked = top.join(brand::LOCK_FILE).is_file();
     // A member needs its graph even without dependencies: the lockfile holds every member's.
     let graph = match (manifest.dependencies.is_empty() && workspace.is_none(), locked) {
@@ -121,7 +124,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         _ => BTreeMap::new(),
     };
     let is_set = |name: &str| std::env::var_os(name).is_some();
-    let run_environment = run_env::program_environment(&declared, &conan_environment, is_set);
+    let run_environment = run_env::program_environment(&declared, &environments.run, is_set);
     let run_environment: Vec<(String, String)> =
         run_environment.iter().map(script_env::lossy).collect();
     let mut finder = pkg_config::finder(&target, &generated);
@@ -134,8 +137,8 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
     for table in manifest.target.iter() {
         system.extend(table.system_dependencies.clone());
     }
-    let path = std::env::var_os("PATH");
-    let mut search = ToolSearch { finder: &mut finder, path: path.as_deref() };
+    let path = environments.tools.path(std::env::var_os("PATH"));
+    let mut search = ToolSearch { finder: &mut finder, path: path.as_deref(), without_install };
     let generate: Vec<_> = package
         .generators
         .iter()
