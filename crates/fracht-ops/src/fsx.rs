@@ -352,13 +352,28 @@ pub fn files_below_except(dir: &Path, skipped: &[&str]) -> Result<Vec<String>, I
 /// [`files_below_except`], with links followed that stay inside `boundary`,
 /// a directory that holds `dir`, such as the package's root.
 pub fn files_within(dir: &Path, boundary: &Path, skipped: &[&str]) -> Result<Vec<String>, IoError> {
+    Ok(listing_within(dir, boundary, skipped)?.files)
+}
+
+/// The files of a walk through sources, and the links it did not follow
+/// because they lead out of the boundary.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// Relative to the walked directory, sorted.
+    pub files: Vec<String>,
+    /// Relative to the walked directory, sorted.
+    pub leading_out: Vec<String>,
+}
+
+/// [`files_within`], with the links that lead out of `boundary`.
+pub fn listing_within(dir: &Path, boundary: &Path, skipped: &[&str]) -> Result<Listing, IoError> {
     const SOURCES: Walk = Walk {
         hidden: Hidden::Skip,
         links: Links::FollowInside,
-        bad_links: BadLinks::Skip,
+        bad_links: BadLinks::Report,
         vanished: Vanished::Fail,
     };
-    let mut files = Vec::new();
+    let mut listing = Listing::default();
     if dir.is_dir() {
         let boundary = fs::canonicalize(boundary).map_err(error("inspect", boundary))?;
         let mut walker = Walker {
@@ -371,17 +386,18 @@ pub fn files_within(dir: &Path, boundary: &Path, skipped: &[&str]) -> Result<Vec
             if skipped.contains(&entry.relative.as_str()) {
                 return Ok::<_, IoError>(false);
             }
-            if let Kind::NotDir(metadata) = &entry.kind
-                && metadata.is_file()
-            {
-                files.push(entry.relative);
-                return Ok(false);
+            match &entry.kind {
+                Kind::NotDir(metadata) if metadata.is_file() => listing.files.push(entry.relative),
+                Kind::BadLink(BadLink::LeadsOutside) => listing.leading_out.push(entry.relative),
+                Kind::Dir => return Ok(true),
+                Kind::NotDir(_) | Kind::BadLink(_) => {}
             }
-            Ok(matches!(entry.kind, Kind::Dir))
+            Ok(false)
         })?;
     }
-    files.sort();
-    Ok(files)
+    listing.files.sort();
+    listing.leading_out.sort();
+    Ok(listing)
 }
 
 /// What a walk through a directory does with what it meets.
@@ -719,8 +735,12 @@ mod tests {
         symlink("../../outside", package.join("src/out")).unwrap();
         symlink("../../outside/secret.cpp", package.join("src/secret.cpp")).unwrap();
 
-        let within = files_within(&package.join("src"), &package, &[]).unwrap();
-        assert_eq!(within, ["a.cpp", "shared/b.cpp"]);
+        symlink("nothing", package.join("src/gone")).unwrap();
+        symlink(".", package.join("src/again")).unwrap();
+
+        let within = listing_within(&package.join("src"), &package, &[]).unwrap();
+        assert_eq!(within.files, ["a.cpp", "shared/b.cpp"]);
+        assert_eq!(within.leading_out, ["out", "secret.cpp"]);
         assert_eq!(files_below(&package.join("src")).unwrap(), ["a.cpp"]);
         assert_eq!(
             files_below(&package).unwrap(),

@@ -37,6 +37,9 @@ pub struct Package {
     conditional_sources: Vec<Vec<String>>,
     /// The `[[generate]]` steps with the files they read; their tools are not looked for yet.
     pub generators: Vec<Generator>,
+    /// The symbolic links among the sources that lead out of the package and
+    /// are not followed, relative to the source root, sorted.
+    pub leading_out: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -135,21 +138,27 @@ impl Package {
         let path = root.join(brand::MANIFEST_FILE);
         let manifest = manifest_of(root, &fsx::read_small_text(&path, fsx::Small::MANIFEST)?)?;
 
+        let mut files = Vec::new();
+        let mut leading_out = Vec::new();
         let sources = if manifest.uses_fixed_layout() {
-            let mut files = Vec::new();
+            let mut add = |dir: &str, listing: fsx::Listing| {
+                let prefix = |file: String| {
+                    if dir.is_empty() { file } else { format!("{dir}/{file}") }
+                };
+                files.extend(listing.files.into_iter().map(prefix));
+                leading_out.extend(listing.leading_out.into_iter().map(prefix));
+            };
             for dir in layout::REQUIRED_DIRS {
-                let below = fsx::files_within(&root.join(dir), root, &[])?;
-                files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
+                add(dir, fsx::listing_within(&root.join(dir), root, &[])?);
             }
             // Only where a `[[bin]]` pattern can match, and never into what fracht writes.
             let skipped: Vec<&str> = layout::REQUIRED_DIRS.into_iter().chain(OWN_DIRS).collect();
             for dir in layout::program_dirs(&manifest.programs) {
                 let top = dir.split('/').next().unwrap_or_default();
                 if dir.is_empty() {
-                    files.extend(fsx::files_below_except(root, &skipped)?);
+                    add("", fsx::listing_within(root, root, &skipped)?);
                 } else if !skipped.contains(&top) {
-                    let below = fsx::files_within(&root.join(&dir), root, &[])?;
-                    files.extend(below.into_iter().map(|file| format!("{dir}/{file}")));
+                    add(&dir, fsx::listing_within(&root.join(&dir), root, &[])?);
                 }
             }
             files.sort();
@@ -159,6 +168,8 @@ impl Package {
         } else {
             Sources::default()
         };
+        leading_out.sort();
+        leading_out.dedup();
         let package = Self {
             root: root.to_owned(),
             source_root: root.to_owned(),
@@ -166,6 +177,7 @@ impl Package {
             sources,
             conditional_sources: Vec::new(),
             generators: Vec::new(),
+            leading_out,
         };
         // The sources of a recipe are known once its code has been fetched.
         if package.manifest.source.is_some() { Ok(package) } else { package.with_source(root) }
@@ -192,8 +204,13 @@ impl Package {
                 .any(|entry| layout::is_pattern(entry.as_str()));
         // The `build/` of a package fracht does not download holds what fracht wrote.
         let skipped: &[&str] = if manifest.source.is_none() { &[layout::BUILD_DIR] } else { &[] };
-        let files =
-            if needs_files { fsx::files_below_except(source_root, skipped)? } else { Vec::new() };
+        let files = if needs_files {
+            let listing = fsx::listing_within(source_root, source_root, skipped)?;
+            self.leading_out = listing.leading_out;
+            listing.files
+        } else {
+            Vec::new()
+        };
         if let Some(entries) = &manifest.build.sources {
             self.sources.library = layout::select(entries, &files);
         }
@@ -286,6 +303,7 @@ impl Package {
             sources,
             conditional_sources: Vec::new(),
             generators: self.generators.clone(),
+            leading_out: self.leading_out.clone(),
         }
     }
 
@@ -488,6 +506,7 @@ mod tests {
             sources,
             conditional_sources: Vec::new(),
             generators: Vec::new(),
+            leading_out: Vec::new(),
         }
     }
 
