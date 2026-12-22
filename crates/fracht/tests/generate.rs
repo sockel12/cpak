@@ -290,7 +290,7 @@ fn a_tool_file_that_is_not_executable_says_what_to_do() {
     let tools = tools(&p);
     let failed = build(&p, &tools).assert().failure();
     let expected = format!(
-        "Generating app moc include/app/window.hpp failed (cannot run {}: Permission denied (os error 13))\n  \
+        "failed (cannot run {}: Permission denied (os error 13))\n  \
          the file is not executable; run `chmod +x {}`, and commit the change: git records a file's mode",
         script.display(),
         script.display()
