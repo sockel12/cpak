@@ -74,8 +74,8 @@ struct TargetSettings {
 conditional_table!(
     TargetSettings, "",
     unconditional: [
-        "package", "dependencies", "dev-dependencies", "profile", "tools", "source", "target",
-        "features"
+        "package", "dependencies", "dev-dependencies", "build-dependencies", "profile", "tools",
+        "source", "target", "features"
     ],
     { "build" => build, "exports" => exports, "system-dependencies" => system_dependencies }
 );
@@ -374,6 +374,11 @@ defines = [\"WIN\"]
                  dependencies are the same on every system; declare them under [dependencies]",
             ),
             ("[target.'cfg(unix)'.dev-dependencies]\n", 5, "declare them under [dev-dependencies]"),
+            (
+                "[target.'cfg(unix)'.build-dependencies]\n",
+                5,
+                "declare them under [build-dependencies]",
+            ),
             (
                 "[target.'cfg(unix)'.profile.release]\nopt-level = 3\n",
                 5,

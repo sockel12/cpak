@@ -145,6 +145,10 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
             vec![Place::new(keys(&["target", cfg]), Spot::Key)]
         }
         ManifestError::OptionalDevDependency { name } => optional_key("dev-dependencies", name),
+        ManifestError::OptionalBuildDependency { name } => optional_key("build-dependencies", name),
+        ManifestError::BuildDependsOnItself { name } => {
+            vec![Place::new(keys(&["build-dependencies", name.as_str()]), Spot::Key)]
+        }
         ManifestError::UnreachableOptional { name } => optional_key("dependencies", name),
         ManifestError::RequiredDependencyEntry { feature, name } => {
             vec![Place::new(keys(&["features", feature]), Spot::Entry(format!("dep:{name}")))]
@@ -160,6 +164,9 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
         }
         ManifestError::GenerateModuleNotDeclared { name, .. } => {
             vec![Place::below(program(GENERATE, name, false), "tool", Spot::Value)]
+        }
+        ManifestError::GenerateBinUnknown { step, field, .. } => {
+            vec![Place::below(program(GENERATE, step, false), field, Spot::Value)]
         }
         ManifestError::Workspace(_) => vec![Place::new(keys(&["workspace"]), Spot::Header)],
     }
@@ -178,6 +185,9 @@ fn of_generate_error(error: &GenerateError) -> Vec<Place> {
         }
         GenerateError::SameOutput { step, .. } => {
             vec![Place::below(program(GENERATE, step.as_str(), false), "outputs", Spot::Value)]
+        }
+        GenerateError::NoSuchProgram { step, .. } | GenerateError::ToolNotBuilt { step, .. } => {
+            vec![Place::new(program(GENERATE, step.as_str(), false), Spot::Header)]
         }
     }
 }
