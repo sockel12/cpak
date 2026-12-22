@@ -168,6 +168,14 @@ fn conan_must_be_there_be_known_and_have_a_conanfile() {
         .stderr_has("error: package `app` has [conan], but conan not found")
         .stderr_has("  looked for `conan` in PATH; set CONAN to point to it");
 
+    p.fracht("build")
+        .toolchain(&gcc)
+        .env("CONAN", "/nonexistent")
+        .assert()
+        .failure()
+        .stderr_has("error: package `app` has [conan], but CONAN is set to `/nonexistent`, which does not exist")
+        .stderr_has("  set CONAN to a program that exists, or unset it to use the one in PATH");
+
     let future = p.install_conan(fakecc::conan("3.0.0"));
     isolated(&p, "build", &gcc, &future)
         .assert()

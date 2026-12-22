@@ -24,9 +24,12 @@ use crate::fsx::{self, IoError};
 pub enum ToolError {
     #[error("{}", not_found(.0))]
     NotFound(Tool),
-    #[error("{variable} is set to `{value}`, which does not exist")]
+    #[error(
+        "{variable} is set to `{value}`, which does not exist\n  \
+         set {variable} to a program that exists, or unset it to use the one in PATH"
+    )]
     ChosenToolMissing { variable: &'static str, value: String },
-    #[error("cannot run {}: {source}", program.display())]
+    #[error("{}", tools::cannot_run(program, source))]
     Spawn { program: PathBuf, source: io::Error },
     #[error(
         "{} does not tell its version, so the requirement `{required}` in {} cannot be checked",

@@ -975,22 +975,23 @@ pub fn install_conan(
 ) -> crate::Result<Vec<PathBuf>> {
     let Some(table) = &scope.root_tables.conan else { return Ok(Vec::new()) };
     let root = &scope.dir;
-    let (name, tools) = match (&scope.workspace, scope.members.first()) {
-        (None, Some(package)) => {
-            (package.manifest.package.name.to_string(), &package.manifest.tools)
-        }
+    let (owner, tools) = match (&scope.workspace, scope.members.first()) {
+        (None, Some(package)) => (
+            conan::Owner::Package(package.manifest.package.name.to_string()),
+            &package.manifest.tools,
+        ),
         _ => {
             let top = scope.members.iter().find(|member| member.root == scope.dir);
             let tools = top.map(|top| &top.manifest.tools);
-            ("the workspace".to_owned(), tools.unwrap_or(&NO_TOOLS))
+            (conan::Owner::Workspace(scope.dir.clone()), tools.unwrap_or(&NO_TOOLS))
         }
     };
-    let program = conan::locate(&name, env)?;
+    let program = conan::locate(&owner, env)?;
     if !conan::is_current(root, table, &program)? {
         if offline {
             return Err(Box::new(ConanError::Offline { dir: conan::output_dir(root) }));
         }
-        let conan = conan::require(&name, env, tools)?;
+        let conan = conan::require(&owner, env, tools)?;
         let install = conan::Install::new(&conan, root, table)?;
         let build_dir = root.join(layout::BUILD_DIR);
         fsx::create_dir_all(&build_dir)?;
