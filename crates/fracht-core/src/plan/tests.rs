@@ -1380,3 +1380,154 @@ fn a_cmake_package_built_as_shared_libraries_is_linked_by_them_and_a_shared_one_
     );
     assert!(link.contains(&format!("-Wl,-rpath,{base}/prefix/lib")), "{link}");
 }
+
+use crate::compiler::{
+    self, CodeGeneration, Compile, CompileCommand, Link, LinkKind, RunPaths, SystemLibraries,
+};
+
+/// A family that spells nothing as GCC does, so that a plan made with it
+/// shows which arguments the planner writes itself.
+struct Spelled;
+
+impl CompilerFamily for Spelled {
+    fn standard_flags(&self, standard: compiler::Standard) -> Vec<String> {
+        vec![format!("standard:{standard:?}")]
+    }
+
+    fn object_file(&self, source: &str) -> String {
+        format!("{source}.obj")
+    }
+
+    fn static_library(&self, name: &str) -> String {
+        format!("{name}.lib")
+    }
+
+    fn static_library_name<'f>(&self, file: &'f str) -> Option<&'f str> {
+        file.strip_suffix(".lib")
+    }
+
+    fn shared_library(&self, name: &str, soversion: &Soversion, _: Option<Os>) -> String {
+        format!("{name}-{}.dll", soversion.as_str())
+    }
+
+    fn linker_name(&self, name: &str, _: Option<Os>) -> String {
+        format!("{name}.dll.lib")
+    }
+
+    fn code_generation(&self, code: CodeGeneration) -> Vec<String> {
+        vec![format!("code:{:?}", code.opt_level)]
+    }
+
+    fn defines(&self, defines: &[&str]) -> Vec<String> {
+        defines.iter().map(|define| format!("define:{define}")).collect()
+    }
+
+    fn compile(&self, _: &Toolchain, compile: &Compile<'_>) -> CompileCommand {
+        let mut args = vec![format!("compile:{:?}", compile.language)];
+        args.extend(compile.standard.map(|standard| standard.flag.clone()));
+        args.extend(self.code_generation(compile.code));
+        args.extend(compile.include_dirs.iter().map(|dir| format!("include:{dir:?}")));
+        args.extend(self.defines(compile.defines));
+        args.extend([path_arg(compile.source), path_arg(compile.object)]);
+        let report = compile.object.with_extension("headers");
+        CompileCommand {
+            invocation: Invocation { program: "cl".into(), args },
+            headers: HeaderReport::Depfile(report),
+        }
+    }
+
+    fn archive(&self, _: &Toolchain, output: &Path, objects: &[PathBuf]) -> Invocation {
+        let mut args = vec![format!("out:{}", output.display())];
+        args.extend(objects.iter().map(|object| path_arg(object)));
+        Invocation { program: "lib".into(), args }
+    }
+
+    fn link(&self, _: &Toolchain, link: &Link<'_>) -> Invocation {
+        let mut args = vec![match link.kind {
+            LinkKind::Program { mode } => format!("program:{mode:?}"),
+            LinkKind::SharedLibrary { file_name, .. } => format!("library:{file_name}"),
+        }];
+        args.extend(link.inputs.iter().map(|input| path_arg(input)));
+        args.extend(link.system.names.iter().map(|name| format!("system:{name}")));
+        match link.run_paths {
+            RunPaths::Absolute(dirs) => {
+                args.extend(dirs.iter().map(|dir| format!("run-path:{}", dir.display())))
+            }
+            RunPaths::Bundle { .. } => args.push("bundle".to_owned()),
+        }
+        args.push(format!("out:{}", link.output.display()));
+        Invocation { program: "link".into(), args }
+    }
+
+    fn link_interface(
+        &self,
+        libraries: &[PathBuf],
+        _: &SystemLibraries<'_>,
+        _: &[PathBuf],
+    ) -> Vec<String> {
+        libraries.iter().map(|library| path_arg(library)).collect()
+    }
+}
+
+#[test]
+fn the_planner_leaves_every_argument_and_file_name_to_the_compiler_family() {
+    // app -> geometry (shared) -> core, with tests and a C source
+    let app = Unit {
+        main: Some("src/main.cpp".to_owned()),
+        library_sources: vec!["src/app.cpp".to_owned(), "src/legacy.c".to_owned()],
+        test_sources: vec!["tests/app.cpp".to_owned()],
+        c_std: Some(CStd::gnu(CYear::C99)),
+        dependencies: vec![1],
+        ..native("app")
+    };
+    let geometry = Unit {
+        dependencies: vec![2],
+        system_libs: vec!["m".to_owned(), "pthread".to_owned()],
+        ..shared(native("geometry"), "1.4.2")
+    };
+    let core = Unit {
+        exported: Lists { defines: vec!["CORE".to_owned()], ..Lists::default() },
+        ..native("core")
+    };
+    let units = [app, geometry, core];
+    // What detection asked the family for.
+    let spelled = |flag: &str| Some(StdFlag { flag: flag.to_owned(), complete: true });
+    let toolchain = Toolchain {
+        cxx_std: spelled("standard:c++17"),
+        cxx_std_gnu: spelled("standard:gnu++17"),
+        c_stds: [(CStd::gnu(CYear::C99), spelled("standard:gnu99").unwrap())].into(),
+        ..toolchain()
+    };
+    for kind in [ProfileKind::Dev, ProfileKind::Release] {
+        let input = PlanInput {
+            units: &units,
+            root: 0,
+            test_root: 0,
+            toolchain: &toolchain,
+            cxx_std: Some(CxxStd::Cxx17),
+            cmake: Path::new("/tc/cmake"),
+            profile: &profile(kind),
+            out_dir: Path::new("/work/app/build/dev"),
+            with_tests: true,
+        };
+        let plan = plan_with(&input, None, &Spelled);
+
+        for action in &plan.actions {
+            let flag = action.command.args.iter().find(|arg| arg.starts_with('-'));
+            assert_eq!(flag, None, "{}: {}", action.title(), joined(action));
+        }
+        let outputs: Vec<String> =
+            plan.actions.iter().map(|action| path_arg(&action.output)).collect();
+        for expected in [
+            "/work/app/build/dev/obj/core/src/core.cpp.obj",
+            "/work/app/build/dev/lib/core.lib",
+            "/work/app/build/dev/lib/geometry-1.dll",
+            "/work/app/build/dev/obj/app/src/legacy.c.obj",
+            "/work/app/build/dev/bin/app",
+        ] {
+            assert!(outputs.iter().any(|output| output == expected), "{expected} in {outputs:?}");
+        }
+        let legacy = plan.actions.iter().find(|a| a.subject == "app src/legacy.c").unwrap();
+        assert_eq!(legacy.command.args[..2], ["compile:C", "standard:gnu99"].map(str::to_owned));
+    }
+}
