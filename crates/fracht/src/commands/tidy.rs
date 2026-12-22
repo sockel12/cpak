@@ -34,9 +34,7 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
     let database = {
         let _lock = builds.lock(context)?;
         let database = builds.write_compile_commands()?;
-        for build in &builds.sessions {
-            build.generate(context, &build.plan(true))?;
-        }
+        builds.generate(context)?;
         database
     };
     let mut work = Vec::new();

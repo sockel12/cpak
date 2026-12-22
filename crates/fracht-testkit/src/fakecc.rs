@@ -19,6 +19,14 @@
 //! [`Toolchain::link_elf`], a linked program is an ELF file that needs the
 //! shared libraries named on the link line, as a real linker writes it, and
 //! cannot run; with `-shared` and `-Wl,-soname,<name>` it is a shared library.
+//!
+//! A line `// fakecc meet: <here> <there>` has the compilation create the
+//! file `here` and wait until `there` exists, so two compilations that wait
+//! for each other succeed only if they run at the same time; after
+//! [`MEETING_SECONDS`] it fails. A line `// fakecc alone: <dir>` has it fail
+//! if another compilation with such a line for `dir` runs while it does.
+//! Both paths are relative to the source's directory, and both come before
+//! an `#error` fails the compilation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -57,6 +65,10 @@ const EDITED_FILE: &str = "edit-while-compiling";
 const LINK_ELF_FILE: &str = "link-elf";
 const ARCHIVER: &str = "ar";
 const STDERR: &str = "// fakecc stderr:";
+const MEET: &str = "// fakecc meet:";
+const ALONE: &str = "// fakecc alone:";
+/// How long a compilation of `// fakecc meet:` waits for the other one.
+pub const MEETING_SECONDS: u64 = 30;
 const LINK_ERROR: &str = "// fakecc link error:";
 const GENERATOR_MARK: &str = "// fakecc generator";
 
@@ -644,6 +656,18 @@ fn compile(args: &[String], output: &Path) -> Reply {
             reply.stderr.push_str(&format!("{source}:{line}:2: warning:{message}\n"));
         }
     }
+    let source_dir = Path::new(source).parent().map(Path::to_owned).unwrap_or_default();
+    for line in text.lines() {
+        let line = line.trim_start();
+        let met = match (line.strip_prefix(MEET), line.strip_prefix(ALONE)) {
+            (Some(places), _) => meet(&source_dir, places),
+            (_, Some(dir)) => alone(&source_dir.join(dir.trim())),
+            _ => Ok(()),
+        };
+        if let Err(error) = met {
+            return Reply::failing(format!("{source}: fakecc: {error}\n"));
+        }
+    }
     if reply.failed {
         return reply;
     }
@@ -670,6 +694,51 @@ fn compile(args: &[String], output: &Path) -> Reply {
             .expect("edit the file named to be edited");
     }
     reply
+}
+
+/// Announces this compilation at `here` and waits for the one at `there`.
+fn meet(dir: &Path, places: &str) -> Result<(), String> {
+    let mut places = places.split_whitespace().map(|place| dir.join(place));
+    let (Some(here), Some(there)) = (places.next(), places.next()) else {
+        return Err(format!("{MEET} needs two paths"));
+    };
+    if let Some(parent) = here.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::write(&here, "").map_err(|error| error.to_string())?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(MEETING_SECONDS);
+    while !there.exists() {
+        if std::time::Instant::now() > until {
+            return Err(format!(
+                "nothing compiled at the same time: {} did not appear in {MEETING_SECONDS}s",
+                there.display()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// Fails if another compilation for `dir` runs during a while of this one.
+fn alone(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let mine = dir.join(std::process::id().to_string());
+    fs::write(&mine, "").map_err(|error| error.to_string())?;
+    let others = || -> Vec<String> {
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+        let names = entries.map(|entry| entry.file_name().to_string_lossy().into_owned());
+        let names =
+            names.filter(|name| Some(name.as_str()) != mine.file_name().and_then(|n| n.to_str()));
+        names.collect()
+    };
+    let mut seen = others();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    seen.extend(others());
+    let _ = fs::remove_file(&mine);
+    match seen.is_empty() {
+        true => Ok(()),
+        false => Err(format!("another compilation ran at the same time: {}", seen.join(", "))),
+    }
 }
 
 fn search_dirs(args: &[String]) -> Vec<PathBuf> {

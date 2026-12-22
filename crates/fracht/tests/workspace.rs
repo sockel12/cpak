@@ -1050,3 +1050,176 @@ fn a_member_whose_tests_need_the_member_that_uses_it_is_built_for_that_member_ap
         .failure()
         .stderr_has("error: the dependencies form a cycle[..]");
 }
+
+const PAIR: &str = "[workspace]\nmembers = [\"members/*\"]\n";
+
+/// A workspace of independent members, each a library of one source with
+/// the text that `sources` gives it, by name.
+fn members(sources: &[(&str, &str)]) -> Project {
+    let mut builder = project().file("Fracht.toml", PAIR);
+    for (name, text) in sources {
+        let manifest =
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n");
+        builder = builder
+            .file(&format!("members/{name}/Fracht.toml"), &manifest)
+            .file(&format!("members/{name}/include/{name}/{name}.hpp"), "#pragma once\n")
+            .file(&format!("members/{name}/src/{name}.cpp"), text)
+            .file(&format!("members/{name}/tests/.keep"), "");
+    }
+    builder.build()
+}
+
+/// A source that waits until the one of `other` has started compiling.
+fn meeting(me: &str, other: &str) -> String {
+    format!(
+        "// fakecc meet: ../../../meet/{me} ../../../meet/{other}\nint {me}() {{ return 1; }}\n"
+    )
+}
+
+#[test]
+fn the_members_compile_at_the_same_time() {
+    let p = members(&[("left", &meeting("left", "right")), ("right", &meeting("right", "left"))]);
+    let gcc = gcc(&p);
+    p.fracht("build -j 2").toolchain(&gcc).assert().success();
+    assert_eq!(gcc.compiled_sources(), ["left.cpp", "right.cpp"]);
+
+    p.fracht("clean").assert().success();
+    std::fs::remove_dir_all(p.root().join("meet")).unwrap();
+    p.fracht("build -j 2 -p left -p right").toolchain(&gcc).assert().success();
+}
+
+#[test]
+fn with_one_job_the_members_compile_one_after_the_other() {
+    let alone =
+        |name: &str| format!("// fakecc alone: ../../../alone\nint {name}() {{ return 1; }}\n");
+    let p = members(&[("one", &alone("one")), ("two", &alone("two")), ("three", &alone("three"))]);
+    let gcc = gcc(&p);
+    p.fracht("build -j 1").toolchain(&gcc).assert().success();
+    assert_eq!(gcc.compiled_sources(), ["one.cpp", "three.cpp", "two.cpp"]);
+}
+
+#[test]
+fn a_failing_member_lets_the_step_of_another_member_that_runs_finish() {
+    let failing = format!("{}#error broken\n", meeting("bad", "good"));
+    let p = members(&[("bad", &failing), ("good", &meeting("good", "bad"))]);
+    let gcc = gcc(&p);
+    let failed = p.fracht("build -j 2").toolchain(&gcc).assert().failure();
+    let stderr = failed.stderr();
+    assert!(stderr.contains("   Compiling good src/good.cpp\n"), "{stderr}");
+    assert!(stderr.contains("bad.cpp:3:2: error: broken"), "{stderr}");
+    assert!(
+        stderr.ends_with("error: Compiling bad src/bad.cpp failed (exit status: 1)\n"),
+        "{stderr}"
+    );
+    assert!(p.root().join("build/dev/good/obj/good/src/good.cpp.o").is_file(), "{stderr}");
+}
+
+#[test]
+fn two_failing_members_show_both_errors() {
+    let failing = |me: &str, other: &str| format!("{}#error broken\n", meeting(me, other));
+    let p =
+        members(&[("first", &failing("first", "second")), ("second", &failing("second", "first"))]);
+    let gcc = gcc(&p);
+    let failed = p.fracht("build -j 2").toolchain(&gcc).assert().failure();
+    let stderr = failed.stderr();
+    for name in ["first", "second"] {
+        assert!(stderr.contains(&format!("{name}.cpp:3:2: error: broken")), "{stderr}");
+        assert!(
+            stderr.contains(&format!("Compiling {name} src/{name}.cpp failed (exit status: 1)")),
+            "{stderr}"
+        );
+    }
+}
+
+/// Two programs that use the member `core`.
+fn two_users_of_core() -> Project {
+    let user = |name: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n\
+             [dependencies]\ncore = {{ path = \"../../libs/core\" }}\n"
+        )
+    };
+    let mut builder =
+        project().file("Fracht.toml", "[workspace]\nmembers = [\"apps/*\", \"libs/*\"]\n");
+    for name in ["left", "right"] {
+        builder = builder
+            .file(&format!("apps/{name}/Fracht.toml"), &user(name))
+            .file(
+                &format!("apps/{name}/src/main.cpp"),
+                "#include \"core/core.hpp\"\nint main() { return core(); }\n",
+            )
+            .file(&format!("apps/{name}/include/.keep"), "")
+            .file(&format!("apps/{name}/tests/.keep"), "");
+    }
+    let core = "[package]\nname = \"core\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n";
+    library(builder, "libs/core", "core", core).build()
+}
+
+#[test]
+fn a_member_that_two_members_use_is_built_once_when_they_are_built_together() {
+    let p = two_users_of_core();
+    let gcc = gcc(&p);
+    for command in ["build", "build -p left -p right"] {
+        p.fracht("clean").assert().success();
+        gcc.clear_invocations();
+        let built = p.fracht(command).toolchain(&gcc).assert().success();
+        let stderr = built.stderr();
+        assert_eq!(stderr.matches("Compiling core src/core.cpp").count(), 1, "{command}: {stderr}");
+        assert_eq!(stderr.matches("Archiving libcore.a").count(), 1, "{command}: {stderr}");
+        assert_eq!(gcc.compiled_sources(), ["core.cpp", "main.cpp", "main.cpp"], "{command}");
+        for program in ["left", "right"] {
+            assert!(p.root().join(format!("build/dev/{program}/bin/{program}")).is_file());
+        }
+        assert!(p.root().join("build/dev/core/lib/libcore.a").is_file());
+    }
+
+    let dry = p.fracht("build --dry-run").toolchain(&gcc).assert().success();
+    let lines: Vec<&str> = dry.stdout().lines().collect();
+    let compiles_core = lines.iter().filter(|line| line.contains("src/core.cpp -o ")).count();
+    assert_eq!(compiles_core, 1, "{}", dry.stdout());
+    let mut unique = lines.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), lines.len(), "{}", dry.stdout());
+
+    gcc.clear_invocations();
+    p.fracht("test --no-run").toolchain(&gcc).assert().success();
+    let tested = gcc.compiled_sources();
+    assert_eq!(tested.iter().filter(|source| *source == "core.cpp").count(), 0, "{tested:?}");
+}
+
+#[test]
+fn the_database_lists_each_source_once_with_the_command_that_compiled_it() {
+    let (p, _registry) = shop();
+    let gcc = gcc(&p);
+    p.fracht("build").toolchain(&gcc).assert().success();
+    let written = p.read("build/compile_commands.json");
+    let database: serde_json::Value = serde_json::from_str(&written).unwrap();
+    let entries = database.as_array().unwrap();
+    let mut files: Vec<&str> =
+        entries.iter().map(|entry| entry["file"].as_str().unwrap()).collect();
+    let listed = files.len();
+    files.sort_unstable();
+    files.dedup();
+    assert_eq!(files.len(), listed, "{written}");
+    for (source, member) in [
+        ("app/src/main.cpp", "app"),
+        ("libs/core/src/core.cpp", "core"),
+        ("libs/text/src/text.cpp", "text"),
+    ] {
+        let entry =
+            entries.iter().find(|entry| entry["file"].as_str().unwrap().ends_with(source)).unwrap();
+        let output = entry["output"].as_str().unwrap();
+        assert!(output.contains(&format!("/build/dev/{member}/obj/")), "{written}");
+        let arguments: Vec<String> = entry["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap().to_owned())
+            .collect();
+        let compiled = gcc.compilation_of(source);
+        assert_eq!(arguments[1..], compiled.args[..], "{source}");
+    }
+    p.fracht("compdb").toolchain(&gcc).assert().success();
+    assert_eq!(p.read("build/compile_commands.json"), written);
+}

@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use fracht_core::c_std::CStd;
+use fracht_core::combine::{self, Combined, Part};
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::diagnostic::Place;
 use fracht_core::environment::ToolEnvironment;
@@ -27,7 +28,7 @@ use fracht_core::workspace::RootTables;
 use fracht_core::{brand, cmake, compdb, generate, language, layout, libraries};
 use fracht_ops::conan::{self, ConanError, Environments};
 use fracht_ops::detect::{self, DetectError, Env};
-use fracht_ops::execute::{self, BuildLock, Options, Progress};
+use fracht_ops::execute::{self, BuildLock, Options, Progress, Salt};
 use fracht_ops::generate::{self as generators, ToolSearch};
 use fracht_ops::graph::{self, Graph, GraphError, Loaded, Locking, Need, Origin};
 use fracht_ops::home::Home;
@@ -627,22 +628,135 @@ impl Builds {
         Ok(path)
     }
 
-    /// Builds `plans`, one for each session, under one lock.
+    /// Builds `plans`, one for each session, under one lock, as one graph.
     pub fn build(&self, context: &Context, plans: &[BuildPlan]) -> crate::Result<()> {
         let started = Instant::now();
         let _lock = self.lock(context)?;
         self.write_compile_commands()?;
-        for (build, plan) in self.sessions.iter().zip(plans) {
-            build.build_tools(context, plan)?;
-        }
-        for (build, plan) in self.sessions.iter().zip(plans) {
-            build.execute(context, plan)?;
-        }
+        let builds: Vec<(&BuildSession, &BuildPlan)> = self.sessions.iter().zip(plans).collect();
+        let tools = tool_plans(&builds);
+        execute(context, &with_tools(&tools, &builds))?;
         if let Some(build) = self.sessions.first() {
             build.finished(context, started);
         }
         Ok(())
     }
+
+    /// The actions that building `plans` would run, each once, those of the
+    /// tools included.
+    pub fn actions(&self, plans: &[BuildPlan]) -> crate::Result<Vec<Action>> {
+        let builds: Vec<(&BuildSession, &BuildPlan)> = self.sessions.iter().zip(plans).collect();
+        let tools = tool_plans(&builds);
+        let (combined, _) = combine(&with_tools(&tools, &builds))?;
+        Ok(combined.plan.actions)
+    }
+
+    /// Runs the `[[generate]]` steps of the sessions alone, with the tests,
+    /// under the lock the caller holds, so that clangd and clang-tidy find
+    /// the files they write.
+    pub fn generate(&self, context: &Context) -> crate::Result<()> {
+        let plans: Vec<BuildPlan> = self.sessions.iter().map(|build| build.plan(true)).collect();
+        let alone: Vec<BuildPlan> = plans.iter().map(generate::only_generation).collect();
+        let builds: Vec<(&BuildSession, &BuildPlan)> = self.sessions.iter().zip(&alone).collect();
+        let generating: Vec<(&BuildSession, &BuildPlan)> = self
+            .sessions
+            .iter()
+            .zip(&plans)
+            .zip(&alone)
+            .filter(|(_, alone)| !alone.actions.is_empty())
+            .map(|(build, _)| build)
+            .collect();
+        let tools = tool_plans(&generating);
+        execute(context, &with_tools(&tools, &builds))
+    }
+}
+
+/// The plans of the tools that the steps of `builds` run, for each build
+/// in the order they are built; a tool of the tests only if a plan has tests.
+fn tool_plans<'s>(builds: &[(&'s BuildSession, &BuildPlan)]) -> Vec<(&'s BuildSession, BuildPlan)> {
+    let tools = builds.iter().flat_map(|(build, plan)| build.tool_builds(!plan.tests.is_empty()));
+    tools.map(|tool| (tool, tool.plan(false))).collect()
+}
+
+fn with_tools<'a>(
+    tools: &'a [(&'a BuildSession, BuildPlan)],
+    builds: &[(&'a BuildSession, &'a BuildPlan)],
+) -> Vec<(&'a BuildSession, &'a BuildPlan)> {
+    tools.iter().map(|(tool, plan)| (*tool, plan)).chain(builds.iter().copied()).collect()
+}
+
+/// The actions of `parts` as one graph, each once, with what each part's
+/// actions are made with.
+fn combine(parts: &[(&BuildSession, &BuildPlan)]) -> crate::Result<(Combined, Vec<String>)> {
+    let identities: Vec<String> =
+        parts.iter().map(|(build, _)| build.toolchain.identity()).collect();
+    let joined: Vec<Part<'_>> = parts
+        .iter()
+        .zip(&identities)
+        .map(|((build, plan), identity)| Part {
+            plan,
+            build: identity,
+            generate: &build.tools.fingerprint,
+        })
+        .collect();
+    let combined = combine::combine(&joined)?;
+    Ok((combined, identities))
+}
+
+/// Runs what of `parts`, the plans of builds, is not up to date, as one
+/// graph under the one limit of jobs; the caller holds the lock. What
+/// `[[generate]]` steps no longer write goes first.
+fn execute(context: &Context, parts: &[(&BuildSession, &BuildPlan)]) -> crate::Result<()> {
+    let Some((first, _)) = parts.first() else { return Ok(()) };
+    let (combined, identities) = combine(parts)?;
+    let mut generated_dirs: Vec<PathBuf> =
+        parts.iter().flat_map(|(build, _)| build.generated_dirs()).collect();
+    generated_dirs.sort();
+    generated_dirs.dedup();
+    generators::remove_stale(&combined.plan, &generated_dirs)?;
+    let shell = &context.shell;
+    let salts = combined.part.iter().filter_map(|&part| {
+        let (build, _) = parts.get(part)?;
+        Some(Salt { build: identities.get(part)?, tools: &build.tools })
+    });
+    let options = Options { jobs: first.jobs, salts: salts.collect() };
+    let actions = &combined.plan.actions;
+    let progress = Watching { shell, actions, cmake_builds: Mutex::new(Vec::new()) };
+    let executed = execute::execute(&combined.plan, &options, &progress);
+    if let Err(error) = &executed {
+        for failure in error.failures() {
+            let Some(action) = actions.get(failure.action) else { continue };
+            shell.step_output(action, &failure.output);
+            // A generator is the package's choice: what ran is not as plain as a compiler's call.
+            if let Step::Generate { .. } = action.step {
+                shell.note(format!(
+                    "{} ran `{}` in {}",
+                    action.title(),
+                    shell::display(&failure.command),
+                    failure.command.cwd.display()
+                ));
+            }
+        }
+    }
+    // Also after a failure, which a library nothing links can be the cause of.
+    let cmake_builds = progress.cmake_builds.into_inner().unwrap_or_else(PoisonError::into_inner);
+    for index in cmake_builds {
+        let Some(action) = actions.get(index) else { continue };
+        let Step::CMakeBuild { prefix, libs, shared } = &action.step else { continue };
+        let build = combined.part.get(index).and_then(|&part| parts.get(part));
+        let os = build.and_then(|(build, _)| build.toolchain.target.target().os);
+        let package = &action.subject;
+        let installed = fsx::files_below(&prefix.join("lib"))?;
+        if *shared && let Some(error) = static_instead(package, &installed, libs, os) {
+            return Err(error.into());
+        }
+        let unnamed = cmake::unnamed_libraries(&installed, libs);
+        if !unnamed.is_empty() {
+            shell.warn(unnamed_libraries(package, &unnamed, libs));
+        }
+    }
+    executed?;
+    Ok(())
 }
 
 /// The toolchain for each C++ standard a graph's root names, found once
@@ -968,14 +1082,6 @@ impl BuildSession {
         needed.map(|tool| &tool.session)
     }
 
-    /// Builds the tools that the steps of `plan` run; the caller holds the lock.
-    pub fn build_tools(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
-        for tool in self.tool_builds(!plan.tests.is_empty()) {
-            tool.execute(context, &tool.plan(false))?;
-        }
-        Ok(())
-    }
-
     pub fn root(&self) -> &Package {
         self.graph.root()
     }
@@ -1071,20 +1177,6 @@ impl BuildSession {
         dirs
     }
 
-    /// Runs the `[[generate]]` steps alone, under the lock the caller holds,
-    /// so that clangd and clang-tidy find the files they write.
-    pub fn generate(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
-        let alone = generate::only_generation(plan);
-        if !alone.actions.is_empty() {
-            self.build_tools(context, plan)?;
-        }
-        if alone.actions.is_empty() {
-            generators::remove_stale(plan, &self.generated_dirs())?;
-            return Ok(());
-        }
-        self.execute(context, &alone)
-    }
-
     /// Says that the build of the profile is done, after `started`.
     pub fn finished(&self, context: &Context, started: Instant) {
         let seconds = started.elapsed().as_secs_f64();
@@ -1094,47 +1186,17 @@ impl BuildSession {
         context.shell.status("Finished", format!("{profile} profile{target} in {seconds:.2}s"));
     }
 
-    /// Runs what of `plan` is not up to date; the caller holds the lock.
-    /// What `[[generate]]` steps no longer write goes first.
+    /// Builds `plan` with the tools its steps run; the caller holds the lock.
+    pub fn build(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
+        let builds = [(self, plan)];
+        let tools = tool_plans(&builds);
+        execute(context, &with_tools(&tools, &builds))
+    }
+
+    /// Runs what of `plan` is not up to date, without the tools; the caller
+    /// holds the lock.
     pub fn execute(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
-        generators::remove_stale(plan, &self.generated_dirs())?;
-        let shell = &context.shell;
-        let identity = self.toolchain.identity();
-        let options = Options { jobs: self.jobs, salt: &identity, tools: &self.tools };
-        let progress = Watching { shell, cmake_builds: Mutex::new(Vec::new()) };
-        let executed = execute::execute(plan, &options, &progress);
-        if let Err(error) = &executed {
-            for failure in error.failures() {
-                let Some(action) = plan.actions.get(failure.action) else { continue };
-                shell.step_output(action, &failure.output);
-                // A generator is the package's choice: what ran is not as plain as a compiler's call.
-                if let Step::Generate { .. } = action.step {
-                    shell.note(format!(
-                        "{} ran `{}` in {}",
-                        action.title(),
-                        shell::display(&failure.command),
-                        failure.command.cwd.display()
-                    ));
-                }
-            }
-        }
-        // Also after a failure, which a library nothing links can be the cause of.
-        let cmake_builds =
-            progress.cmake_builds.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let os = self.toolchain.target.target().os;
-        for (package, step) in cmake_builds {
-            let Step::CMakeBuild { prefix, libs, shared } = step else { continue };
-            let installed = fsx::files_below(&prefix.join("lib"))?;
-            if shared && let Some(error) = static_instead(&package, &installed, &libs, os) {
-                return Err(error.into());
-            }
-            let unnamed = cmake::unnamed_libraries(&installed, &libs);
-            if !unnamed.is_empty() {
-                shell.warn(unnamed_libraries(&package, &unnamed, &libs));
-            }
-        }
-        executed?;
-        Ok(())
+        execute(context, &[(self, plan)])
     }
 }
 
@@ -1209,15 +1271,19 @@ fn add_c_standards(
 /// Passes the progress on to the shell and notes which CMake builds ran.
 struct Watching<'a> {
     shell: &'a Shell,
-    /// The package and the step of each.
-    cmake_builds: Mutex<Vec<(String, Step)>>,
+    /// The actions of the plan that runs.
+    actions: &'a [Action],
+    /// Their places.
+    cmake_builds: Mutex<Vec<usize>>,
 }
 
 impl Progress for Watching<'_> {
     fn started(&self, action: &Action) {
-        if let Step::CMakeBuild { .. } = &action.step {
+        if let Step::CMakeBuild { .. } = &action.step
+            && let Some(index) = self.actions.iter().position(|known| std::ptr::eq(known, action))
+        {
             let mut builds = self.cmake_builds.lock().unwrap_or_else(PoisonError::into_inner);
-            builds.push((action.subject.clone(), action.step.clone()));
+            builds.push(index);
         }
         self.shell.started(action);
     }

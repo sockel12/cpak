@@ -86,7 +86,7 @@ Every step records a fingerprint: a hash of the command line and the compiler, a
 
 A package that CMake builds is built again when any of its files outside `build/` changes, or when a file is added or removed. CMake then decides itself what to do. The packages that use it are linked again, but their sources are compiled again only if a header they include changed: the compiler reports the installed headers each source reads.
 
-Steps run in parallel, `-j N` at a time. Warnings of a successful compile are printed under the step. When a step fails, fracht prints its output and the list of failed steps.
+Steps run in parallel, `-j N` at a time. In a [workspace](#in-a-workspace), the steps of all members that a command builds, and of the [build-dependencies]({{< relref "reference/manifest.md#build-dependencies" >}}) their `[[generate]]` steps run, share those jobs, so the status lines of members can alternate. A step that several members need runs once. Warnings of a successful compile are printed under the step. When a step fails, fracht starts no other step, lets those that already run finish, and prints the output of each step that failed and the list of them, whichever members they belong to.
 
 The fingerprint also keeps what the step printed, and lives as long as the step's output is valid: a step that runs again replaces it, and `fracht clean` removes it. A step that is up to date prints it again after the steps that ran, under a `Fresh` line, in the order of the build plan, so a warning stays in sight on every build until the source that causes it changes:
 
