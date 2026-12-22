@@ -105,7 +105,7 @@ fn members_that_run_one_tool_member_build_it_once_before_their_steps() {
         let generating = stderr.find(&format!("Generating {member} schema")).unwrap();
         assert!(linked < generating, "{stderr}");
         let header =
-            p.read(&format!("build/dev/{member}/generated/{member}/schema/schemas/greeting.hpp"));
+            p.read(format!("build/dev/{member}/generated/{member}/schema/schemas/greeting.hpp"));
         assert!(header.contains("#define GREETING 1"), "{header}");
     }
     assert_eq!(schemac(&p, "build/dev/schemac/bin").calls().len(), 2);
