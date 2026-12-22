@@ -840,6 +840,13 @@ fn an_install_that_cannot_be_recorded_in_the_home_fails_and_sources_nothing() {
     let proofs = p.home().join(".fracht/conan");
     std::fs::create_dir_all(&proofs).unwrap();
     std::fs::set_permissions(&proofs, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(proofs.join("probe"), "").is_ok() {
+        println!(
+            "SKIPPED an_install_that_cannot_be_recorded_in_the_home_fails_and_sources_nothing: \
+             the permissions do not hold, as for root"
+        );
+        return;
+    }
     let built = isolated(&p, "build", &gcc, &conan).assert();
     std::fs::set_permissions(&proofs, std::fs::Permissions::from_mode(0o700)).unwrap();
     built.failure().stderr_has(&format!(
