@@ -22,7 +22,7 @@ A manifest that cannot be read, or files that the [layout rules]({{< relref "gui
 ```json
 {
   "format": 1,
-  "fracht": "0.6.0",
+  "fracht": "0.6.1",
   "package": {
     "name": "hello",
     "version": "0.1.0",
@@ -65,7 +65,7 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | Key | Value |
 |---|---|
 | `format` | The version of this format, a number. |
-| `fracht` | The version of fracht, such as `0.6.0`. |
+| `fracht` | The version of fracht, such as `0.6.1`. |
 | `package.name` | The package's name. |
 | `package.version` | The package's version. |
 | `package.directory` | The directory of `Fracht.toml`. |
