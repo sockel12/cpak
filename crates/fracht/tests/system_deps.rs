@@ -263,3 +263,29 @@ fn doctor_and_metadata_show_what_was_found() {
     assert_eq!(listed[1]["found"]["file"], format!("{sys}/pc/zlib.pc"));
     assert_eq!(listed[1]["pkg-config"], serde_json::json!(["zlib"]));
 }
+
+#[test]
+fn a_pc_file_that_expands_without_end_or_is_too_large_is_refused_at_once() {
+    let p = app("[system-dependencies]\nbomb = \"*\"\n");
+    let mut doubling = "v0=xxxxxxxx\n".to_owned();
+    for n in 1..26 {
+        doubling.push_str(&format!("v{n}=${{v{}}}${{v{}}}\n", n - 1, n - 1));
+    }
+    doubling.push_str("Name: bomb\nVersion: 1\nCflags: ${v25}\n");
+    p.write("../sys/pc/bomb.pc", &doubling);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let started = std::time::Instant::now();
+    isolated(&p, "build").toolchain(&gcc).assert().failure().stderr_has(&format!(
+        "error: {}/pc/bomb.pc, line 15: variable `v14` would be longer than 64 KiB once its \
+         variables are expanded, the most fracht accepts; correct the file",
+        sys(&p)
+    ));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+
+    p.write("../sys/pc/bomb.pc", &format!("Name: bomb\n{}", "# padding\n".repeat(30_000)));
+    isolated(&p, "build").toolchain(&gcc).assert().failure().stderr_has(&format!(
+        "error: cannot read {}/pc/bomb.pc: it is larger than 256 KiB, the most fracht reads of a \
+         .pc file; check that it is the file meant, and make it smaller",
+        sys(&p)
+    ));
+}
