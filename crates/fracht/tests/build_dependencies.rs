@@ -85,6 +85,41 @@ fn a_member_of_the_workspace_is_built_first_and_runs_in_the_step() {
 }
 
 #[test]
+fn members_that_run_one_tool_member_build_it_once_before_their_steps() {
+    let builder =
+        project().file("Fracht.toml", "[workspace]\nmembers = [\"apps/*\", \"tools/schemac\"]\n");
+    let tables = format!(
+        "[build-dependencies]\nschemac = {{ path = \"../../tools/schemac\" }}\n\n{SCHEMA_STEP}"
+    );
+    let builder = app(builder, "apps/one", &tables);
+    let builder =
+        app(builder, "apps/two", &tables).file("apps/two/Fracht.toml", &manifest("two", &tables));
+    let p = tool(builder, "tools/schemac", "schemac", "").build();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let built = p.fracht("build -j 4").toolchain(&gcc).assert().success();
+    let stderr = built.stderr();
+    assert_eq!(stderr.matches("Compiling schemac src/main.cpp").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("Linking schemac").count(), 1, "{stderr}");
+    let linked = stderr.find("Linking schemac").unwrap();
+    for member in ["app", "two"] {
+        let generating = stderr.find(&format!("Generating {member} schema")).unwrap();
+        assert!(linked < generating, "{stderr}");
+        let header =
+            p.read(&format!("build/dev/{member}/generated/{member}/schema/schemas/greeting.hpp"));
+        assert!(header.contains("#define GREETING 1"), "{header}");
+    }
+    assert_eq!(schemac(&p, "build/dev/schemac/bin").calls().len(), 2);
+
+    p.fracht("build")
+        .toolchain(&gcc)
+        .assert()
+        .success()
+        .stderr_lacks("Generating")
+        .stderr_lacks("Compiling")
+        .stderr_lacks("Linking");
+}
+
+#[test]
 fn a_tool_built_again_to_the_same_program_runs_no_step_again() {
     let p = workspace();
     let gcc = p.install(fakecc::gcc("13.2.0"));
