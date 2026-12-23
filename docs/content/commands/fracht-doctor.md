@@ -15,7 +15,13 @@ fracht doctor [OPTIONS]
 
 `fracht doctor` shows the compiler, the tools and, inside a package, the package, with what is wrong and hints. It exits with 1 if something keeps fracht from working: no compiler, an unsupported `cxx-std` or `c-std`, an unreadable manifest, a tool that does not satisfy a `[tools]` requirement, a system dependency that is missing or does not fit, a tool of a `[[generate]]` step that is not found, or a `[conan]` table that cannot be installed, such as one without Conan. A tool that is only missing is not a problem.
 
-The compiler part names the compiler's target, such as `x86_64-pc-linux-gnu`, and in the line `cfg` the facts that the conditions of [`[target.'cfg(…)']` tables]({{< relref "reference/manifest.md#target" >}}) are evaluated against, such as `os = "linux", arch = "x86_64", compiler = "gcc", unix`. A target fracht does not recognize gets a hint. The line `standards` shows the C++ standards of the C++ compiler, and below them the C standards of the C compiler.
+The compiler part names the compiler's target, such as `x86_64-pc-linux-gnu`, and in the line `cfg` the facts that the conditions of [`[target.'cfg(…)']` tables]({{< relref "reference/manifest.md#target" >}}) are evaluated against, such as `os = "linux", arch = "x86_64", compiler = "gcc", unix`. A target fracht does not recognize gets a hint. The line `standards` shows the C++ standards of the C++ compiler, and below them the C standards of the C compiler. For a target of macOS, two more lines show `install_name_tool` and `codesign`, which [`fracht bundle`]({{< relref "commands/fracht-bundle.md#macos" >}}) needs to change the libraries of a bundle, next to the compiler or in `PATH`; one that is missing is not a problem:
+
+```text
+  ar                 /usr/bin/ar
+  install_name_tool  /usr/bin/install_name_tool
+  codesign           /usr/bin/codesign
+```
 
 If variables are set that a compiler, linker, CMake or make would read to decide how to build, such as `CFLAGS` or `CPATH`, a part `Environment` names them, without their values, because fracht does not pass them to a build (see [Passed to a build]({{< relref "reference/environment-variables.md#passed-to-a-build" >}})). They are not a problem. Without such variables the part is left out.
 

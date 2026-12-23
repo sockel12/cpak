@@ -9,7 +9,8 @@ use fracht_core::c_std::{CStd, CYear};
 use fracht_core::compiler::{self, CompilerFamily, Language, Standard, gnu};
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::environment;
-use fracht_core::target::{Mismatch, TargetName, Triple};
+use fracht_core::macho;
+use fracht_core::target::{Mismatch, Os, TargetName, Triple};
 use fracht_core::toolchain::{
     self, CompilerId, Driver, DriverNotFound, StdFlag, Toolchain, Vendor,
 };
@@ -606,6 +607,19 @@ fn own_archivers(driver: &Path, vendor: Vendor) -> Vec<String> {
     };
     names.dedup();
     names
+}
+
+/// The tools that `fracht bundle` changes the files of a bundle for the
+/// target with, each next to the compiler or else in PATH, as the
+/// archiver is; none for a target that needs none.
+pub fn bundle_tools(env: &Env, toolchain: &Toolchain) -> Vec<(&'static str, Option<PathBuf>)> {
+    if toolchain.target.target().os != Some(Os::Macos) {
+        return Vec::new();
+    }
+    macho::TOOLS
+        .into_iter()
+        .map(|name| (name, sibling_or_on_path(env, &toolchain.cxx.program, name)))
+        .collect()
 }
 
 fn sibling_or_on_path(env: &Env, cxx: &Path, name: &str) -> Option<PathBuf> {

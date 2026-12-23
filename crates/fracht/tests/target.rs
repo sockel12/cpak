@@ -194,7 +194,14 @@ fn doctor_shows_what_conditions_are_evaluated_against() {
         .toolchain(&mac)
         .assert()
         .success()
-        .stdout_has("  cfg        os = \"macos\", arch = \"aarch64\", compiler = \"clang\", unix");
+        .stdout_has(
+            "  cfg                os = \"macos\", arch = \"aarch64\", compiler = \"clang\", unix",
+        )
+        .stdout_has(&format!(
+            "  install_name_tool  {}",
+            mac.dir().join("install_name_tool").display()
+        ))
+        .stdout_has(&format!("  codesign           {}", mac.dir().join("codesign").display()));
 
     let riscv = p.install(fakecc::gcc("13.2.0").target("riscv64-unknown-elf"));
     p.fracht("doctor")

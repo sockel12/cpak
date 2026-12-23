@@ -906,6 +906,111 @@ fn a_bundle_starts_elsewhere_without_the_libraries_it_was_built_with() {
     assert_eq!(std::fs::read_to_string(moved.join("share/app/greeting.txt")).unwrap(), "hello\n");
 }
 
+/// As Homebrew installs libraries: `A` loads `B` by its absolute install
+/// name, and `B` is a universal file for Apple silicon and Intel. A plugin
+/// that the program opens loads `C`, which nothing else loads. The bundle
+/// starts once it is moved and all of them are gone, with the environment
+/// cleared, directly and through its start script and a link to it.
+#[test]
+fn a_bundle_for_macos_starts_elsewhere_without_the_libraries_it_was_built_with() {
+    if !machine::macos() || !machine::env() {
+        return;
+    }
+    let Some(cxx) = machine::cxx() else { return };
+    let p = project()
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
+             [system-dependencies]\na = \"1\"\n\n\
+             [run.env]\nAPP_PLUGIN = \"${package-dir}/plugins/plugin.so\"\n\n\
+             [[bundle.copy]]\nfrom = \"plugins\"\nto = \"plugins\"\n\n\
+             [bundle.env]\nAPP_PLUGIN = \"${bundle-dir}/plugins/plugin.so\"\n",
+        )
+        .file(
+            "src/main.cpp",
+            "#include <a.h>\n#include <cstdio>\n#include <cstdlib>\n#include <dlfcn.h>\n\
+             int main() { std::printf(\"%s\\n\", a());\n\
+             const char *path = std::getenv(\"APP_PLUGIN\");\n\
+             if (!path) { std::printf(\"no plugin\\n\"); return 0; }\n\
+             void *plugin = dlopen(path, RTLD_NOW);\n\
+             if (!plugin) { std::printf(\"%s\\n\", dlerror()); return 1; }\n\
+             typedef const char *(*text_of)();\n\
+             std::printf(\"%s\\n\", reinterpret_cast<text_of>(dlsym(plugin, \"plugin_text\"))()); }\n",
+        )
+        .file("tests/app_test.cpp", "int main() {}\n")
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("../sys/a/include/a.h", "#pragma once\nconst char *a();\n")
+        .file("../sys/a/a.cpp", "#include \"a.h\"\n#include <string>\nconst char *b();\n\
+             const char *a() { static std::string text = std::string(\"from a, \") + b(); return text.c_str(); }\n")
+        .file("../sys/b/b.cpp", "const char *b() { return \"from b\"; }\n")
+        .file("../sys/c/c.cpp", "const char *c() { return \"from c\"; }\n")
+        .file("../sys/plugin/plugin.cpp", "const char *c();\n\
+             extern \"C\" const char *plugin_text() { return c(); }\n")
+        .build();
+    let sys = p.root().with_file_name("sys");
+    let compile = |dir: &str, args: String| {
+        p.command(&cxx).dir(sys.join(dir)).args(&args).assert().success();
+    };
+    let b = sys.join("b").display().to_string();
+    compile(
+        "b",
+        format!(
+            "-arch arm64 -arch x86_64 -dynamiclib -install_name {b}/libB.1.dylib -o libB.1.dylib b.cpp"
+        ),
+    );
+    std::os::unix::fs::symlink("libB.1.dylib", sys.join("b/libB.dylib")).unwrap();
+    let a = sys.join("a").display().to_string();
+    compile(
+        "a",
+        format!(
+            "-dynamiclib -install_name {a}/libA.dylib -Iinclude -o libA.dylib a.cpp -L../b -lB"
+        ),
+    );
+    let c = sys.join("c").display().to_string();
+    compile("c", format!("-dynamiclib -install_name {c}/libC.dylib -o libC.dylib c.cpp"));
+    std::fs::create_dir_all(p.root().join("plugins")).unwrap();
+    let plugin = p.root().join("plugins/plugin.so").display().to_string();
+    compile("plugin", format!("-bundle -o {plugin} plugin.cpp -L../c -lC"));
+    p.write(
+        "../sys/pkgconfig/a.pc",
+        &format!("prefix={a}\nName: a\nVersion: 1.0\nCflags: -I${{prefix}}/include\nLibs: -L${{prefix}} -lA\n"),
+    );
+    let run = |command: &str| {
+        p.fracht(command).env("PKG_CONFIG_PATH", sys.join("pkgconfig")).env("PKG_CONFIG_LIBDIR", "")
+    };
+    run("run").assert().success().stdout_has("from a, from b\nfrom c");
+    run("bundle")
+        .assert()
+        .success()
+        .stderr_has("Bundled build/dev/bundle: 1 program, 3 shared libraries, 1 copied file, 1 start script")
+        .stderr_has("note: the bundle leaves these libraries to the machine it runs on: libSystem.B.dylib, libc++.1.dylib\n");
+
+    let moved = p.root().with_file_name("moved");
+    std::fs::rename(p.root().join("build/dev/bundle"), &moved).unwrap();
+    std::fs::remove_dir_all(&sys).unwrap();
+    std::fs::remove_dir_all(p.root().join("build")).unwrap();
+    std::fs::remove_dir_all(p.root().join("plugins")).unwrap();
+    let moved = std::fs::canonicalize(&moved).unwrap();
+    std::os::unix::fs::symlink(moved.join("app"), p.root().with_file_name("app-link")).unwrap();
+    let start = |program: &std::path::Path| {
+        p.command("/usr/bin/env").arg("-i").arg(program).assert().success()
+    };
+    start(&moved.join("bin/app")).stdout_has("from a, from b\nno plugin");
+    start(&moved.join("app")).stdout_has("from a, from b\nfrom c");
+    start(&p.root().with_file_name("app-link")).stdout_has("from a, from b\nfrom c");
+    let lipo = p
+        .command("/usr/bin/lipo")
+        .arg("-archs")
+        .arg(moved.join("lib/libB.1.dylib"))
+        .assert()
+        .success();
+    assert!(
+        lipo.stdout().contains("x86_64") && lipo.stdout().contains("arm64"),
+        "{}",
+        lipo.stdout()
+    );
+}
+
 /// `app` uses `geometry` and `counter`; `geometry` uses `counter` too.
 /// Both are shared libraries, so the counter that both bump exists once.
 fn app_with_shared_packages() -> fracht_testkit::Project {
@@ -982,7 +1087,7 @@ fn programs_and_tests_load_shared_packages_that_need_each_other_and_share_their_
 /// moved and the build directory is gone, with the environment cleared.
 #[test]
 fn a_bundle_carries_the_shared_packages_of_its_program() {
-    if !machine::linux() || !machine::env() || machine::cxx().is_none() {
+    if !machine::bundles_libraries() || !machine::env() || machine::cxx().is_none() {
         return;
     }
     let p = app_with_shared_packages();
@@ -993,8 +1098,13 @@ fn a_bundle_carries_the_shared_packages_of_its_program() {
     let moved = p.root().with_file_name("moved");
     std::fs::rename(p.root().join("build/dev/bundle"), &moved).unwrap();
     std::fs::remove_dir_all(p.root().join("build")).unwrap();
-    assert!(moved.join("lib/libgeometry.so.1").is_file());
-    assert!(moved.join("lib/libcounter.so.0.2").is_file());
+    let (geometry, counter) = if cfg!(target_os = "macos") {
+        ("libgeometry.1.dylib", "libcounter.0.2.dylib")
+    } else {
+        ("libgeometry.so.1", "libcounter.so.0.2")
+    };
+    assert!(moved.join("lib").join(geometry).is_file());
+    assert!(moved.join("lib").join(counter).is_file());
     p.command("/usr/bin/env")
         .arg("-i")
         .arg(std::fs::canonicalize(&moved).unwrap().join("bin/app"))
@@ -1078,7 +1188,7 @@ fn a_shared_package_runs_and_tests_itself_and_its_static_dependency_is_inside_it
 
 #[test]
 fn the_bundle_of_a_shared_package_holds_its_program_and_its_library() {
-    if !machine::linux() || !machine::env() || machine::cxx().is_none() {
+    if !machine::bundles_libraries() || !machine::env() || machine::cxx().is_none() {
         return;
     }
     let p = shared_core();
@@ -1089,7 +1199,8 @@ fn the_bundle_of_a_shared_package_holds_its_program_and_its_library() {
     let moved = p.root().with_file_name("moved");
     std::fs::rename(p.root().join("build/dev/bundle"), &moved).unwrap();
     std::fs::remove_dir_all(p.root().join("build")).unwrap();
-    assert!(moved.join("lib/libcore.so.1").is_file());
+    let core = if cfg!(target_os = "macos") { "libcore.1.dylib" } else { "libcore.so.1" };
+    assert!(moved.join("lib").join(core).is_file());
     p.command("/usr/bin/env")
         .arg("-i")
         .arg(std::fs::canonicalize(&moved).unwrap().join("bin/core"))
@@ -1159,7 +1270,7 @@ fn a_workspace_top_makes_a_member_shared_for_the_others() {
     assert_eq!(libraries, [&format!("dev/core/lib/{file}")], "{built:#?}");
     p.fracht("run -p app").assert().success().stdout_has("counted 2");
 
-    if !machine::linux() || !machine::env() {
+    if !machine::bundles_libraries() || !machine::env() {
         return;
     }
     p.fracht("bundle -p app")
@@ -1169,7 +1280,8 @@ fn a_workspace_top_makes_a_member_shared_for_the_others() {
     let moved = p.root().with_file_name("moved");
     std::fs::rename(p.root().join("build/dev/app/bundle"), &moved).unwrap();
     std::fs::remove_dir_all(p.root().join("build")).unwrap();
-    assert!(moved.join("lib/libcore.so.1").is_file());
+    let core = if cfg!(target_os = "macos") { "libcore.1.dylib" } else { "libcore.so.1" };
+    assert!(moved.join("lib").join(core).is_file());
     p.command("/usr/bin/env")
         .arg("-i")
         .arg(std::fs::canonicalize(&moved).unwrap().join("bin/app"))

@@ -7,10 +7,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use fracht_core::bundle::{self, BundlePath, CopySource};
-use fracht_core::elf::{self, Dynamic, ElfError, Files};
+use fracht_core::bundle::{self, BundlePath, CopySource, Files};
+use fracht_core::elf::{self, Dynamic, ElfError};
+use fracht_core::macho::{self, Edit, MachO, MachOError, WalkError};
+use fracht_core::plan::CommandSpec;
 
 use crate::fsx::{self, IoError, error};
+use crate::tools;
 
 /// Symbolic links followed one after another before fracht gives up, as the
 /// system does.
@@ -22,13 +25,41 @@ pub enum BundleError {
     Io(#[from] IoError),
     #[error("cannot bundle {}: {source}", path.display())]
     Unreadable { path: PathBuf, source: ElfError },
+    #[error("cannot bundle {}: {source}", path.display())]
+    UnreadableMachO { path: PathBuf, source: MachOError },
     #[error(
-        "cannot bundle {}: it is no ELF file, and fracht bundles shared libraries for Linux only so far\n  \
-         it is linked with shared libraries from {dirs}; on this system a bundle can hold only \
+        "cannot bundle {}: it is no ELF file, and fracht bundles shared libraries of ELF files, \
+         for Linux, and of Mach-O files, for macOS, only\n  \
+         it is linked with shared libraries from {dirs}; for this target a bundle can hold only \
          programs that load no shared library but the system's",
         program.display()
     )]
-    LinuxOnly { program: PathBuf, dirs: String },
+    UnknownFormat { program: PathBuf, dirs: String },
+    #[error(
+        "cannot bundle {}: it is no Mach-O file with code for {arch}, the processor the compiler \
+         builds for\n  fracht bundles programs for macOS as Mach-O files; check that the compiler \
+         builds for macOS on this processor",
+        program.display()
+    )]
+    NoCode { program: PathBuf, arch: String },
+    #[error("cannot bundle: {0}")]
+    Walk(#[from] WalkError),
+    #[error(
+        "cannot bundle for macOS: {tool} is neither next to the compiler {} nor in PATH\n  \
+         fracht changes the libraries in the bundle with install_name_tool and signs them with \
+         codesign; both come with the Xcode command line tools: xcode-select --install",
+        compiler.display()
+    )]
+    ToolMissing { tool: &'static str, compiler: PathBuf },
+    #[error(
+        "cannot change {} in the bundle: {} failed ({status})\n  {}{advice}",
+        file.display(),
+        program.display(),
+        stderr.trim().replace('\n', "\n  ")
+    )]
+    ChangeFailed { file: PathBuf, program: PathBuf, status: String, stderr: String, advice: String },
+    #[error(transparent)]
+    Tool(#[from] tools::ToolError),
     #[error(
         "[[bundle.copy]] of package `{package}` copies from `{from}`, but no program that fracht \
          starts gets `{name}`\n  \
@@ -112,6 +143,82 @@ pub fn dynamic(path: &Path) -> Result<Option<Dynamic>, BundleError> {
         Ok(dynamic) => Ok(Some(dynamic)),
         Err(ElfError::NotElf) => Ok(None),
         Err(source) => Err(BundleError::Unreadable { path: path.to_owned(), source }),
+    }
+}
+
+/// The Mach-O file at `path`, or `None` if it is none.
+pub fn mach_o(path: &Path) -> Result<Option<MachO>, BundleError> {
+    let bytes = fsx::read(path)?;
+    match macho::read(&bytes) {
+        Ok(file) => Ok(Some(file)),
+        Err(MachOError::NotMachO) => Ok(None),
+        Err(source) => Err(BundleError::UnreadableMachO { path: path.to_owned(), source }),
+    }
+}
+
+/// The tools that change the copies in a bundle for macOS.
+#[derive(Clone, Debug)]
+pub struct MacTools {
+    install_name_tool: PathBuf,
+    codesign: PathBuf,
+}
+
+impl MacTools {
+    /// From what [`crate::detect::bundle_tools`] found next to `compiler`.
+    pub fn new(
+        found: &[(&'static str, Option<PathBuf>)],
+        compiler: &Path,
+    ) -> Result<Self, BundleError> {
+        let tool = |name: &'static str| {
+            let path =
+                found.iter().find(|(tool, _)| *tool == name).and_then(|(_, path)| path.clone());
+            path.ok_or_else(|| BundleError::ToolMissing {
+                tool: name,
+                compiler: compiler.to_owned(),
+            })
+        };
+        Ok(Self {
+            install_name_tool: tool(macho::INSTALL_NAME_TOOL)?,
+            codesign: tool(macho::CODESIGN)?,
+        })
+    }
+
+    /// Changes `file` as `edits` say and signs it anew, showing each command to `show` first.
+    pub fn change(
+        &self,
+        file: &Path,
+        edits: &[Edit],
+        show: &dyn Fn(&CommandSpec),
+    ) -> Result<(), BundleError> {
+        let cwd = file.parent().map(Path::to_owned).unwrap_or_default();
+        for invocation in [
+            macho::install_name_tool(&self.install_name_tool, file, edits),
+            macho::codesign(&self.codesign, file),
+        ] {
+            let command = CommandSpec {
+                program: invocation.program,
+                args: invocation.args,
+                cwd: cwd.clone(),
+            };
+            show(&command);
+            let outcome = tools::run(&command)?;
+            if !outcome.success {
+                let advice = if outcome.stderr.contains("do not fit") {
+                    "\n  the file has no room for the names that load its libraries from the \
+                     bundle; link it with -Wl,-headerpad_max_install_names"
+                } else {
+                    ""
+                };
+                return Err(BundleError::ChangeFailed {
+                    file: file.to_owned(),
+                    program: command.program,
+                    status: outcome.status,
+                    stderr: outcome.stderr,
+                    advice: advice.to_owned(),
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -218,8 +325,9 @@ impl Contents {
     }
 
     /// Adds the file or directory of `request`, a directory with
-    /// everything below it in sorted order. Returns the files it added.
-    pub fn copy(&mut self, request: &CopyRequest) -> Result<Vec<PathBuf>, BundleError> {
+    /// everything below it in sorted order. Returns the files it added,
+    /// each with its place in the bundle.
+    pub fn copy(&mut self, request: &CopyRequest) -> Result<Vec<(String, PathBuf)>, BundleError> {
         let mut found = Vec::new();
         let missing = || BundleError::Missing {
             package: request.package.clone(),
@@ -244,8 +352,8 @@ impl Contents {
                 from: request.from.clone(),
                 path: path.clone(),
             };
-            self.add(place, Content::File { path: path.clone(), executable }, owner)?;
-            added.push(path);
+            self.add(place.clone(), Content::File { path: path.clone(), executable }, owner)?;
+            added.push((place, path));
         }
         Ok(added)
     }

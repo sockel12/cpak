@@ -32,4 +32,4 @@ jobs:
       - run: cargo xtask ci
         env:
           # What the runner has, so that the tests that need it cannot skip; see the testing page.
-          FRACHT_TEST_REQUIRE: cmake,cxx,env,git,sh
+          FRACHT_TEST_REQUIRE: cmake,cxx,env,git,macos,sh
