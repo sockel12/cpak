@@ -39,9 +39,19 @@ fn isolated(p: &Project, command: &str, gcc: &Toolchain, conan: &Conan) -> Cmd {
 
 #[test]
 fn each_major_version_gets_its_command_line_and_its_files_are_used() {
-    for (version, output_option, generators) in [
-        (CONAN_1, "-if", "-g pkg_config -g virtualenv -g VirtualRunEnv -g VirtualBuildEnv"),
-        (CONAN_2, "-of", "-g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv"),
+    for (version, output_option, generators, profile) in [
+        (
+            CONAN_1,
+            "-if",
+            "-g pkg_config -g virtualenv -g VirtualRunEnv -g VirtualBuildEnv",
+            "-pr gcc11",
+        ),
+        (
+            CONAN_2,
+            "-of",
+            "-g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv",
+            "-pr:h gcc11 -pr:b gcc11",
+        ),
     ] {
         let tables = "[conan]\nconanfile = \"conanfile.txt\"\nprofile = \"gcc11\"\n\n\
                       [system-dependencies]\nzlib = \">=1.3\"\n";
@@ -61,7 +71,7 @@ fn each_major_version_gets_its_command_line_and_its_files_are_used() {
         assert_eq!(
             joined(&installs[0]),
             format!(
-                "install conanfile.txt {output_option} {} {generators} -pr gcc11",
+                "install conanfile.txt {output_option} {} {generators} {profile}",
                 out.display()
             )
         );
@@ -118,7 +128,7 @@ fn conan_runs_again_only_when_what_it_reads_changes() {
     );
     conan.clear_invocations();
     isolated(&p, "build", &gcc, &conan).assert().success();
-    assert!(joined(&conan.installs()[0]).ends_with(" -pr gcc11"));
+    assert!(joined(&conan.installs()[0]).ends_with(" -pr:h gcc11 -pr:b gcc11"));
     p.write("gcc11", "[settings]\ncompiler.version=11\n");
     conan.clear_invocations();
     isolated(&p, "build", &gcc, &conan).assert().success();
@@ -892,4 +902,209 @@ fn an_install_that_cannot_be_recorded_in_the_home_fails_and_sources_nothing() {
         proofs.display()
     ));
     assert_eq!(conan.sourcings(), 0);
+}
+
+fn with_profiles(keys: &str) -> String {
+    format!(
+        "{PACKAGE}{}",
+        WITH_ZLIB.replace("\"conanfile.txt\"\n", &format!("\"conanfile.txt\"\n{keys}"))
+    )
+}
+
+#[test]
+fn each_combination_of_the_two_profiles_gets_its_own_arguments_per_conan_version() {
+    let cases = [
+        ("", "", ""),
+        ("profile = \"arm\"\n", " -pr arm", " -pr:h arm -pr:b arm"),
+        ("build-profile = \"x86\"\n", " -pr:b x86", " -pr:b x86"),
+        (
+            "profile = \"arm\"\nbuild-profile = \"x86\"\n",
+            " -pr:h arm -pr:b x86",
+            " -pr:h arm -pr:b x86",
+        ),
+    ];
+    for (version, generators) in [
+        (CONAN_1, "-g pkg_config -g virtualenv -g VirtualRunEnv -g VirtualBuildEnv"),
+        (CONAN_2, "-g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv"),
+    ] {
+        for (keys, conan1, conan2) in cases {
+            let p = app(&with_profiles(keys).replacen(PACKAGE, "", 1), ZLIB);
+            let gcc = p.install(fakecc::gcc("13.2.0"));
+            let conan = p.install_conan(fakecc::conan(version));
+            isolated(&p, "build", &gcc, &conan).assert().success();
+            let installs = conan.installs();
+            assert_eq!(installs.len(), 1);
+            let expected = if version == CONAN_1 { conan1 } else { conan2 };
+            assert!(
+                joined(&installs[0]).ends_with(&format!("{generators}{expected}")),
+                "{version} {keys:?}: {}",
+                joined(&installs[0])
+            );
+        }
+    }
+}
+
+#[test]
+fn the_status_line_doctor_and_metadata_name_the_build_profile() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(
+        &with_profiles("profile = \"arm\"\nbuild-profile = \"x86\"\n").replacen(PACKAGE, "", 1),
+        ZLIB,
+    );
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "build", &gcc, &conan).assert().success().stderr_has(
+        "Installing conanfile.txt with profile arm and build profile x86 (Conan 2.35.0)",
+    );
+    isolated(&p, "doctor", &gcc, &conan).assert().success().stdout_has(
+        "  conan    conanfile.txt with profile arm and build profile x86: installed and current",
+    );
+    isolated(&p, "metadata", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1);
+}
+
+#[test]
+fn the_build_profile_is_watched_like_the_profile() {
+    if !machine::shell() {
+        return;
+    }
+    for (version, profiles) in [(CONAN_1, ".conan/profiles"), (CONAN_2, ".conan2/profiles")] {
+        let p = app(&with_profiles("profile = \"arm\"\n").replacen(PACKAGE, "", 1), ZLIB);
+        let gcc = p.install(fakecc::gcc("13.2.0"));
+        let conan = p.install_conan(fakecc::conan(version));
+        let installs = |expected: usize, after: &str| {
+            conan.clear_invocations();
+            isolated(&p, "build", &gcc, &conan).assert().success();
+            assert_eq!(conan.installs().len(), expected, "{version} {after}");
+        };
+        installs(1, "the first build");
+        installs(0, "nothing changed");
+        p.write("../home/.conan2/profiles/default", "[settings]\nos=Linux\n");
+        p.write("../home/.conan/profiles/default", "[settings]\nos=Linux\n");
+        installs(0, "Conan's default profile, which neither machine uses with `profile`");
+
+        let keys = |keys: &str| p.write("Fracht.toml", &with_profiles(keys));
+        keys("profile = \"arm\"\nbuild-profile = \"x86\"\n");
+        installs(1, "the key appeared");
+        installs(0, "nothing changed again");
+        p.write(format!("../home/{profiles}/x86"), "[settings]\narch=x86_64\n");
+        installs(1, "the profile file of the build machine appeared");
+        installs(0, "and stayed");
+        p.write(format!("../home/{profiles}/x86"), "[settings]\narch=x86\n");
+        installs(1, "the profile file of the build machine changed");
+        p.write("x86", "[settings]\narch=x86_64\n");
+        installs(1, "a file of that name appeared in the package");
+        p.write("x86", "[settings]\narch=armv8\n");
+        installs(1, "that file changed");
+        installs(0, "and stayed");
+        p.write("arm", "[settings]\narch=armv8\n");
+        installs(1, "the profile of the host machine appeared");
+
+        keys("profile = \"arm\"\nbuild-profile = \"mips\"\n");
+        installs(1, "the key changed");
+        keys("profile = \"arm\"\n");
+        installs(1, "the key went");
+        installs(0, "and nothing changed");
+        p.write("x86", "[settings]\narch=ppc\n");
+        installs(0, "a profile that is no longer the build profile");
+    }
+}
+
+#[test]
+fn the_default_profile_is_watched_as_the_host_profile_only() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(&with_profiles("build-profile = \"x86\"\n").replacen(PACKAGE, "", 1), ZLIB);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    conan.clear_invocations();
+    p.write("../home/.conan2/profiles/default", "[settings]\nos=Macos\n");
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1, "the host profile is Conan's default");
+}
+
+#[test]
+fn a_build_profile_needs_a_conan_that_knows_it_and_an_empty_one_is_an_error() {
+    let p = app(&with_profiles("build-profile = \"x86\"\n").replacen(PACKAGE, "", 1), ZLIB);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let old = p.install_conan(fakecc::conan("1.23.0"));
+    isolated(&p, "build", &gcc, &old)
+        .assert()
+        .failure()
+        .stderr_has("error: `build-profile` under [conan] needs Conan 1.24 or newer")
+        .stderr_has(&format!("{} is Conan 1.23.0", old.program().display()));
+    assert!(old.installs().is_empty());
+    p.write("Fracht.toml", &with_profiles("profile = \"arm\"\n"));
+    isolated(&p, "build", &gcc, &old).assert().success();
+
+    p.write("Fracht.toml", &with_profiles("build-profile = \"\"\n"));
+    isolated(&p, "build", &gcc, &old)
+        .assert()
+        .failure()
+        .stderr_has("an empty build profile names nothing")
+        .stderr_has("or leave `build-profile` out");
+}
+
+#[test]
+fn profiles_that_a_profile_includes_are_watched_with_it() {
+    if !machine::shell() {
+        return;
+    }
+    for (version, profiles) in [(CONAN_1, ".conan/profiles"), (CONAN_2, ".conan2/profiles")] {
+        for key in ["profile", "build-profile"] {
+            let p =
+                app(&with_profiles(&format!("{key} = \"cross\"\n")).replacen(PACKAGE, "", 1), ZLIB);
+            p.write("cross", "include(base)\ninclude(./mid)\n[settings]\narch=armv8\n");
+            p.write(format!("../home/{profiles}/base"), "[settings]\nos=Linux\n");
+            p.write("mid", "include(leaf)\ninclude(../elsewhere)\n");
+            p.write(format!("../home/{profiles}/leaf"), "[settings]\ncompiler=gcc\n");
+            let gcc = p.install(fakecc::gcc("13.2.0"));
+            let conan = p.install_conan(fakecc::conan(version));
+            let installs = |expected: usize, after: &str| {
+                conan.clear_invocations();
+                isolated(&p, "build", &gcc, &conan).assert().success();
+                assert_eq!(conan.installs().len(), expected, "{version} {key}: {after}");
+            };
+            installs(1, "the first build");
+            installs(0, "nothing changed");
+            p.write(format!("../home/{profiles}/base"), "[settings]\nos=Linux\n");
+            installs(0, "an included profile that was only written again");
+            p.write(format!("../home/{profiles}/base"), "[settings]\nos=Macos\n");
+            installs(1, "an included profile of the home changed");
+            p.write("mid", "include(leaf)\ninclude(../elsewhere)\n# edited\n");
+            installs(1, "an included profile of the package changed");
+            p.write(format!("../home/{profiles}/leaf"), "[settings]\ncompiler=clang\n");
+            installs(1, "a profile that an included profile includes changed");
+            installs(0, "and stayed");
+            p.write("../elsewhere", "[settings]\nbuild_type=Debug\n");
+            installs(1, "an include that was missing appeared");
+            p.write("../elsewhere", "include(cross)\n");
+            installs(1, "it now includes the profile that includes it");
+            installs(0, "a cycle ends and gives a stable record");
+        }
+    }
+}
+
+#[test]
+fn an_include_that_only_conan_can_evaluate_is_not_followed() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(&with_profiles("profile = \"cross\"\n").replacen(PACKAGE, "", 1), ZLIB);
+    p.write("cross", "include({{ profile_dir }}/base)\ninclude($BASE)\n[settings]\narch=armv8\n");
+    p.write("base", "[settings]\nos=Linux\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    p.write("base", "[settings]\nos=Macos\n");
+    conan.clear_invocations();
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 0);
+    p.write("cross", "include({{ profile_dir }}/base)\n[settings]\narch=x86_64\n");
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1, "the profile itself is still watched");
 }

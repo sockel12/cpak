@@ -266,7 +266,10 @@ profile = "gcc11"
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `conanfile` | string | required | A `conanfile.txt` or `conanfile.py`, relative to the package root. It is used as it is. |
-| `profile` | string | Conan's default | A Conan profile, by name or path, passed to Conan as written with `-pr`. A relative path is relative to the package root. An empty string is an error. |
+| `profile` | string | Conan's default | The Conan profile of the machine the program runs on (Conan's host profile), by name or path, passed to Conan as written. A relative path is relative to the package root. An empty string is an error. |
+| `build-profile` | string | the value of `profile` | The Conan profile of the machine that builds (Conan's build profile, `-pr:b`), by name or path, with the same rules as `profile`. If it is not written, `profile` is also the build profile. Without `profile` too, Conan's own defaults apply. |
+
+For a build on the machine the program runs on, `profile` is enough. For a cross build, `profile` describes the target and `build-profile` the machine that builds: Conan builds the programs of `[tool_requires]` for it, so that a `[[generate]]` step can run them. See [Cross builds with Conan]({{< relref "guide/dependencies.md#cross-builds-with-conan" >}}).
 
 Only the root package's `[conan]` is used: the one of the package a command runs in, or in a [workspace]({{< relref "reference/workspaces.md" >}}) that of its top. In a dependency the table is not used; for a path dependency `fracht build` notes it, once per command, naming the top's `Fracht.toml` in a workspace:
 
@@ -288,6 +291,12 @@ fracht runs the program that `CONAN` names, or else `conan` in `PATH`, and asks 
 | Run environment read | `environment.sh.env`, then `conanrun.sh` | `conanrun.sh` |
 | Build environment read | `conanbuild.sh` | `conanbuild.sh` |
 | Profiles looked for in | `$CONAN_USER_HOME/.conan/profiles`, else `~/.conan/profiles` | `$CONAN_HOME/profiles`, else `~/.conan2/profiles` |
+| `profile` only | `-pr <profile>`: Conan's one-profile mode, in which the one profile describes both machines | `-pr:h <profile> -pr:b <profile>` |
+| `build-profile` only | `-pr:b <build-profile>` | `-pr:b <build-profile>` |
+| Both | `-pr:h <profile> -pr:b <build-profile>` | `-pr:h <profile> -pr:b <build-profile>` |
+| `build-profile` needs | Conan 1.24 or newer | any 2.x |
+
+With neither key, fracht passes no profile and Conan takes its `default` profile for both machines. In Conan 2 a `profile` alone is passed for both machines, so that a machine without a `default` profile works. fracht used to pass only `-pr`, which Conan 2 reads as the host profile, taking `default` for the build machine. Conan 1 keeps its one-profile mode for a `profile` alone, because `-pr:b` switches Conan 1 to its two-profile mode, which handles the build requirements of recipes in another way; fracht passes `-pr:b` there only for a `build-profile`. In Conan 1's two-profile mode the generators of `virtualenv`, `VirtualRunEnv` and `VirtualBuildEnv` write the same files fracht reads, in the same place, and the programs of `[build_requires]` are in `environment.sh.env`.
 
 Conan 1's `virtualenv` holds what recipes set with `env_info`, the way of Conan 1 recipes; `VirtualRunEnv` holds what they set with `runenv_info`, and the library and program directories of the packages. `VirtualBuildEnv` holds the program directories of the packages under `[tool_requires]` (`[build_requires]` in Conan 1) and what their recipes set with `buildenv_info`; Conan 1's legacy `virtualbuildenv` holds compiler flags instead, and is not used.
 
@@ -331,10 +340,10 @@ error: `conanfile` under [conan] is `deps/conanfile.py`, which does not exist
 `fracht build`, `run`, `test`, `compdb` and `fetch` run, in the package root, before they look for system dependencies:
 
 ```console
-conan install conanfile.txt -of /home/me/app/build/conan -g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv -pr gcc11
+conan install conanfile.txt -of /home/me/app/build/conan -g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv -pr:h gcc11 -pr:b gcc11
 ```
 
-(Conan 1: `-if` and its generators.) fracht adds no settings, options or `--build`: the conanfile and the profile decide everything, also whether a library is static or shared. Conan gets fracht's whole environment, with its own configuration (`CONAN_HOME`, `CONAN_USER_HOME`, proxies, credentials), not the short list that build steps get. Its output goes to standard error while it runs, after a line `Installing conanfile.txt with profile gcc11 (Conan 2.35.0)`; `--verbose` shows the command line too.
+(Conan 1: `-if`, its generators and `-pr gcc11`; see the table above for the profile options.) fracht adds no settings, options or `--build`: the conanfile and the profile decide everything, also whether a library is static or shared. Conan gets fracht's whole environment, with its own configuration (`CONAN_HOME`, `CONAN_USER_HOME`, proxies, credentials), not the short list that build steps get. Its output goes to standard error while it runs, after a line `Installing conanfile.txt with profile gcc11 (Conan 2.35.0)`; `--verbose` shows the command line too.
 
 A failed install shows Conan's messages and then:
 
@@ -350,7 +359,9 @@ A `conanfile.py` whose `layout()` moves the generated files below the output dir
 
 ### When Conan runs again
 
-After an install that succeeded, fracht writes `build/conan/fracht-install.json` with the Conan program, its version, the command line, and a SHA-256 digest of each file Conan reads: the conanfile, the profile (both where Conan looks for it: relative to the package root, then in Conan's profiles directory; Conan's `default` profile when `profile` is not set), and `conan.lock` next to the conanfile. Each file that is not there is recorded as missing, so that one that appears counts as a change.
+After an install that succeeded, fracht writes `build/conan/fracht-install.json` with the Conan program, its version, the command line, and a SHA-256 digest of each file Conan reads: the conanfile, the profile and the build profile (each where Conan looks for it: relative to the package root, then in Conan's profiles directory) and every profile they include, and `conan.lock` next to the conanfile. Conan's `default` profile is read, and watched, when `profile` is not set, as the profile of the machine the program runs on; it is not watched for the build machine when `build-profile` is not written, because then Conan takes `default` for both. Adding, changing or removing `profile` or `build-profile` changes the command line, and so installs again. Each file that is not there is recorded as missing, so that one that appears counts as a change.
+
+A profile's `include(name)` lines, those before its first `[section]`, are followed, and the profiles they include in turn, the way Conan finds them in both versions: an absolute path as it is; a name starting with `./` or `..` relative to the directory of the including file; any other name in Conan's profiles directory, else relative to the including file's directory. fracht records every place Conan may look, so an included profile that appears, or changes, installs again; touching a file without changing it does not. A cycle, or an include that is not there, does not stop fracht: it records the files it found, and Conan reports its own error when it runs. An include that holds a Jinja expression (`{{ profile_dir }}/base`, `{% … %}`) or, in Conan 1, a variable (`$BASE`) is not followed, because fracht does not evaluate profiles; neither is a Jinja `{% include %}`. Editing a profile that only such an include names does not install again; run `fracht clean`.
 
 fracht also keeps a proof of the install in its home directory, outside the project, in `conan/` below [`FRACHT_HOME`]({{< relref "reference/environment-variables.md" >}}), one file per output directory: the digest of the record and of every script that Conan generated next to `conanrun.sh` (`conanrun.sh`, `conanbuild.sh`, the scripts they source and, with Conan 1, `environment.sh.env`), but not the `deactivate` scripts, which sourcing the others writes anew. A record, or scripts, that a checkout brings along in `build/conan/`, or a script changed after the install, do not match a proof, so fracht never sources a script that it has not seen Conan write on this machine. An install without a matching proof counts as no install: the next command that may run Conan installs again, and `fracht metadata`, `fracht doctor`, `fracht tree` and every command with `--offline` treat it as not installed and source nothing. Conan therefore installs once more after an upgrade from a fracht without proofs, in a new home directory, as on a CI machine, and in a project moved to another directory. A home directory that cannot be written stops the command after Conan finished:
 

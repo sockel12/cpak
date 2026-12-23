@@ -72,7 +72,8 @@ pub fn route(method: Method, target: &str) -> Result<Route, RouteError> {
             }
             let name: PackageName =
                 name.parse().map_err(|error| RouteError::BadRequest(format!("{error}")))?;
-            let version = parse_version(version).map_err(RouteError::BadRequest)?;
+            let version = parse_version(version)
+                .map_err(|error| RouteError::BadRequest(error.to_string()))?;
             Ok(Route::Publish { name, version })
         }
         ["api", "v1", "packages", name, version, "yank"] => {
@@ -96,13 +97,22 @@ fn read(method: Method, route: Route) -> Result<Route, RouteError> {
     }
 }
 
-fn parse_version(text: &str) -> Result<Version, String> {
+#[derive(Debug, thiserror::Error)]
+enum VersionError {
+    #[error("invalid version `{text}`: it is longer than {MAX_VERSION_LENGTH} characters")]
+    TooLong { text: String },
+    #[error("invalid version `{text}`: {reason}")]
+    Invalid { text: String, reason: String },
+}
+
+fn parse_version(text: &str) -> Result<Version, VersionError> {
     if text.len() > MAX_VERSION_LENGTH {
-        return Err(format!(
-            "invalid version `{text}`: it is longer than {MAX_VERSION_LENGTH} characters"
-        ));
+        return Err(VersionError::TooLong { text: text.to_owned() });
     }
-    text.parse().map_err(|error| format!("invalid version `{text}`: {error}"))
+    text.parse::<Version>().map_err(|reason| VersionError::Invalid {
+        text: text.to_owned(),
+        reason: reason.to_string(),
+    })
 }
 
 /// The path's segments, percent-decoded one by one: an encoded `/` stays

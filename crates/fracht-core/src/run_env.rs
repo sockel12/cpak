@@ -9,7 +9,7 @@ use std::fmt;
 use serde::Deserialize;
 
 use crate::name::PackageName;
-use crate::placeholder::{Part, parts};
+use crate::placeholder::{Part, PlaceholderError, parts};
 use crate::script_env::SEARCH_PATHS;
 
 /// The name of an environment variable, in the form a shell can assign:
@@ -73,7 +73,7 @@ impl RunValue {
 }
 
 impl TryFrom<String> for RunValue {
-    type Error = String;
+    type Error = PlaceholderError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         let advice = "the only placeholder under [run.env] is `${package-dir}`, the directory \
@@ -113,7 +113,7 @@ impl BundleValue {
 }
 
 impl TryFrom<String> for BundleValue {
-    type Error = String;
+    type Error = PlaceholderError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         let advice = "the only placeholder under [bundle.env] is `${bundle-dir}`, the directory \
@@ -312,7 +312,7 @@ mod tests {
         let value = RunValue::try_from("${package-dir}/modules:$$HOME".to_owned()).unwrap();
         assert_eq!(value.expand("/p"), "/p/modules:$HOME");
         assert_eq!(value.as_str(), "${package-dir}/modules:$$HOME");
-        let error = RunValue::try_from("${bundle-dir}/x".to_owned()).unwrap_err();
+        let error = RunValue::try_from("${bundle-dir}/x".to_owned()).unwrap_err().to_string();
         assert!(
             error.starts_with(
                 "unknown placeholder `${bundle-dir}` in \"${bundle-dir}/x\"; \
@@ -320,13 +320,13 @@ mod tests {
             ),
             "{error}"
         );
-        let error = RunValue::try_from("${HOME}".to_owned()).unwrap_err();
+        let error = RunValue::try_from("${HOME}".to_owned()).unwrap_err().to_string();
         assert!(error.starts_with("unknown placeholder `${HOME}`"), "{error}");
 
         let value = BundleValue::try_from("${bundle-dir}/share's".to_owned()).unwrap();
         let pieces: Vec<BundlePiece<'_>> = value.pieces().collect();
         assert_eq!(pieces, [BundlePiece::BundleDir, BundlePiece::Text("/share's")]);
-        let error = BundleValue::try_from("${package-dir}".to_owned()).unwrap_err();
+        let error = BundleValue::try_from("${package-dir}".to_owned()).unwrap_err().to_string();
         assert!(error.contains("the only placeholder under [bundle.env] is `${bundle-dir}`"));
     }
 

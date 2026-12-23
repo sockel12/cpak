@@ -61,17 +61,24 @@ struct WrittenTable {
     static_: Vec<PackageName>,
 }
 
+/// A package that `[libraries]` lists as both shared and static.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`{name}` is in both `shared` and `static` under [libraries]; \
+     a package is built one way, so remove it from one of the lists"
+)]
+pub struct ListedTwice {
+    pub name: PackageName,
+}
+
 impl TryFrom<WrittenTable> for LibrariesTable {
-    type Error = String;
+    type Error = ListedTwice;
 
     fn try_from(written: WrittenTable) -> Result<Self, Self::Error> {
         let shared: BTreeSet<PackageName> = written.shared.into_iter().collect();
         let static_: BTreeSet<PackageName> = written.static_.into_iter().collect();
         if let Some(name) = shared.intersection(&static_).next() {
-            return Err(format!(
-                "`{name}` is in both `shared` and `static` under [libraries]; \
-                 a package is built one way, so remove it from one of the lists"
-            ));
+            return Err(ListedTwice { name: name.clone() });
         }
         Ok(Self { default: written.default, shared, static_, manifest: None })
     }

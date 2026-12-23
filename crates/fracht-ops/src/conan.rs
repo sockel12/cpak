@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use fracht_core::checksum::Sha256;
-use fracht_core::conan::{self, ConanTable, Dialect, Proof, Record, UnsupportedVersion};
+use fracht_core::conan::{
+    self, BuildProfileUnsupported, ConanTable, Dialect, Proof, Record, UnsupportedVersion,
+};
 use fracht_core::environment::ToolEnvironment;
 use fracht_core::layout;
 use fracht_core::plan::CommandSpec;
@@ -41,6 +43,8 @@ pub enum ConanError {
     NoVersion { program: PathBuf },
     #[error(transparent)]
     Unsupported(#[from] UnsupportedVersion),
+    #[error(transparent)]
+    BuildProfile(#[from] BuildProfileUnsupported),
     #[error(
         "`conanfile` under [conan] is `{conanfile}`, which does not exist\n  \
          looked for {}; create it, or correct the path, which is relative to the package root",
@@ -160,18 +164,31 @@ impl Install {
         }
         let var = |name: &str| std::env::var(name).ok();
         let user_home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
-        let profiles =
-            conan.dialect.profile_files(table.profile.as_ref(), root, var, user_home.as_deref());
-        let files =
-            std::iter::once(conanfile).chain(profiles).chain([conan::lockfile(root, table)]);
-        let inputs =
-            files.map(|path| Ok((digest(&path)?, path))).collect::<Result<Vec<_>, IoError>>()?;
-        let record = Record {
-            conan: conan.version.clone(),
-            program: conan.program.clone(),
-            args: conan.dialect.install_args(table, &output_dir(root)),
-            inputs: inputs.into_iter().map(|(digest, path)| (path, digest)).collect(),
+        let profiles_of = |profile: Option<&conan::ProfileName>| {
+            conan.dialect.profile_files(profile, root, var, user_home.as_deref())
         };
+        let mut roots = profiles_of(table.profile.as_ref());
+        if let Some(build) = &table.build_profile {
+            roots.extend(profiles_of(Some(build)));
+        }
+        let profiles_dir = conan.dialect.profiles_dir(var, user_home.as_deref());
+        let profiles = conan::profile_closure(&roots, profiles_dir.as_deref(), |path| {
+            fsx::read_small_text(path, fsx::Small::PROFILE).ok()
+        });
+        let mut inputs = vec![(conanfile.clone(), digest(&conanfile)?)];
+        inputs.extend(profiles.into_iter().map(|path| {
+            let digest = profile_digest(&path);
+            (path, digest)
+        }));
+        let lockfile = conan::lockfile(root, table);
+        inputs.push((lockfile.clone(), digest(&lockfile)?));
+        let args = conan.dialect.install_args(
+            table,
+            &output_dir(root),
+            (&conan.program, &conan.version),
+        )?;
+        let record =
+            Record { conan: conan.version.clone(), program: conan.program.clone(), args, inputs };
         Ok(Self { record, root: root.to_owned() })
     }
 
@@ -288,6 +305,12 @@ fn proven(root: &Path) -> Option<(Record, Proof)> {
         return None;
     }
     Some((Record::parse(&text)?, proof))
+}
+
+/// The digest of a profile, none for one that is not there or cannot be
+/// read in full: Conan reports what is wrong with it when it runs.
+fn profile_digest(path: &Path) -> Option<Sha256> {
+    fsx::read_small(path, fsx::Small::PROFILE).ok().map(|bytes| Sha256::of(&bytes))
 }
 
 fn digest(path: &Path) -> Result<Option<Sha256>, IoError> {

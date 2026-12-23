@@ -73,7 +73,7 @@ note: the bundle leaves these libraries to the machine it runs on: libSystem.B.d
   they belong to macOS; the bundle starts on macOS 15.0 and later, which bin/app was built for (-mmacosx-version-min)
 ```
 
-The version is the newest that a program or library of the bundle was built for. Homebrew builds for the macOS it runs on, so a bundle of its libraries starts on that macOS and later ones. A framework, such as Homebrew's Qt, cannot be bundled. This was tried with Homebrew's libraries on Apple silicon, not with libraries that Conan installed on macOS.
+The version is the newest that a program or library of the bundle was built for. Homebrew builds for the macOS it runs on, so a bundle of its libraries starts on that macOS and later ones. A framework, such as Homebrew's Qt, cannot be bundled. This was tried with Homebrew's libraries on Apple silicon, and with shared zlib 1.3.1 and fmt 11.0.2 that Conan 1.66.0 and Conan 2.35.0 installed: the bundle was copied to another directory, the build directory and the Conan home were not there, and the program started with `env -i` and `DYLD_PRINT_LIBRARIES=1` loaded both libraries from the bundle and everything else from `/usr/lib`.
 
 Copy the bundle to another Mac with `scp -r` or `rsync` and start it there. A bundle that reaches the other Mac through a browser or a mail is in quarantine, and Gatekeeper refuses to start it: sign it with a Developer ID and notarize it before you hand it out, or have the user run `xattr -dr com.apple.quarantine` on it. See [`fracht bundle`]({{< relref "commands/fracht-bundle.md#macos" >}}).
 

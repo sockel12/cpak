@@ -41,8 +41,15 @@ pub enum AuthScheme {
     Header(String),
 }
 
+/// A string that is none of the authentication schemes.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown auth scheme `{text}`; expected `bearer`, `basic`, `header:<Name>` or `none`")]
+pub struct UnknownAuthScheme {
+    pub text: String,
+}
+
 impl TryFrom<String> for AuthScheme {
-    type Error = String;
+    type Error = UnknownAuthScheme;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         match (text.as_str(), text.strip_prefix("header:")) {
@@ -50,9 +57,7 @@ impl TryFrom<String> for AuthScheme {
             ("bearer", _) => Ok(Self::Bearer),
             ("basic", _) => Ok(Self::Basic),
             (_, Some(name)) if is_header_name(name) => Ok(Self::Header(name.to_owned())),
-            _ => Err(format!(
-                "unknown auth scheme `{text}`; expected `bearer`, `basic`, `header:<Name>` or `none`"
-            )),
+            _ => Err(UnknownAuthScheme { text }),
         }
     }
 }

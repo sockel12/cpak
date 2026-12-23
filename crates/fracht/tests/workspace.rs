@@ -504,6 +504,39 @@ fn conan_of_the_top_reaches_the_members() {
 }
 
 #[test]
+fn the_build_profile_of_the_top_reaches_conan_and_is_watched() {
+    let top = format!(
+        "{TOP}\n[conan]\nconanfile = \"conanfile.txt\"\nprofile = \"arm\"\nbuild-profile = \"x86\"\n"
+    );
+    let (p, _registry) = shop();
+    p.write("Fracht.toml", &top);
+    p.write("conanfile.txt", "[requires]\nzlib/1.3.1\n");
+    p.write("libs/text/Fracht.toml", &format!("{TEXT}\n[system-dependencies]\nzlib = \">=1.3\"\n"));
+    let gcc = gcc(&p);
+    let conan = p.install_conan(fakecc::conan("2.35.0"));
+    let build = || {
+        p.fracht("build -p text")
+            .dir(p.root().join("libs/text"))
+            .toolchain(&gcc)
+            .conan(&conan)
+            .env("PKG_CONFIG_PATH", "")
+            .env("PKG_CONFIG_LIBDIR", "")
+            .assert()
+            .success()
+    };
+    build().stderr_has(
+        "[..]Installing conanfile.txt with profile arm and build profile x86 (Conan 2.35.0)[..]",
+    );
+    let installs = conan.installs();
+    assert!(installs[0].args.join(" ").ends_with(" -pr:h arm -pr:b x86"));
+    build();
+    assert_eq!(conan.installs().len(), 1);
+    p.write("x86", "[settings]\narch=x86_64\n");
+    build();
+    assert_eq!(conan.installs().len(), 2, "the profile file of the top changed");
+}
+
+#[test]
 fn a_missing_conan_names_the_workspace_and_says_what_to_do() {
     let top = format!("{TOP}\n[conan]\nconanfile = \"conanfile.txt\"\n");
     let (p, _registry) = shop();
