@@ -118,6 +118,12 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         }
         (lockfile, _, _) => lockfile,
     };
+    // In a workspace the other members may ask for more of the package.
+    let root_features = match &graph {
+        Ok(Some((graph, _))) => graph.build.members.first().cloned().flatten(),
+        _ => None,
+    };
+    let features = root_features.map_or(features, |member| member.features);
     let declared = declared_run_env(context, &package, &graph)?;
     let libraries = match &graph {
         Ok(Some((graph, scope))) => dependency_libraries(graph, scope),

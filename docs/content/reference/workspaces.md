@@ -184,7 +184,17 @@ error: `--features` names features of one package, but 3 members of the workspac
   choose the member with `-p <name>`
 ```
 
-Features are not unified across members: a dependency that two members use with different features is built once for each set of features.
+### Features in a workspace
+
+Every package is built with one set of [features]({{< relref "reference/manifest.md#features" >}}) for the whole workspace: the union of what all members ask of it, through `[dependencies]` and the features those switch on, plus `default` unless every one of them says `default-features = false`. A member counts as asking for its own defaults. So `fracht build -p app`, `fracht build -p core` and `fracht build --workspace` build a package they share the same way, once, and a program behaves the same however it was built. Cargo unifies over the selected members only; fracht over all of them, so that the selection never changes a build.
+
+| Asks | Counts for |
+|---|---|
+| `[dependencies]` of any member, and the features they switch on | every build in the workspace, of every member |
+| `[dev-dependencies]` of a member | the tests of that member only; never what another member builds or tests |
+| `--features`, `--all-features`, `--no-default-features` | the command: they replace the selected member's own features, and what those switch on in the packages it shares; a feature that another member asks for stays on |
+
+An optional dependency that one member switches on is built for every member whose build reaches the package that has it, and `[target.'cfg(feature = "…")']` tables follow the unified set. A build whose features differ from the plain build, because of the command line or of a member's tests, puts the dependencies it changes into directories of their own, so neither build overwrites the other; only the selected member's own sources are compiled again when its features change, as in a package alone.
 
 ## Members that use each other
 
@@ -197,12 +207,13 @@ The build of `core` for `app` is its own build only if it is built the same way.
 | `app` | Where `core` is built for `app` |
 |---|---|
 | Uses `core` with its default features, has the same `cxx-std` and no shared library that `core`'s own build lacks | `build/dev/core/`, the build of `core` itself |
-| Switches on features of `core` that are off by default, or its tests do | `build/dev/core/as-<hash>/` |
+| Switches on features of `core` through `[dependencies]` | `build/dev/core/`: the workspace builds `core` with them anyway |
+| Needs other features of `core` for its tests, or from the command line | `build/dev/core/as-<hash>/` |
 | Has a higher `cxx-std`, with which every package of its build is compiled | `build/dev/core/as-<hash>/` |
 | Has a shared library in its build that the build of `core` lacks, so everything is compiled with `-fPIC`, or the other way round | `build/dev/core/as-<hash>/` |
 | Builds a dependency of `core` otherwise, for one of these reasons | `build/dev/core/as-<hash>/` |
 
-The hash covers the compiler, the standard, the profile, `-fPIC`, the features of `core` and of everything it depends on, and where each of those is built. The own build of `core` is the one with its default features; `fracht build -p core --features fast` builds it in `build/dev/core/` too, and the next build that wants the default features compiles it there again. The tests of `core` use the library in `build/dev/core/` when they need it as the programs do, else their own in `build/dev/core/test/`, which no other member uses. See [Build output]({{< relref "reference/build-output.md#in-a-workspace" >}}) for the directories.
+The hash covers the compiler, the standard, the profile, `-fPIC`, the features of `core` and of everything it depends on, and where each of those is built. The own build of `core` is the one with the features the workspace asks of it; `fracht build -p core --features fast` builds it in `build/dev/core/` too, and the next build without `--features` compiles it there again. The tests of `core` use the library in `build/dev/core/` when they need it as the programs do, else their own in `build/dev/core/test/`, which no other member uses. See [Build output]({{< relref "reference/build-output.md#in-a-workspace" >}}) for the directories.
 
 A path dependency that is no member is built once for all members that use it the same way, in `build/<profile>/deps/<name>-<version>-<hash>/`.
 

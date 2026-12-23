@@ -1163,7 +1163,7 @@ Each key is a feature. Its value lists what it switches on as well:
     it is always on; add `optional = true` to it under [dependencies], or remove `dep:curl`
   ```
 
-The package you build gets the features of `--features`, `--all-features` and `--no-default-features`; see [`fracht build`]({{< relref "commands/fracht-build.md" >}}). `--features` with a name the package does not declare is an error that lists the declared ones, reported before anything is downloaded; in a package without `[features]`, `--features` is an error and the other two flags change nothing.
+The package you build gets the features of `--features`, `--all-features` and `--no-default-features`, and in a workspace also those the other members ask of it; see [`fracht build`]({{< relref "commands/fracht-build.md" >}}). `--features` with a name the package does not declare is an error that lists the declared ones, reported before anything is downloaded; in a package without `[features]`, `--features` is an error and the other two flags change nothing.
 
 ### Features of dependencies
 
@@ -1174,7 +1174,7 @@ A dependency asks for features of the package it names with `features`, and leav
 curl = { version = "8", features = ["http2"], default-features = false }
 ```
 
-A program cannot link one library built in two ways, so every package is built with one set of features per build: the union of what everything that uses it asks for, plus `default` unless every user says `default-features = false`. Write features so that they only add: switching one on must never take away what code that does not ask for it relies on. `default-features = false` on a package without `default` changes nothing, as in Cargo, so that a dependency may drop its `default` in a later version.
+A program cannot link one library built in two ways, so every package is built with one set of features per build: the union of what everything that uses it asks for, plus `default` unless every user says `default-features = false`. In a workspace that is everything all members ask for, whichever members a command builds; see [Features in a workspace]({{< relref "reference/workspaces.md#features-in-a-workspace" >}}). Write features so that they only add: switching one on must never take away what code that does not ask for it relies on. `default-features = false` on a package without `default` changes nothing, as in Cargo, so that a dependency may drop its `default` in a later version.
 
 A version that does not declare a feature asked of it is not chosen. If no version that matches declares it, that is an error:
 
