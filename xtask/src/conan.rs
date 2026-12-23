@@ -226,6 +226,30 @@ fn scenario(conan: &Conan, fracht: &Path, work: &Path, homes: &Path) -> Result<(
     doctor.stdout_has("installed and current in ")?;
     doctor.stdout_has("fmt >=11: found 11.0.2 at ")?;
     doctor.stdout_has("zlib >=1.3: found 1.3.1 at ")?;
+
+    step(
+        "fracht run with a build-profile: Conan installs again with it, and everything is \
+         found again",
+    );
+    let build_profile = if major == 1 {
+        GCC_11.to_owned()
+    } else {
+        fs::read_to_string(homes.home.join("profiles/default"))?
+    };
+    write(&app.join("build-profile"), &build_profile)?;
+    let manifest = fs::read_to_string(app.join("Fracht.toml"))?;
+    let keys = "conanfile = \"conanfile.txt\"\n";
+    write(
+        &app.join("Fracht.toml"),
+        &manifest.replace(keys, &format!("{keys}build-profile = \"build-profile\"\n")),
+    )?;
+    let again = tool.ok(&app, &["run"])?;
+    again.stderr_has("build profile build-profile (Conan")?;
+    program_saw_the_libraries(&again)?;
+    let last = tool.ok(&app, &["run"])?;
+    if last.stderr.contains("Installing conanfile.txt") {
+        return Err(format!("the run after it started Conan again:\n{}", last.stderr).into());
+    }
     Ok(())
 }
 
