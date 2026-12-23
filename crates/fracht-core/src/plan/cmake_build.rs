@@ -24,6 +24,7 @@ impl Planner<'_> {
         let closure = link_order(input.units, index, false);
         for &dependency in &closure[1..] {
             needs.extend(self.built[dependency].as_ref().map(|built| built.action));
+            needs.extend(self.public_writers(dependency));
             if input.units[dependency].cmake.is_some() {
                 prefix_path.push(self.cmake_dir(dependency).join(CMAKE_PREFIX_DIR));
             } else {

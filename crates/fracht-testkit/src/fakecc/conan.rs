@@ -12,8 +12,10 @@
 //! - `# import: <path>` is a file that Conan 1 copies into the output
 //!   directory for an `[imports]` line of a `conanfile.txt`, such as a plugin
 //!   of a package; Conan 2 has no `[imports]` and ignores it.
-//! - `# layout: <dir>` puts the generated files of Conan 2 into that
-//!   directory below the output directory, as a conanfile's `layout()` does.
+//! - `# layout: <dir>` puts the generated files into that directory, as a
+//!   conanfile's `layout()` does: below the output directory of Conan 2,
+//!   below `-of` of Conan 1, and without `-of` into the source tree, the
+//!   directory Conan 1 runs in, whatever `-if` says.
 //!
 //! A package `name` lives in `p/<name>` next to the program, and its
 //! `.pc` file links `-l<name>`. A package under `[tool_requires]` is a fake
@@ -125,12 +127,12 @@ impl ConanIdentity {
         if args.first().map(String::as_str) != Some("install") {
             return Reply::failing("ERROR: the fake conan knows only `install`\n".to_owned());
         }
-        let (output_option, other) =
-            if self.major() == 1 { ("-if", "-of") } else { ("-of", "-if") };
-        if args.iter().any(|arg| arg == other) {
-            return Reply::failing(format!(
-                "conan install: error: unrecognized arguments: {other}\nERROR: Exiting with code: 2\n"
-            ));
+        let output_option = if self.major() == 1 { "-if" } else { "-of" };
+        if self.major() != 1 && args.iter().any(|arg| arg == "-if") {
+            return Reply::failing(
+                "conan install: error: unrecognized arguments: -if\nERROR: Exiting with code: 2\n"
+                    .to_owned(),
+            );
         }
         let value = |flag: &str| {
             let at = args.iter().position(|arg| arg == flag)?;
@@ -149,9 +151,11 @@ impl ConanIdentity {
             return Reply::failing(format!("ERROR: {message}\n"));
         }
         let mut out = PathBuf::from(output);
-        if self.major() != 1
-            && let Some(layout) = directives(&text, "layout").first()
-        {
+        if let Some(layout) = directives(&text, "layout").first() {
+            if self.major() == 1 {
+                out = value("-of")
+                    .map_or_else(|| std::env::current_dir().unwrap_or_default(), PathBuf::from);
+            }
             out = out.join(layout);
         }
         self.generate(dir, &text, &out, &generators);

@@ -49,6 +49,8 @@ impl Small {
     pub const CMAKE_LISTS: Small = Small { what: "a CMakeLists.txt", limit: 4 << 20 };
     pub const PROFILE: Small = Small { what: "a Conan profile", limit: 1 << 20 };
     pub const RECORD: Small = Small { what: "a record of fracht", limit: 1 << 20 };
+    /// What a tool of a `[[generate]]` step wrote of the files it read: a rule of make.
+    pub const DEPFILE: Small = Small { what: "a dependency file of a tool", limit: 16 << 20 };
     pub const SCRIPT: Small = Small { what: "a script that Conan generated", limit: 4 << 20 };
     /// What fracht and the compiler leave in `build/` for the next build.
     pub const BUILD_STATE: Small = Small { what: "a file of the build's state", limit: 64 << 20 };

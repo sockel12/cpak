@@ -19,6 +19,8 @@ fracht test [OPTIONS] [--test <NAME>] --no-run [--message-format <FORMAT>]
 - The sources in `tests/` that no `[[test]]` claims make the default test program `build/<profile>/bin/<name>-tests`. Its name for `--test` is the package's name.
 - Each [`[[test]]`]({{< relref "reference/manifest.md#bin-and-test" >}}) makes `build/<profile>/bin/<name>-<test>-tests`.
 
+The sources of the test programs are compiled with `FRACHT_BIN_<NAME>`, one macro for each program of the package, which holds the path of the built program as a string literal; see [Testing a program of the package]({{< relref "guide/testing.md#testing-a-program-of-the-package" >}}).
+
 With `--target`, the test programs are below `build/target/<triple>/<profile>/bin/`, and one that this machine cannot execute gives the error of [cross compiling]({{< relref "reference/compiler-and-standard.md#cross-compiling" >}}).
 
 The test programs run one after the other, the default one first, then the `[[test]]` tables in the order of the manifest. Each run starts with a `Running build/<profile>/bin/<file>` line, so the output that follows belongs to that program. `--test <name>` runs only one.

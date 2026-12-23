@@ -286,7 +286,7 @@ fracht runs the program that `CONAN` names, or else `conan` in `PATH`, and asks 
 
 | | Conan 1.x | Conan 2.x |
 |---|---|---|
-| Output option | `-if` | `-of` |
+| Output option | `-if`, and `-of` with the same directory from 1.45 | `-of` |
 | Generators added | `pkg_config`, `virtualenv`, `VirtualRunEnv`, `VirtualBuildEnv` | `PkgConfigDeps`, `VirtualRunEnv`, `VirtualBuildEnv` |
 | Run environment read | `environment.sh.env`, then `conanrun.sh` | `conanrun.sh` |
 | Build environment read | `conanbuild.sh` | `conanbuild.sh` |
@@ -355,7 +355,7 @@ error: conan install failed (exit status: 1); its messages are above
 
 Nothing is compiled, and the next command runs Conan again.
 
-A `conanfile.py` whose `layout()` moves the generated files below the output directory, such as `cmake_layout`, works: fracht takes the directory below `build/conan/` that holds `conanrun.sh`.
+A `conanfile.py` with `layout()`, such as `basic_layout` or `cmake_layout`, works: its folders are rooted in the output directory, and fracht takes the directory below `build/conan/` that holds `conanrun.sh`, wherever the layout puts it, also a `self.folders.generators` of the recipe. Conan 2 does that with `-of`. Conan 1 puts the generated files of such a recipe into the package's source tree unless it is given `-of` besides `-if`, which fracht does from Conan 1.45, the first version that knows `-of`; with an older Conan 1 a `layout()` is not supported: its `runenv_info` and `buildenv_info` do not arrive, and the programs of `tool_requires` are not found.
 
 ### When Conan runs again
 
@@ -777,7 +777,7 @@ If `source-dir` has no `CMakeLists.txt`, the build stops before running CMake an
 
 ### [build.test]
 
-Settings for compiling the package's own test sources: every file of the default test program and of each [`[[test]]`](#bin-and-test). They do not reach the library, the programs or any other package.
+Settings for compiling the package's own test sources: every file of the default test program and of each [`[[test]]`](#bin-and-test). They do not reach the library, the programs or any other package. Besides these, the test sources get `FRACHT_BIN_<NAME>`, the path of each program of the package; see [Testing a program of the package]({{< relref "guide/testing.md#testing-a-program-of-the-package" >}}).
 
 ```toml
 [build.test]
@@ -942,6 +942,7 @@ outputs = ["qrc_app.cpp"]
 | `inputs` | list of strings | Paths or patterns relative to the package directory. The tool runs once for all of them. |
 | `args` | list of strings | The arguments, one per entry. There is no shell: no quoting, no `*`, no `>` and no `&&`. |
 | `outputs` | list of strings | Required, at least one entry. The files the tool writes, relative to the step's directory. |
+| `public` | boolean | Default `false`. With `true`, the step's directory and the directories of its headers are on the include path of the packages that use this package, as its `include/` and [`[exports]`](#exports) directories are, so a user can `#include <message.pb.h>`. See [Where outputs go](#where-outputs-go). |
 
 A step has either `for-each` or `inputs`; the key tells the two forms apart. With `for-each`, a pattern that matches no file is an error, but `containing` may choose none of them, and then the step does not run. With `inputs`, each entry must match at least one file; `inputs = []` is allowed for a tool that reads nothing of the package.
 
@@ -954,6 +955,7 @@ A step has either `for-each` or `inputs`; the key tells the two forms apart. Wit
 | `${output}` | `args` | The absolute path of the first output. |
 | `${output:<n>}` | `args` | The absolute path of output `<n>`, counted from 1. |
 | `${output-dir}` | `args` | The absolute path of the step's directory, for tools that are told a directory, such as `protoc --cpp_out`. |
+| `${depfile}` | `args` | The absolute path of a file for the tool to write the files it read into, as rules of make. See [Dependency files](#dependency-files). |
 | `${package-dir}` | `tool`, `args` | The absolute path of the package directory. |
 | `${bin:<package>}` | `tool`, `args` | The absolute path of the program named like `<package>`, which fracht builds from that build-dependency. In `tool` it stands alone. |
 | `${bin:<package>:<program>}` | `tool`, `args` | The same for the program `<program>` of the build-dependency, from `src/bin/` or a `[[bin]]`. |
@@ -968,7 +970,7 @@ A step has either `for-each` or `inputs`; the key tells the two forms apart. Wit
 The outputs of a step go to `build/<profile>/generated/<package>/<name>/`, the step's directory; those of a dependency go to its directory below `build/<profile>/deps/`. With `for-each`, the outputs of a file are in the directory of that file, relative to the package: `include/app/window.hpp` gives `generated/app/moc/include/app/moc_window.cpp`. That is where `protoc` writes with `--cpp_out=${output-dir}`.
 
 - An output that ends like a source, `.cpp`, `.cc`, `.c` and the others of the [package layout]({{< relref "guide/package-layout.md" >}}), is compiled into the package's library with the flags of `src/`. A package of headers only gets a library this way.
-- Any other output is a header. The step's directory and the directory of the header are on the package's own include path, after `include/` and `src/`, so `#include "resources.hpp"` and `#include "app/window.pb.h"` find it. Generated headers are the package's own: packages that depend on it do not see them.
+- Any other output is a header. The step's directory and the directory of the header are on the package's own include path, after `include/` and `src/`, so `#include "resources.hpp"` and `#include "app/window.pb.h"` find it. Generated headers are the package's own unless the step has `public = true`.
 - `fracht package` leaves the outputs out, packs the files that `for-each` and `inputs` match, and the tool's file if it lies in the package. The step runs again where the package is built.
 
 ### When a step runs
@@ -979,12 +981,44 @@ The steps run before anything is compiled, also for `fracht compdb` and `fracht 
 - what Conan's scripts set, with [`[conan]`](#the-build-environment).
 - the arguments, with the placeholders filled in.
 - the inputs: the file of a `for-each` run, or the files `inputs` match, by size and modification time, and the set of files a pattern matches.
+- the files the tool reported having read, when the step's `args` use [`${depfile}`](#dependency-files).
 
-A file that `for-each` no longer chooses, and a step that is removed, take their outputs with them. A source that includes a generated header is compiled again when the header changes. A tool that also reads files it is not told about, such as a header that a `.proto` file imports, does not run again when they change: list them in `inputs`, or use `inputs` instead of `for-each`.
+A file that `for-each` no longer chooses, and a step that is removed, take their outputs with them. A source that includes a generated header is compiled again when the header changes.
+
+A tool that also reads files it is not told about, such as a header that a `.proto` file imports, does not run again when they change, unless it reports them in a dependency file: list them in `inputs`, or use `inputs` instead of `for-each`.
 
 The tool runs in the package directory, with the variables that compilers get (see [Passed to a build]({{< relref "reference/environment-variables.md#passed-to-a-build" >}})) and, with [`[conan]`](#the-build-environment), Conan's run and build environments over them. It must write every output; a step whose tool fails, or does not write an output, stops the build. A tool that is not found is an error before anything runs.
 
 All packages run their steps, dependencies from a registry or git included; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
+
+### Public headers
+
+A step with `public = true` makes the headers it writes part of the package's interface. The step's directory and the directory of each header it writes are on the include path of every package that uses this package, directly or through other packages, with `-isystem` like the package's `include/`; the headers of a step without it stay private. A package that includes one is compiled after the step has run, whichever package the step belongs to, and again when the header changes. The same holds for the test programs of a package that uses it, and for a package built with CMake that uses it: the directories are in the description of the package that CMake finds, and CMake is configured and run again when the step ran. `compile_commands.json` shows the directories in the compile line of each source that uses them. [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) says `"public": true` for the step.
+
+```toml
+[[generate]]
+name = "proto"
+tool = "protoc"
+for-each = "proto/*.proto"
+args = ["--cpp_out=${output-dir}", "--dependency_out=${depfile}", "${input}"]
+outputs = ["${stem}.pb.h", "${stem}.pb.cc"]
+public = true
+```
+
+`fracht package` packs no generated file, so a user of the package builds the step again on its side: it needs the tool, as for a private step.
+
+### Dependency files
+
+A step whose `args` use `${depfile}` gets the path of a file that fracht names, below `.depfiles/` in the step's directory, one for each run of a `for-each` step. The tool writes there the files it read, as a rule of make, as Ninja, CMake (`DEPFILE`) and Meson (`depfile:`) have it:
+
+```make
+proto/m.pb.h proto/m.pb.cc: proto/m.proto \
+  proto/types.proto
+```
+
+After a successful run fracht reads the file and counts the files it lists as further inputs of that run: when one changes or is removed, the run happens again, and an untouched build runs nothing. Several targets and rules, `\` before a line end, `\ ` for a space in a path, `\#` for a `#`, `$$` for a `$` and lines of `#` comments are understood. Relative paths lie relative to the package directory, where the tool runs; paths outside the package are watched like the others. The step's own outputs and the depfile are not inputs. A step that uses `${depfile}` may not have an output below `.depfiles/`.
+
+A tool that wrote no file, a file that is not a rule of make, and a file that lists a file that does not exist stop the build; the message names the file and, for a broken one, the line. `${depfile}` is allowed in `args` only. `fracht build --dry-run -v` shows the path.
 
 ### Errors of [[generate]]
 
@@ -998,6 +1032,11 @@ All packages run their steps, dependencies from a registry or git included; see 
 | An unknown placeholder | ``unknown placeholder `${file}` in "${file}"; the placeholders of `args` are …`` |
 | An output that leaves the directory | ``the output `../x.cpp` leaves the step's own directory or has an empty part`` |
 | Two tables with one name | ``two [[generate]] tables are named `moc` `` |
+| `${depfile}` outside `args` | ``` `${depfile}` in "${depfile}.h" cannot stand in `outputs`; the placeholder of `outputs` is `${stem}` ``` |
+| An output in `.depfiles` | ``the output `.depfiles/x.h` lies in `.depfiles`, where fracht puts the file that `${depfile}` stands for`` |
+| A tool that wrote no dependency file | ``Generating app proto proto/m.proto failed (it wrote no dependency file)`` |
+| A dependency file that is no rule | ``its dependency file …/m.proto.d is not valid: line 2 is "this is no rule", which has no `:` after the targets`` |
+| A listed file that does not exist | ``its dependency file lists …/nothing.inc, which does not exist`` |
 | A module that is not declared | `` `tool` of [[generate]] `moc` reads pkg-config module `Qt6Core`, which is not under [system-dependencies] `` |
 | A package that CMake builds | ``[[generate]] `moc` is in a package that CMake builds`` |
 | `${bin:…}` with other text in `tool` | `` `tool` of [[generate]] `schema` is "bin/${bin:schemac}", but a program that fracht builds stands alone in `tool` `` |
@@ -1125,7 +1164,7 @@ Each key is a feature. Its value lists what it switches on as well:
     it is always on; add `optional = true` to it under [dependencies], or remove `dep:curl`
   ```
 
-The package you build gets the features of `--features`, `--all-features` and `--no-default-features`; see [`fracht build`]({{< relref "commands/fracht-build.md" >}}). `--features` with a name the package does not declare is an error that lists the declared ones, reported before anything is downloaded; in a package without `[features]`, `--features` is an error and the other two flags change nothing.
+The package you build gets the features of `--features`, `--all-features` and `--no-default-features`, and in a workspace also those the other members ask of it; see [`fracht build`]({{< relref "commands/fracht-build.md" >}}). `--features` with a name the package does not declare is an error that lists the declared ones, reported before anything is downloaded; in a package without `[features]`, `--features` is an error and the other two flags change nothing.
 
 ### Features of dependencies
 
@@ -1136,7 +1175,7 @@ A dependency asks for features of the package it names with `features`, and leav
 curl = { version = "8", features = ["http2"], default-features = false }
 ```
 
-A program cannot link one library built in two ways, so every package is built with one set of features per build: the union of what everything that uses it asks for, plus `default` unless every user says `default-features = false`. Write features so that they only add: switching one on must never take away what code that does not ask for it relies on. `default-features = false` on a package without `default` changes nothing, as in Cargo, so that a dependency may drop its `default` in a later version.
+A program cannot link one library built in two ways, so every package is built with one set of features per build: the union of what everything that uses it asks for, plus `default` unless every user says `default-features = false`. In a workspace that is everything all members ask for, whichever members a command builds; see [Features in a workspace]({{< relref "reference/workspaces.md#features-in-a-workspace" >}}). Write features so that they only add: switching one on must never take away what code that does not ask for it relies on. `default-features = false` on a package without `default` changes nothing, as in Cargo, so that a dependency may drop its `default` in a later version.
 
 A version that does not declare a feature asked of it is not chosen. If no version that matches declares it, that is an error:
 

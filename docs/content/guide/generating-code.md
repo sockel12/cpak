@@ -71,7 +71,44 @@ outputs = ["${stem}.pb.cc", "${stem}.pb.h"]
 - `${output-dir}` is the step's directory. `protoc` writes `proto/app/message.pb.cc` and `.pb.h` there for `proto/app/message.proto`, the place fracht expects, because the outputs of a file mirror its directory.
 - The `.pb.cc` files are compiled into the library. The `.pb.h` files are headers: the step's directory is on the package's own include path, so `#include "proto/app/message.pb.h"` finds one, and so does `#include "message.pb.h"` next to it.
 - `protobuf = "*"` links the protobuf library. Use the `protoc` of the same version, such as the one of the same Conan package (below).
-- A `.proto` file that imports another runs again only when it changes itself. If the files import each other, list them all with `inputs` and run `protoc` once: `inputs = ["proto/**/*.proto"]` with the files named in `args` and in `outputs` one by one.
+- A `.proto` file that imports another runs again only when it changes itself, unless `protoc` reports what it read: see [Files the tool read](#files-the-tool-read). Or list the files with `inputs` and run `protoc` once: `inputs = ["proto/**/*.proto"]` with the files named in `args` and in `outputs` one by one.
+
+## Files the tool read
+
+`fracht` runs a `for-each` step again for the file of the run only. A tool that reads more, such as the `.proto` file that another imports, can say which files it read: `protoc --dependency_out` writes them as rules of make. `${depfile}` in `args` is the path of a file that fracht names for this:
+
+```toml
+[[generate]]
+name = "proto"
+tool = "protoc"
+for-each = "proto/*.proto"
+args = ["--cpp_out=${output-dir}", "--dependency_out=${depfile}", "${input}"]
+outputs = ["${stem}.pb.cc", "${stem}.pb.h"]
+```
+
+After the run fracht reads the file and remembers the files it lists. Editing `proto/types.proto`, which `proto/message.proto` imports, runs the step for `message.proto` again, and only that, and the sources that include `message.pb.h` are compiled again; a build where nothing changed runs nothing. A tool that does not write the file is an error that says so. The rules of the file are in [Dependency files]({{< relref "reference/manifest.md#dependency-files" >}}).
+
+## Headers for the packages that use yours
+
+The headers of a step are the package's own. With `public = true`, a package that uses yours includes them too:
+
+```toml
+# schemas/Fracht.toml
+[[generate]]
+name = "proto"
+tool = "protoc"
+for-each = "proto/*.proto"
+args = ["--cpp_out=${output-dir}", "${input}"]
+outputs = ["${stem}.pb.h", "${stem}.pb.cc"]
+public = true
+```
+
+```cpp
+// app/src/main.cpp, a package with schemas = { path = "../schemas" }
+#include <message.pb.h>
+```
+
+The step runs before any source of a package that uses `schemas` is compiled, and the directory is on that package's include path with `-isystem`, like `schemas/include/`. See [Public headers]({{< relref "reference/manifest.md#public-headers" >}}).
 
 ## Tools from Conan
 
@@ -206,7 +243,7 @@ greeting v1
 - `fracht fmt` and `fracht tidy --fix` never change them.
 - `fracht clean` removes them with the rest of `build/`.
 - `fracht metadata` lists each step with its tool and directory, and `fracht doctor` shows where each tool was found. For a program that fracht builds, both name the build-dependency instead: `built-from` in `fracht metadata`, `built from package` in `fracht doctor`.
-- A dependency's steps run in the dependency's directory and write into its own build directory. Its generated headers are its own: a package that uses it cannot include them.
+- A dependency's steps run in the dependency's directory and write into its own build directory. Its generated headers are its own, unless the step is [`public`](#headers-for-the-packages-that-use-yours).
 
 ## See also
 

@@ -98,7 +98,7 @@ A registry with `auth` set but no token still reads anonymously. The command fai
 
 ## [mirrors]
 
-Maps URL prefixes to replacements, for machines that reach the outside only through an internal copy. Every HTTP(S) download uses it: index files, archives, recipe sources, `url` dependencies and the URLs of git dependencies. The longest matching prefix wins.
+Maps URL prefixes to replacements, for machines that reach the outside only through an internal copy. Every HTTP(S) download uses it: index files, archives, recipe sources, `url` dependencies and the URLs of git dependencies and their submodules. The longest matching prefix wins.
 
 ```toml
 [mirrors]

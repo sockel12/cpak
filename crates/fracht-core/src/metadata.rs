@@ -128,6 +128,9 @@ pub struct GenerateStep {
     pub problem: Option<String>,
     pub directory: String,
     pub outputs: Vec<String>,
+    /// Whether the headers are on the include path of the packages that use this one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub public: bool,
 }
 
 /// An entry of `[system-dependencies]` and what this machine has for it.
@@ -420,6 +423,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
                     outputs: outputs
                         .map(|output| text(&dir.join(output)))
                         .collect::<Result<_, _>>()?,
+                    public: generator.public,
                 })
             })
             .collect::<Result<_, NotUtf8>>()?,

@@ -88,7 +88,9 @@ pub struct Member {
 /// What a command needs of the dependencies.
 #[derive(Clone, Copy, Debug)]
 pub struct Need<'a> {
-    /// The root's features that are on.
+    /// The features the root starts with. In a workspace the members that
+    /// share a package build it with the features all of them ask for, so
+    /// these reach the other members' packages too.
     pub features: &'a FeatureSet,
     /// Every package in the lockfile, rather than those the build and test sets reach.
     pub everything: bool,
@@ -348,7 +350,8 @@ pub struct Loaded {
     pub graphs: Vec<Graph>,
     /// With `with_homes`: the graph of each member that one of `graphs`
     /// reaches, directly or through another member, as that member is
-    /// built on its own: with its default features.
+    /// built on its own: with the features the workspace asks for without
+    /// the command line's.
     pub homes: Vec<Graph>,
 }
 
@@ -524,14 +527,42 @@ fn load_all(
         let dev = dev.then_some(dev_dependencies.as_slice());
         activate::activate(&manifest.package.name, &candidate, features, dev, lookup)
     };
+    let names: Vec<&PackageName> = members.iter().map(|m| &m.manifest.package.name).collect();
+    let candidates: Vec<&Candidate> =
+        names.iter().filter_map(|name| root_candidates.get(*name)).collect();
+    let dev_dependencies: Vec<Vec<Requirement>> =
+        members.iter().map(|m| requirements(m.manifest.dev_dependencies.iter())).collect();
+    // Without the command line's features: as each member is built on its own.
+    let plain: Vec<FeatureSet> = members.iter().map(|m| m.manifest.features.defaults()).collect();
+    let mut chosen = plain.clone();
+    for (index, need) in needs {
+        if let Some(features) = chosen.get_mut(*index) {
+            features.clone_from(need.features);
+        }
+    }
+    let roots = |features: &[FeatureSet]| -> Vec<activate::Root<'_>> {
+        let parts = names.iter().zip(&candidates).zip(&dev_dependencies).zip(features);
+        parts
+            .map(|(((name, candidate), dev), features)| activate::Root {
+                name,
+                candidate,
+                features: features.clone(),
+                dev_dependencies: dev,
+            })
+            .collect()
+    };
+    let (command_roots, plain_roots) = (roots(&chosen), roots(&plain));
+    let unified = |roots: &[activate::Root<'_>], index: usize, tests: bool| {
+        activate::unified(roots, index, tests, |name| lookup(name))
+    };
     let mut activations = Vec::new();
     for (index, need) in needs {
         let Some(member) = members.get(*index) else { continue };
         let every_feature: FeatureSet = member.manifest.features.names().cloned().collect();
         let full = activate_member(member, &every_feature, true)?;
         refuse_cycles(&full)?;
-        let build = activate_member(member, need.features, false)?;
-        let test = activate_member(member, need.features, true)?;
+        let build = unified(&command_roots, *index, false)?;
+        let test = unified(&command_roots, *index, true)?;
         let tools = tool_packages::tool_builds(test.packages.keys(), lookup)?;
         activations.push((*index, need.everything, build, test, tools));
     }
@@ -554,10 +585,8 @@ fn load_all(
                 if !homes_tried.insert(index) {
                     continue;
                 }
-                let member = &members[index];
-                let defaults = member.manifest.features.defaults();
-                let build = activate_member(member, &defaults, false)?;
-                let test = activate_member(member, &defaults, true)?;
+                let build = unified(&plain_roots, index, false)?;
+                let test = unified(&plain_roots, index, true)?;
                 // Its own build refuses the cycle; this one is only compared with.
                 if refuse_cycles(&test).is_ok() {
                     activations.push((index, false, build, test, Vec::new()));
