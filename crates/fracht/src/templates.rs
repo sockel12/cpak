@@ -4,20 +4,22 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use fracht_core::layout;
 use fracht_core::template::TemplateFile;
-use fracht_core::{brand, layout};
 use fracht_ops::fsx;
 use fracht_ops::home::Home;
 use fracht_ops::scaffold;
 use include_dir::{Dir, DirEntry, include_dir};
 
+use crate::error::CliError;
+
 static BUILTIN: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates");
 
 pub const DEFAULT: &str = "default";
 /// Files every package gets.
-const BASE_LAYER: &str = "base";
+pub const BASE_LAYER: &str = "base";
 /// Files only a package with an executable gets.
-const BIN_LAYER: &str = "bin";
+pub const BIN_LAYER: &str = "bin";
 
 /// A template of the user's with the requested name wins over the built-in one.
 pub fn load(
@@ -27,7 +29,8 @@ pub fn load(
 ) -> crate::Result<Vec<TemplateFile>> {
     let name = name.unwrap_or(DEFAULT);
     if name.contains(['/', '\\']) || name == "." || name == ".." {
-        return Err(not_a_name(home, name).into());
+        let templates = home.map(Home::templates);
+        return Err(Box::new(CliError::TemplateNotAName { name: name.to_owned(), templates }));
     }
     let layers: &[&str] = if with_executable { &[BASE_LAYER, BIN_LAYER] } else { &[BASE_LAYER] };
     let user_dir = home.map(|home| home.templates().join(name)).filter(|dir| dir.is_dir());
@@ -41,7 +44,10 @@ pub fn load(
         let layer_files = match &user_dir {
             Some(dir) => scaffold::read_layer(&dir.join(layer))?,
             None if name == DEFAULT => builtin(layer),
-            None => return Err(unknown(home, name).into()),
+            None => {
+                let templates = home.map(Home::templates);
+                return Err(Box::new(CliError::NoTemplate { name: name.to_owned(), templates }));
+            }
         };
         files.extend(layer_files.into_iter().map(|file| (file.path.clone(), file)));
     }
@@ -60,15 +66,7 @@ fn check_layout(dir: &Path, with_executable: bool) -> crate::Result<()> {
     } else {
         return Ok(());
     };
-    Err(format!(
-        "the template in {} {missing}\n  a template is laid out as\n    \
-         {BASE_LAYER}/             files every package gets, such as {}\n    \
-         {BIN_LAYER}/src/main.cpp  the program of an application\n  \
-         `new --eject-template <dir>` writes the built-in template in this layout",
-        dir.display(),
-        brand::MANIFEST_FILE
-    )
-    .into())
+    Err(Box::new(CliError::TemplateLayout { dir: dir.to_owned(), missing }))
 }
 
 fn has_main(src: &Path) -> bool {
@@ -76,33 +74,12 @@ fn has_main(src: &Path) -> bool {
     entries.into_iter().any(|entry| entry.file_name().to_string_lossy().starts_with("main."))
 }
 
-fn not_a_name(home: Option<&Home>, name: &str) -> String {
-    let place = home
-        .map(|home| format!(", a directory in {}", home.templates().display()))
-        .unwrap_or_default();
-    format!(
-        "`--template {name}` looks like a path, but `--template` takes the name of a template{place}\n  \
-         copy or link the template there and pass its name"
-    )
-}
-
-fn unknown(home: Option<&Home>, name: &str) -> String {
-    let place = home.map(|home| format!(" in {}", home.templates().display())).unwrap_or_default();
-    format!(
-        "there is no template `{name}`{place}\n  `new --eject-template <dir>` writes the built-in template as a starting point"
-    )
-}
-
 /// Writes the built-in template to `dir`, in the form `load` reads.
 pub fn eject(dir: &Path) -> crate::Result<Vec<String>> {
     let occupied = dir.read_dir().is_ok_and(|mut entries| entries.next().is_some());
     if occupied || (dir.exists() && !dir.is_dir()) {
         let what = if occupied { "is not empty" } else { "is not a directory" };
-        return Err(format!(
-            "{} {what}\n  `--eject-template` writes into a new or empty directory; name another one",
-            dir.display()
-        )
-        .into());
+        return Err(Box::new(CliError::EjectInto { dir: dir.to_owned(), what }));
     }
     let mut files = Vec::new();
     for layer in [BASE_LAYER, BIN_LAYER] {

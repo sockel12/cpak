@@ -7,17 +7,18 @@ use fracht_core::lockfile::Lockfile;
 use fracht_core::manifest::ProfileKind;
 use fracht_core::metadata::{self, Input, WorkspaceInput, WorkspaceMetadata};
 use fracht_core::name::PackageName;
-use fracht_core::run_env::{self, Merged, VariableName};
+use fracht_core::run_env::{Merged, VariableName};
 use fracht_core::target::{Target, TargetName};
 use fracht_ops::conan::Environments;
 use fracht_ops::generate::{Asker, ToolSearch};
 use fracht_ops::graph::Graph;
 use fracht_ops::package::Package;
 use fracht_ops::workspace::{self, Found, Workspace};
-use fracht_ops::{conan, graph, pkg_config, script_env};
+use fracht_ops::{conan, graph, pkg_config, run_env, script_env};
 
-use crate::build_session::{self, FeatureOptions, PackageSelection, Scope};
-use crate::libraries::Libraries;
+use crate::error::CliError;
+use crate::graphs::{self, FeatureOptions};
+use crate::scope::{PackageSelection, Scope};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -102,15 +103,13 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         conan.as_ref().is_some_and(|table| !conan::has_current_install(&top, table));
     let locked = top.join(brand::LOCK_FILE).is_file();
     // A member needs its graph even without dependencies: the lockfile holds every member's.
-    let graph = match (manifest.dependencies.is_empty() && workspace.is_none(), locked) {
-        (true, _) => Ok(None),
-        (false, false) if manifest.dependencies.is_empty() => Ok(None),
-        (false, false) => Err(format!("{} is missing", brand::LOCK_FILE)),
-        (false, true) => match load_graph(context, &package, &args.features) {
-            Ok(loaded) => Ok(Some(loaded)),
-            Err(error) => Err(error.to_string()),
-        },
-    };
+    let graph: crate::Result<_> =
+        match (manifest.dependencies.is_empty() && workspace.is_none(), locked) {
+            (true, _) => Ok(None),
+            (false, false) if manifest.dependencies.is_empty() => Ok(None),
+            (false, false) => Err(Box::new(CliError::NoLockfile)),
+            (false, true) => load_graph(context, &package, &args.features).map(Some),
+        };
     let lockfile = match (lockfile, &workspace, &graph) {
         (Some(lockfile), Some(_), Ok(Some((graph, _)))) => Some(reached(lockfile, graph)),
         (Some(_), Some(_), Err(error)) => {
@@ -124,8 +123,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         Ok(Some((graph, scope))) => dependency_libraries(graph, scope),
         _ => BTreeMap::new(),
     };
-    let is_set = |name: &str| std::env::var_os(name).is_some();
-    let run_environment = run_env::program_environment(&declared, &environments.run, is_set);
+    let run_environment = run_env::of_program(&declared, &environments.run);
     let run_environment: Vec<(String, String)> =
         run_environment.iter().map(script_env::lossy).collect();
     let mut finder = pkg_config::finder(&target, &generated);
@@ -179,7 +177,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
 
 /// How the dependencies with code of their own are built, by name.
 fn dependency_libraries(graph: &Graph, scope: &Scope) -> BTreeMap<String, Decision> {
-    let libraries = Libraries::new(graph, scope);
+    let libraries = crate::libraries::of(graph, scope);
     let with_code = graph.nodes.iter().skip(1).map(|node| &node.package);
     with_code
         .filter(|package| package.may_have_code())
@@ -196,12 +194,12 @@ fn dependency_libraries(graph: &Graph, scope: &Scope) -> BTreeMap<String, Decisi
 fn declared_run_env(
     context: &Context,
     package: &Package,
-    graph: &Result<Option<(Graph, Scope)>, String>,
+    graph: &crate::Result<Option<(Graph, Scope)>>,
 ) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
     let manifest = &package.manifest;
     let reason = match graph {
         Ok(None) => None,
-        Ok(Some((graph, _))) => return build_session::declared_run_env(graph, false),
+        Ok(Some((graph, _))) => return Ok(run_env::declared(graph, false)?),
         Err(reason) => Some(reason),
     };
     if let Some(reason) = reason {
@@ -212,17 +210,7 @@ fn declared_run_env(
             brand::TOOL_NAME
         ));
     }
-    let dir = package.root.to_string_lossy();
-    let package_name = manifest.package.name.to_string();
-    Ok(manifest
-        .run
-        .env
-        .iter()
-        .map(|(name, value)| {
-            let merged = Merged { value: value.expand(&dir), package: package_name.clone() };
-            (name.clone(), merged)
-        })
-        .collect())
+    Ok(run_env::declared_by(package))
 }
 
 /// The graph of the package as `fracht run --offline --locked` loads it,
@@ -235,8 +223,8 @@ fn load_graph(
     let name = package.manifest.package.name.clone();
     let selection = PackageSelection { packages: vec![name], workspace: false };
     let scope = Scope::find(context, &selection)?;
-    let graphs = build_session::load_graphs_offline(context, &scope, features)?;
-    let graph = graphs.into_iter().next().ok_or("the package has no graph")?;
+    let graphs = graphs::load_graphs_offline(context, &scope, features)?;
+    let graph = graphs.into_iter().next().ok_or(CliError::NoGraph)?;
     Ok((graph, scope))
 }
 

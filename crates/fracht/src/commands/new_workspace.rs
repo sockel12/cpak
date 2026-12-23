@@ -19,6 +19,7 @@ use super::new::{
     ONCE_PER_REPOSITORY, Options, Vcs, clean, default_standard, extend_gitignore,
     repository_created,
 };
+use crate::error::{CliError, Error};
 use crate::{Context, templates};
 
 pub(super) fn create(
@@ -45,13 +46,7 @@ pub(super) fn create(
             return Ok(());
         }
         if options.cxx_std.is_some() || options.license.is_some() {
-            return Err(format!(
-                "{} exists, so `--cxx-std` and `--license` have no [workspace.package] to set\n  \
-                 leave them out, or set `cxx-std` and `license` in {} yourself",
-                manifest_path.display(),
-                brand::MANIFEST_FILE
-            )
-            .into());
+            return Err(Box::new(CliError::WorkspaceOptions { manifest: manifest_path }));
         }
     }
 
@@ -73,11 +68,14 @@ pub(super) fn create(
     match &existing {
         Some(text) => {
             let edited =
-                workspace_edit::add_workspace(text, &members).map_err(|error| match error {
-                    LeftAlone::Unreadable(reason) => {
-                        format!("{}: {reason}", manifest_path.display())
+                workspace_edit::add_workspace(text, &members).map_err(|error| -> Error {
+                    match error {
+                        LeftAlone::Unreadable(reason) => Box::new(CliError::ManifestNotEdited {
+                            path: manifest_path.clone(),
+                            reason,
+                        }),
+                        other => Box::new(other),
                     }
-                    other => other.to_string(),
                 })?;
             written_manifest = Some(edited);
         }
@@ -157,17 +155,12 @@ fn refuse_inside_workspace(dir: &Path) -> crate::Result<()> {
     if standing.membership == Membership::Excluded {
         return Ok(());
     }
-    Err(format!(
-        "{} is below the workspace in {}, and a workspace cannot hold another\n  \
-         create it outside that workspace, or add \"{}\" to `exclude` under [workspace] in {} first; \
-         `{} new <name>` there creates a package",
-        dir.display(),
-        standing.top.display(),
-        standing.relative,
-        standing.top.join(brand::MANIFEST_FILE).display(),
-        brand::TOOL_NAME
-    )
-    .into())
+    Err(Box::new(CliError::InsideWorkspace {
+        dir: dir.to_owned(),
+        manifest: standing.top.join(brand::MANIFEST_FILE),
+        top: standing.top,
+        relative: standing.relative,
+    }))
 }
 
 /// The directories below `dir` that hold a package, and those among them

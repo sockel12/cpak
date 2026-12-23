@@ -1,13 +1,14 @@
 use std::path::Path;
 
 use fracht_core::brand;
+use fracht_core::build_libraries::Libraries;
 use fracht_core::feature::{self, FeatureEntry, FeatureName, FeatureSet, Selection};
-use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
+use fracht_core::lock_changes::{self, Locked};
+use fracht_core::lockfile::{GitSource, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{
     self, BUILD_DEPENDENCIES, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
 };
 use fracht_core::name::{PackageName, RegistryName, package_id};
-use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
 use fracht_ops::detect::Env;
 use fracht_ops::fsx;
@@ -15,8 +16,10 @@ use fracht_ops::graph::{self, Graph, Locking, Node, Origin};
 use fracht_ops::package::{Package, UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
-use crate::build_session::{self, FeatureOptions, NetworkOptions, PackageSelection, Scope};
-use crate::libraries::Libraries;
+use crate::build_session;
+use crate::error::CliError;
+use crate::graphs::{self, FeatureOptions, NetworkOptions};
+use crate::scope::{PackageSelection, Scope};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -108,9 +111,9 @@ pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
     let scope = Scope::find(context, &args.selection)?;
     let locking = Locking::Keep;
     let (graphs, _) =
-        build_session::load_graphs(context, &scope, &args.network, &locking, Some(&args.features))?;
+        graphs::load_graphs(context, &scope, &args.network, &locking, Some(&args.features))?;
     let trees: Vec<String> =
-        graphs.iter().map(|graph| render(graph, &Libraries::new(graph, &scope))).collect();
+        graphs.iter().map(|graph| render(graph, &crate::libraries::of(graph, &scope))).collect();
     let _ = shell::stdout(&trees.join("\n"));
     Ok(())
 }
@@ -125,9 +128,9 @@ fn load_everything(
 ) -> crate::Result<(Scope, Vec<Graph>, fracht_ops::session::Session)> {
     let scope = Scope::find(context, &PackageSelection { workspace: true, ..Default::default() })?;
     let (graphs, session) = if vendor_state {
-        build_session::load_graphs(context, &scope, network, locking, None)?
+        graphs::load_graphs(context, &scope, network, locking, None)?
     } else {
-        build_session::load_graphs_ignoring_vendor_state(context, &scope, network, locking, None)?
+        graphs::load_graphs_ignoring_vendor_state(context, &scope, network, locking, None)?
     };
     Ok((scope, graphs, session))
 }
@@ -220,7 +223,7 @@ pub fn update(context: &Context, args: &UpdateArgs) -> crate::Result<()> {
     // moved on, and such a resolution may fail or already be the update.
     let scope = Scope::find(context, &PackageSelection::default())?;
     let before = match graph::read_lockfile(&scope.dir.join(brand::LOCK_FILE))? {
-        Some(lockfile) => locked(&lockfile),
+        Some(lockfile) => lock_changes::of_lockfile(&lockfile),
         None => {
             let (scope, graphs, _) = load_everything(context, &args.network, &Locking::Keep, true)?;
             versions(&scope, &graphs)
@@ -280,8 +283,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         }
         (Some(path), ..) => with_version(vec![("path", path.clone().into())]),
         (_, Some(git), ..) => {
-            let (key, reference) =
-                reference.ok_or("a git dependency needs --tag, --rev or --branch")?;
+            let (key, reference) = reference.ok_or(CliError::GitWithoutReference)?;
             with_version(vec![("git", git.clone().into()), (key, reference.into())])
         }
         (_, _, Some(url), Some(sha256)) => NewDependency::Table(vec![
@@ -292,9 +294,8 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
             let requirement = match requirement {
                 Some(requirement) => requirement,
                 None => {
-                    let session =
-                        build_session::open_session(context, Some(&root.root), &args.network)?;
-                    build_session::warn_about_withheld_credentials(context, &session);
+                    let session = graphs::open_session(context, Some(&root.root), &args.network)?;
+                    graphs::warn_about_withheld_credentials(context, &session);
                     let standard = root.manifest.package.cxx_std.map(|std| std.level);
                     let offered = graph::offered(&session, &name, args.registry.as_ref())?;
                     let usable = offered.iter().filter(|candidate| {
@@ -376,20 +377,12 @@ fn no_version(
     offered: usize,
     standard: Option<fracht_core::cxx_std::CxxStd>,
     unconfigured: Option<&Path>,
-) -> String {
+) -> CliError {
+    let name = name.clone();
     if offered == 0 {
-        let hint = unconfigured.map(|settings| {
-            format!(
-                "\n  no registry is configured; add [registries.{DEFAULT_REGISTRY}] with its `index` to {}",
-                settings.display()
-            )
-        });
-        format!("`{name}` was not found in any source{}", hint.unwrap_or_default())
+        CliError::NotFound { name, settings: unconfigured.map(Path::to_owned) }
     } else {
-        let with = standard.map(|standard| format!(" with {standard}")).unwrap_or_default();
-        format!(
-            "none of the {offered} versions of `{name}` can be used{with}; name a requirement with `{name}@<req>` to see why"
-        )
+        CliError::NoUsableVersion { name, offered, standard }
     }
 }
 
@@ -435,31 +428,10 @@ fn rewrite_manifest(
         }
         Err(error) => match fsx::replace(path, original) {
             Ok(()) => Err(error),
-            Err(restoring) => Err(format!(
-                "{error}\n{restoring}\n  {} keeps the change; undo it by hand",
-                path.display()
-            )
-            .into()),
+            Err(restoring) => {
+                Err(Box::new(CliError::NotRestored { error, restoring, path: path.to_owned() }))
+            }
         },
-    }
-}
-
-/// A package as `update` compares it: name, version, and where it came from.
-struct Locked {
-    name: String,
-    version: String,
-    /// The commit for git, else the lockfile's source.
-    source: String,
-}
-
-impl Locked {
-    fn new(name: &PackageName, version: &Version, source: Option<&LockedSource>) -> Self {
-        let source = match source {
-            Some(LockedSource::Git(git)) => git.commit.abbreviated(7).to_owned(),
-            Some(source) => source.to_string(),
-            None => "path".to_owned(),
-        };
-        Self { name: name.to_string(), version: version.to_string(), source }
     }
 }
 
@@ -471,40 +443,13 @@ fn versions(scope: &Scope, graphs: &[Graph]) -> Vec<Locked> {
     all_nodes(scope, graphs).into_iter().map(package).collect()
 }
 
-fn locked(lockfile: &Lockfile) -> Vec<Locked> {
-    let package = |package: &LockedPackage| {
-        Locked::new(&package.name, &package.version, package.source.as_ref())
-    };
-    lockfile.packages.iter().map(package).collect()
-}
-
 /// Says what differs between two resolutions; false if nothing does.
 fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> bool {
-    let mut changed = false;
-    for new in after {
-        let name = &new.name;
-        match before.iter().find(|old| old.name == new.name) {
-            Some(old) => {
-                let moved = format!("{} -> {}", old.source, new.source);
-                let text = match (old.version == new.version, old.source == new.source) {
-                    (true, true) => continue,
-                    (true, false) => format!("{name}: {moved}"),
-                    (false, true) => format!("{name} {} -> {}", old.version, new.version),
-                    (false, false) => {
-                        format!("{name} {} -> {} ({moved})", old.version, new.version)
-                    }
-                };
-                context.shell.status("Updating", text);
-            }
-            None => context.shell.status("Adding", format!("{name} {}", new.version)),
-        }
-        changed = true;
+    let changes = lock_changes::changes(before, after);
+    for change in &changes {
+        context.shell.status(change.status, &change.text);
     }
-    for old in before.iter().filter(|old| after.iter().all(|kept| kept.name != old.name)) {
-        context.shell.status("Removing", format!("{} {}", old.name, old.version));
-        changed = true;
-    }
-    changed
+    !changes.is_empty()
 }
 
 /// The packages that `fracht test` builds, each with its dependencies where it

@@ -8,6 +8,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::name::PackageName;
 use crate::placeholder::{Part, PlaceholderError, parts};
 use crate::script_env::SEARCH_PATHS;
 
@@ -29,17 +30,24 @@ impl fmt::Display for VariableName {
     }
 }
 
+/// A text that is not the name of an environment variable.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`{name}` is not the name of an environment variable; \
+     use letters, digits and `_`, not starting with a digit, such as `MY_DATA_DIR`"
+)]
+pub struct InvalidVariableName {
+    name: String,
+}
+
 impl TryFrom<String> for VariableName {
-    type Error = String;
+    type Error = InvalidVariableName;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         let mut chars = name.chars();
         let first = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
         if !first || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(format!(
-                "`{name}` is not the name of an environment variable; \
-                 use letters, digits and `_`, not starting with a digit, such as `MY_DATA_DIR`"
-            ));
+            return Err(InvalidVariableName { name });
         }
         Ok(Self(name))
     }
@@ -207,6 +215,20 @@ pub fn merge<T: Clone + PartialEq>(
     Ok(merged)
 }
 
+/// What `package` declares in `env`, its `[run.env]`, with `package_dir`
+/// for its placeholder, as if no other package declared anything.
+pub fn own(
+    package: &PackageName,
+    env: &BTreeMap<VariableName, RunValue>,
+    package_dir: &str,
+) -> BTreeMap<VariableName, Merged<String>> {
+    let merged = |value: &RunValue| Merged {
+        value: value.expand(package_dir),
+        package: package.to_string(),
+    };
+    env.iter().map(|(name, value)| (name.clone(), merged(value))).collect()
+}
+
 /// Every package that `start` depends on, directly or not.
 fn dependencies_of<T>(packages: &[Declared<'_, T>], start: usize) -> BTreeSet<usize> {
     let mut seen = BTreeSet::new();
@@ -278,9 +300,18 @@ mod tests {
             assert_eq!(name(good).as_str(), good);
         }
         for bad in ["", "1A", "A-B", "A B", "A=B", "Ä", "$A"] {
-            let error = VariableName::try_from(bad.to_owned()).unwrap_err();
+            let error = VariableName::try_from(bad.to_owned()).unwrap_err().to_string();
             assert!(error.contains("is not the name of an environment variable"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_package_alone_declares_its_values_with_its_directory() {
+        let value = RunValue::try_from("${package-dir}/plugins".to_owned()).unwrap();
+        let env = BTreeMap::from([(name("QT_PLUGIN_PATH"), value)]);
+        let app: PackageName = "app".parse().unwrap();
+        let expected = Merged { value: "/p/plugins".to_owned(), package: "app".to_owned() };
+        assert_eq!(own(&app, &env, "/p"), BTreeMap::from([(name("QT_PLUGIN_PATH"), expected)]));
     }
 
     #[test]

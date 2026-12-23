@@ -23,7 +23,5 @@ pub fn lsp() -> crate::Result<ExitCode> {
 
 #[cfg(not(target_pointer_width = "64"))]
 pub fn lsp() -> crate::Result<ExitCode> {
-    Err("the language server is not part of 32-bit builds of fracht; \
-         run `fracht lsp` from a 64-bit build (x86_64 or arm64)"
-        .into())
+    Err(Box::new(crate::error::CliError::NoLanguageServer))
 }
