@@ -85,6 +85,17 @@ pub struct Linked<'a> {
     pub sources: &'a [String],
 }
 
+/// The macro that the test sources of a package get for its program `name`,
+/// holding the path of the built program: `FRACHT_BIN_` and the name in
+/// upper case, every character that is not a letter or a digit as `_`.
+pub fn bin_macro(name: &str) -> String {
+    let name =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' });
+    format!("{BIN_MACRO_PREFIX}{}", name.collect::<String>())
+}
+
+const BIN_MACRO_PREFIX: &str = "FRACHT_BIN_";
+
 /// The program of `main` first, named after the package, then `others` in their order.
 pub fn programs<'a>(
     package: &'a str,
@@ -224,6 +235,12 @@ pub enum LayoutError {
          program names follow the rules of package names; rename the {kind}"
     )]
     InvalidProgramName { file: String, name: String, reason: &'static str, kind: &'static str },
+    #[error(
+        "{first} and {second} would both be the macro `{macro_name}` in the tests\n  \
+         the tests find a program by a macro made from its name, in which `-` and `_` are the \
+         same; rename one of the programs"
+    )]
+    SameMacro { macro_name: String, first: Origin, second: Origin },
     #[error("two programs are named `{name}`: {first} and {second}\n  rename one of them")]
     SameName { name: String, first: Origin, second: Origin },
     #[error(
@@ -368,6 +385,14 @@ pub fn arrange(files: &[String], rules: &Rules<'_>) -> Result<Sources, LayoutErr
         sources.programs.push(Program { name: target.name.clone(), sources: files });
     }
     sources.library.retain(|file| !owners.contains_key(file));
+    let mut macros: BTreeMap<String, &Origin> = BTreeMap::new();
+    for (name, origin) in &names {
+        let macro_name = bin_macro(name.as_str());
+        if let Some(first) = macros.insert(macro_name.clone(), origin) {
+            let (first, second) = (first.clone(), origin.clone());
+            return Err(LayoutError::SameMacro { macro_name, first, second });
+        }
+    }
 
     let tests: Vec<&String> = sources.tests.iter().collect();
     for target in rules.test_programs {
@@ -996,6 +1021,30 @@ mod tests {
 
     fn error_of(paths: &[&str], manifest: &str) -> String {
         arranged(paths, manifest).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_program_has_a_macro_in_upper_case_with_underscores() {
+        assert_eq!(bin_macro("app"), "FRACHT_BIN_APP");
+        assert_eq!(bin_macro("my-tool"), "FRACHT_BIN_MY_TOOL");
+        assert_eq!(bin_macro("tool2.x"), "FRACHT_BIN_TOOL2_X");
+    }
+
+    #[test]
+    fn programs_whose_names_make_one_macro_are_named_both() {
+        let error = error_of(&["src/bin/my-tool.cpp", "src/bin/my_tool.cpp"], "");
+        assert!(
+            error.starts_with(
+                "the program `my-tool` of src/bin/my-tool.cpp and the program `my_tool` \
+                 of src/bin/my_tool.cpp would both be the macro `FRACHT_BIN_MY_TOOL`"
+            ),
+            "{error}"
+        );
+        assert!(error.ends_with("rename one of the programs"), "{error}");
+        let bin = "[[bin]]\nname = \"my_tool\"\nsources = [\"tools/t.cpp\"]\n";
+        assert!(
+            error_of(&["src/bin/my-tool.cpp", "tools/t.cpp"], bin).contains("FRACHT_BIN_MY_TOOL")
+        );
     }
 
     #[test]
