@@ -55,6 +55,10 @@ pub use generator::{Generator, GeneratorIdentity, generator};
 pub const FAILING_PROGRAMS: &str = "FAKECC_FAILING_PROGRAMS";
 /// The environment variable that names the "linked" programs that abort, ending by a signal.
 pub const ABORTING_PROGRAMS: &str = "FAKECC_ABORTING_PROGRAMS";
+/// The environment variable that names the "linked" programs that wait: one
+/// writes its process id to `<name>.pid` in its directory and sleeps, so that
+/// only a signal ends it, or a minute passes.
+pub const WAITING_PROGRAMS: &str = "FAKECC_WAITING_PROGRAMS";
 /// The environment variable that names, separated by commas, the variables
 /// whose values a "linked" program prints as `fake program sees NAME=value`.
 pub const SHOWN_VARIABLES: &str = "FAKECC_SHOWN_VARIABLES";
@@ -907,6 +911,16 @@ pub fn main() -> ExitCode {
             let names = std::env::var(variable).unwrap_or_default();
             names.split(',').any(|name| name == program)
         };
+        if listed(WAITING_PROGRAMS) {
+            let _ = std::io::stdout().flush();
+            let partial = format!("{program}.pid.partial");
+            let written = fs::write(&partial, std::process::id().to_string())
+                .and_then(|()| fs::rename(&partial, format!("{program}.pid")));
+            if written.is_err() {
+                return ExitCode::FAILURE;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
         if listed(ABORTING_PROGRAMS) {
             std::process::abort();
         }

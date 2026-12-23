@@ -205,6 +205,16 @@ pub struct Running {
 }
 
 impl Running {
+    /// Whether the command has ended.
+    pub fn has_ended(&mut self) -> bool {
+        self.child.try_wait().is_ok_and(|status| status.is_some())
+    }
+
+    /// The process id of the command.
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Waits up to a minute for a line on stderr that has `text`.
     #[track_caller]
     pub fn wait_for_stderr(&mut self, text: &str) {
@@ -343,5 +353,40 @@ impl Assert {
             "command: {}\nstatus: {}\n--- stdout\n{}--- stderr\n{}",
             self.command, self.status, self.stdout, self.stderr
         )
+    }
+}
+
+/// Sends `SIGINT` to the processes, as the terminal does on Ctrl-C, through
+/// the shell's `kill`, which needs no crate; the caller checks for `sh`.
+#[track_caller]
+pub fn interrupt(pids: &[u32]) {
+    let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("kill -INT {}", pids.join(" "))])
+        .status()
+        .expect("run sh");
+    assert!(status.success(), "kill -INT {} failed", pids.join(" "));
+}
+
+/// Whether a process with this id exists.
+pub fn process_exists(pid: u32) -> bool {
+    std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Waits up to a minute for a program of the fake compiler that waits (see
+/// `fakecc::WAITING_PROGRAMS`) to write its process id into `dir`, and returns it.
+#[track_caller]
+pub fn waiting_program(dir: &Path, program: &str) -> u32 {
+    let file = dir.join(format!("{program}.pid"));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            return text.trim().parse().expect("process id in the file");
+        }
+        assert!(Instant::now() < deadline, "{program} did not start");
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
