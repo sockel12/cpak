@@ -279,6 +279,11 @@ struct Generated {
     include_dirs: Vec<PathBuf>,
     /// The actions that write files other than sources, which any source may include.
     other_files: Vec<usize>,
+    /// The part of `include_dirs` that the units depending on this one search too:
+    /// those of the steps with `public = true`.
+    public_dirs: Vec<PathBuf>,
+    /// The actions of those steps that write headers.
+    public_actions: Vec<usize>,
 }
 
 /// What a unit leaves for the units that depend on it.

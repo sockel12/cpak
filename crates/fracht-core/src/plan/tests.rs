@@ -318,6 +318,57 @@ fn package_of_headers_with_generated_sources_has_a_library_that_its_users_link()
     assert!(titles.contains(&"Generating widgets moc include/app/v.hpp".to_owned()), "{titles:?}");
 }
 
+fn protoc_step(name: &str, public: bool, depfile: bool) -> Generator {
+    let depfile = if depfile { ", \"--dependency_out=${depfile}\"" } else { "" };
+    generator(
+        &format!(
+            "name = \"{name}\"\ntool = \"protoc\"\nfor-each = \"proto/*.proto\"\n\
+             args = [\"--cpp_out=${{output-dir}}\"{depfile}, \"${{input}}\"]\n\
+             outputs = [\"${{stem}}.pb.cc\", \"${{stem}}.pb.h\"]\npublic = {public}\n"
+        ),
+        &["proto/m.proto"],
+    )
+}
+
+#[test]
+fn the_directory_of_a_public_step_is_searched_by_the_users_of_the_package_after_the_step_ran() {
+    let app =
+        Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+    let proto = Unit {
+        generate: vec![protoc_step("shared", true, false), protoc_step("hidden", false, false)],
+        ..native("proto")
+    };
+    let plan = planned(&[app, proto], false);
+    let titles: Vec<String> = plan.actions.iter().map(Action::title).collect();
+    let step = |subject: &str| titles.iter().position(|title| title.contains(subject)).unwrap();
+    let (shared, hidden) = (step("proto shared"), step("proto hidden"));
+    let app_cpp = &plan.actions[step("app src/app.cpp")];
+    let args = joined(app_cpp);
+    let out = "/work/app/build/dev/generated/proto";
+    assert!(args.contains(&format!("-isystem {out}/shared -isystem {out}/shared/proto")), "{args}");
+    assert!(!args.contains("hidden"), "a private step stays private: {args}");
+    assert_eq!(app_cpp.after, [shared], "waits for the public step only");
+    let own = joined(&plan.actions[step("proto src/proto.cpp")]);
+    assert!(own.contains(&format!("-iquote {out}/hidden")), "its own package sees both: {own}");
+    assert!(own.contains(&format!("-iquote {out}/shared")), "{own}");
+    assert!(hidden != shared);
+}
+
+#[test]
+fn a_step_that_asks_for_a_depfile_gets_one_of_its_own_per_run_that_the_executor_reads() {
+    let app = Unit { generate: vec![protoc_step("proto", false, true)], ..native("app") };
+    let plan = planned(&[app], false);
+    let action = &plan.actions[0];
+    let depfile = "/work/app/build/dev/generated/app/proto/.depfiles/proto/m.proto.d";
+    assert_eq!(action.headers, Some(HeaderReport::Depfile(depfile.into())));
+    assert_eq!(
+        joined(action),
+        format!(
+            "--cpp_out=/work/app/build/dev/generated/app/proto --dependency_out={depfile} proto/m.proto"
+        )
+    );
+}
+
 #[test]
 fn recipe_is_compiled_without_warnings_also_as_the_root() {
     let compile_flags = |unit: Unit| {
@@ -1159,6 +1210,28 @@ fn cmake_package_finds_its_dependencies() {
         headers_only.output,
         Path::new(&format!("{fmt_dir}/cmake/fmt/build/install_manifest.txt"))
     );
+}
+
+#[test]
+fn cmake_package_is_told_the_public_generated_headers_of_a_native_dependency() {
+    let app = Unit { dependencies: vec![1], ..native("app") };
+    let lib = Unit { dependencies: vec![2], ..built_by_cmake("lib", &["lib"]) };
+    let proto = Unit {
+        library_sources: Vec::new(),
+        generate: vec![protoc_step("shared", true, false)],
+        ..native("proto")
+    };
+    let plan = planned(&[app, lib, proto], false);
+    let configure = plan.actions.iter().find(|a| a.title() == "Configuring lib").unwrap();
+    let base = "/work/app/build/dev/cmake/lib";
+    let config = format!("{base}/deps/lib/cmake/proto/proto-config.cmake");
+    let described = written_by(configure).iter().find(|f| f.path == Path::new(&config)).unwrap();
+    let out = "/work/app/build/dev/generated/proto/shared";
+    let dirs = format!("INTERFACE_INCLUDE_DIRECTORIES \"/work/proto/include;{out};{out}/proto\"");
+    assert!(described.contents.contains(&dirs), "{}", described.contents);
+    let needed: Vec<String> =
+        configure.needs.iter().map(|&need| plan.actions[need].title()).collect();
+    assert!(needed.contains(&"Generating proto shared proto/m.proto".to_owned()), "{needed:?}");
 }
 
 fn shared(unit: Unit, version: &str) -> Unit {
