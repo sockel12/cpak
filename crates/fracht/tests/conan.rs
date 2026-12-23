@@ -1149,7 +1149,7 @@ fn a_layout_keeps_the_environments_of_both_conan_majors_below_the_output_directo
 fn a_conan_1_that_does_not_know_how_to_root_a_layout_gets_no_option_it_would_refuse() {
     let p = app(WITH_ZLIB, ZLIB);
     let gcc = p.install(fakecc::gcc("13.2.0"));
-    let conan = p.install_conan(fakecc::conan("1.36.0"));
+    let conan = p.install_conan(fakecc::conan("1.44.1"));
     isolated(&p, "build", &gcc, &conan).assert().success();
     let call = joined(&conan.installs()[0]);
     assert!(call.contains(" -if ") && !call.contains(" -of "), "{call}");

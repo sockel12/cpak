@@ -138,7 +138,7 @@ const DIALECTS: [Dialect; 2] = [
     Dialect {
         major: 1,
         output_option: "-if",
-        layout_root: Some(("-of", (1, 37))),
+        layout_root: Some(("-of", (1, 45))),
         // `virtualenv` holds what recipes set with `env_info`, the way of
         // Conan 1 recipes; `VirtualRunEnv` what they set with `runenv_info`
         // and the library and program directories. The legacy
@@ -563,8 +563,8 @@ mod tests {
     #[test]
     fn conan_1_roots_a_layout_below_the_output_directory_from_the_version_that_knows_how() {
         let roots = |version: &str| args(version, &table(None)).contains(" -of /o");
-        assert!(roots("1.37.0") && roots("1.66.0"));
-        assert!(!roots("1.36.2") && !roots("1.24.0"));
+        assert!(roots("1.45.0") && roots("1.66.0"));
+        assert!(!roots("1.44.1") && !roots("1.37.0") && !roots("1.24.0"));
         assert_eq!(args("2.35.0", &table(None)).matches(" -of ").count(), 1);
     }
 
