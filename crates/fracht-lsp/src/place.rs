@@ -246,6 +246,7 @@ pub fn of_layout_error(error: &LayoutError) -> Vec<Place> {
         }
         LayoutError::InvalidProgramName { .. } | LayoutError::TwoMains { .. } => Vec::new(),
         LayoutError::SameName { first, second, .. }
+        | LayoutError::SameMacro { first, second, .. }
         | LayoutError::SameOutput { first, second, .. } => {
             at_origins([second, first], "name", &Spot::Value)
         }
