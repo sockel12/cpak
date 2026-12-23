@@ -126,6 +126,12 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         }
         (lockfile, _, _) => lockfile,
     };
+    // In a workspace the other members may ask for more of the package.
+    let unified = match &graph {
+        Ok(Some((graph, _))) => graph.build.members.first().cloned().flatten(),
+        _ => None,
+    };
+    let features = unified.map_or(features, |member| member.features);
     let declared = declared_run_env(context, &package, &graph, &features, on)?;
     let libraries = match &graph {
         Ok(Some((graph, scope))) => dependency_libraries(graph, scope),

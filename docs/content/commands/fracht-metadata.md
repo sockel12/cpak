@@ -78,7 +78,7 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `build.target` | The triple given with `--target`. Left out without `--target`: then the target is the compiler's, which this command does not ask. |
 | `build.directory` | The [output directory]({{< relref "reference/build-output.md" >}}) of that profile and target: `build/<profile>`, or `build/target/<triple>/<profile>`. |
 | `build.compile-commands` | The path of `build/compile_commands.json`. It may not exist yet. |
-| `build.features` | The features that are on with the same `--features`, `--all-features` and `--no-default-features`, sorted, including those that others list. Left out if the package declares none. |
+| `build.features` | The features that are on with the same `--features`, `--all-features` and `--no-default-features`, sorted, including those that others list and, in a workspace, those that other members ask for; without `Fracht.lock` or the sources on this machine, only the package's own. Left out if the package declares none. |
 | `programs` | The programs, in the order `fracht run` lists them: the one of `src/main.*` first, then those of `src/bin/` by name, then those of `[[bin]]` in the order of the manifest. Empty if there are none. |
 | `programs[].name` | What `fracht run --bin <name>` takes. The program of `src/main.*` has the package's name. |
 | `programs[].path` | Where a build with the same `--release` and `--target` puts the program. The file may not exist yet. |
