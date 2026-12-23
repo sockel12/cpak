@@ -65,7 +65,7 @@ musl is under the MIT license. A static C++ program contains `libstdc++` and `li
 
 ## Libraries of the system
 
-A program that uses a shared library through a [system dependency]({{< relref "reference/manifest.md#system-dependencies" >}}) carries an absolute run path to the directory of the library, so it starts without `LD_LIBRARY_PATH`. The path is that of the build machine; on a machine where the library is elsewhere or missing, the program does not start. Link with `link = "static"` to leave the run paths out, if the libraries come as static libraries.
+A program that uses a shared library through a [system dependency]({{< relref "reference/manifest.md#system-dependencies" >}}) carries an absolute run path to the directory of the library, or on macOS of the framework, so it starts without `LD_LIBRARY_PATH`. The path is that of the build machine; on a machine where the library is elsewhere or missing, the program does not start. Link with `link = "static"` to leave the run paths out, if the libraries come as static libraries.
 
 ## Old systems
 

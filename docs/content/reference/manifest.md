@@ -213,6 +213,7 @@ These flags reach the package that declares the system dependency and every pack
 
 Every program and test program gets, after fracht's own static libraries and in this order, the exported link flags and the link mode flags, the flags of the system dependencies, and `system-libs` of [`[exports]`](#exports). The flags of the system dependencies are:
 
+- `-F` directories of `Libs:`, each once, with the `-framework <Name>` pairs kept as written. A directory of the system's frameworks (`/System/Library/Frameworks`, `/Library/Frameworks`, those of an SDK) is kept but gets no run path.
 - `-L` directories, each once at its first place. A default linker directory such as `/usr/lib`, `/usr/lib64`, `/lib` or `/usr/lib/<multiarch>` is dropped.
 - Then `-l` libraries, `-pthread`, `-framework X` and plain paths to libraries or object files, in dependency order: the libraries of a module come before those of the modules it requires, and the packages in link order. A duplicate keeps its last place.
 
@@ -222,7 +223,7 @@ Run paths in the file (`-Wl,-rpath,…`, `-Wl,-R…`, `-R…`, `-Wl,-rpath -Wl,<
 
 ### Run paths
 
-For every program and test program that it links, fracht adds one `-Wl,-rpath,<dir>` for each directory that is not a default linker directory and holds a shared library that the link uses: one found for a `-l`, or given as a path to a `.so` or `.dylib`. `fracht run`, `fracht test` and a debugger then start the program without `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`, on macOS too. A fully static link (`link = "static"`) gets none.
+For every program and test program that it links, fracht adds one `-Wl,-rpath,<dir>` for each directory that is not a default linker directory and holds a shared library that the link uses: one found for a `-l`, or given as a path to a `.so` or `.dylib`. On macOS the rule covers frameworks too: for every `-framework <Name>` of the link, the first `-F<dir>` of the same `Libs:` that holds `<Name>.framework`, unless it is a directory of the system's frameworks, gets one `-Wl,-rpath,<dir>`, once however many frameworks it holds. A framework whose install name starts with `@rpath/`, as vendors ship them, needs it. `fracht run`, `fracht test` and a debugger then start the program without `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`, on macOS too. A fully static link (`link = "static"`) gets none.
 
 `fracht bundle` links the program in the bundle with a run path relative to the program instead, and on macOS changes the copies of the libraries to load each other relative to themselves; see [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}).
 
