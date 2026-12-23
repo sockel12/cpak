@@ -63,7 +63,7 @@ A program linked with `link = "static"` loads no library: the bundle has no `lib
 For a target of macOS, fracht reads the Mach-O files of the programs itself: 64-bit files and universal ones, of which it reads the code for the processor of the target. A library that a file loads, normally, weakly, lazily or re-exported, is looked for as dyld looks for it when `fracht run` starts the program:
 
 1. by the last part of its name in a directory of `DYLD_LIBRARY_PATH` of the run environment, as for `LD_LIBRARY_PATH` above;
-2. then by the name itself: an absolute install name as it is, `@rpath/…` in the run paths (`LC_RPATH`) of the file and of the files that loaded it, `@loader_path/…` beside the file and `@executable_path/…` beside the program.
+2. then by the name itself: an absolute install name as it is, `@rpath/…` in the run paths (`LC_RPATH`) of the file and of the files that loaded it, which is how a framework with an `@rpath/` install name is found too, since the program has a run path to the directory of its frameworks, `@loader_path/…` beside the file and `@executable_path/…` beside the program.
 
 A file of another processor is passed over. A library of macOS, any name below `/usr/lib/`, `/System/` or `/Library/Apple/`, is never bundled; macOS keeps them in its shared cache, not as files. A weak library found nowhere is left to the machine and named in the note. Any other library found nowhere is an error, since the program starts on no Mac without it:
 
@@ -77,7 +77,7 @@ A library is bundled as `lib/<name>`, the last part of its install name: Homebre
 The program is linked a second time as on Linux, with `-Wl,-rpath,@executable_path/../lib -Wl,-headerpad_max_install_names` in place of its absolute run paths. A library of a package manager loads others by absolute names, which a run path does not change, so fracht then changes the copies in the bundle, never the originals, with `install_name_tool`:
 
 - every name by which a file loads a library of `lib/` becomes one relative to that file: `@loader_path/../lib/libz.1.dylib` in `bin/app`, `@loader_path/libz.1.dylib` in `lib/libpng16.16.dylib`, `@loader_path/../../lib/libz.1.dylib` in a file copied to `plugins/platforms/`. It holds whoever loads the file, a plugin opened with `dlopen` too;
-- every absolute run path is removed, so that no library is looked for outside the bundle, also not in a Homebrew of the other Mac or where it was built;
+- every absolute run path is removed, also the one that `fracht run` needs for the frameworks of a system dependency, so that no library is looked for outside the bundle, also not in a Homebrew of the other Mac or where it was built;
 - a library's install name becomes `@rpath/<name>`, and a framework's `@rpath/<Name>.framework/Versions/<version>/<Name>`.
 
 A changed file loses its signature, and Apple silicon runs no code without one, so fracht signs each changed file anew, ad hoc, with `codesign --force --sign -`. Both tools come with the Xcode command line tools, as the compiler does; fracht looks for them next to the compiler and then in `PATH`, and [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) shows where. A bundle that needs no change, such as that of a program that loads only the system's libraries, needs neither. Without them:
