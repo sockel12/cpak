@@ -6,8 +6,8 @@ use fracht_core::tools::{self as tool, FormatMode};
 use fracht_ops::detect::Env;
 use fracht_ops::tools;
 
-use crate::build_session::{PackageSelection, Scope};
 use crate::error::{CliError, Error};
+use crate::scope::{PackageSelection, Scope};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]

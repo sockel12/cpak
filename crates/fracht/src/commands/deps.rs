@@ -15,8 +15,10 @@ use fracht_ops::graph::{self, Graph, Locking, Node, Origin};
 use fracht_ops::package::{Package, UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
-use crate::build_session::{self, FeatureOptions, NetworkOptions, PackageSelection, Scope};
+use crate::build_session;
 use crate::error::CliError;
+use crate::graphs::{self, FeatureOptions, NetworkOptions};
+use crate::scope::{PackageSelection, Scope};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -108,7 +110,7 @@ pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
     let scope = Scope::find(context, &args.selection)?;
     let locking = Locking::Keep;
     let (graphs, _) =
-        build_session::load_graphs(context, &scope, &args.network, &locking, Some(&args.features))?;
+        graphs::load_graphs(context, &scope, &args.network, &locking, Some(&args.features))?;
     let trees: Vec<String> =
         graphs.iter().map(|graph| render(graph, &crate::libraries::of(graph, &scope))).collect();
     let _ = shell::stdout(&trees.join("\n"));
@@ -125,9 +127,9 @@ fn load_everything(
 ) -> crate::Result<(Scope, Vec<Graph>, fracht_ops::session::Session)> {
     let scope = Scope::find(context, &PackageSelection { workspace: true, ..Default::default() })?;
     let (graphs, session) = if vendor_state {
-        build_session::load_graphs(context, &scope, network, locking, None)?
+        graphs::load_graphs(context, &scope, network, locking, None)?
     } else {
-        build_session::load_graphs_ignoring_vendor_state(context, &scope, network, locking, None)?
+        graphs::load_graphs_ignoring_vendor_state(context, &scope, network, locking, None)?
     };
     Ok((scope, graphs, session))
 }
@@ -291,9 +293,8 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
             let requirement = match requirement {
                 Some(requirement) => requirement,
                 None => {
-                    let session =
-                        build_session::open_session(context, Some(&root.root), &args.network)?;
-                    build_session::warn_about_withheld_credentials(context, &session);
+                    let session = graphs::open_session(context, Some(&root.root), &args.network)?;
+                    graphs::warn_about_withheld_credentials(context, &session);
                     let standard = root.manifest.package.cxx_std.map(|std| std.level);
                     let offered = graph::offered(&session, &name, args.registry.as_ref())?;
                     let usable = offered.iter().filter(|candidate| {

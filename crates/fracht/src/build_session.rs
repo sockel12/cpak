@@ -1,47 +1,40 @@
-//! The steps most commands share: load the package and its dependencies,
-//! find the compiler, plan, write the compilation database, build.
+//! The builds most commands share: place the units of each graph, plan,
+//! write the compilation database, build.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use fracht_core::build_libraries::{self, Libraries};
-use fracht_core::c_std::CStd;
 use fracht_core::combine::{self, Combined, Part};
-use fracht_core::cxx_std::{CxxStandard, CxxStd};
-use fracht_core::diagnostic::Place;
 use fracht_core::environment::ToolEnvironment;
-use fracht_core::feature::Selection;
-use fracht_core::manifest::{LinkMode, ManifestError, Profile, ProfileKind};
-use fracht_core::message;
+use fracht_core::manifest::{LinkMode, Profile, ProfileKind};
 use fracht_core::name::{PackageName, package_id};
 use fracht_core::placement::{self, Key, Placeable};
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::run_env::{BundleValue, MergeError, Merged, VariableName};
 use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
-use fracht_core::workspace::RootTables;
-use fracht_core::{brand, cmake, compdb, generate, language, layout};
+use fracht_core::{cmake, compdb, generate, language, layout};
 use fracht_ops::conan::{self, ConanError, Environments};
-use fracht_ops::detect::{self, DetectError, Env};
+use fracht_ops::detect::Env;
 use fracht_ops::execute::{self, BuildLock, Options, Progress, Salt};
 use fracht_ops::generate::{self as generators, ToolSearch};
-use fracht_ops::graph::{self, Graph, GraphError, Loaded, Locking, Need, Origin};
-use fracht_ops::home::Home;
-use fracht_ops::package::{Package, PackageError, VENDOR_DIR};
+use fracht_ops::graph::{self, Graph, Loaded, Locking, Origin};
+use fracht_ops::package::Package;
 use fracht_ops::run_env;
-use fracht_ops::session::Session;
-use fracht_ops::vendor::{self, Stale};
-use fracht_ops::workspace::{self as workspaces, Found, Workspace, WorkspaceError};
 use fracht_ops::{fsx, pkg_config};
 
 use crate::Context;
 use crate::error::CliError;
+use crate::graphs::{self, FeatureOptions, NetworkOptions};
+use crate::scope::{PackageSelection, Scope};
 use crate::shell::{self, Shell};
+use crate::toolchains::{Compilers, Toolchains, add_c_standards, add_cxx_dialects};
 
 #[derive(clap::Args)]
 pub struct BuildOptions {
@@ -63,44 +56,6 @@ pub struct BuildOptions {
     pub network: NetworkOptions,
     #[command(flatten)]
     pub selection: PackageSelection,
-}
-
-/// Which members of a workspace a command acts on.
-#[derive(clap::Args, Default)]
-pub struct PackageSelection {
-    /// Act on this member of the workspace; may be given more than once
-    #[arg(short = 'p', long = "package", value_name = "NAME")]
-    pub packages: Vec<PackageName>,
-    /// Act on every member of the workspace
-    #[arg(long)]
-    pub workspace: bool,
-}
-
-#[derive(clap::Args)]
-pub struct FeatureOptions {
-    /// Features of the package to switch on, separated by commas or spaces
-    #[arg(long, value_name = "FEATURES")]
-    features: Vec<String>,
-    /// Switch on every feature of the package
-    #[arg(long)]
-    all_features: bool,
-    /// Leave the package's `default` feature off
-    #[arg(long)]
-    no_default_features: bool,
-}
-
-impl FeatureOptions {
-    pub fn selection(&self) -> Selection {
-        let values = self.features.iter().map(String::as_str);
-        Selection::new(values, self.all_features, self.no_default_features)
-    }
-}
-
-#[derive(clap::Args)]
-pub struct NetworkOptions {
-    /// Use only what is already on this machine; never touch the network
-    #[arg(long)]
-    offline: bool,
 }
 
 pub struct BuildSession {
@@ -157,367 +112,6 @@ impl ConanEnvironments {
     }
 }
 
-/// The packages a command acts on, and where what they share is.
-pub struct Scope {
-    /// Where `Fracht.lock`, `build/`, `vendor/` and `.fracht/` are: the
-    /// workspace's top, or the package's own directory.
-    pub dir: PathBuf,
-    pub workspace: Option<Workspace>,
-    /// The package, or every member of the workspace.
-    pub members: Vec<Package>,
-    /// The members the command acts on, by their place in `members`.
-    pub selected: Vec<usize>,
-    /// The tables only the root manifest has a say in: the top's in a
-    /// workspace, else the package's own.
-    pub root_tables: RootTables,
-}
-
-impl Scope {
-    /// The package or workspace the command was started in, and the
-    /// members `selection` chooses. Warns about tables of members that only
-    /// the top manifest has a say in.
-    pub fn find(context: &Context, selection: &PackageSelection) -> crate::Result<Self> {
-        let scope = Self::load(context, selection)?;
-        let _ = context.top.set(scope.dir.clone());
-        Ok(scope)
-    }
-
-    fn load(context: &Context, selection: &PackageSelection) -> crate::Result<Self> {
-        match workspaces::find(&context.cwd)? {
-            Found::Package(dir) => {
-                let package = Package::load(&dir)?;
-                package.check_layout()?;
-                let own = &package.manifest.package.name;
-                if let Some(name) = selection.packages.iter().find(|name| *name != own) {
-                    return Err(Box::new(CliError::NotHere {
-                        name: name.clone(),
-                        dir,
-                        own: own.clone(),
-                    }));
-                }
-                let root_tables = RootTables::from(&package.manifest);
-                Ok(Self {
-                    dir,
-                    workspace: None,
-                    members: vec![package],
-                    selected: vec![0],
-                    root_tables,
-                })
-            }
-            Found::Workspace { workspace, started_in } => {
-                let members: Vec<Package> = workspace
-                    .members
-                    .iter()
-                    .map(|dir| Package::load(dir))
-                    .collect::<Result<_, _>>()?;
-                for (at, member) in members.iter().enumerate() {
-                    let name = &member.manifest.package.name;
-                    if let Some(first) =
-                        members[..at].iter().find(|other| other.manifest.package.name == *name)
-                    {
-                        return Err(Box::new(WorkspaceError::SameName {
-                            name: name.to_string(),
-                            first: first.root.clone(),
-                            second: member.root.clone(),
-                        }));
-                    }
-                }
-                let names: Vec<PackageName> =
-                    members.iter().map(|member| member.manifest.package.name.clone()).collect();
-                let started = started_in
-                    .and_then(|dir| members.iter().position(|member| member.root == dir))
-                    .map(|at| &names[at]);
-                let chosen = fracht_core::workspace::select(
-                    &names,
-                    started,
-                    &selection.packages,
-                    selection.workspace,
-                )?;
-                let selected: Vec<usize> = chosen
-                    .iter()
-                    .filter_map(|name| names.iter().position(|known| known == *name))
-                    .collect();
-                for &at in &selected {
-                    members[at].check_layout()?;
-                }
-                warn_about_root_only_tables(context, &workspace, &members);
-                Ok(Self {
-                    dir: workspace.root.clone(),
-                    root_tables: workspace.root_tables.clone(),
-                    workspace: Some(*workspace),
-                    members,
-                    selected,
-                })
-            }
-        }
-    }
-
-    pub fn selected(&self) -> impl Iterator<Item = &Package> {
-        self.selected.iter().filter_map(|&at| self.members.get(at))
-    }
-
-    /// The one package a command that acts on one acts on.
-    pub fn one(&self, command: &str) -> crate::Result<&Package> {
-        match (self.selected().collect::<Vec<_>>().as_slice(), &self.workspace) {
-            ([one], _) => Ok(one),
-            (several, Some(workspace)) => Err(Box::new(CliError::SeveralSelected {
-                command: command.to_owned(),
-                count: several.len(),
-                top: workspace.root.clone(),
-                members: fracht_core::feature::listed(
-                    self.members.iter().map(|member| member.manifest.package.name.as_str()),
-                ),
-            })),
-            _ => Err(Box::new(CliError::NoneSelected { command: command.to_owned() })),
-        }
-    }
-
-    /// The output directory of a build of `package`: in a workspace, one per
-    /// member below the profile's directory, which the members share for
-    /// their dependencies.
-    pub fn out_dirs(
-        &self,
-        package: &Package,
-        target: Option<&TargetName>,
-        profile: ProfileKind,
-    ) -> (PathBuf, PathBuf) {
-        let shared = layout::out_dir(&self.dir, target, profile);
-        match &self.workspace {
-            None => (shared.clone(), shared),
-            Some(_) => {
-                let name = &package.manifest.package.name;
-                (layout::member_out_dir(&self.dir, target, profile, name), shared)
-            }
-        }
-    }
-}
-
-/// `[profile]` and `[conan]` of a member are ignored: the top's apply.
-fn warn_about_root_only_tables(context: &Context, workspace: &Workspace, members: &[Package]) {
-    for member in members.iter().filter(|member| member.root != workspace.root) {
-        for table in fracht_core::workspace::root_only_tables_in(&member.manifest) {
-            context.shell.warn(format!(
-                "[{table}] of member `{}` is ignored: in a workspace only the {} at its top sets [{table}]\n  \
-                 move it to {}, where it applies to every member",
-                member.manifest.package.name,
-                brand::MANIFEST_FILE,
-                workspace.manifest_path().display()
-            ));
-        }
-    }
-}
-
-/// Loads the package the command was started in, or the one member of a
-/// workspace that `member` or the directory names, without its
-/// dependencies, together with the directory of the shared settings.
-pub fn root_package(
-    context: &Context,
-    member: Option<&PackageName>,
-    command: &str,
-) -> crate::Result<(PathBuf, Package)> {
-    let packages = member.into_iter().cloned().collect();
-    let scope = Scope::find(context, &PackageSelection { packages, workspace: false })?;
-    let package = scope.one(command)?.clone();
-    Ok((scope.dir, package))
-}
-
-/// `project` is the root of the package whose settings apply, if the command runs in one.
-pub fn open_session(
-    context: &Context,
-    project: Option<&Path>,
-    network: &NetworkOptions,
-) -> crate::Result<Session> {
-    let session = Session::open(Home::from_env()?, project, network.offline)?;
-    for ignored in session.ignored_settings() {
-        context.shell.warn(ignored);
-    }
-    Ok(session)
-}
-
-/// Reading goes on without them; `publish` and `yank` fail with the same message instead.
-pub fn warn_about_withheld_credentials(context: &Context, session: &Session) {
-    for withheld in session.withheld_credentials() {
-        context.shell.warn(withheld);
-    }
-}
-
-/// The graph of each selected member, in the order of the selection.
-/// `features` chooses the features of the selected packages and has only
-/// what their builds and tests reach downloaded; without, every package in
-/// the lockfile is.
-pub fn load_graphs(
-    context: &Context,
-    scope: &Scope,
-    network: &NetworkOptions,
-    locking: &Locking,
-    features: Option<&FeatureOptions>,
-) -> crate::Result<(Vec<Graph>, Session)> {
-    let (loaded, session) =
-        load_checking_vendor(context, scope, network, locking, features, false)?;
-    Ok((loaded.graphs, session))
-}
-
-/// Like [`load_graphs`], with `with_homes` also the graphs of the members
-/// that the selected ones reach, as they are built on their own.
-fn load_checking_vendor(
-    context: &Context,
-    scope: &Scope,
-    network: &NetworkOptions,
-    locking: &Locking,
-    features: Option<&FeatureOptions>,
-    with_homes: bool,
-) -> crate::Result<(Loaded, Session)> {
-    let (graphs, session) = load(context, scope, network, locking, features, with_homes)?;
-    let stale = vendor::stale(&scope.dir, session.vendor_checks())?;
-    if !stale.is_empty() {
-        context.shell.warn(format!(
-            "{VENDOR_DIR}/ is out of date, so these packages were taken from their sources:\n{}  \
-             run `{} vendor` to bring {VENDOR_DIR}/ up to date, and commit it together with {}",
-            listed(&stale),
-            brand::TOOL_NAME,
-            brand::LOCK_FILE
-        ));
-    }
-    Ok((graphs, session))
-}
-
-/// The graphs as Fracht.lock and the sources already on this machine have
-/// them, without touching the network or changing Fracht.lock.
-pub fn load_graphs_offline(
-    context: &Context,
-    scope: &Scope,
-    features: &FeatureOptions,
-) -> crate::Result<Vec<Graph>> {
-    let network = NetworkOptions { offline: true };
-    let (graphs, _) = load_graphs_ignoring_vendor_state(
-        context,
-        scope,
-        &network,
-        &Locking::Frozen,
-        Some(features),
-    )?;
-    Ok(graphs)
-}
-
-/// Like [`load_graphs`], but says nothing about a `vendor/` that is out of
-/// date, for the command that brings it up to date.
-pub fn load_graphs_ignoring_vendor_state(
-    context: &Context,
-    scope: &Scope,
-    network: &NetworkOptions,
-    locking: &Locking,
-    features: Option<&FeatureOptions>,
-) -> crate::Result<(Vec<Graph>, Session)> {
-    let (loaded, session) = load(context, scope, network, locking, features, false)?;
-    Ok((loaded.graphs, session))
-}
-
-fn load(
-    context: &Context,
-    scope: &Scope,
-    network: &NetworkOptions,
-    locking: &Locking,
-    features: Option<&FeatureOptions>,
-    with_homes: bool,
-) -> crate::Result<(Loaded, Session)> {
-    if let Some(options) = features
-        && !options.features.is_empty()
-        && scope.selected.len() > 1
-    {
-        return Err(Box::new(CliError::FeaturesOfSeveral(scope.selected.len())));
-    }
-    // Before anything is downloaded, so that a mistyped name is not hidden
-    // behind a missing download.
-    let mut chosen = Vec::new();
-    for package in scope.selected() {
-        let manifest = &package.manifest;
-        chosen.push(match features {
-            Some(options) => {
-                manifest.features.select(&manifest.package.name, &options.selection())?
-            }
-            None => manifest.features.defaults(),
-        });
-    }
-    let everything = features.is_none();
-    let needs: Vec<(usize, Need)> = scope
-        .selected
-        .iter()
-        .zip(&chosen)
-        .map(|(&at, on)| (at, Need { features: on, everything }))
-        .collect();
-    let project = scope.dir.clone();
-    let session = open_session(context, Some(&project), network)?;
-    warn_about_withheld_credentials(context, &session);
-    let loaded = match &scope.workspace {
-        None => {
-            let root = scope.members.first().cloned().ok_or(CliError::NothingToLoad)?;
-            let need = needs.first().map(|(_, need)| *need).ok_or(CliError::NothingToLoad)?;
-            graph::load(root, &session, locking, need)
-                .map(|graph| Loaded { graphs: vec![graph], homes: Vec::new() })
-        }
-        Some(_) => {
-            let members = scope.members.clone();
-            graph::load_workspace(&scope.dir, members, &session, locking, &needs, with_homes)
-        }
-    };
-    let graphs = loaded.map_err(|error| -> crate::Error {
-        match vendor::stale(&project, session.vendor_checks()) {
-            Ok(stale) if !stale.is_empty() => Box::new(VendorHint { error, stale }),
-            _ => Box::new(error),
-        }
-    })?;
-    Ok((graphs, session))
-}
-
-fn listed(stale: &[Stale]) -> String {
-    stale.iter().map(|package| format!("  {package}\n")).collect()
-}
-
-/// A failed load in a project whose `vendor/` might have prevented it.
-#[derive(Debug)]
-struct VendorHint {
-    error: GraphError,
-    stale: Vec<Stale>,
-}
-
-impl std::fmt::Display for VendorHint {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}\n  {VENDOR_DIR}/ cannot stand in for these packages, which {} records:\n{}  \
-             run `{} vendor` where the network is available, and commit {VENDOR_DIR}/ together with {}",
-            self.error,
-            brand::LOCK_FILE,
-            listed(&self.stale),
-            brand::TOOL_NAME,
-            brand::LOCK_FILE
-        )
-    }
-}
-
-impl std::error::Error for VendorHint {}
-
-/// Where in a manifest the error is, if it is a TOML syntax error, the only
-/// kind whose position is known.
-pub fn place_of(error: &(dyn std::error::Error + 'static)) -> Option<Place> {
-    let graph = error
-        .downcast_ref::<VendorHint>()
-        .map(|hint| &hint.error)
-        .or_else(|| error.downcast_ref::<GraphError>());
-    let package = match graph {
-        Some(GraphError::Package(package)) => package,
-        Some(_) => return None,
-        None => error.downcast_ref::<PackageError>()?,
-    };
-    let PackageError::Manifest { path, source: ManifestError::Syntax(syntax) } = package else {
-        return None;
-    };
-    let offset = syntax.span()?.start;
-    let (line, column) =
-        message::position(&fsx::read_small_text(path, fsx::Small::MANIFEST).ok()?, offset);
-    Some(Place { file: path.to_string_lossy().into_owned(), line, column: Some(column) })
-}
-
 /// The builds of the members a command acts on: of the package, or of
 /// the selected members of a workspace, which share `build/`.
 pub struct Builds {
@@ -530,8 +124,14 @@ impl Builds {
         let scope = Scope::find(context, &options.selection)?;
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
         let features = Some(&options.features);
-        let (loaded, session) =
-            load_checking_vendor(context, &scope, &options.network, &locking, features, true)?;
+        let (loaded, session) = graphs::load_checking_vendor(
+            context,
+            &scope,
+            &options.network,
+            &locking,
+            features,
+            true,
+        )?;
         let Loaded { graphs, homes } = loaded;
         check_build_dir(&scope.dir.join(layout::BUILD_DIR))?;
         let env = Env::from_process().with_target(options.target.clone());
@@ -755,47 +355,6 @@ fn execute(context: &Context, parts: &[(&BuildSession, &BuildPlan)]) -> crate::R
     Ok(())
 }
 
-/// The toolchain for each C++ standard a graph's root names, found once
-/// for all the graphs of a command.
-struct Toolchains<'a> {
-    env: &'a Env,
-    /// With the error to give if the graph turns out to compile C++
-    /// without a C++ compiler.
-    found: BTreeMap<Option<CxxStd>, (Toolchain, Option<Arc<DetectError>>)>,
-}
-
-impl<'a> Toolchains<'a> {
-    fn new(env: &'a Env) -> Self {
-        Self { env, found: BTreeMap::new() }
-    }
-
-    fn for_level(
-        &mut self,
-        level: Option<CxxStd>,
-    ) -> crate::Result<(Toolchain, Option<Arc<DetectError>>)> {
-        if let Some(found) = self.found.get(&level) {
-            return Ok(found.clone());
-        }
-        let env = self.env;
-        // Which languages are compiled is known only once the target is, so a
-        // missing C++ compiler is an error only if the graph turns out to need one.
-        let found = match detect::detect(env, level) {
-            Err(error @ (DetectError::NoCompiler | DetectError::NoCrossCompiler { .. })) => {
-                let missing = match &error {
-                    DetectError::NoCrossCompiler { target } => {
-                        DetectError::NoCrossCompiler { target: target.clone() }
-                    }
-                    _ => DetectError::NoCompiler,
-                };
-                (detect::detect_c_only(env, error)?, Some(Arc::new(missing)))
-            }
-            detected => (detected?, None),
-        };
-        self.found.insert(level, found.clone());
-        Ok(found)
-    }
-}
-
 /// What places the units of a graph besides the graph and the toolchain.
 struct Placing<'a> {
     scope: &'a Scope,
@@ -808,22 +367,6 @@ struct Placing<'a> {
     /// has each package, with its key, if that build is for the same machine
     /// and in no workspace.
     beside: Option<&'a BTreeMap<PackageName, (PathBuf, Key)>>,
-}
-
-/// The compilers of a command: for the target, and for the machine that
-/// builds where that is another.
-struct Compilers<'t, 'e> {
-    target: &'t mut Toolchains<'e>,
-    host: Option<&'t mut Toolchains<'e>>,
-}
-
-impl<'e> Compilers<'_, 'e> {
-    fn host(&mut self) -> &mut Toolchains<'e> {
-        match &mut self.host {
-            Some(host) => host,
-            None => self.target,
-        }
-    }
 }
 
 /// The units of a graph, with their directories, apart from those of the
@@ -1195,74 +738,6 @@ impl BuildSession {
     pub fn execute(&self, context: &Context, plan: &BuildPlan) -> crate::Result<()> {
         execute(context, &[(self, plan)])
     }
-}
-
-/// Asks for the GNU dialect of the graph's C++ standard if a package that
-/// compiles C++ wants it, and warns about a dialect in use that the
-/// compiler knows only as a draft.
-fn add_cxx_dialects(
-    context: &Context,
-    toolchain: &mut Toolchain,
-    units: &[Unit],
-    level: Option<CxxStd>,
-) -> crate::Result<()> {
-    let Some(level) = level else { return Ok(()) };
-    let compiling =
-        units.iter().enumerate().filter(|(index, unit)| language::compiles_cxx(unit, *index == 0));
-    let is_gnu = |unit: &Unit| unit.cxx_std.is_some_and(|std| std.gnu);
-    let gnu = compiling.clone().any(|(_, unit)| is_gnu(unit));
-    let strict = !gnu || compiling.clone().any(|(_, unit)| !is_gnu(unit));
-    if gnu {
-        detect::add_cxx_gnu(toolchain, level)?;
-    }
-    let dialects = [
-        (strict, &toolchain.cxx_std, CxxStandard::strict(level)),
-        (gnu, &toolchain.cxx_std_gnu, CxxStandard { level, gnu: true }),
-    ];
-    for (used, std, standard) in dialects {
-        if let Some(std) = std.as_ref().filter(|std| used && !std.complete) {
-            context.shell.warn(format!(
-                "{} knows {standard} only as a draft ({}); parts of the standard may be missing\n  \
-                 a dependency written for the finished standard may not compile; \
-                 an older release of it can be chosen with a range such as \"~1.8\"",
-                toolchain.id, std.flag
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Asks the C compiler for the standards that the packages compiling C
-/// name, and warns about those it knows only as a draft.
-fn add_c_standards(
-    context: &Context,
-    toolchain: &mut Toolchain,
-    units: &[Unit],
-) -> crate::Result<()> {
-    let needed: Vec<(CStd, &str)> = units
-        .iter()
-        .enumerate()
-        .filter(|(index, unit)| language::compiles_c(unit, *index == 0))
-        .filter_map(|(_, unit)| Some((unit.c_std?, unit.name.as_ref()?.as_str())))
-        .collect();
-    detect::add_c_standards(toolchain, needed.iter().copied())?;
-    let mut warned = BTreeSet::new();
-    for (standard, package) in needed {
-        let Some(std) = toolchain.c_stds.get(&standard).filter(|std| !std.complete) else {
-            continue;
-        };
-        if !warned.insert(standard) {
-            continue;
-        }
-        let compiler = detect::identify_c(&toolchain.cc)
-            .map_or_else(|_| toolchain.cc.to_string(), |id| id.to_string());
-        context.shell.warn(format!(
-            "{compiler} knows {standard} only as a draft ({}); parts of the standard may be missing\n  \
-             package `{package}` asks for it with `c-std`; an older standard avoids the draft",
-            std.flag
-        ));
-    }
-    Ok(())
 }
 
 /// Passes the progress on to the shell and notes which CMake builds ran.

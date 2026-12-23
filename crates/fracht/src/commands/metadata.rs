@@ -16,8 +16,9 @@ use fracht_ops::package::Package;
 use fracht_ops::workspace::{self, Found, Workspace};
 use fracht_ops::{conan, graph, pkg_config, run_env, script_env};
 
-use crate::build_session::{self, FeatureOptions, PackageSelection, Scope};
 use crate::error::CliError;
+use crate::graphs::{self, FeatureOptions};
+use crate::scope::{PackageSelection, Scope};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -222,7 +223,7 @@ fn load_graph(
     let name = package.manifest.package.name.clone();
     let selection = PackageSelection { packages: vec![name], workspace: false };
     let scope = Scope::find(context, &selection)?;
-    let graphs = build_session::load_graphs_offline(context, &scope, features)?;
+    let graphs = graphs::load_graphs_offline(context, &scope, features)?;
     let graph = graphs.into_iter().next().ok_or(CliError::NoGraph)?;
     Ok((graph, scope))
 }

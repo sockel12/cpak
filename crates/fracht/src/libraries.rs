@@ -10,7 +10,7 @@ use fracht_core::name::PackageName;
 use fracht_ops::graph::{self, Graph, Origin, Set};
 
 use crate::Context;
-use crate::build_session::Scope;
+use crate::scope::Scope;
 
 /// The one manifest whose `[libraries]` counts: the root package's, or in a
 /// workspace the top's, for every member alike.
