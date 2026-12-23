@@ -30,17 +30,24 @@ impl fmt::Display for VariableName {
     }
 }
 
+/// A text that is not the name of an environment variable.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`{name}` is not the name of an environment variable; \
+     use letters, digits and `_`, not starting with a digit, such as `MY_DATA_DIR`"
+)]
+pub struct InvalidVariableName {
+    name: String,
+}
+
 impl TryFrom<String> for VariableName {
-    type Error = String;
+    type Error = InvalidVariableName;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         let mut chars = name.chars();
         let first = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
         if !first || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(format!(
-                "`{name}` is not the name of an environment variable; \
-                 use letters, digits and `_`, not starting with a digit, such as `MY_DATA_DIR`"
-            ));
+            return Err(InvalidVariableName { name });
         }
         Ok(Self(name))
     }
@@ -293,7 +300,7 @@ mod tests {
             assert_eq!(name(good).as_str(), good);
         }
         for bad in ["", "1A", "A-B", "A B", "A=B", "Ä", "$A"] {
-            let error = VariableName::try_from(bad.to_owned()).unwrap_err();
+            let error = VariableName::try_from(bad.to_owned()).unwrap_err().to_string();
             assert!(error.contains("is not the name of an environment variable"), "{error}");
         }
     }

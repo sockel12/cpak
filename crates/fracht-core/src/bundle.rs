@@ -9,8 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 use crate::macho::{Change, MacosVersion};
-use crate::path::RelativePath;
-use crate::run_env::{BundlePiece, BundleValue, Origin, VariableName};
+use crate::path::{InvalidPath, RelativePath};
+use crate::run_env::{BundlePiece, BundleValue, InvalidVariableName, Origin, VariableName};
 
 /// Below the directory of a profile: the bundle, written anew each time.
 pub const BUNDLE_DIR: &str = "bundle";
@@ -124,18 +124,22 @@ pub enum BundleTableError {
          the package, or starts with `${{env:NAME}}`, a variable of the run environment"
     )]
     PlaceholderNotAtStart { text: String },
-    #[error("{0}")]
-    Path(String),
+    #[error(transparent)]
+    Path(InvalidPath),
     #[error("`${{env:` without a closing `}}` in {text:?}")]
     Unclosed { text: String },
-    #[error("{0}")]
-    Variable(String),
+    #[error(transparent)]
+    Variable(InvalidVariableName),
     #[error("in `{text}`, `${{env:{name}}}` must be followed by `/` and a path, or by nothing")]
     NotFollowedByPath { text: String, name: VariableName },
     #[error("`{text}` has more than one placeholder; it may have one, at its start")]
     SeveralPlaceholders { text: String },
     #[error("the path after `${{env:{name}}}`: {error}")]
-    PathAfter { name: VariableName, error: String },
+    PathAfter {
+        name: VariableName,
+        #[source]
+        error: InvalidPath,
+    },
     #[error(
         "`{path}` is not a relative path with `/` separators; \
          write it relative to the bundle, such as `share/app/config`"
