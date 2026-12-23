@@ -18,7 +18,7 @@ fmt = "10"
 googletest = "1"
 ```
 
-Tables: `[package]`, `[workspace]`, `[workspace.package]`, `[workspace.dependencies]`, `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, `[system-dependencies]`, `[conan]`, `[libraries]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
+Tables: `[package]`, `[workspace]`, `[workspace.package]`, `[workspace.dependencies]`, `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, `[system-dependencies]`, `[conan]`, `[libraries]`, `[run.env]`, `[bundle]`, `[profile.dev]`, `[profile.release]`, `[tools]`, `[build]`, `[build.cmake]`, `[build.test]`, `[exports]`, `[features]`, `[target.'cfg(…)']`, `[source]`, `[patch]`, `[override]`, and the arrays of tables `[[bin]]`, `[[test]]` and `[[generate]]`.
 
 ## [package]
 
@@ -85,6 +85,24 @@ An entry has the forms of `[dependencies]`: a version, `path`, `git`, `url`, `re
 - `[target.'cfg(…)'.build-dependencies]` is an error, as for `[dependencies]`.
 
 The tools run with the environment of every tool of a step; `[run.env]` of the build-dependency does not apply. Where a tool is linked with shared libraries, it finds them through the run paths it is linked with.
+
+## [patch]
+
+Where packages of the graph come from instead of where their dependents say, by name: a `path`, `git` with `tag`, `rev` or `branch`, `url` with `sha256`, or `version` with `registry`. It applies to every package of the graph that depends on the package, directly or not, and the version it brings must satisfy every requirement on it. Only the top manifest's `[patch]` counts: of the package you build or the top of its workspace. See [Patching and overriding]({{< relref "reference/specifying-dependencies.md#patching-and-overriding" >}}).
+
+```toml
+[patch]
+fmt = { path = "../my-fmt" }
+```
+
+## [override]
+
+A version requirement, by package name, that replaces every requirement on the package in the graph, the package's own included. Only the top manifest's `[override]` counts. See [Patching and overriding]({{< relref "reference/specifying-dependencies.md#patching-and-overriding" >}}).
+
+```toml
+[override]
+fmt = "11.0.2"
+```
 
 ## [workspace]
 

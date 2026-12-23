@@ -112,7 +112,81 @@ error: gave up looking for a combination of versions after 1762 steps
   the versions on offer leave more combinations than fracht tries; require narrower versions in Fracht.toml (for example `=1.2.3`), update one package at a time with `fracht update <package>`, or report the packages that make the search this long to the registry's operators
 ```
 
-To resolve a conflict, change a requirement, use another version of a dependency, or point to your own copy with `path`. fracht has no `[patch]` table.
+To resolve a conflict, change a requirement, use another version of a dependency, or, where a dependency's requirement is what stands in the way, replace it with [`[override]`](#override) or take the package from your own copy with [`[patch]`](#patch).
+
+## Patching and overriding
+
+Two tables of the top manifest change what the whole graph uses, whoever asks for it:
+
+```toml
+[patch]
+fmt  = { path = "../my-fmt" }                                   # my fixed copy
+zlib = { git = "https://example.com/zlib.git", tag = "v1.3.1-fix" }
+
+[override]
+fmt = "11.0.2"     # replaces every requirement on fmt in the graph
+```
+
+Unlike Cargo, which can build two versions of a package side by side, fracht builds one, so a conflict between the requirements of two dependencies is final; `[override]` exists to settle it.
+
+### [patch]
+
+An entry says where a package comes from, for every package of the graph that depends on it, directly or not, and whatever source they name for it. It takes the forms of a dependency that name a source:
+
+| Source | Example |
+|---|---|
+| Directory | `fmt = { path = "../my-fmt" }` |
+| Git | `zlib = { git = "https://example.com/zlib.git", tag = "v1.3.1-fix" }`, or `rev` or `branch` |
+| Archive | `fmt = { url = "https://example.com/fmt-11.0.2.tar.gz", sha256 = "<64 hex digits>" }` |
+| Named registry | `fmt = { version = "=10.2.1", registry = "company" }` |
+
+- The rules of the keys are those of [Forms](#forms). A relative `path` starts at the directory of the top manifest. A `version` next to `path` or `git` is checked against the package found there. With `registry`, the versions of that registry that match `version` are offered and no others.
+- A version alone, such as `fmt = "11.0.2"` or `fmt = { version = "11.0.2" }`, names no source and is an error that points to `[override]`:
+
+  ```text
+  error: [patch] names where a package comes from, but this entry is only the version requirement "11.0.2"
+    to replace every requirement on the package, put it under [override]; to take the package from elsewhere, give `path`, `git`, `url`, or `version` with `registry`
+  ```
+
+- `optional`, `features`, `default-features` and `workspace` are errors: the packages that depend on the patched package decide whether it is optional and which features are on, and a patch only says where it comes from. Cargo ignores `features` in a patch with a warning.
+- The version the patch brings must satisfy every requirement on the package in the graph. fracht chooses other versions of the dependents where one of them accepts it; where none does, it names the patch's version, who asks for what, and the line that would force it:
+
+  ```text
+  error: the patch for `fmt` is 11.0.2, but
+    `spdlog 1.12.0` asks for fmt >=9, <11
+    add fmt = "11.0.2" under [override] to force it
+  ```
+
+### [override]
+
+An entry is a version requirement, written as under `[dependencies]`: `"11.0.2"` means `^11.0.2`, and `"=11.0.2"` exactly 11.0.2. Only a string is allowed; a table is an error. The requirement replaces every requirement on the package, from every package of the graph, the top manifest's own `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]` included. Then versions are chosen as usual: the newest that matches, a version in `Fracht.lock` kept while it matches, and a version whose `cxx-std` is newer than the project's passed over. An override never changes the features or the source of a package.
+
+In the explanation of a conflict, a requirement that `[override]` replaced is marked:
+
+```text
+Because spdlog 1.12.0 depends on fmt ^12 (overridden by [override]) and fmt 12.0.0 requires C++20, but the project is set to C++17, spdlog 1.12.0 cannot be used.
+```
+
+With both tables for one package, the patch says where it comes from and the override is the one requirement its version must satisfy:
+
+```text
+error: the patch for `fmt` is 11.0.2, but
+  [override] asks for fmt ^12
+  change fmt under [override] to "11.0.2" to use the patch
+```
+
+### Where they count
+
+- Only the tables of the top manifest count: of the package you build, or of the top of its [workspace]({{< relref "reference/workspaces.md" >}}), a virtual top included. In a member of a workspace they are an error that names the top. In a package that is a dependency, from a directory, git or a registry, they are ignored without a message, so a published package may contain them; `fracht package` and `fracht publish` keep them as written.
+- An entry for a package that no package of the graph uses is a warning, not an error:
+
+  ```text
+  warning: `zlib` under [patch] was not used: no package of the graph depends on `zlib`
+    correct the name, or remove it from [patch]
+  ```
+
+- Neither table may name the package itself or a member of the workspace.
+- `Fracht.lock` records the patched source as the source of the package: none for a directory, `git+…#<commit>` for git, `url+…` for an archive, the registry's name for a registry. So the build is reproducible, and `--locked` fails when a change of either table would change `Fracht.lock`. `fracht update`, `fracht vendor` and `--offline` treat a patched package as a dependency of the same form. `fracht tree` marks a package `[patched]` or `[overridden]`.
 
 ## Which registry
 

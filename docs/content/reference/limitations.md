@@ -76,7 +76,6 @@ This page lists what fracht does not do.
 - **No C++20 modules.** Only `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` and `.CPP` files are compiled.
 - **Conditions know four systems and four processors.** `os` is Linux, macOS, Windows or FreeBSD, `arch` is x86, x86_64, ARM or AArch64. On any other target only negations such as `not(windows)` hold.
 - **Flags are not translated.** `flags` and `link-flags` reach the compiler as written. fracht does not check whether the compiler accepts them.
-- **No `[patch]` or override** for the requirements of a dependency. If a dependency asks for a version that does not fit, use another version of it, a path dependency of your own, or a recipe.
 
 ## Dependencies and recipes
 
