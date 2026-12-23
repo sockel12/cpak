@@ -41,10 +41,15 @@ pub fn summary(programs: &[(String, Outcome)]) -> String {
     text
 }
 
-/// The result of a program that ended while Ctrl-C was waited for: one that
-/// ended by itself in the meantime is not blamed on the interruption.
-pub fn after_interrupt(success: bool, status: &str) -> Outcome {
-    if success { Outcome::Passed } else { Outcome::Interrupted(status.to_owned()) }
+/// What became of a program that ended. One that failed after Ctrl-C is not
+/// counted as a failure of its tests, and one that passed all the same is not
+/// blamed on the interruption.
+pub fn outcome(interrupted: bool, success: bool, status: &str) -> Outcome {
+    match (success, interrupted) {
+        (true, _) => Outcome::Passed,
+        (false, true) => Outcome::Interrupted(status.to_owned()),
+        (false, false) => Outcome::Failed(status.to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -74,11 +79,16 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_passed_in_the_meantime_is_not_interrupted() {
-        assert_eq!(after_interrupt(true, "exit status: 0"), Outcome::Passed);
+    fn only_a_program_that_failed_after_ctrl_c_is_interrupted() {
+        assert_eq!(outcome(true, true, "exit status: 0"), Outcome::Passed);
+        assert_eq!(outcome(false, true, "exit status: 0"), Outcome::Passed);
         assert_eq!(
-            after_interrupt(false, "exit status: 130"),
-            Outcome::Interrupted("exit status: 130".into())
+            outcome(true, false, "signal: 2 (SIGINT)"),
+            Outcome::Interrupted("signal: 2 (SIGINT)".into())
+        );
+        assert_eq!(
+            outcome(false, false, "exit status: 1"),
+            Outcome::Failed("exit status: 1".into())
         );
     }
 

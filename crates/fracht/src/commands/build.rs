@@ -164,7 +164,8 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         let environment = &environments[*at];
         return hand_over(context, build.target(), environment, &only.path, &test_args(build));
     }
-    let interrupts = match interrupt::catch(|| eprintln!("warning: {}", interruption::WAITING)) {
+    let warn = context.shell.warner();
+    let interrupts = match interrupt::catch(move || warn(interruption::WAITING)) {
         Ok(interrupts) => Some(interrupts),
         Err(error) => {
             context.shell.warn(error);
@@ -193,14 +194,8 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         }
         let environment = &environments[*at];
         let status = execute(context, build.target(), environment, &test.path, &test_args(build))?;
-        if interrupted() {
-            results[position].1 =
-                interruption::after_interrupt(status.success(), &status.to_string());
-        } else if status.success() {
-            results[position].1 = interruption::Outcome::Passed;
-        } else {
-            results[position].1 = interruption::Outcome::Failed(status.to_string());
-        }
+        let stopped = interrupts.as_ref().is_some_and(|seen| seen.occurred_when_ended(status));
+        results[position].1 = interruption::outcome(stopped, status.success(), &status.to_string());
         if !status.success() {
             let member = if builds.sessions.len() > 1 {
                 format!("member `{}`: ", build.root().manifest.package.name)
