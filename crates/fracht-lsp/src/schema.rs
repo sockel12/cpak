@@ -294,7 +294,14 @@ const CONAN: &[KeyDoc] = &[
         "conanfile",
         "The `conanfile.txt` or `conanfile.py` that `conan install` reads, relative to the package root. Required.",
     ),
-    key("profile", "A Conan profile, by name or path, passed to Conan as `-pr`."),
+    key(
+        "profile",
+        "The Conan profile of the machine the program runs on, by name or path. Also the build profile unless `build-profile` is written.",
+    ),
+    key(
+        "build-profile",
+        "The Conan profile of the machine that builds (`-pr:b`), by name or path, as for a cross build. Defaults to `profile`.",
+    ),
 ];
 const RUN: &[KeyDoc] = &[key(
     "env",

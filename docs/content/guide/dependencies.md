@@ -173,7 +173,7 @@ $ fracht run
      Running build/dev/bin/app
 ```
 
-Conan 1.x and 2.x both work; fracht asks `conan --version` and adds the generators and options of that version on the command line, so the conanfile needs no `[generators]`. Conan runs again only when the conanfile, the profile or `conan.lock` changed, or when fracht's home holds no proof that fracht ran the install in `build/conan/`, as in a new home or for files a checkout brought along; otherwise it is not started at all (a file that was only touched has the same digest). fracht sources Conan's scripts only when it has seen Conan write them; see [When Conan runs again]({{< relref "reference/manifest.md#when-conan-runs-again" >}}). `fracht doctor` asks for the version. `[system-dependencies]` still says what the package uses; `[conan]` only says where it comes from. Whether a library is static or shared is Conan's choice, through its `shared` option in the conanfile or the profile.
+Conan 1.x and 2.x both work; fracht asks `conan --version` and adds the generators and options of that version on the command line, so the conanfile needs no `[generators]`. Conan runs again only when the conanfile, the profiles or `conan.lock` changed, or when fracht's home holds no proof that fracht ran the install in `build/conan/`, as in a new home or for files a checkout brought along; otherwise it is not started at all (a file that was only touched has the same digest). fracht sources Conan's scripts only when it has seen Conan write them; see [When Conan runs again]({{< relref "reference/manifest.md#when-conan-runs-again" >}}). `fracht doctor` asks for the version. `[system-dependencies]` still says what the package uses; `[conan]` only says where it comes from. Whether a library is static or shared is Conan's choice, through its `shared` option in the conanfile or the profile.
 
 fracht passes no settings of its own: the profile decides compiler, build type and architecture. A binary that the remote does not have makes the install fail with Conan's own message. Build it once yourself, with the command fracht shows and `--build=missing`; Conan keeps it in its cache, and the next `fracht build` finds it:
 
@@ -204,6 +204,8 @@ Use `mode=check` where the packages are installed already: Conan then fails with
 
 The run environment that the packages define (`LD_LIBRARY_PATH`, `PATH`, and what recipes set, such as `QT_PLUGIN_PATH`) is given to the programs that `fracht run` and `fracht test` start. fracht applies Conan's scripts to its own environment as a shell would: a variable they set has Conan's value even if your shell set another, and `PATH`-like lists keep your shell's directories behind Conan's. `[run.env]` then adds its variables, except those your shell already sets.
 
+On macOS, Conan's run environment sets `DYLD_LIBRARY_PATH` for shared libraries. fracht gives it to the programs it starts, but macOS removes every `DYLD_*` variable when a protected program such as `/bin/sh` or `/usr/bin/env` starts, so a script that starts with `#!/bin/sh` does not see it. The programs that fracht builds do not need it: it links their shared libraries with run paths. See [the limits]({{< relref "reference/limitations.md" >}}) for what was run.
+
 The tools of [`[[generate]]`]({{< relref "guide/generating-code.md" >}}) steps get the run environment too, so that `moc` of a shared Qt finds its libraries, and the build environment of `[tool_requires]`, so that `tool = "protoc"` finds Conan's `protoc`:
 
 ```ini
@@ -214,6 +216,54 @@ protobuf/5.27.0
 ```
 
 Compilers, linkers and CMake get neither. See [`[conan]`]({{< relref "reference/manifest.md#conan" >}}) for the details.
+
+### Cross builds with Conan
+
+A cross build has two machines: the one the program runs on, and the one that builds. Conan calls their profiles the host profile and the build profile, and `[conan]` names them `profile` and `build-profile`. The packages under `[requires]` are built for the first; the programs under `[tool_requires]` (`[build_requires]` in Conan 1), which a [`[[generate]]`]({{< relref "guide/generating-code.md" >}}) step runs, are built for the second:
+
+```toml
+[conan]
+conanfile = "conanfile.txt"
+profile = "profiles/aarch64"        # the machine the program runs on
+build-profile = "profiles/x86_64"   # the machine that builds
+
+[system-dependencies]
+zlib = ">=1.3"
+
+[[generate]]
+name = "gen"
+tool = "gen"
+inputs = []
+args = ["${output}"]
+outputs = ["gen.hpp"]
+```
+
+```ini
+# profiles/aarch64 (Conan 2)
+[settings]
+os=Linux
+arch=armv8
+compiler=gcc
+compiler.version=13
+compiler.libcxx=libstdc++11
+build_type=Release
+[conf]
+tools.build:compiler_executables={"c": "aarch64-linux-gnu-gcc", "cpp": "aarch64-linux-gnu-g++"}
+```
+
+`profiles/x86_64` is the same with `arch=x86_64` and no `[conf]`. In Conan 1 the cross compiler goes into an `[env]` section of the host profile instead (`CC=aarch64-linux-gnu-gcc`, `CXX=aarch64-linux-gnu-g++`). Then the build names the compiler for the target too:
+
+```console
+$ fracht build --target aarch64-linux-gnu
+  Installing conanfile.txt with profile profiles/aarch64 and build profile profiles/x86_64 (Conan 2.36.0)
+…
+  Generating app gen
+   Compiling app src/main.cpp
+     Linking app
+    Finished dev profile for aarch64-linux-gnu in 0.50s
+```
+
+fracht passes `-pr:h profiles/aarch64 -pr:b profiles/x86_64`. The program is an aarch64 program and the tool that made `gen.hpp` an x86_64 one. If `build-profile` is not written, `profile` is also the build profile, which is right for a build on the machine the program runs on. Where the `[tool_requires]` or the libraries are not in ConanCenter for these profiles, build them once with the command fracht shows, with `--build=missing`. fracht watches both profile files, so that changing either installs again. This was run with Conan 1.66.0 and 2.36.0, and `g++-aarch64-linux-gnu` of Ubuntu 24.04 on an x86_64 machine, where `qemu-aarch64` ran the result. `build-profile` needs Conan 1.24 or newer; an older Conan 1 is an error that says so.
 
 ### Coming from a Conan virtualenv
 

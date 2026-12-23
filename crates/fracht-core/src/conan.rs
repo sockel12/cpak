@@ -23,15 +23,44 @@ const GENERATORS_MARKER: &str = "conanrun.sh";
 const DEFAULT_PROFILE: &str = "default";
 /// Next to the conanfile, Conan's own lockfile.
 const LOCKFILE: &str = "conan.lock";
+/// The most profile files followed from the profiles of one install, so
+/// that a cycle that spells its path anew each time ends.
+const MAX_PROFILE_FILES: usize = 256;
 
 /// The `[conan]` table.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawTable")]
 pub struct ConanTable {
     /// A `conanfile.txt` or `conanfile.py`, relative to the package root.
     pub conanfile: RelativePath,
-    /// A Conan profile, by name or path, passed to Conan as it is written.
+    /// The profile of the machine the program runs on, by name or path,
+    /// passed to Conan as it is written.
     pub profile: Option<ProfileName>,
+    /// The profile of the machine that builds; `profile` if it is not written.
+    pub build_profile: Option<ProfileName>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct RawTable {
+    conanfile: RelativePath,
+    profile: Option<String>,
+    build_profile: Option<String>,
+}
+
+impl TryFrom<RawTable> for ConanTable {
+    type Error = EmptyProfile;
+
+    fn try_from(raw: RawTable) -> Result<Self, Self::Error> {
+        let named = |value: Option<String>, what: &'static str, key: &'static str| {
+            value.map(|name| ProfileName::parse(name, what, key)).transpose()
+        };
+        Ok(Self {
+            conanfile: raw.conanfile,
+            profile: named(raw.profile, "profile", "profile")?,
+            build_profile: named(raw.build_profile, "build profile", "build-profile")?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -42,24 +71,31 @@ impl ProfileName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    fn parse(name: String, what: &'static str, key: &'static str) -> Result<Self, EmptyProfile> {
+        if name.trim().is_empty() {
+            return Err(EmptyProfile { what, key });
+        }
+        Ok(Self(name))
+    }
 }
 
-/// A profile name that is empty.
+/// A profile name that is empty; `what` and `key` say which of the two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "an empty profile names nothing; \
-     write the name of a Conan profile, such as \"default\", or leave `profile` out"
+    "an empty {what} names nothing; \
+     write the name of a Conan profile, such as \"default\", or leave `{key}` out"
 )]
-pub struct EmptyProfile;
+pub struct EmptyProfile {
+    what: &'static str,
+    key: &'static str,
+}
 
 impl TryFrom<String> for ProfileName {
     type Error = EmptyProfile;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        if name.trim().is_empty() {
-            return Err(EmptyProfile);
-        }
-        Ok(Self(name))
+        Self::parse(name, "profile", "profile")
     }
 }
 
@@ -84,6 +120,13 @@ pub struct Dialect {
     home_variable: &'static str,
     home_in_user_home: &'static str,
     profiles_in_home: &'static str,
+    /// The first version that takes `-pr:b` and `-pr:h`.
+    build_profile_since: (u64, u64),
+    /// Whether the single `-pr` of this version is the profile of both
+    /// machines, so that `profile` alone needs no `-pr:b`. Conan 1's
+    /// two-profile mode, which `-pr:b` switches on, handles the build
+    /// requirements of recipes in another way.
+    one_profile_covers_both: bool,
 }
 
 const DIALECTS: [Dialect; 2] = [
@@ -104,6 +147,8 @@ const DIALECTS: [Dialect; 2] = [
         home_variable: "CONAN_USER_HOME",
         home_in_user_home: "",
         profiles_in_home: ".conan/profiles",
+        build_profile_since: (1, 24),
+        one_profile_covers_both: true,
     },
     Dialect {
         major: 2,
@@ -114,6 +159,8 @@ const DIALECTS: [Dialect; 2] = [
         home_variable: "CONAN_HOME",
         home_in_user_home: ".conan2",
         profiles_in_home: "profiles",
+        build_profile_since: (2, 0),
+        one_profile_covers_both: false,
     },
 ];
 
@@ -138,6 +185,19 @@ pub fn supported() -> String {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`build-profile` under [conan] needs Conan {since} or newer, and {} is Conan {version}\n  \
+     older Conan 1 has one profile for both machines; upgrade Conan, or leave `build-profile` out \
+     and let `profile` describe both",
+    program.display()
+)]
+pub struct BuildProfileUnsupported {
+    pub program: PathBuf,
+    pub version: Version,
+    pub since: String,
+}
+
 impl Dialect {
     pub fn of(program: &Path, version: &Version) -> Result<&'static Self, UnsupportedVersion> {
         DIALECTS.iter().find(|dialect| dialect.major == version.major).ok_or_else(|| {
@@ -145,8 +205,15 @@ impl Dialect {
         })
     }
 
-    /// The arguments of `conan install`, run in the package root.
-    pub fn install_args(&self, table: &ConanTable, output_dir: &Path) -> Vec<String> {
+    /// The arguments of `conan install`, run in the package root. `conan`
+    /// is the program and `version` its version, for the error of a Conan
+    /// that does not know a build profile.
+    pub fn install_args(
+        &self,
+        table: &ConanTable,
+        output_dir: &Path,
+        conan: (&Path, &Version),
+    ) -> Result<Vec<String>, BuildProfileUnsupported> {
         let mut args = vec![
             "install".to_owned(),
             table.conanfile.as_str().to_owned(),
@@ -156,10 +223,33 @@ impl Dialect {
         for generator in self.generators {
             args.extend(["-g".to_owned(), (*generator).to_owned()]);
         }
-        if let Some(profile) = &table.profile {
-            args.extend(["-pr".to_owned(), profile.as_str().to_owned()]);
+        args.extend(self.profile_args(table, conan)?);
+        Ok(args)
+    }
+
+    fn profile_args(
+        &self,
+        table: &ConanTable,
+        (program, version): (&Path, &Version),
+    ) -> Result<Vec<String>, BuildProfileUnsupported> {
+        let option =
+            |flag: &str, profile: &ProfileName| [flag.to_owned(), profile.as_str().to_owned()];
+        let (host, build) = (table.profile.as_ref(), table.build_profile.as_ref());
+        if build.is_some() && (version.major, version.minor) < self.build_profile_since {
+            let (major, minor) = self.build_profile_since;
+            return Err(BuildProfileUnsupported {
+                program: program.to_owned(),
+                version: version.clone(),
+                since: format!("{major}.{minor}"),
+            });
         }
-        args
+        Ok(match (host, build) {
+            (None, None) => Vec::new(),
+            (Some(host), None) if self.one_profile_covers_both => option("-pr", host).to_vec(),
+            (Some(host), None) => [option("-pr:h", host), option("-pr:b", host)].concat(),
+            (None, Some(build)) => option("-pr:b", build).to_vec(),
+            (Some(host), Some(build)) => [option("-pr:h", host), option("-pr:b", build)].concat(),
+        })
     }
 
     /// The files of the run environment that `generators_dir` holds, in the
@@ -196,14 +286,97 @@ impl Dialect {
         if Path::new(name).is_absolute() {
             return vec![PathBuf::from(name)];
         }
+        let in_home = self.profiles_dir(var, user_home).map(|dir| dir.join(name));
+        let named = profile.map(|_| root.join(name));
+        named.into_iter().chain(in_home).collect()
+    }
+
+    /// Where Conan keeps its named profiles.
+    pub fn profiles_dir(
+        &self,
+        var: impl Fn(&str) -> Option<String>,
+        user_home: Option<&Path>,
+    ) -> Option<PathBuf> {
         let home = match var(self.home_variable).filter(|value| !value.is_empty()) {
             Some(home) => Some(PathBuf::from(home)),
             None => user_home.map(|home| home.join(self.home_in_user_home)),
         };
-        let named = profile.map(|_| root.join(name));
-        let in_home = home.map(|home| home.join(self.profiles_in_home).join(name));
-        named.into_iter().chain(in_home).collect()
+        home.map(|home| home.join(self.profiles_in_home))
     }
+}
+
+/// The names in the `include(…)` statements of a profile, which Conan reads
+/// from the lines before its first `[section]`, in both major versions. An
+/// include that holds a Jinja expression (`{{`, `{%`) or a Conan 1 variable
+/// (`$NAME`) is left out: what it names is known only to Conan, which
+/// evaluates it.
+pub fn profile_includes(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            break;
+        }
+        let name = line.strip_prefix("include(").and_then(|rest| rest.strip_suffix(')'));
+        if let Some(name) = name.map(str::trim)
+            && !name.is_empty()
+            && !["$", "{{", "{%"].iter().any(|mark| name.contains(mark))
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// The files Conan may read for an include in the profile `from`: the
+/// name itself if it is an absolute path; below the including file's
+/// directory if it starts with `./` or `..`; otherwise in `profiles_dir`
+/// first, then below the including file's directory.
+fn include_files(name: &str, from: &Path, profiles_dir: Option<&Path>) -> Vec<PathBuf> {
+    if Path::new(name).is_absolute() {
+        return vec![PathBuf::from(name)];
+    }
+    let beside = from.parent().map(|dir| dir.join(name).components().collect::<PathBuf>());
+    if name.starts_with("./") || name.starts_with(".\\") || name.starts_with("..") {
+        return beside.into_iter().collect();
+    }
+    profiles_dir.map(|dir| dir.join(name)).into_iter().chain(beside).collect()
+}
+
+/// `roots` and, after each, the files it includes, and theirs, each file
+/// once, in the order a depth-first walk meets them. A file that is not
+/// there, or that `read` cannot give, has no includes but stays listed, so
+/// that it counts when it appears. A cycle ends where it comes back, and at
+/// most [`MAX_PROFILE_FILES`] files are listed.
+pub fn profile_closure(
+    roots: &[PathBuf],
+    profiles_dir: Option<&Path>,
+    mut read: impl FnMut(&Path) -> Option<String>,
+) -> Vec<PathBuf> {
+    fn visit(
+        file: &Path,
+        profiles_dir: Option<&Path>,
+        read: &mut impl FnMut(&Path) -> Option<String>,
+        found: &mut Vec<PathBuf>,
+    ) {
+        if found.len() >= MAX_PROFILE_FILES || found.iter().any(|seen| seen == file) {
+            return;
+        }
+        found.push(file.to_owned());
+        let Some(text) = read(file) else { return };
+        for name in profile_includes(&text) {
+            for candidate in include_files(&name, file, profiles_dir) {
+                visit(&candidate, profiles_dir, read, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for root in roots {
+        visit(root, profiles_dir, &mut read, &mut found);
+    }
+    found
 }
 
 fn existing(
@@ -327,10 +500,14 @@ pub fn is_script(name: &str) -> bool {
 impl fmt::Display for ConanTable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.conanfile.as_str())?;
-        if let Some(profile) = &self.profile {
-            write!(f, " with profile {}", profile.as_str())?;
+        match (&self.profile, &self.build_profile) {
+            (Some(profile), Some(build)) => {
+                write!(f, " with profile {} and build profile {}", profile.as_str(), build.as_str())
+            }
+            (Some(profile), None) => write!(f, " with profile {}", profile.as_str()),
+            (None, Some(build)) => write!(f, " with build profile {}", build.as_str()),
+            (None, None) => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -339,9 +516,31 @@ mod tests {
     use super::*;
 
     fn table(profile: Option<&str>) -> ConanTable {
+        profiles(profile, None)
+    }
+
+    fn profiles(profile: Option<&str>, build: Option<&str>) -> ConanTable {
+        let name = |name: &str| ProfileName::try_from(name.to_owned()).unwrap();
         ConanTable {
             conanfile: RelativePath::try_from("conanfile.txt".to_owned()).unwrap(),
-            profile: profile.map(|name| ProfileName::try_from(name.to_owned()).unwrap()),
+            profile: profile.map(name),
+            build_profile: build.map(name),
+        }
+    }
+
+    fn args(version: &str, table: &ConanTable) -> String {
+        let program = Path::new("/bin/conan");
+        let version = Version::parse(version).unwrap();
+        let args = dialect(&version.to_string())
+            .install_args(table, Path::new("/o"), (program, &version))
+            .unwrap();
+        args.join(" ")
+    }
+
+    impl ConanTable {
+        fn with_conanfile(mut self, name: &str) -> Self {
+            self.conanfile = RelativePath::try_from(name.to_owned()).unwrap();
+            self
         }
     }
 
@@ -351,16 +550,56 @@ mod tests {
 
     #[test]
     fn each_major_version_gets_its_own_options_and_generators() {
-        let out = Path::new("/p/build/conan");
         assert_eq!(
-            dialect("1.66.0").install_args(&table(Some("gcc11")), out).join(" "),
+            args("1.66.0", &table(Some("gcc11"))).replace("/o", "/p/build/conan"),
             "install conanfile.txt -if /p/build/conan -g pkg_config -g virtualenv \
              -g VirtualRunEnv -g VirtualBuildEnv -pr gcc11"
         );
         assert_eq!(
-            dialect("2.35.0").install_args(&table(None), out).join(" "),
+            args("2.35.0", &table(None)).replace("/o", "/p/build/conan"),
             "install conanfile.txt -of /p/build/conan -g PkgConfigDeps -g VirtualRunEnv \
              -g VirtualBuildEnv"
+        );
+    }
+
+    #[test]
+    fn the_profiles_reach_conan_as_its_version_takes_them() {
+        let tail = |version: &str, table: &ConanTable| {
+            let all = args(version, table);
+            all.rsplit_once("VirtualBuildEnv")
+                .map_or(String::new(), |(_, rest)| rest.trim().to_owned())
+        };
+        for (profile, build, conan1, conan2) in [
+            (None, None, "", ""),
+            (Some("arm"), None, "-pr arm", "-pr:h arm -pr:b arm"),
+            (None, Some("x86"), "-pr:b x86", "-pr:b x86"),
+            (Some("arm"), Some("x86"), "-pr:h arm -pr:b x86", "-pr:h arm -pr:b x86"),
+        ] {
+            let table = profiles(profile, build);
+            assert_eq!(tail("1.66.0", &table), conan1, "{profile:?} {build:?}");
+            assert_eq!(tail("2.35.0", &table), conan2, "{profile:?} {build:?}");
+        }
+    }
+
+    #[test]
+    fn a_conan_too_old_for_a_build_profile_is_refused_and_one_profile_is_not() {
+        let program = Path::new("/bin/conan");
+        let with_build = profiles(None, Some("x86"));
+        let old = Version::new(1, 23, 0);
+        let error = dialect("1.23.0")
+            .install_args(&with_build, Path::new("/o"), (program, &old))
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("`build-profile` under [conan] needs Conan 1.24 or newer"));
+        assert!(error.contains("/bin/conan is Conan 1.23.0"), "{error}");
+        assert!(
+            dialect("1.23.0")
+                .install_args(&table(Some("a")), Path::new("/o"), (program, &old))
+                .is_ok()
+        );
+        let first = Version::new(1, 24, 0);
+        assert!(
+            dialect("1.24.0").install_args(&with_build, Path::new("/o"), (program, &first)).is_ok()
         );
     }
 
@@ -441,6 +680,75 @@ mod tests {
         assert!(dialect("2.1.0").profile_files(None, root, unset, None).is_empty());
     }
 
+    fn closure(files: &[(&str, &str)], roots: &[&str]) -> Vec<String> {
+        let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+        let read = |path: &Path| {
+            files
+                .iter()
+                .find(|(name, _)| Path::new(name) == path)
+                .map(|(_, text)| (*text).to_owned())
+        };
+        profile_closure(&roots, Some(Path::new("/h/profiles")), read)
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn includes_are_read_from_the_lines_before_the_first_section() {
+        let text = "# c\ninclude(base)\n  include( ./b )  \nCC=gcc\ninclude(\n\
+                    include(x\n[settings]\ninclude(late)\n";
+        assert_eq!(profile_includes(text), ["base", "./b"]);
+        let unresolved = "include({{ profile_dir }}/a)\ninclude({% if x %}a{% endif %})\n\
+                          include($BASE/x)\ninclude(ok)\n";
+        assert_eq!(profile_includes(unresolved), ["ok"]);
+        assert!(profile_includes("[settings]\ninclude(a)\n").is_empty());
+    }
+
+    #[test]
+    fn an_include_is_looked_for_where_conan_looks() {
+        let from = Path::new("/p/profiles/arm");
+        let dir = Some(Path::new("/h/profiles"));
+        let paths = |name| {
+            include_files(name, from, dir)
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths("base"), ["/h/profiles/base", "/p/profiles/base"]);
+        assert_eq!(paths("./base"), ["/p/profiles/base"]);
+        assert_eq!(paths("../common/base"), ["/p/profiles/../common/base"]);
+        assert_eq!(paths("/etc/conan/base"), ["/etc/conan/base"]);
+        assert_eq!(include_files("base", from, None), [PathBuf::from("/p/profiles/base")]);
+    }
+
+    #[test]
+    fn a_profile_brings_the_profiles_it_includes_and_theirs_each_once() {
+        let files = [
+            ("/p/arm", "include(mid)\ninclude(./other)\n[settings]\n"),
+            ("/h/profiles/mid", "include(leaf)\ninclude(/p/other)\n"),
+            ("/h/profiles/leaf", "[settings]\n"),
+            ("/p/other", "include(leaf)\n"),
+        ];
+        assert_eq!(
+            closure(&files, &["/p/arm"]),
+            ["/p/arm", "/h/profiles/mid", "/h/profiles/leaf", "/p/other", "/p/leaf", "/p/mid"]
+        );
+    }
+
+    #[test]
+    fn cycles_and_missing_files_end_and_stay_listed() {
+        let files = [("/p/a", "include(./b)\n"), ("/p/b", "include(./a)\ninclude(./gone)\n")];
+        assert_eq!(closure(&files, &["/p/a"]), ["/p/a", "/p/b", "/p/gone"]);
+        assert_eq!(closure(&files, &["/p/a", "/p/b"]), ["/p/a", "/p/b", "/p/gone"]);
+        let listed = |roots: &[PathBuf]| {
+            profile_closure(roots, None, |_| Some("include(../loop/a)\n".to_owned()))
+        };
+        let roots = [PathBuf::from("/p/loop/a")];
+        assert_eq!(listed(&roots).len(), MAX_PROFILE_FILES);
+        assert_eq!(listed(&roots), listed(&roots));
+    }
+
     #[test]
     fn generated_files_are_where_the_run_environment_is() {
         let out = Path::new("/p/build/conan");
@@ -470,7 +778,7 @@ mod tests {
         let record = Record {
             conan: Version::new(2, 35, 0),
             program: PathBuf::from("/bin/conan"),
-            args: dialect("2.35.0").install_args(&table(None), Path::new("/p/build/conan")),
+            args: vec!["install".to_owned()],
             inputs: vec![
                 (PathBuf::from("/p/conanfile.txt"), Some(Sha256::of(b"[requires]\n"))),
                 (PathBuf::from("/p/conan.lock"), None),
@@ -552,17 +860,30 @@ mod tests {
     }
 
     #[test]
-    fn the_table_needs_a_conanfile_and_takes_a_profile() {
+    fn the_table_needs_a_conanfile_and_takes_two_profiles() {
         use crate::manifest::testing::parse_with;
         let manifest =
             parse_with("[conan]\nconanfile = \"conanfile.py\"\nprofile = \"gcc11\"\n").unwrap();
         let conan = manifest.conan.unwrap();
         assert_eq!(conan.conanfile, "conanfile.py");
         assert_eq!(conan.to_string(), "conanfile.py with profile gcc11");
+        let manifest = parse_with(
+            "[conan]\nconanfile = \"c.py\"\nprofile = \"arm\"\nbuild-profile = \"x86\"\n",
+        )
+        .unwrap();
+        let conan = manifest.conan.unwrap();
+        assert_eq!(conan, profiles(Some("arm"), Some("x86")).with_conanfile("c.py"));
+        assert_eq!(conan.to_string(), "c.py with profile arm and build profile x86");
+        assert_eq!(profiles(None, Some("x86")).to_string(), "conanfile.txt with build profile x86");
         for (extra, problem) in [
             ("[conan]\nprofile = \"x\"\n", "missing field `conanfile`"),
             ("[conan]\nconanfile = \"../c.txt\"\n", "leaves the package"),
             ("[conan]\nconanfile = \"c.txt\"\nprofile = \"\"\n", "an empty profile names nothing"),
+            (
+                "[conan]\nconanfile = \"c.txt\"\nbuild-profile = \" \"\n",
+                "an empty build profile names nothing; write the name of a Conan profile, \
+                 such as \"default\", or leave `build-profile` out",
+            ),
             ("[conan]\nconanfile = \"c.txt\"\nbuild = \"missing\"\n", "unknown field `build`"),
         ] {
             let error = parse_with(extra).unwrap_err().to_string();
