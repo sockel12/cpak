@@ -251,6 +251,18 @@ build_type=Release
 tools.build:compiler_executables={"c": "aarch64-linux-gnu-gcc", "cpp": "aarch64-linux-gnu-g++"}
 ```
 
+A manifest that is built both natively and for another processor can pick the profiles by target, with the conditions of [`[target]`]({{< relref "reference/manifest.md#target" >}}); the tables of the conditions that hold replace `profile` and `build-profile`, and switching `--target` installs again with the other pair:
+
+```toml
+[conan]
+conanfile = "conanfile.txt"
+profile = "profiles/x86_64"
+
+[target.'cfg(arch = "aarch64")'.conan]
+profile = "profiles/aarch64"
+build-profile = "profiles/x86_64"
+```
+
 `profiles/x86_64` is the same with `arch=x86_64` and no `[conf]`. In Conan 1 the cross compiler goes into an `[env]` section of the host profile instead (`CC=aarch64-linux-gnu-gcc`, `CXX=aarch64-linux-gnu-g++`). Then the build names the compiler for the target too:
 
 ```console

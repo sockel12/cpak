@@ -113,6 +113,8 @@ note: `fracht run` gives the programs variables that the bundle does not set:
   if a program needs one, copy what it names with [[bundle.copy]] and set it under [bundle.env]
 ```
 
+A directory that only one system has goes under `[[target.'cfg(…)'.bundle.copy]]`, a variable that differs by system under `[target.'cfg(…)'.bundle.env]`, and `[target.'cfg(…)'.run.env]` does the same for `fracht run`; the tables that hold for the target of the build are added to the unconditional ones. See [`[target]`]({{< relref "reference/manifest.md#target" >}}).
+
 ## A Qt program and its plugins
 
 This is the pattern for a program that loads plugins, such as Qt's. It was run with Qt's offscreen platform plugin, in containers of x86_64 Linux, with these installs of Qt:

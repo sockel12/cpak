@@ -278,6 +278,8 @@ note: [conan] of package `low` is not used: only the [conan] of the package that
   have the [conan] of `app` install what `low` needs under [system-dependencies]
 ```
 
+The profiles can differ by system: `[target.'cfg(…)'.conan]` replaces `profile` or `build-profile` where its condition holds, so that a build for another processor, such as with `--target`, installs with its own; see [`[target]`](#target) and [Cross builds with Conan]({{< relref "guide/dependencies.md#cross-builds-with-conan" >}}). The install is recorded with the profiles that held, so a build for another target installs again. Native and cross builds share `build/conan/`, so each switch between targets with different profiles installs again.
+
 `[conan]` only says where libraries come from. A package still names what it uses under [`[system-dependencies]`](#system-dependencies), and the directory of the files Conan generated is searched [first](#where-the-files-are-searched).
 
 ### Conan's version
@@ -565,6 +567,13 @@ A value is text. Its only placeholder is `${package-dir}`, the absolute director
 unknown placeholder `${HOME}` in "${HOME}"; the only placeholder under [run.env] is `${package-dir}`, the directory of the package that declares it; write `$$` for a `$` of its own
 ```
 
+`[target.'cfg(…)'.run.env]` adds variables or replaces those of the same name where its condition holds; see [`[target]`](#target).
+
+```toml
+[target.'cfg(os = "macos")'.run.env]
+OUR_MODULE_PATH = "${package-dir}/modules/mac"
+```
+
 The tables of the packages that a program is built from are merged. `fracht run` merges those of the packages of the build; `fracht test` those of the tests, dev-dependencies included. The value of a package wins over the values of the packages it depends on, directly or not. Two packages of which neither depends on the other may set a variable only to the same value; otherwise:
 
 ```text
@@ -578,7 +587,7 @@ When a program starts, [the run environment]({{< relref "reference/manifest.md#t
 
 ## [bundle]
 
-What [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) adds to the bundle besides the programs and their libraries. Any package may declare `[[bundle.copy]]` and `[bundle.env]`.
+What [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) adds to the bundle besides the programs and their libraries. Any package may declare `[[bundle.copy]]` and `[bundle.env]`. Both can also be written for some systems or features only, as `[[target.'cfg(…)'.bundle.copy]]` and `[target.'cfg(…)'.bundle.env]`: the entries of the tables that hold are added after the unconditional ones, and a variable replaces the one of the same name; see [`[target]`](#target).
 
 ### [[bundle.copy]]
 
@@ -944,6 +953,8 @@ outputs = ["qrc_app.cpp"]
 | `outputs` | list of strings | Required, at least one entry. The files the tool writes, relative to the step's directory. |
 | `public` | boolean | Default `false`. With `true`, the step's directory and the directories of its headers are on the include path of the packages that use this package, as its `include/` and [`[exports]`](#exports) directories are, so a user can `#include <message.pb.h>`. See [Where outputs go](#where-outputs-go). |
 
+A step can be limited to some systems or features by writing it as `[[target.'cfg(…)'.generate]]`; see [`[target]`](#target).
+
 A step has either `for-each` or `inputs`; the key tells the two forms apart. With `for-each`, a pattern that matches no file is an error, but `containing` may choose none of them, and then the step does not run. With `inputs`, each entry must match at least one file; `inputs = []` is allowed for a tool that reads nothing of the package.
 
 ### Placeholders of [[generate]]
@@ -1204,7 +1215,7 @@ openssl = { version = "3", optional = true }
 
 ## [target]
 
-Settings for some systems or [features](#features) only. A table `[target.'cfg(…)'.build]`, `[target.'cfg(…)'.exports]` or `[target.'cfg(…)'.system-dependencies]` adds to `[build]`, `[exports]` or `[system-dependencies]` where its condition holds. The syntax is Cargo's.
+Settings for some systems or [features](#features) only. A table such as `[target.'cfg(…)'.build]` adds to, or replaces entries of, the table of the same name where its condition holds; [What can be conditional](#what-can-be-conditional) lists the tables. The syntax is Cargo's.
 
 ```toml
 [target.'cfg(os = "macos")'.exports]
@@ -1224,6 +1235,9 @@ flags = ["-msse4.2"]
 
 [target.'cfg(compiler = "gcc")'.build]
 flags = ["-Wno-maybe-uninitialized"]
+
+[target.'cfg(os = "macos")'.run.env]
+MY_DATA_DIR = "${package-dir}/data/mac"
 ```
 
 ### Conditions
@@ -1297,11 +1311,51 @@ One compiler builds the package and all its dependencies, so the target tables o
 | `[target.'cfg(…)'.build.test]` | `defines`, `flags` |
 | `[target.'cfg(…)'.exports]` | `defines`, `flags`, `link-flags`, `system-libs`, `libs` |
 | `[target.'cfg(…)'.system-dependencies]` | The entries of [`[system-dependencies]`](#system-dependencies). |
+| `[target.'cfg(…)'.run.env]` | The variables of [`[run.env]`](#runenv). |
+| `[target.'cfg(…)'.bundle.env]` | The variables of [`[bundle.env]`](#bundleenv). |
+| `[[target.'cfg(…)'.bundle.copy]]` | The entries of [`[[bundle.copy]]`](#bundlecopy). |
+| `[[target.'cfg(…)'.generate]]` | The steps of [`[[generate]]`](#generate). |
+| `[target.'cfg(…)'.conan]` | `profile` and `build-profile` of [`[conan]`](#conan). |
 
-The keys mean what they mean in `[build]`, `[build.cmake]`, `[build.test]` and `[exports]`, and are checked the same way. [Placeholders](#placeholders) are replaced after the tables that hold have been added. Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]` and the dependencies:
+The keys mean what they mean in the table of the same name, and are checked the same way. [Placeholders](#placeholders) are replaced after the tables that hold have been added. One example for each of the last five:
+
+```toml
+[run.env]
+MY_DATA_DIR = "${package-dir}/data"
+
+[target.'cfg(os = "macos")'.run.env]
+MY_DATA_DIR = "${package-dir}/data/mac"
+
+[target.'cfg(feature = "gui")'.run.env]
+QT_QPA_PLATFORM = "offscreen"
+
+[target.'cfg(os = "linux")'.bundle.env]
+MY_DATA_DIR = "${bundle-dir}/share/data"
+
+[[target.'cfg(os = "linux")'.bundle.copy]]
+from = "assets/linux"
+to = "share/assets"
+
+[[target.'cfg(os = "macos")'.generate]]
+name = "plist"
+tool = "tools/make-plist"
+inputs = ["Info.plist.in"]
+args = ["Info.plist.in", "-o", "${output}"]
+outputs = ["Info.plist.h"]
+
+[conan]
+conanfile = "conanfile.txt"
+profile = "profiles/default"
+
+[target.'cfg(arch = "aarch64")'.conan]
+profile = "profiles/aarch64"
+build-profile = "profiles/x86_64"
+```
+
+Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]`, the dependencies and, under `conan`, `conanfile`:
 
 ```text
-`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports` and `system-dependencies`
+`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate` and `conan`
   dependencies are the same on every system; declare them under [dependencies]
 ```
 
@@ -1310,6 +1364,10 @@ How the tables combine:
 - A list is appended to the unconditional list, then the lists of the other tables that hold. The tables count in the order in which their `cfg(…)` first appears in the file. So in `flags` the unconditional entries come first, and a later table can override an earlier one, as a compiler takes the last of two contradicting flags.
 - An entry in `[target.'cfg(…)'.system-dependencies]` replaces the entry of the same name in `[system-dependencies]`. Where several tables that hold name the same entry, the one later in the file wins.
 - An option in `[target.'cfg(…)'.build.cmake] options` replaces the option of the same name in `[build.cmake]`. Where several tables that hold set the same option, the one later in the file wins.
+- A variable under `[target.'cfg(…)'.run.env]` or `[target.'cfg(…)'.bundle.env]` is added to the unconditional table, or replaces the variable of the same name. Where several tables that hold set the same variable, the one later in the file wins. [`[run.env]`](#runenv) of the packages of a build still merge as they do; each package's tables are read with that package's own features.
+- `[[target.'cfg(…)'.bundle.copy]]` entries are added to the unconditional ones, after them, in the order of the tables. `[bundle]` has no other keys.
+- A step under `[[target.'cfg(…)'.generate]]` exists only where its condition holds, after the unconditional steps. The names of the steps are unique across the package, the conditional ones included, also when their conditions exclude each other: the same name under two conditions is an error that names both tables. A step with a `feature` condition follows the features that are on for its package. The tools that the steps run, `${bin:…}` of [`[build-dependencies]`](#build-dependencies), are resolved and locked on every system, but a tool is built only where a step that runs it exists, directly or through another tool: a tool that only a step of a table that does not hold needs is not built. Every step is checked when the manifest is read, on every system, and each input pattern of a step is matched against the files of the package whether or not its table holds.
+- `profile` and `build-profile` under `[target.'cfg(…)'.conan]` replace the key of the same name of `[conan]`; where several tables that hold set one, the later wins. `conanfile` cannot be conditional, and `[conan]` with its `conanfile` has to be there unconditionally, otherwise the table is an error. As for `[conan]`, only the root manifest's tables count. The profiles that hold are the ones that the [install](#the-install), the record of [When Conan runs again](#when-conan-runs-again) and the status line `Installing … with profile … and build profile …` use, so `--target` and a build for the machine itself each install with their own. In a manifest that has no `[package]`, the top of a workspace, a `[target.'cfg(…)'.conan]` table is the only target table, and its condition cannot name a `feature`.
 - `exclude` patterns apply only where their table holds, but every pattern of the manifest, in every target table, must match a file that would be compiled on some system. A typo in the Windows table shows on Linux too. The [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) also covers the files that only a target table leaves out.
 - A program or test program is not built on a system where a target table leaves out all of its sources. That is how a package has a tool for one system only:
 
@@ -1319,6 +1377,8 @@ How the tables combine:
   ```
 - `sources` adds to the `sources` of `[build]` and needs them; in the fixed layout it is an error. Each entry must match a file whether or not its table holds.
 - For a package built with CMake, `exclude` is an error as in `[build]`, and `defines`, `flags`, `link-flags` and `sources` are ignored as they are in `[build]`. `options` and the `[exports]` keys apply.
+
+A condition under `[target.'cfg(…)'.conan]` is read before the build, so fracht asks the compiler for its target first, and only if such a table exists. `fracht metadata` asks for none: it reads `run-environment`, `generate` and the Conan install for the target of `--target`, or for this machine without it, and a condition on `compiler` for the compiler usual for that system, Clang on macOS and FreeBSD and GCC elsewhere.
 
 Commands that need no compiler, such as `fracht package`, `fracht publish` and `fracht tree`, read target tables as data. The `exclude` and `sources` of every table count for them, whatever features are on. They and every other command check each condition when the manifest is read. A changed table that holds rebuilds what its lists reach, because the lists are part of the command lines; a changed table that does not hold rebuilds nothing.
 
