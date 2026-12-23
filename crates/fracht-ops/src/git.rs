@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
-use fracht_core::archive::{self, Entry};
+use fracht_core::archive::{self, Names};
 use fracht_core::commit::CommitId;
 use fracht_core::manifest::GitReference;
 use fracht_core::submodule::{self, SubmoduleError, Tree};
@@ -15,6 +15,11 @@ use fracht_core::submodule::{self, SubmoduleError, Tree};
 use crate::fsx::{self, FileLock, IoError};
 use crate::session::Session;
 use crate::store;
+
+/// Below the sources of the home. The number goes up when trees of the same
+/// commit would hold other files, as they did before submodules came with
+/// them, so that no tree of the old form is taken.
+const TREES_DIR: &str = "git-2";
 
 pub struct Checkout {
     pub dir: PathBuf,
@@ -36,7 +41,8 @@ pub enum GitError {
     #[error(
         "{url} has no commit {commit} on a branch or tag, and fetching the commit itself failed\n  \
          the commit may have been removed, or the server or this git does not hand out \
-         single commits"
+         single commits; ask the dependency's authors to push it to a branch or tag of {url}, \
+         or depend on a commit of the dependency whose submodules are there"
     )]
     NoSuchCommit { url: String, commit: CommitId },
     #[error(
@@ -69,7 +75,7 @@ pub fn checkout(
     locked_commit: Option<&CommitId>,
 ) -> Result<Checkout, GitError> {
     let key = store::key(url);
-    let trees = session.home.sources()?.join("git");
+    let trees = session.home.sources()?.join(TREES_DIR);
     let tree = |commit: &CommitId| trees.join(format!("{key}-{commit}"));
     if let Some(commit) = locked_commit.filter(|commit| tree(commit).is_dir()) {
         return Ok(Checkout { dir: tree(commit), commit: commit.clone() });
@@ -96,69 +102,90 @@ pub fn checkout(
         }
     };
     let destination = tree(&commit);
-    if !destination.is_dir() {
-        let mut count = 0;
-        let entries = export(session, repository, &commit, 0, &mut count)?;
-        store::place(&destination, &entries)?;
-    }
+    store::place_with(&destination, |dir| {
+        let mut export = Export { session, dir, names: Names::default(), count: 0 };
+        export.repository(repository, &commit, "", 0)
+    })?;
     Ok(Checkout { dir: destination, commit })
 }
 
-/// The files of `commit` and, below their paths, those of its submodules.
-/// Their URLs and paths come from the dependency and are checked in
-/// [`submodule::submodules`]; git only ever reads them from the object
-/// database, so no file of a dependency acts as git configuration or hook.
-fn export(
-    session: &Session,
-    repository: Repository,
-    commit: &CommitId,
-    depth: usize,
-    count: &mut usize,
-) -> Result<Vec<Entry>, GitError> {
-    let url = repository.url.clone();
-    let listing = repository.git(&["ls-tree", "-r", "-z", commit.as_str()])?;
-    let listed = |source| GitError::Submodules { url: url.clone(), commit: commit.clone(), source };
-    let tree = Tree::parse(&listing).map_err(listed)?;
-    let gitmodules = match (&tree.gitmodules, tree.gitlinks.is_empty()) {
-        (Some(blob), false) => {
-            let text = repository.git(&["cat-file", "blob", blob])?;
-            Some(String::from_utf8_lossy(&text).into_owned())
+/// Writes the files of a commit and, below their paths, those of its
+/// submodules into `dir`, one repository at a time, so that only one
+/// archive is held in memory. Their URLs and paths come from the
+/// dependency and are checked in [`submodule::submodules`], and a
+/// repository's files are checked before any of them is written; git only
+/// ever reads them from the object database, so no file of a dependency
+/// acts as git configuration or hook.
+struct Export<'a> {
+    session: &'a Session,
+    dir: &'a Path,
+    names: Names,
+    count: usize,
+}
+
+impl Export<'_> {
+    fn repository(
+        &mut self,
+        repository: Repository,
+        commit: &CommitId,
+        prefix: &str,
+        depth: usize,
+    ) -> Result<(), GitError> {
+        let url = repository.url.clone();
+        let listing = repository.git(&["ls-tree", "-r", "-z", commit.as_str()])?;
+        let listed =
+            |source| GitError::Submodules { url: url.clone(), commit: commit.clone(), source };
+        let tree = Tree::parse(&listing).map_err(listed)?;
+        let gitmodules = match (&tree.gitmodules, tree.gitlinks.is_empty()) {
+            (Some(blob), false) => {
+                let text = repository.git(&["cat-file", "blob", blob])?;
+                Some(String::from_utf8_lossy(&text).into_owned())
+            }
+            _ => None,
+        };
+        let submodules =
+            submodule::submodules(&url, &tree, gitmodules.as_deref()).map_err(listed)?;
+        // Plain tar: git 1.7.1 on CentOS 6 cannot write compressed archives.
+        let tar = repository.git(&["archive", "--format=tar", commit.as_str()])?;
+        // Other fracht processes wait for this repository only while it is read.
+        drop(repository);
+        let in_tree =
+            |source| GitError::Archive { url: url.clone(), commit: commit.clone(), source };
+        let entries = archive::unpack_tar(&tar).map_err(in_tree)?;
+        drop(tar);
+        let below = |path: &str| {
+            if prefix.is_empty() { path.to_owned() } else { format!("{prefix}/{path}") }
+        };
+        for entry in &entries {
+            self.names.add(&below(&entry.path)).map_err(in_tree)?;
         }
-        _ => None,
-    };
-    let submodules = submodule::submodules(&url, &tree, gitmodules.as_deref()).map_err(listed)?;
-    // Plain tar: git 1.7.1 on CentOS 6 cannot write compressed archives.
-    let tar = repository.git(&["archive", "--format=tar", commit.as_str()])?;
-    let in_tree = |source| GitError::Archive { url: url.clone(), commit: commit.clone(), source };
-    let mut entries = archive::unpack_tar(&tar).map_err(in_tree)?;
-    // Other fracht processes wait for this repository only while it is read.
-    drop(repository);
-    if submodules.is_empty() {
-        return Ok(entries);
+        store::write_entries(&self.dir.join(prefix), &entries)?;
+        drop(entries);
+
+        for found in submodules {
+            let within = |source| within(&url, found.path.as_str(), source);
+            // Gitlinks cannot form a cycle without a hash collision, but a chain can be long.
+            if depth >= submodule::MAX_DEPTH {
+                return Err(within(GitError::TooDeep { url: found.url }));
+            }
+            self.count += 1;
+            if self.count > submodule::MAX_COUNT {
+                return Err(GitError::TooMany { url });
+            }
+            Repository::open(self.session, &found.url, Some(&found.commit))
+                .and_then(|repository| repository.fetch_commit(self.session, &found.commit))
+                .and_then(|repository| {
+                    self.repository(
+                        repository,
+                        &found.commit,
+                        &below(found.path.as_str()),
+                        depth + 1,
+                    )
+                })
+                .map_err(within)?;
+        }
+        Ok(())
     }
-    for found in submodules {
-        let within = |source| within(&url, found.path.as_str(), source);
-        // Gitlinks cannot form a cycle without a hash collision, but a chain can be long.
-        if depth >= submodule::MAX_DEPTH {
-            return Err(within(GitError::TooDeep { url: found.url }));
-        }
-        *count += 1;
-        if *count > submodule::MAX_COUNT {
-            return Err(GitError::TooMany { url });
-        }
-        let nested = Repository::open(session, &found.url, Some(&found.commit))
-            .and_then(|repository| repository.fetch_commit(session, &found.commit))
-            .and_then(|repository| export(session, repository, &found.commit, depth + 1, count))
-            .map_err(within)?;
-        let prefix = found.path.as_str();
-        entries.extend(
-            nested
-                .into_iter()
-                .map(|entry| Entry { path: format!("{prefix}/{}", entry.path), ..entry }),
-        );
-    }
-    archive::check_names(&entries).map_err(in_tree)?;
-    Ok(entries)
 }
 
 /// An error of a submodule, named by its path from the top of the dependency.
