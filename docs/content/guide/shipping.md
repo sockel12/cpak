@@ -54,6 +54,29 @@ A bundle of a program that uses Qt still needs the machine's OpenGL and X librar
 
 Build on the oldest system the bundle must run on; see [Portable binaries]({{< relref "guide/portable-binaries.md" >}}) and [Old systems]({{< relref "reference/old-systems.md" >}}). A program linked with `link = "static"` loads no library, and its bundle has no `lib/`.
 
+## On macOS
+
+A bundle for macOS is made the same way. A program that uses Homebrew's brotli, `[system-dependencies] libbrotlidec = "1"`, gives:
+
+```text
+build/release/bundle
+├── bin/app
+└── lib
+    ├── libbrotlicommon.1.dylib
+    └── libbrotlidec.1.dylib
+```
+
+Homebrew's libraries load each other by absolute names such as `/opt/homebrew/opt/brotli/lib/libbrotlidec.1.dylib`, which a run path does not change. fracht changes the copies in the bundle so that each file loads the others relative to itself, `@loader_path/../lib/libbrotlidec.1.dylib` in `bin/app`, removes their absolute run paths, and signs them anew ad hoc. It needs `install_name_tool` and `codesign` for that, which come with the Xcode command line tools; `fracht doctor` shows them. The note names the libraries of macOS and the oldest macOS the bundle starts on:
+
+```text
+note: the bundle leaves these libraries to the machine it runs on: libSystem.B.dylib, libc++.1.dylib
+  they belong to macOS; the bundle starts on macOS 15.0 and later, which bin/app was built for (-mmacosx-version-min)
+```
+
+The version is the newest that a program or library of the bundle was built for. Homebrew builds for the macOS it runs on, so a bundle of its libraries starts on that macOS and later ones. A framework, such as Homebrew's Qt, cannot be bundled. This was tried with Homebrew's libraries on Apple silicon, not with libraries that Conan installed on macOS.
+
+Copy the bundle to another Mac with `scp -r` or `rsync` and start it there. A bundle that reaches the other Mac through a browser or a mail is in quarantine, and Gatekeeper refuses to start it: sign it with a Developer ID and notarize it before you hand it out, or have the user run `xattr -dr com.apple.quarantine` on it. See [`fracht bundle`]({{< relref "commands/fracht-bundle.md#macos" >}}).
+
 ## A directory a dependency needs
 
 A package `ourmod`, a dependency, reads its configuration from the directory named by `OUR_MODULE_PATH`. For `fracht run` it sets the variable itself, to a directory of its own sources:
@@ -113,12 +136,12 @@ note: lib/ holds libraries that only copied files load: libQt6XcbQpa.so.6
   a library loaded later, such as a plugin, finds them only through LD_LIBRARY_PATH; set it under [bundle.env]: LD_LIBRARY_PATH = "${bundle-dir}/lib"
 ```
 
-The start script never sets `LD_LIBRARY_PATH` on its own.
+The start script never sets `LD_LIBRARY_PATH` on its own. On macOS no variable is needed for this: fracht changes the copied plugins to load the libraries of `lib/` relative to themselves, and no note appears.
 
 ## Before you ship
 
 - A bundle holds the libraries it was built with. Qt is LGPL, and other libraries have their own licenses: they may require, for the LGPL for example, that users can replace the library and that notices are given. fracht does not check this.
-- On macOS only programs that load no shared library outside the system can be bundled so far; see [Limitations]({{< relref "reference/limitations.md#bundles" >}}).
+- A bundle for macOS is signed ad hoc, which does for copying it to other Macs but not for downloads; see [On macOS](#on-macos) and [Limitations]({{< relref "reference/limitations.md#bundles" >}}).
 - Each `fracht bundle` empties `build/<profile>/bundle/` and writes it again.
 
 ## See also
