@@ -246,12 +246,19 @@ fn a_cmake_package_whose_modules_are_chosen_may_be_a_dev_dependency() {
     assert_eq!(cmake.builds().len(), 1);
 }
 
+/// The manifest of `kit` that names its libraries, so that these tests do not depend on `pkg-config`.
+fn with_libs(manifest: &str) -> String {
+    let modules = "pkg-config = [\"kit-ui\", \"kit-net\"]";
+    manifest.replace(modules, "libs = [\"kit-ui\", \"kit-net\", \"kit-core\"]")
+}
+
 const MINIMUM_LISTS: &str = "# a comment first\n\
     CMake_Minimum_Required(\n  VERSION 3.15...3.31\n  FATAL_ERROR)\nproject(kit CXX)\n";
 
 #[test]
 fn a_recipe_without_minimum_gets_it_from_the_top_cmakelists() {
     let p = app_using_kit();
+    p.write("../kit/Fracht.toml", &with_libs(KIT_MANIFEST));
     p.write("../kit/CMakeLists.txt", &format!("{MINIMUM_LISTS}{KIT_LISTS}"));
     let gcc = p.install(fakecc::gcc("13.2.0"));
     let old = p.install_cmake(fakecc::cmake("2.8.12"));
@@ -269,7 +276,7 @@ fn a_recipe_without_minimum_gets_it_from_the_top_cmakelists() {
     );
     p.write(
         "../kit/Fracht.toml",
-        &KIT_MANIFEST.replace(
+        &with_libs(KIT_MANIFEST).replace(
             "[build]\nsystem = \"cmake\"\n",
             "[build]\nsystem = \"cmake\"\n\n[build.cmake]\nminimum = \"3.5\"\n",
         ),
@@ -280,6 +287,7 @@ fn a_recipe_without_minimum_gets_it_from_the_top_cmakelists() {
 #[test]
 fn a_cmakelists_whose_minimum_cannot_be_read_changes_nothing() {
     let p = app_using_kit();
+    p.write("../kit/Fracht.toml", &with_libs(KIT_MANIFEST));
     p.write(
         "../kit/CMakeLists.txt",
         &format!("cmake_minimum_required(VERSION ${{V}})\n{KIT_LISTS}"),
