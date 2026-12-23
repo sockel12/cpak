@@ -668,6 +668,28 @@ fn installed_library_that_libs_does_not_name_is_reported() {
     p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
 }
 
+#[cfg(unix)]
+#[test]
+fn symbolic_link_to_a_named_library_is_not_reported() {
+    let p = app_using_greet();
+    let lists = format!("{GREET_LISTS}# links: lib/libgreet-alias.a -> libgreet.a\n");
+    p.write("../greet/CMakeLists.txt", &lists);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+
+    p.write("../greet/Fracht.toml", &GREET_MANIFEST.replace("libs = [\"greet\"]\n", ""));
+    p.fracht("clean").assert().success();
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .success()
+        .stderr_has("installed libgreet.a, which")
+        .stderr_has("libs = [\"greet\"], in link order")
+        .stderr_lacks("libgreet-alias.a");
+}
+
 #[test]
 fn source_in_another_format_is_named_not_called_damaged() {
     let p = package("app").build();

@@ -342,6 +342,26 @@ pub fn files_below(dir: &Path) -> Result<Vec<String>, IoError> {
     files_below_except(dir, &[])
 }
 
+/// `files`, which [`files_below`] listed for `dir`, without the symbolic
+/// links that only give another listed file a second name, such as
+/// `libpng.a` next to `libpng16.a`.
+pub fn without_aliases(dir: &Path, files: Vec<String>) -> Vec<String> {
+    let Ok(root) = fs::canonicalize(dir) else { return files };
+    let is_alias = |file: &String| {
+        let path = dir.join(file);
+        let is_link = fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink());
+        let target = fs::canonicalize(&path).ok();
+        let target = target.as_deref().and_then(|target| target.strip_prefix(&root).ok());
+        is_link
+            && target.is_some_and(|target| {
+                let target = target.to_string_lossy().replace('\\', "/");
+                target != *file && files.contains(&target)
+            })
+    };
+    let aliases: Vec<bool> = files.iter().map(is_alias).collect();
+    files.into_iter().zip(aliases).filter_map(|(file, alias)| (!alias).then_some(file)).collect()
+}
+
 /// [`files_below`] without the entries directly below `dir` that `skipped` names.
 /// A symbolic link that leads nowhere is skipped, and so is one that leads
 /// to a directory the walk is already inside or has already been through,

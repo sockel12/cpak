@@ -754,6 +754,7 @@ fn execute(context: &Context, parts: &[(&BuildSession, &BuildPlan)]) -> crate::R
         if *shared && let Some(error) = static_instead(family, package, &installed, libs, os) {
             return Err(error.into());
         }
+        let installed = fsx::without_aliases(&prefix.join("lib"), installed);
         let unnamed = cmake::unnamed_libraries(family, &installed, libs);
         if !unnamed.is_empty() {
             shell.warn(unnamed_libraries(family, package, &unnamed, libs));
