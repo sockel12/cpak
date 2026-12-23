@@ -264,31 +264,39 @@ fn add(total: u64, bytes: u64, limit: Limit) -> Result<u64, ArchiveError> {
 /// differ only by case, of which one would replace the other where case
 /// does not count. Unicode normalization, which macOS also ignores, is not
 /// compared.
-fn check_names(entries: &[Entry]) -> Result<(), ArchiveError> {
-    let mut seen: HashMap<String, &str> = HashMap::new();
-    let mut files = HashSet::new();
-    for entry in entries {
-        if !files.insert(entry.path.as_str()) {
-            return Err(ArchiveError::Duplicate(entry.path.clone()));
+pub fn check_names(entries: &[Entry]) -> Result<(), ArchiveError> {
+    let mut names = Names::default();
+    entries.iter().try_for_each(|entry| names.add(&entry.path))
+}
+
+/// The paths of one tree as far as it is known, for [`check_names`] over a
+/// tree that is written in parts.
+#[derive(Debug, Default)]
+pub struct Names {
+    seen: HashMap<String, String>,
+    files: HashSet<String>,
+}
+
+impl Names {
+    pub fn add(&mut self, file: &str) -> Result<(), ArchiveError> {
+        if !self.files.insert(file.to_owned()) {
+            return Err(ArchiveError::Duplicate(file.to_owned()));
         }
-        let ends = entry.path.match_indices('/').map(|(at, _)| at).chain([entry.path.len()]);
+        let ends = file.match_indices('/').map(|(at, _)| at).chain([file.len()]);
         for end in ends {
-            let path = &entry.path[..end];
-            match seen.entry(path.to_lowercase()) {
+            let path = &file[..end];
+            match self.seen.entry(path.to_lowercase()) {
                 Entry_::Vacant(vacant) => {
-                    vacant.insert(path);
+                    vacant.insert(path.to_owned());
                 }
-                Entry_::Occupied(known) if *known.get() != path => {
-                    return Err(ArchiveError::CaseConflict(
-                        known.get().to_string(),
-                        path.to_owned(),
-                    ));
+                Entry_::Occupied(known) if known.get() != path => {
+                    return Err(ArchiveError::CaseConflict(known.get().clone(), path.to_owned()));
                 }
                 Entry_::Occupied(_) => {}
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// The path a link points to, if it stays inside the archive.

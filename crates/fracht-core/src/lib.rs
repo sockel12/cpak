@@ -47,6 +47,7 @@ pub mod scan;
 pub mod script_env;
 pub mod settings;
 pub mod size;
+pub mod submodule;
 pub mod target;
 pub mod template;
 pub mod tool_packages;

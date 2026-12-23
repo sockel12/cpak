@@ -1,6 +1,7 @@
 //! Which packages a build reaches and which of their features are on: one
 //! set of features per package, the union of what everything that uses it
-//! asks for, plus its defaults unless every user switches them off.
+//! asks for, plus its defaults unless every user switches them off. In a
+//! workspace "everything" is every member, whichever a command builds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,6 +61,18 @@ enum Step<'a> {
     Feature { package: PackageName, feature: FeatureName, asker: Asker },
 }
 
+/// A package a build starts from: the root of a package's build, or a
+/// member of a workspace.
+#[derive(Clone, Debug)]
+pub struct Root<'a> {
+    pub name: &'a PackageName,
+    pub candidate: &'a Candidate,
+    /// The features it starts with: its defaults, or what the command line selects.
+    pub features: FeatureSet,
+    /// Its dev-dependencies, which count only where its tests are built.
+    pub dev_dependencies: &'a [Requirement],
+}
+
 /// The packages that `root` reaches with the features in `selected` on, and
 /// with `dev_dependencies` if they are given. `lookup` gives the chosen
 /// version of every other package.
@@ -70,15 +83,47 @@ pub fn activate<'a>(
     dev_dependencies: Option<&'a [Requirement]>,
     lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
 ) -> Result<Activation, ActivationError> {
+    let root = Root {
+        name: root,
+        candidate,
+        features: selected.clone(),
+        dev_dependencies: dev_dependencies.unwrap_or_default(),
+    };
+    let tested = dev_dependencies.map(|_| root.name);
+    activate_all(std::slice::from_ref(&root), tested, lookup)
+}
+
+/// What the build of `roots[member]`, or with `tests` its tests, reaches in
+/// a workspace whose members are `roots`: every package with the features
+/// that all members ask for together, so that the set of a package is the
+/// same whichever members a command builds. The dev-dependencies of the
+/// member itself count for its tests; those of the other members never do.
+pub fn unified<'a>(
+    roots: &[Root<'a>],
+    member: usize,
+    tests: bool,
+    lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
+) -> Result<Activation, ActivationError> {
+    let Some(root) = roots.get(member) else { return Ok(Activation::default()) };
+    let all = activate_all(roots, tests.then_some(root.name), lookup)?;
+    Ok(all.reached_from(root.name, tests))
+}
+
+/// The packages that `roots` reach together, with the dev-dependencies of
+/// `tested` if it is one of them.
+fn activate_all<'a>(
+    roots: &[Root<'a>],
+    tested: Option<&PackageName>,
+    lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
+) -> Result<Activation, ActivationError> {
     let find = |name: &PackageName| -> Result<&'a Candidate, ActivationError> {
-        if name == root {
-            return Ok(candidate);
+        if let Some(root) = roots.iter().find(|root| root.name == name) {
+            return Ok(root.candidate);
         }
         lookup(name).ok_or_else(|| ActivationError::Unresolved(name.clone()))
     };
     let mut activation = Activation::default();
-    activation.packages.insert(root.clone(), Active::default());
-    let mut expanded = BTreeSet::from([root.clone()]);
+    let mut expanded = BTreeSet::new();
     let mut steps: Vec<Step> = Vec::new();
     let required = |dependent: &PackageName, candidate: &'a Candidate| {
         let required = candidate.dependencies.iter().filter(|requirement| !requirement.optional);
@@ -89,18 +134,23 @@ pub fn activate<'a>(
             dev: false,
         })
     };
-    let uses = dev_dependencies.into_iter().flatten();
-    steps.extend(uses.map(|requirement| Step::Use {
-        dependent: root.clone(),
-        requirement,
-        dev: true,
-    }));
-    steps.extend(required(root, candidate));
-    steps.extend(selected.iter().map(|feature| Step::Feature {
-        package: root.clone(),
-        feature: feature.clone(),
-        asker: Asker::Quiet,
-    }));
+    for root in roots {
+        let name = root.name;
+        activation.packages.insert(name.clone(), Active::default());
+        expanded.insert(name.clone());
+        let uses = root.dev_dependencies.iter().filter(|_| tested == Some(name));
+        steps.extend(uses.map(|requirement| Step::Use {
+            dependent: name.clone(),
+            requirement,
+            dev: true,
+        }));
+        steps.extend(required(name, root.candidate));
+        steps.extend(root.features.iter().map(|feature| Step::Feature {
+            package: name.clone(),
+            feature: feature.clone(),
+            asker: Asker::Quiet,
+        }));
+    }
     steps.reverse();
 
     while let Some(step) = steps.pop() {
@@ -198,6 +248,32 @@ pub fn activate<'a>(
         }
     }
     Ok(activation)
+}
+
+impl Activation {
+    /// What a build of `root` alone takes of an activation that may have
+    /// started from several roots: the packages that `root` reaches through
+    /// the dependencies switched on, and with `tests` its own
+    /// dev-dependencies, each with the features it has here.
+    pub fn reached_from(&self, root: &PackageName, tests: bool) -> Activation {
+        let mut reached = Activation::default();
+        let mut pending = vec![root.clone()];
+        while let Some(name) = pending.pop() {
+            let Some(active) = self.packages.get(&name) else { continue };
+            if reached.packages.contains_key(&name) {
+                continue;
+            }
+            let dev = if tests && name == *root {
+                active.dev_dependencies.clone()
+            } else {
+                BTreeSet::new()
+            };
+            pending.extend(active.dependencies.iter().chain(&dev).cloned());
+            let active = Active { dev_dependencies: dev, ..active.clone() };
+            reached.packages.insert(name, active);
+        }
+        reached
+    }
 }
 
 #[cfg(test)]
@@ -355,6 +431,222 @@ mod tests {
         );
         let named = world(candidate("", "ssl = { version = \"3\", features = [\"default\"] }"));
         assert!(named.activate(&[], false).is_ok(), "every package counts as declaring `default`");
+    }
+
+    /// Members of a workspace, each with its manifest and the features it
+    /// starts with, over the packages of [`world`].
+    struct Members {
+        world: World,
+        names: Vec<PackageName>,
+        candidates: Vec<Candidate>,
+        features: Vec<FeatureSet>,
+        dev: Vec<Vec<Requirement>>,
+    }
+
+    impl Members {
+        fn new() -> Self {
+            let world = world(candidate("", ""));
+            Self { world, names: vec![], candidates: vec![], features: vec![], dev: vec![] }
+        }
+
+        /// A member with the `[features]`, `[dependencies]` and
+        /// `[dev-dependencies]` given, which starts with its defaults.
+        fn member(mut self, member: &str, features: &str, dependencies: &str, dev: &str) -> Self {
+            let candidate = candidate(features, dependencies);
+            self.features.push(candidate.features.defaults());
+            self.names.push(name(member));
+            self.candidates.push(candidate);
+            self.dev.push(super::tests::candidate("", dev).dependencies);
+            self
+        }
+
+        fn select(mut self, member: &str, features: &[&str]) -> Self {
+            let at = self.names.iter().position(|known| known == &name(member)).unwrap();
+            self.features[at] = features.iter().map(|feature| feature.parse().unwrap()).collect();
+            self
+        }
+
+        fn roots(&self, order: &[usize]) -> Vec<Root<'_>> {
+            order
+                .iter()
+                .map(|&at| Root {
+                    name: &self.names[at],
+                    candidate: &self.candidates[at],
+                    features: self.features[at].clone(),
+                    dev_dependencies: &self.dev[at],
+                })
+                .collect()
+        }
+
+        fn unified_in(&self, order: &[usize], member: &str, tests: bool) -> Activation {
+            let roots = self.roots(order);
+            let at = roots.iter().position(|root| *root.name == name(member)).unwrap();
+            unified(&roots, at, tests, |name| self.world.packages.get(name)).unwrap()
+        }
+
+        fn unified(&self, member: &str, tests: bool) -> Activation {
+            let order: Vec<usize> = (0..self.names.len()).collect();
+            self.unified_in(&order, member, tests)
+        }
+
+        /// `package: feature, feature` for every package the build reaches.
+        fn features(&self, member: &str, tests: bool) -> Vec<String> {
+            shown(&self.unified(member, tests))
+        }
+    }
+
+    fn shown(activation: &Activation) -> Vec<String> {
+        activation
+            .packages
+            .iter()
+            .map(|(package, active)| {
+                let on: Vec<&str> = active.features.iter().map(FeatureName::as_str).collect();
+                format!("{package}: {}", on.join(", "))
+            })
+            .collect()
+    }
+
+    /// `a` and `b` ask different features of `net`, `b` has `core`, a
+    /// member that `a` uses with a feature, and `c` uses nothing shared.
+    fn three_members() -> Members {
+        Members::new()
+            .member(
+                "a",
+                "",
+                "net = { version = \"1\", features = [\"tls\"], default-features = false }\n\
+                 core = { version = \"1\", features = [\"fast\"] }",
+                "",
+            )
+            .member("b", "", "net = { version = \"1\", features = [\"zip\"] }", "")
+            .member("core", "default = []\nfast = []\nslow = []", "", "")
+            .member("c", "", "ssl = \"3\"", "")
+    }
+
+    #[test]
+    fn members_that_ask_different_features_of_a_package_both_get_the_union() {
+        let members = three_members();
+        let net = "net: default, fast, tls, zip";
+        assert_eq!(
+            members.features("a", false),
+            ["a: ", "core: default, fast", net, "ssl: ", "zlib: simd"]
+        );
+        assert_eq!(members.features("b", false), ["b: ", net, "ssl: ", "zlib: simd"]);
+        assert_eq!(members.features("core", false), ["core: default, fast"]);
+        assert_eq!(members.features("c", false), ["c: ", "ssl: "]);
+        let a = members.unified("a", false);
+        let edges: Vec<&str> =
+            a.packages[&name("net")].dependencies.iter().map(PackageName::as_str).collect();
+        assert_eq!(edges, ["ssl", "zlib"], "the optional dependencies that `b` switches on");
+    }
+
+    #[test]
+    fn the_set_of_a_package_is_the_same_whichever_member_and_order_it_is_seen_from() {
+        let worlds = [
+            three_members(),
+            three_members().select("a", &[]).select("core", &["slow"]),
+            Members::new()
+                .member(
+                    "x",
+                    "web = [\"dep:http\"]",
+                    "http = { version = \"1\", optional = true }",
+                    "",
+                )
+                .member(
+                    "y",
+                    "",
+                    "net = { version = \"1\", default-features = false }",
+                    "net = { version = \"1\", features = [\"zip\"] }",
+                )
+                .select("x", &["web"]),
+        ];
+        for members in &worlds {
+            let count = members.names.len();
+            let forward: Vec<usize> = (0..count).collect();
+            let mut orders: Vec<Vec<usize>> = (0..count)
+                .map(|start| forward.iter().map(|at| (at + start) % count).collect())
+                .collect();
+            orders.push(forward.iter().rev().copied().collect());
+            let mut seen: BTreeMap<PackageName, FeatureSet> = BTreeMap::new();
+            for order in &orders {
+                for member in &members.names {
+                    let build = members.unified_in(order, member.as_str(), false);
+                    for (package, active) in &build.packages {
+                        let known = seen.entry(package.clone()).or_insert(active.features.clone());
+                        assert_eq!(*known, active.features, "{package} from {member}, {order:?}");
+                    }
+                    let tests = members.unified_in(order, member.as_str(), true);
+                    assert_eq!(tests, members.unified_in(&forward, member.as_str(), true));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_dev_dependencies_of_a_member_count_for_its_own_tests_only() {
+        let members = Members::new().member("a", "", "net = \"1\"", "").member(
+            "b",
+            "",
+            "net = \"1\"",
+            "net = { version = \"1\", features = [\"tls\"] }",
+        );
+        let plain = ["net: default, fast"];
+        assert_eq!(members.features("a", false)[1..], plain);
+        assert_eq!(members.features("a", true)[1..], plain, "not the tests of `b`");
+        assert_eq!(members.features("b", false)[1..], plain);
+        assert_eq!(members.features("b", true)[1..], ["net: default, fast, tls", "ssl: "]);
+        let b = members.unified("b", true);
+        assert!(b.packages[&name("b")].dev_dependencies.contains(&name("net")));
+        assert!(members.unified("b", false).packages[&name("b")].dev_dependencies.is_empty());
+    }
+
+    #[test]
+    fn a_member_has_what_the_other_members_ask_of_it_and_the_command_line_adds_to_it() {
+        let members = three_members();
+        assert_eq!(members.features("core", false), ["core: default, fast"]);
+        let selected = three_members().select("core", &["slow"]);
+        assert_eq!(selected.features("core", false), ["core: default, fast, slow"]);
+        assert_eq!(selected.features("a", false)[1], "core: default, fast, slow");
+        let tls_off = Members::new()
+            .member(
+                "a",
+                "full = [\"net/zip\"]",
+                "net = { version = \"1\", default-features = false }",
+                "",
+            )
+            .member("b", "", "net = { version = \"1\", default-features = false }", "");
+        assert_eq!(tls_off.features("b", false), ["b: ", "net: "]);
+        assert_eq!(
+            tls_off.select("a", &["full"]).features("b", false),
+            ["b: ", "net: zip", "zlib: simd"],
+            "a feature the command line switches on in one member reaches the packages it shares"
+        );
+    }
+
+    #[test]
+    fn defaults_stay_on_while_any_member_keeps_them() {
+        let members = Members::new()
+            .member("a", "", "net = { version = \"1\", default-features = false }", "")
+            .member("b", "", "net = \"1\"", "");
+        assert_eq!(members.features("a", false)[1], "net: default, fast");
+    }
+
+    #[test]
+    fn one_root_alone_is_activated_as_before() {
+        let world =
+            world(candidate("web = [\"dep:http\"]", "http = { version = \"1\", optional = true }"))
+                .dev("net = { version = \"1\", features = [\"tls\"] }");
+        let selected: FeatureSet = ["web".parse().unwrap()].into();
+        let root = name("app");
+        for tests in [false, true] {
+            let roots = [Root {
+                name: &root,
+                candidate: &world.root,
+                features: selected.clone(),
+                dev_dependencies: &world.dev,
+            }];
+            let alone = unified(&roots, 0, tests, |name| world.packages.get(name)).unwrap();
+            assert_eq!(alone, world.activate(&["web"], tests).unwrap(), "tests: {tests}");
+        }
     }
 
     #[test]

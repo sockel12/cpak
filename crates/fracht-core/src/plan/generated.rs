@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use super::{Action, CommandSpec, Generated, Planner, Step};
+use crate::compiler::HeaderReport;
 use crate::generate::GENERATED_DIR;
 use crate::layout;
 
@@ -17,6 +18,7 @@ impl Planner<'_> {
             let step = generator.name.as_str();
             let dir = self.out_dir(index).join(GENERATED_DIR).join(label).join(step);
             let mut include_dirs = Vec::new();
+            let mut writers = Vec::new();
             for invocation in generator.invocations(&unit.root, &dir) {
                 let (subject, run) = match &invocation.input {
                     Some(input) => (format!("{label} {step} {input}"), format!("each/{input}")),
@@ -43,7 +45,7 @@ impl Planner<'_> {
                     },
                     inputs,
                     output: invocation.outputs.first().cloned().unwrap_or_else(|| dir.clone()),
-                    headers: None,
+                    headers: invocation.depfile.map(HeaderReport::Depfile),
                     fingerprint: self.fingerprint(index, &fingerprint),
                     needs: Vec::new(),
                     after: Vec::new(),
@@ -67,7 +69,14 @@ impl Planner<'_> {
                     if !generated.other_files.contains(&action) {
                         generated.other_files.push(action);
                     }
+                    if !writers.contains(&action) {
+                        writers.push(action);
+                    }
                 }
+            }
+            if generator.public {
+                generated.public_dirs.extend(include_dirs.iter().cloned());
+                generated.public_actions.extend(writers);
             }
             generated.include_dirs.extend(include_dirs);
         }

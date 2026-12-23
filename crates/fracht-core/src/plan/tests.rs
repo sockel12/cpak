@@ -318,6 +318,57 @@ fn package_of_headers_with_generated_sources_has_a_library_that_its_users_link()
     assert!(titles.contains(&"Generating widgets moc include/app/v.hpp".to_owned()), "{titles:?}");
 }
 
+fn protoc_step(name: &str, public: bool, depfile: bool) -> Generator {
+    let depfile = if depfile { ", \"--dependency_out=${depfile}\"" } else { "" };
+    generator(
+        &format!(
+            "name = \"{name}\"\ntool = \"protoc\"\nfor-each = \"proto/*.proto\"\n\
+             args = [\"--cpp_out=${{output-dir}}\"{depfile}, \"${{input}}\"]\n\
+             outputs = [\"${{stem}}.pb.cc\", \"${{stem}}.pb.h\"]\npublic = {public}\n"
+        ),
+        &["proto/m.proto"],
+    )
+}
+
+#[test]
+fn the_directory_of_a_public_step_is_searched_by_the_users_of_the_package_after_the_step_ran() {
+    let app =
+        Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+    let proto = Unit {
+        generate: vec![protoc_step("shared", true, false), protoc_step("hidden", false, false)],
+        ..native("proto")
+    };
+    let plan = planned(&[app, proto], false);
+    let titles: Vec<String> = plan.actions.iter().map(Action::title).collect();
+    let step = |subject: &str| titles.iter().position(|title| title.contains(subject)).unwrap();
+    let (shared, hidden) = (step("proto shared"), step("proto hidden"));
+    let app_cpp = &plan.actions[step("app src/app.cpp")];
+    let args = joined(app_cpp);
+    let out = "/work/app/build/dev/generated/proto";
+    assert!(args.contains(&format!("-isystem {out}/shared -isystem {out}/shared/proto")), "{args}");
+    assert!(!args.contains("hidden"), "a private step stays private: {args}");
+    assert_eq!(app_cpp.after, [shared], "waits for the public step only");
+    let own = joined(&plan.actions[step("proto src/proto.cpp")]);
+    assert!(own.contains(&format!("-iquote {out}/hidden")), "its own package sees both: {own}");
+    assert!(own.contains(&format!("-iquote {out}/shared")), "{own}");
+    assert!(hidden != shared);
+}
+
+#[test]
+fn a_step_that_asks_for_a_depfile_gets_one_of_its_own_per_run_that_the_executor_reads() {
+    let app = Unit { generate: vec![protoc_step("proto", false, true)], ..native("app") };
+    let plan = planned(&[app], false);
+    let action = &plan.actions[0];
+    let depfile = "/work/app/build/dev/generated/app/proto/.depfiles/proto/m.proto.d";
+    assert_eq!(action.headers, Some(HeaderReport::Depfile(depfile.into())));
+    assert_eq!(
+        joined(action),
+        format!(
+            "--cpp_out=/work/app/build/dev/generated/app/proto --dependency_out={depfile} proto/m.proto"
+        )
+    );
+}
+
 #[test]
 fn recipe_is_compiled_without_warnings_also_as_the_root() {
     let compile_flags = |unit: Unit| {
@@ -862,12 +913,13 @@ fn profile_settings_and_test_settings_have_their_place_on_every_command_line() {
         );
         let tail = from(test, "-DCHECKED");
         assert!(
-                tail.starts_with(
-                    "-DCHECKED -DLOW -DAPP_API -DOWN -DDATA=\"/work/app/tests/data\" -fsanitize=address \
+            tail.starts_with(
+                "-DCHECKED -DLOW -DAPP_API -DOWN -DDATA=\"/work/app/tests/data\" \
+                     -DFRACHT_BIN_APP=\"/work/app/build/dev/bin/app\" -fsanitize=address \
                      -flow -include low.h -fapp -include app.h -fown -ftest -MD"
-                ),
-                "{tail}"
-            );
+            ),
+            "{tail}"
+        );
     }
     let dependency = args("low src/low.cpp");
     assert!(dependency.contains(" -w -iquote /work/low/include -iquote /work/low/src -DCHECKED -DLOW -fsanitize=address -flow"), "{dependency}");
@@ -1159,6 +1211,28 @@ fn cmake_package_finds_its_dependencies() {
         headers_only.output,
         Path::new(&format!("{fmt_dir}/cmake/fmt/build/install_manifest.txt"))
     );
+}
+
+#[test]
+fn cmake_package_is_told_the_public_generated_headers_of_a_native_dependency() {
+    let app = Unit { dependencies: vec![1], ..native("app") };
+    let lib = Unit { dependencies: vec![2], ..built_by_cmake("lib", &["lib"]) };
+    let proto = Unit {
+        library_sources: Vec::new(),
+        generate: vec![protoc_step("shared", true, false)],
+        ..native("proto")
+    };
+    let plan = planned(&[app, lib, proto], false);
+    let configure = plan.actions.iter().find(|a| a.title() == "Configuring lib").unwrap();
+    let base = "/work/app/build/dev/cmake/lib";
+    let config = format!("{base}/deps/lib/cmake/proto/proto-config.cmake");
+    let described = written_by(configure).iter().find(|f| f.path == Path::new(&config)).unwrap();
+    let out = "/work/app/build/dev/generated/proto/shared";
+    let dirs = format!("INTERFACE_INCLUDE_DIRECTORIES \"/work/proto/include;{out};{out}/proto\"");
+    assert!(described.contents.contains(&dirs), "{}", described.contents);
+    let needed: Vec<String> =
+        configure.needs.iter().map(|&need| plan.actions[need].title()).collect();
+    assert!(needed.contains(&"Generating proto shared proto/m.proto".to_owned()), "{needed:?}");
 }
 
 fn shared(unit: Unit, version: &str) -> Unit {
@@ -1530,4 +1604,71 @@ fn the_planner_leaves_every_argument_and_file_name_to_the_compiler_family() {
         let legacy = plan.actions.iter().find(|a| a.subject == "app src/legacy.c").unwrap();
         assert_eq!(legacy.command.args[..2], ["compile:C", "standard:gnu99"].map(str::to_owned));
     }
+}
+
+fn app_with_programs(programs: Vec<Program>) -> Vec<Unit> {
+    let app = Unit {
+        main: Some("src/main.cpp".to_owned()),
+        programs,
+        test_sources: vec!["tests/app_test.cpp".to_owned()],
+        ..native("app")
+    };
+    vec![app]
+}
+
+fn compile_of<'a>(plan: &'a BuildPlan, source: &str) -> &'a Action {
+    let found = plan.actions.iter().find(|action| action.subject.ends_with(source));
+    found.unwrap()
+}
+
+#[test]
+fn test_sources_are_compiled_with_the_path_of_every_program_of_the_package() {
+    let units = app_with_programs(vec![program("my-tool", &["src/bin/my-tool.cpp"])]);
+    let plan = planned(&units, true);
+
+    let test = joined(compile_of(&plan, "tests/app_test.cpp"));
+    assert!(test.contains(" -DFRACHT_BIN_APP=\"/work/app/build/dev/bin/app\" "), "{test}");
+    assert!(test.contains(" -DFRACHT_BIN_MY_TOOL=\"/work/app/build/dev/bin/my-tool\" "), "{test}");
+    for source in ["src/app.cpp", "src/main.cpp", "src/bin/my-tool.cpp"] {
+        assert!(!joined(compile_of(&plan, source)).contains("FRACHT_BIN_"), "{source}");
+    }
+    let link = plan.actions.iter().find(|a| a.step == Step::Link && a.subject == "my-tool");
+    assert!(link.is_some_and(|link| link.output == plan.programs[1].path));
+}
+
+#[test]
+fn the_path_of_a_program_in_the_macro_is_the_one_of_the_profile() {
+    let units = app_with_programs(Vec::new());
+    let toolchain = toolchain();
+    let release = profile(ProfileKind::Release);
+    let plan = plan(&PlanInput {
+        units: &units,
+        root: 0,
+        test_root: 0,
+        toolchain: &toolchain,
+        cxx_std: Some(CxxStd::Cxx17),
+        cmake: Path::new("/tc/cmake"),
+        profile: &release,
+        out_dir: Path::new("/work/app/build/x86_64-unknown-linux-musl/release"),
+        with_tests: true,
+    });
+    let test = joined(compile_of(&plan, "tests/app_test.cpp"));
+    let wanted = "-DFRACHT_BIN_APP=\"/work/app/build/x86_64-unknown-linux-musl/release/bin/app\"";
+    assert!(test.contains(wanted), "{test}");
+    assert_eq!(plan.programs[0].path, Path::new(&wanted[18..wanted.len() - 1]));
+}
+
+#[test]
+fn a_package_without_programs_gets_no_macros_and_the_dependencies_none_at_all() {
+    let without = Unit { main: None, ..app_with_programs(Vec::new()).remove(0) };
+    let gtest = Unit { test_sources: vec!["tests/t.cpp".to_owned()], ..native("low") };
+    let app = Unit { dependencies: vec![1], ..without };
+    let plan = planned(&[app, gtest], true);
+    assert!(plan.actions.iter().all(|action| !joined(action).contains("FRACHT_BIN_")));
+
+    let with_main = app_with_programs(Vec::new()).remove(0);
+    let low = Unit { main: Some("src/main.cpp".to_owned()), ..native("low") };
+    let plan = planned(&[Unit { dependencies: vec![1], ..with_main }, low], true);
+    let uses = |source: &str| joined(compile_of(&plan, source)).contains("FRACHT_BIN_LOW");
+    assert!(!uses("tests/app_test.cpp") && !uses("low.cpp"));
 }

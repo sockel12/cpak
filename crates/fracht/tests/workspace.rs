@@ -899,23 +899,22 @@ fn other_configuration(gcc: &Toolchain) -> String {
 }
 
 #[test]
-fn a_member_used_with_other_features_is_built_apart_and_neither_build_is_redone() {
-    let features = "[features]\nfast = []\n\n\
-                    [target.'cfg(feature = \"fast\")'.build]\ndefines = [\"CORE_FAST\"]\n";
+fn a_member_that_another_uses_with_a_feature_is_built_once_with_it() {
+    let features = "[features]\nfast = []\nslow = []\n\n\
+                    [target.'cfg(feature = \"fast\")'.build]\ndefines = [\"CORE_FAST\"]\n\n\
+                    [target.'cfg(feature = \"slow\")'.build]\ndefines = [\"CORE_SLOW\"]\n";
     let p = app_and_core("", "", "{ path = \"../libs/core\", features = [\"fast\"] }", features);
     let gcc = gcc(&p);
     p.fracht("build").toolchain(&gcc).assert().success();
-    let apart = other_configuration(&gcc);
-    assert!(apart.starts_with("dev/core/as-"), "{apart}");
-    let mut compiled = core_compiled(&gcc);
-    compiled.sort();
-    assert_eq!(compiled, ["dev/core".to_owned(), apart.clone()]);
-    let fast = gcc.compilations().into_iter().filter(|call| call.has("-DCORE_FAST")).count();
-    assert_eq!(fast, 1);
-    assert!(p.root().join("build/dev/core/lib/libcore.a").is_file());
-    assert!(p.root().join(format!("build/{apart}/lib/libcore.a")).is_file());
-    assert!(!p.root().join("build/dev/app/lib/libcore.a").exists());
+    assert_eq!(core_compiled(&gcc), ["dev/core"]);
+    assert!(gcc.compilation_of("core.cpp").has("-DCORE_FAST"));
+    assert!(!p.files_below("build/dev/core").iter().any(|path| path.contains("as-")));
     assert_eq!(switching(&p, &gcc, "build -p core", "build -p app"), Vec::<String>::new());
+
+    gcc.clear_invocations();
+    p.fracht("build -p core --features slow").toolchain(&gcc).assert().success();
+    assert!(gcc.compilation_of("core.cpp").has("-DCORE_SLOW"));
+    assert_eq!(core_compiled(&gcc), ["dev/core"], "the selected member's own build changes");
 }
 
 #[test]
@@ -994,31 +993,31 @@ fn a_path_dependency_that_is_no_member_is_shared_by_the_members_that_use_it() {
 
 /// `core` is shared, and its tests need it in another form: its
 /// dev-dependency `mock` switches on a feature of `headers`, which `core`
-/// uses.
+/// uses. Neither is a member, so its request counts for the tests of `core` only.
 fn shared_core_with_a_test_form() -> Project {
     let p = app_and_core(
         SHARED_CORE,
         "",
         CORE_BY_PATH,
-        "[dependencies]\nheaders = { path = \"../headers\" }\n\n\
-         [dev-dependencies]\nmock = { path = \"../mock\" }\n",
+        "[dependencies]\nheaders = { path = \"../../ext/headers\" }\n\n\
+         [dev-dependencies]\nmock = { path = \"../../ext/mock\" }\n",
     );
     p.write(
-        "libs/headers/Fracht.toml",
+        "ext/headers/Fracht.toml",
         "[package]\nname = \"headers\"\nversion = \"1.0.0\"\n\n\
          [features]\nsmall = []\n\n\
          [target.'cfg(feature = \"small\")'.exports]\ndefines = [\"HEADERS_SMALL\"]\n",
     );
-    p.write("libs/headers/include/headers/headers.hpp", "#pragma once\n");
+    p.write("ext/headers/include/headers/headers.hpp", "#pragma once\n");
     p.write(
-        "libs/mock/Fracht.toml",
+        "ext/mock/Fracht.toml",
         "[package]\nname = \"mock\"\nversion = \"1.0.0\"\n\n\
          [dependencies]\nheaders = { path = \"../headers\", features = [\"small\"] }\n",
     );
-    p.write("libs/mock/include/mock/mock.hpp", "#pragma once\n");
+    p.write("ext/mock/include/mock/mock.hpp", "#pragma once\n");
     for member in ["headers", "mock"] {
-        p.write(format!("libs/{member}/src/.keep"), "");
-        p.write(format!("libs/{member}/tests/.keep"), "");
+        p.write(format!("ext/{member}/src/.keep"), "");
+        p.write(format!("ext/{member}/tests/.keep"), "");
     }
     p
 }

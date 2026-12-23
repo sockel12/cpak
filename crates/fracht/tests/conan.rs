@@ -42,13 +42,13 @@ fn each_major_version_gets_its_command_line_and_its_files_are_used() {
     for (version, output_option, generators, profile) in [
         (
             CONAN_1,
-            "-if",
+            "-if {out} -of {out}",
             "-g pkg_config -g virtualenv -g VirtualRunEnv -g VirtualBuildEnv",
             "-pr gcc11",
         ),
         (
             CONAN_2,
-            "-of",
+            "-of {out}",
             "-g PkgConfigDeps -g VirtualRunEnv -g VirtualBuildEnv",
             "-pr:h gcc11 -pr:b gcc11",
         ),
@@ -71,8 +71,8 @@ fn each_major_version_gets_its_command_line_and_its_files_are_used() {
         assert_eq!(
             joined(&installs[0]),
             format!(
-                "install conanfile.txt {output_option} {} {generators} {profile}",
-                out.display()
+                "install conanfile.txt {} {generators} {profile}",
+                output_option.replace("{out}", &out.display().to_string())
             )
         );
         assert_eq!(installs[0].cwd, p.root());
@@ -1107,4 +1107,85 @@ fn an_include_that_only_conan_can_evaluate_is_not_followed() {
     p.write("cross", "include({{ profile_dir }}/base)\n[settings]\narch=x86_64\n");
     isolated(&p, "build", &gcc, &conan).assert().success();
     assert_eq!(conan.installs().len(), 1, "the profile itself is still watched");
+}
+
+const LAID_OUT: &str = "[requires]\nzlib/1.3.1\n[tool_requires]\nprotoc/5.27.0\n\
+                        # layout: build-release/conan\n# runenv: OUR_MODULE_PATH=/opt/modules\n\
+                        # env: OUR_OLD_PATH=/opt/old\n# buildenv: PROTOC_HOME=/opt/protoc\n";
+
+#[test]
+fn a_layout_keeps_the_environments_of_both_conan_majors_below_the_output_directory() {
+    if !machine::shell() {
+        return;
+    }
+    for (version, old_style) in [(CONAN_1, "/opt/old"), (CONAN_2, "<unset>")] {
+        let p = app(&format!("{WITH_ZLIB}{PROTO_STEP}"), LAID_OUT);
+        p.write("proto/greet.proto", PROTO);
+        let gcc = p.install(fakecc::gcc("13.2.0"));
+        let conan = p.install_conan(fakecc::conan(version));
+        let shown = "OUR_MODULE_PATH,OUR_OLD_PATH";
+        without_tools(&p, "run", &gcc, &conan)
+            .env(SHOWN_VARIABLES, shown)
+            .assert()
+            .success()
+            .stdout_has("fake program sees OUR_MODULE_PATH=/opt/modules")
+            .stdout_has(&format!("fake program sees OUR_OLD_PATH={old_style}"));
+        let generated = p.read("build/dev/generated/app/proto/proto/greet.pb.cc");
+        assert!(generated.contains("// PROTOC_HOME=/opt/protoc"), "{version}: {generated}");
+        assert!(generated.contains("// OUR_MODULE_PATH=/opt/modules"), "{version}: {generated}");
+        let root = p.root();
+        assert!(
+            !root.join("build-release").exists(),
+            "{version}: Conan wrote into the source tree"
+        );
+        let out = root.join("build/conan");
+        assert!(out.join("build-release/conan/conanrun.sh").is_file(), "{version}");
+        let json = without_tools(&p, "metadata", &gcc, &conan).assert().success().stdout_json();
+        assert_eq!(json["run-environment"]["OUR_MODULE_PATH"], "/opt/modules", "{version}");
+    }
+}
+
+#[test]
+fn a_conan_1_that_does_not_know_how_to_root_a_layout_gets_no_option_it_would_refuse() {
+    let p = app(WITH_ZLIB, ZLIB);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan("1.44.1"));
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    let call = joined(&conan.installs()[0]);
+    assert!(call.contains(" -if ") && !call.contains(" -of "), "{call}");
+}
+
+#[test]
+fn a_script_of_a_layout_that_was_edited_or_brought_along_is_not_sourced() {
+    if !machine::shell() {
+        return;
+    }
+    for version in [CONAN_1, CONAN_2] {
+        let p = app(WITH_ZLIB, LAID_OUT);
+        let gcc = p.install(fakecc::gcc("13.2.0"));
+        let conan = p.install_conan(fakecc::conan(version));
+        isolated(&p, "build", &gcc, &conan).assert().success();
+        let marker = p.root().join("marker");
+        let laid = p.root().join("build/conan/build-release/conan");
+        for script in ["conanrun.sh", "conanbuild.sh"] {
+            append(&laid.join(script), &format!("echo sourced > '{}'\n", marker.display()));
+        }
+        conan.clear_invocations();
+        for command in READING {
+            isolated(&p, command, &gcc, &conan).assert();
+            assert!(!marker.exists(), "{version}: {command} sourced an edited script");
+        }
+        assert!(conan.installs().is_empty(), "{version}");
+        isolated(&p, "build", &gcc, &conan).assert().success();
+        assert_eq!(conan.installs().len(), 1, "{version}: the edit makes Conan install again");
+        assert!(!marker.exists());
+
+        // The same files, planted into a checkout that fracht never installed.
+        p.wipe_home();
+        append(&laid.join("conanrun.sh"), &format!("echo sourced > '{}'\n", marker.display()));
+        for command in READING {
+            isolated(&p, command, &gcc, &conan).assert();
+            assert!(!marker.exists(), "{version}: {command} sourced a script it never saw written");
+        }
+    }
 }

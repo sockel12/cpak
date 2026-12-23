@@ -669,6 +669,63 @@ fn installed_library_that_libs_does_not_name_is_reported() {
 }
 
 #[test]
+fn several_unnamed_libraries_are_listed_with_a_note_that_they_are_sorted() {
+    let p = app_using_greet();
+    p.write("../greet/Fracht.toml", &GREET_MANIFEST.replace("libs = [\"greet\"]\n", ""));
+    p.write("../greet/CMakeLists.txt", &format!("{GREET_LISTS}# installs: lib/libgreet_base.a\n"));
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .success()
+        .stderr_has("installed libgreet.a, libgreet_base.a, which `libs`")
+        .stderr_has("libs = [\"greet\", \"greet_base\"], in link order")
+        .stderr_has("the new names are sorted, which is not link order");
+}
+
+#[test]
+fn advice_on_unnamed_libraries_leaves_out_a_name_that_matches_no_file() {
+    let p = app_using_greet();
+    p.write(
+        "../greet/Fracht.toml",
+        &GREET_MANIFEST.replace("libs = [\"greet\"]", "libs = [\"gree\"]"),
+    );
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .failure()
+        .stderr_has("installed libgreet.a, which `libs`")
+        .stderr_has("libs = [\"greet\"], in link order");
+}
+
+#[cfg(unix)]
+#[test]
+fn symbolic_link_to_a_named_library_is_not_reported() {
+    let p = app_using_greet();
+    let lists = format!("{GREET_LISTS}# links: lib/libgreet-alias.a -> libgreet.a\n");
+    p.write("../greet/CMakeLists.txt", &lists);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+
+    p.write("../greet/Fracht.toml", &GREET_MANIFEST.replace("libs = [\"greet\"]\n", ""));
+    p.fracht("clean").assert().success();
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .success()
+        .stderr_has("installed libgreet.a, which")
+        .stderr_has("libs = [\"greet\"], in link order")
+        .stderr_lacks("libgreet-alias.a");
+}
+
+#[test]
 fn source_in_another_format_is_named_not_called_damaged() {
     let p = package("app").build();
     let bzip2 = b"BZh91AY&SY not really compressed".to_vec();

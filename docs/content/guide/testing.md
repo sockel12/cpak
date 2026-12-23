@@ -26,6 +26,24 @@ sources = ["tests/long/**"]
 
 The files it names leave the default test program and form `build/dev/bin/<name>-long-tests`. `fracht test` runs every test program, the default one first, and fails after all of them have run if one failed. `fracht test --test long` runs only that one; `fracht test --test <name>` with the package's name runs only the default one. See [`fracht test`]({{< relref "commands/fracht-test.md" >}}).
 
+## Testing a program of the package
+
+The test sources are compiled with one macro for each program of the same package: `FRACHT_BIN_<NAME>`, a string literal that holds the absolute path of the built program. `<NAME>` is the program's name in upper case with every character that is not a letter or a digit written as `_`, so the program `my-tool` is `FRACHT_BIN_MY_TOOL`, and the one that `src/main.cpp` makes is named after the package.
+
+```cpp
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <string>
+
+TEST(MyTool, ExitsWithZero) {
+    const std::string command = std::string("\"") + FRACHT_BIN_MY_TOOL + "\" --check";
+    EXPECT_EQ(0, std::system(command.c_str()));
+}
+```
+
+`fracht test` links the package's programs before it runs the tests, also with `--test <name>` and with a filter. The path is the one of the build being made: `release` with `--release`, the directory of `--target`, and the member's own directory in a workspace; it is the file `fracht run` would start. The path may hold spaces, so put it in quotes when you hand it to a shell. Programs of dependencies and of `[build-dependencies]` have no macro, and the library and the programs do not get any. Two programs whose names make the same macro, such as `my-tool` and `my_tool`, are an error that names both.
+
 ## Writing tests
 
 New packages list `googletest = "1"` under `[dev-dependencies]`. googletest is part of fracht, so it needs no registry and no network.

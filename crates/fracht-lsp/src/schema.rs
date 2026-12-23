@@ -505,11 +505,16 @@ const GENERATE: &[KeyDoc] = &[
     ),
     key(
         "args",
-        "The arguments, one per entry, no shell. Takes `${input}`, `${stem}`, `${output}`, `${output:<n>}`, `${output-dir}`, `${package-dir}` and `${bin:<package>}` or `${bin:<package>:<program>}`.",
+        "The arguments, one per entry, no shell. Takes `${input}`, `${stem}`, `${output}`, `${output:<n>}`, `${output-dir}`, `${depfile}`, `${package-dir}` and `${bin:<package>}` or `${bin:<package>:<program>}`. `${depfile}` is a file for the tool to write the files it read into, as make rules: `protoc --dependency_out=${depfile}`; fracht then runs the step again when one of them changes.",
     ),
     key(
         "outputs",
         "Required. The files the tool writes, below the step's directory; takes `${stem}`. Sources are compiled into the package, other files' directories are include directories.",
+    ),
+    choice(
+        "public",
+        "Whether the headers the step writes are on the include path of the packages that use this package, as its `include/` is. Default `false`.",
+        Values::Bool,
     ),
 ];
 const SETTINGS_TOP: &[KeyDoc] = &[
@@ -1044,6 +1049,9 @@ mod tests {
                     ["dependencies", "*"] => ("[features]\nf = [\"x/y\"]\n", "version = \"1\"\n"),
                     ["dev-dependencies" | "build-dependencies", "*"]
                     | ["workspace", "dependencies", "*"] => ("", "version = \"1\"\n"),
+                    ["generate"] => {
+                        ("", "name = \"g\"\ntool = \"t\"\ninputs = []\noutputs = [\"a.h\"]\n")
+                    }
                     _ => ("", ""),
                 };
                 let text = |value: &str| {

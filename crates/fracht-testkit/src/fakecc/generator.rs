@@ -15,7 +15,17 @@
 //! print the message and fail, and one with `// fakegen shows: <NAME>`
 //! adds a line `// NAME=<value>`, or `// NAME=<unset>`, with the value of the
 //! variable in the generator's environment. A line `// fakegen prints: <text>`
-//! makes it print the text on standard error and succeed.
+//! makes it print the text on standard error and succeed, and
+//! `// fakegen sleeps: <milliseconds>` makes it wait before it writes.
+//!
+//! `--dependency_out=<path>` makes it write a dependency file there, as
+//! protoc does: the first output as the target, then the inputs and the
+//! files that a line `// fakegen reads: <path>` of an input names, relative
+//! to the directory it runs in. It reads those files, a missing one fails
+//! the run, and each line of such a file is added to the outputs, so that
+//! changing one changes what is written. A line
+//! `// fakegen depfile: <text>` of an input writes the text, with `\n`
+//! for a line end, instead, and `// fakegen no-depfile` writes none.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,6 +42,10 @@ const OUTPUT: &str = "// fakegen output: ";
 const FAILS: &str = "// fakegen fails: ";
 const PRINTS: &str = "// fakegen prints: ";
 const SHOWS: &str = "// fakegen shows: ";
+const SLEEPS: &str = "// fakegen sleeps: ";
+const READS: &str = "// fakegen reads: ";
+const DEPFILE: &str = "// fakegen depfile: ";
+const NO_DEPFILE: &str = "// fakegen no-depfile";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GeneratorIdentity {
@@ -126,6 +140,7 @@ pub(super) fn run(dir: &Path, program: &str, args: &[String]) -> Option<ExitCode
 
     let mut outputs = Vec::new();
     let mut proto_out = None;
+    let mut depfile_out = None;
     let mut inputs = Vec::new();
     let mut words = args.iter();
     while let Some(arg) = words.next() {
@@ -133,21 +148,35 @@ pub(super) fn run(dir: &Path, program: &str, args: &[String]) -> Option<ExitCode
             outputs.extend(words.next().map(PathBuf::from));
         } else if let Some(dir) = arg.strip_prefix("--cpp_out=") {
             proto_out = Some(PathBuf::from(dir));
+        } else if let Some(path) = arg.strip_prefix("--dependency_out=") {
+            depfile_out = Some(PathBuf::from(path));
         } else if Path::new(arg).is_file() {
             inputs.push(arg.clone());
         }
     }
     let mut lines = Vec::new();
+    let mut reads = Vec::new();
     for input in &inputs {
         let text = fs::read_to_string(input).unwrap_or_default();
         if let Some(message) = text.lines().find_map(|line| line.strip_prefix(FAILS)) {
             eprintln!("{program}: {input}: {message}");
             return Some(ExitCode::FAILURE);
         }
+        for wait in text.lines().filter_map(|line| line.strip_prefix(SLEEPS)) {
+            std::thread::sleep(Duration::from_millis(wait.trim().parse().unwrap_or(0)));
+        }
         for message in text.lines().filter_map(|line| line.strip_prefix(PRINTS)) {
             eprintln!("{message}");
         }
         lines.extend(text.lines().filter_map(|line| line.strip_prefix(OUTPUT)).map(str::to_owned));
+        for read in text.lines().filter_map(|line| line.strip_prefix(READS)) {
+            let Ok(contents) = fs::read_to_string(read.trim()) else {
+                eprintln!("{program}: {input}: cannot read {}", read.trim());
+                return Some(ExitCode::FAILURE);
+            };
+            lines.extend(contents.lines().map(|line| format!("// {}: {line}", read.trim())));
+            reads.push(read.trim().to_owned());
+        }
         for name in text.lines().filter_map(|line| line.strip_prefix(SHOWS)) {
             let value = std::env::var(name).unwrap_or_else(|_| "<unset>".to_owned());
             lines.push(format!("// {name}={value}"));
@@ -168,6 +197,25 @@ pub(super) fn run(dir: &Path, program: &str, args: &[String]) -> Option<ExitCode
     }
     for output in &outputs {
         write_output(output, &text);
+    }
+    if let Some(path) = depfile_out {
+        let mut chosen = None;
+        for input in &inputs {
+            let text = fs::read_to_string(input).unwrap_or_default();
+            if text.lines().any(|line| line.trim() == NO_DEPFILE) {
+                return Some(ExitCode::SUCCESS);
+            }
+            chosen = chosen.or_else(|| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix(DEPFILE))
+                    .map(|raw| raw.replace("\\n", "\n"))
+            });
+        }
+        let target = outputs.first().map_or_else(|| "out".to_owned(), |o| o.display().to_string());
+        let named = inputs.iter().chain(&reads).map(|path| path.replace(' ', "\\ "));
+        let named: Vec<String> = named.collect();
+        let rule = format!("{target}: {}\n", named.join(" \\\n  "));
+        write_output(&path, chosen.unwrap_or(rule));
     }
     Some(ExitCode::SUCCESS)
 }
