@@ -110,7 +110,7 @@ fn gitmodules(entries: &[(&str, &str)]) -> String {
 
 /// The exported trees of git dependencies, by their path below the home.
 fn trees(p: &Project) -> PathBuf {
-    p.home().join(".fracht/src/git")
+    p.home().join(".fracht/src/git-2")
 }
 
 fn tree_files(p: &Project) -> Vec<String> {
@@ -436,4 +436,134 @@ fn submodules_nest_sixteen_levels_deep_and_no_deeper() {
         chain.url(),
         chain.url()
     ));
+}
+
+/// A dependency and a submodule `sub` of it at the leaf's current commit.
+fn with_submodule(p: &Project) -> (Repo<'_>, Repo<'_>) {
+    let leaf = Repo::new(p, "leaf");
+    leaf.file("leaf.h", "leaf\n");
+    let commit = leaf.commit();
+    let dep = Repo::new(p, "dep");
+    dep.package().file(".gitmodules", &gitmodules(&[("sub", &leaf.url())])).gitlink("sub", &commit);
+    dep.commit();
+    p.write(
+        "Fracht.toml",
+        &p.read("Fracht.toml").replace("git = \"\"", &format!("git = \"{}\"", dep.url())),
+    );
+    (dep, leaf)
+}
+
+/// The names in the directory of trees that are trees, not locks or markers.
+fn tree_dirs(p: &Project) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(trees(p)) else { return Vec::new() };
+    let dirs = entries.flatten().filter(|entry| entry.path().is_dir());
+    dirs.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+}
+
+/// A tree that an older fracht exported, without the submodules, has the
+/// same key and commit, so the trees moved to a new directory.
+#[test]
+fn a_tree_that_an_older_fracht_exported_is_not_used() {
+    if machine::git().is_none() {
+        return;
+    }
+    let p = app("");
+    with_submodule(&p);
+    p.fracht("fetch").assert().success();
+    let [name] = tree_dirs(&p).try_into().unwrap();
+    let old = p.home().join(".fracht/src/git").join(&name);
+    p.write(
+        old.join("Fracht.toml"),
+        &std::fs::read_to_string(trees(&p).join(&name).join("Fracht.toml")).unwrap(),
+    );
+    p.write(old.join("OLD-TREE"), "");
+    std::fs::remove_dir_all(trees(&p).join(&name)).unwrap();
+
+    p.fracht("fetch").assert().success();
+    assert!(trees(&p).join(&name).join("sub/leaf.h").is_file());
+    assert!(!trees(&p).join(&name).join("OLD-TREE").exists());
+
+    p.fracht("cache clean").assert().success();
+    assert!(!old.exists() && !trees(&p).exists());
+}
+
+/// The tree is written one repository at a time, but renamed into place
+/// only once all of them are there.
+#[test]
+fn a_submodule_that_fails_late_leaves_no_tree() {
+    if machine::git().is_none() || !machine::shell() {
+        return;
+    }
+    let p = app("");
+    let (dep, leaf) = with_submodule(&p);
+    let missing = p.root().with_file_name("missing");
+    let leaf_commit = leaf.git(&["rev-parse", "HEAD"]);
+    let both = gitmodules(&[("sub", &leaf.url()), ("zz", &missing.display().to_string())]);
+    dep.file(".gitmodules", &both).gitlink("zz", &leaf_commit);
+    dep.commit();
+    // A git in front of the real one looks at the partial tree when the
+    // late submodule is cloned: what came before is written already, not
+    // held in memory.
+    let wrapper = p.root().with_file_name("wrapper");
+    let seen = p.root().with_file_name("seen");
+    let partial = "\"$FRACHT_HOME\"/src/git-2/*.partial-*";
+    p.write(
+        wrapper.join("git"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *clone*missing*) ls {partial}/Fracht.toml {partial}/sub/leaf.h \
+             > \"$SEEN\" 2>&1;; esac\nexec /usr/bin/git \"$@\"\n"
+        ),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    let executable = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(wrapper.join("git"), executable).unwrap();
+    p.fracht("fetch")
+        .env("PATH", format!("{}:/usr/bin:/bin", wrapper.display()))
+        .env("SEEN", &seen)
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: the dependency `dep`: the submodule `zz` of {}: `git clone[..]",
+            dep.url()
+        ));
+    let listed = std::fs::read_to_string(&seen).unwrap();
+    assert!(listed.contains("/Fracht.toml\n") && listed.contains("/sub/leaf.h\n"), "{listed}");
+    assert_eq!(tree_dirs(&p), Vec::<String>::new());
+}
+
+/// A gitlink may name a commit that the submodule's repository no longer
+/// has on any branch or tag; here it is gone altogether, so that no git
+/// version can hand it out.
+#[test]
+fn a_submodule_commit_that_no_branch_holds_is_an_error_that_says_what_to_do() {
+    if machine::git().is_none() {
+        return;
+    }
+    let p = app("");
+    let (dep, leaf) = with_submodule(&p);
+    let kept = leaf.git(&["rev-parse", "HEAD"]);
+    leaf.file("leaf.h", "lost\n");
+    let lost = leaf.commit();
+    dep.gitlink("sub", &lost);
+    dep.commit();
+    leaf.git(&["reset", "--quiet", "--hard", &kept]);
+    leaf.git(&["reflog", "expire", "--expire=now", "--all"]);
+    leaf.git(&["gc", "--quiet", "--prune=now"]);
+    p.command("/usr/bin/git")
+        .dir(p.root().with_file_name("leaf"))
+        .args("cat-file -e")
+        .arg(&lost)
+        .assert()
+        .failure();
+
+    p.fracht("fetch")
+        .assert()
+        .failure()
+        .stderr_has(&format!(
+            "error: the dependency `dep`: the submodule `sub` of {}: {} has no commit {lost} on a branch or tag, and fetching the commit itself failed",
+            dep.url(),
+            leaf.url()
+        ))
+        .stderr_has(&format!("[..]; ask the dependency's authors to push it to a branch or tag of {}, or depend on a commit of the dependency whose submodules are there", leaf.url()));
+    assert_eq!(tree_dirs(&p), Vec::<String>::new());
 }
