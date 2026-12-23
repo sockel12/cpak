@@ -14,6 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use fracht_core::archive;
 use fracht_core::checksum::Sha256;
 
 pub struct Config {
@@ -48,6 +49,7 @@ pub const CHECKS: &[Check] = &[
     Check { name: "filesystem", run: filesystem },
     Check { name: "file-lock", run: file_lock },
     Check { name: "hashing", run: hashing },
+    Check { name: "archives", run: archives },
     Check { name: "time", run: time },
     Check { name: "https", run: https::round_trip },
 ];
@@ -220,6 +222,33 @@ fn hashing(_: &Config) -> Result<(), Failure> {
     // HashMap seeds itself from the OS random source, which differs on old kernels.
     let squares: HashMap<u32, u32> = (0..1000).map(|n| (n, n * n)).collect();
     ensure(squares.get(&30) == Some(&900), "hash map lookup failed")
+}
+
+/// One tiny archive of each format, which only the machine's own arithmetic
+/// can unpack, so that an old CPU or kernel shows up here and not in a download.
+fn archives(_: &Config) -> Result<(), Failure> {
+    const FORMATS: [(&str, &[u8]); 6] = [
+        ("tar", include_bytes!("../../../fracht-core/tests/archives/good.tar")),
+        ("tar.gz", include_bytes!("../../../fracht-core/tests/archives/good.tar.gz")),
+        ("tar.xz", include_bytes!("../../../fracht-core/tests/archives/good.tar.xz")),
+        ("tar.bz2", include_bytes!("../../../fracht-core/tests/archives/good.tar.bz2")),
+        ("tar.zst", include_bytes!("../../../fracht-core/tests/archives/good.tar.zst")),
+        ("zip", include_bytes!("../../../fracht-core/tests/archives/good.zip")),
+    ];
+    for (format, bytes) in FORMATS {
+        let entries = archive::unpack_upstream(bytes)
+            .map_err(|error| Failure::Unexpected(format!("unpack a .{format}: {error}")))?;
+        let widget = entries.iter().find(|entry| entry.path == "widget-1.0/src/widget.c");
+        let alias = entries.iter().find(|entry| entry.path == "widget-1.0/include/alias.h");
+        let header = entries.iter().find(|entry| entry.path == "widget-1.0/include/widget.h");
+        ensure(
+            entries.len() == 4
+                && widget.is_some_and(|entry| entry.contents.starts_with(b"#include"))
+                && alias.map(|entry| &entry.contents) == header.map(|entry| &entry.contents),
+            &format!("a .{format} did not unpack to what it holds"),
+        )?;
+    }
+    Ok(())
 }
 
 fn time(_: &Config) -> Result<(), Failure> {
