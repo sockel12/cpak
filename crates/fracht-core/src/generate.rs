@@ -15,6 +15,7 @@ use crate::path::RelativePath;
 use crate::pattern;
 use crate::pkg_config::ModuleName;
 use crate::plan::{BuildPlan, Step};
+use crate::scan::{Placeholder, Token, scan};
 
 /// Below the output directory of a unit: a directory per package, and in it one per step.
 pub const GENERATED_DIR: &str = "generated";
@@ -93,8 +94,9 @@ impl Field {
     }
 }
 
-/// The placeholder named `name`, if `field` takes it; `Err` says why not.
-fn placeholder(name: &str, field: Field, text: &str) -> Result<Piece, String> {
+/// The placeholder `found`, if `field` takes it; `Err` says why not.
+fn placeholder(found: Placeholder<'_>, field: Field, text: &str) -> Result<Piece, TemplateError> {
+    let name = found.raw;
     let piece = match name {
         "input" => Some((Piece::Input, field == Field::Args)),
         "stem" => Some((Piece::Stem, field != Field::Tool)),
@@ -103,14 +105,13 @@ fn placeholder(name: &str, field: Field, text: &str) -> Result<Piece, String> {
         "package-dir" => Some((Piece::PackageDir, field != Field::Outputs)),
         _ => None,
     };
-    let piece = match (piece, name.split_once(':')) {
+    let owned = || (name.to_owned(), text.to_owned());
+    let piece = match (piece, found.arguments().map(|arguments| (found.name(), arguments))) {
         (Some(piece), _) => Some(piece),
         (None, Some(("output", number))) => {
             let at = number.parse::<usize>().ok().filter(|&at| at > 0).ok_or_else(|| {
-                format!(
-                    "`${{{name}}}` in {text:?} names no output; outputs are counted from 1, \
-                     as in `${{output:2}}`"
-                )
+                let (name, text) = owned();
+                TemplateError::NoSuchOutput { name, text }
             })?;
             Some((Piece::Output(at - 1), field == Field::Args))
         }
@@ -119,12 +120,9 @@ fn placeholder(name: &str, field: Field, text: &str) -> Result<Piece, String> {
                 Some((package, program)) => (package, Some(program)),
                 None => (rest, None),
             };
-            let invalid = |what: &str, problem: String| {
-                format!(
-                    "`${{{name}}}` in {text:?} names {what}: {problem}\n  \
-                     write `${{bin:<package>}}` for the program named like the package, \
-                     or `${{bin:<package>:<program>}}` for another one"
-                )
+            let invalid = |what: &'static str, problem: String| {
+                let (name, text) = owned();
+                TemplateError::InvalidBin { name, text, what, problem }
             };
             let package = package
                 .parse::<PackageName>()
@@ -138,38 +136,73 @@ fn placeholder(name: &str, field: Field, text: &str) -> Result<Piece, String> {
         }
         (None, Some(("pkg-config", rest))) => {
             let (module, variable) = rest.split_once(':').ok_or_else(|| {
-                format!(
-                    "`${{{name}}}` in {text:?} names no variable; write \
-                     `${{pkg-config:<module>:<variable>}}`, such as `${{pkg-config:Qt6Core:libexecdir}}`"
-                )
+                let (name, text) = owned();
+                TemplateError::NoVariable { name, text }
             })?;
-            let module = module
-                .parse::<ModuleName>()
-                .map_err(|problem| format!("`${{{name}}}` in {text:?}: {problem}"))?;
+            let module = module.parse::<ModuleName>().map_err(|problem| {
+                let (name, text) = owned();
+                TemplateError::InvalidModule { name, text, problem: problem.to_string() }
+            })?;
             let is_variable = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
             if variable.is_empty() || !variable.chars().all(is_variable) {
-                return Err(format!(
-                    "`${{{name}}}` in {text:?} names the variable `{variable}`, but a variable \
-                     of a .pc file is made of letters, digits, `_` and `.`"
-                ));
+                let (name, text) = owned();
+                return Err(TemplateError::InvalidVariable {
+                    name,
+                    text,
+                    variable: variable.to_owned(),
+                });
             }
             let piece = Piece::PkgConfig { module, variable: variable.to_owned() };
             Some((piece, field == Field::Tool))
         }
         _ => None,
     };
+    let (name, text) = owned();
     match piece {
         Some((piece, true)) => Ok(piece),
-        Some((_, false)) => Err(format!(
-            "`${{{name}}}` in {text:?} cannot stand in `{}`; {}; {ESCAPE}",
-            field.key(),
-            field.known()
-        )),
-        None => Err(format!(
-            "unknown placeholder `${{{name}}}` in {text:?}; {}; {ESCAPE}",
-            field.known()
-        )),
+        Some((_, false)) => {
+            Err(TemplateError::NotInField { name, text, key: field.key(), known: field.known() })
+        }
+        None => Err(TemplateError::Unknown { name, text, known: field.known() }),
     }
+}
+
+/// Why the text of a `tool`, `args` or `outputs` entry has a placeholder it
+/// cannot have.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TemplateError {
+    #[error("`${{` without a closing `}}` in {text:?}; {known}; {ESCAPE}", ESCAPE = ESCAPE)]
+    Unterminated { text: String, known: &'static str },
+    #[error(
+        "`${{{name}}}` in {text:?} names no output; outputs are counted from 1, \
+         as in `${{output:2}}`"
+    )]
+    NoSuchOutput { name: String, text: String },
+    #[error(
+        "`${{{name}}}` in {text:?} names {what}: {problem}\n  \
+         write `${{bin:<package>}}` for the program named like the package, \
+         or `${{bin:<package>:<program>}}` for another one"
+    )]
+    InvalidBin { name: String, text: String, what: &'static str, problem: String },
+    #[error(
+        "`${{{name}}}` in {text:?} names no variable; write \
+         `${{pkg-config:<module>:<variable>}}`, such as `${{pkg-config:Qt6Core:libexecdir}}`"
+    )]
+    NoVariable { name: String, text: String },
+    #[error("`${{{name}}}` in {text:?}: {problem}")]
+    InvalidModule { name: String, text: String, problem: String },
+    #[error(
+        "`${{{name}}}` in {text:?} names the variable `{variable}`, but a variable \
+         of a .pc file is made of letters, digits, `_` and `.`"
+    )]
+    InvalidVariable { name: String, text: String, variable: String },
+    #[error(
+        "`${{{name}}}` in {text:?} cannot stand in `{key}`; {known}; {ESCAPE}",
+        ESCAPE = ESCAPE
+    )]
+    NotInField { name: String, text: String, key: &'static str, known: &'static str },
+    #[error("unknown placeholder `${{{name}}}` in {text:?}; {known}; {ESCAPE}", ESCAPE = ESCAPE)]
+    Unknown { name: String, text: String, known: &'static str },
 }
 
 /// Text with placeholders, checked for `field` when it was read.
@@ -180,38 +213,17 @@ struct Template {
 }
 
 impl Template {
-    fn parse(text: String, field: Field) -> Result<Self, String> {
+    fn parse(text: String, field: Field) -> Result<Self, TemplateError> {
         let mut pieces = Vec::new();
-        let mut plain = String::new();
-        let mut rest = text.as_str();
-        // A `$` followed by anything but `{` or `$` is kept, as in the lists of [build].
-        while let Some(position) = rest.find('$') {
-            plain.push_str(&rest[..position]);
-            let after = &rest[position + 1..];
-            if let Some(after) = after.strip_prefix('$') {
-                plain.push('$');
-                rest = after;
-            } else if let Some(inside) = after.strip_prefix('{') {
-                let Some(end) = inside.find('}') else {
-                    return Err(format!(
-                        "`${{` without a closing `}}` in {text:?}; {}; {ESCAPE}",
-                        field.known()
-                    ));
-                };
-                let piece = placeholder(&inside[..end], field, &text)?;
-                if !plain.is_empty() {
-                    pieces.push(Piece::Text(std::mem::take(&mut plain)));
-                }
-                pieces.push(piece);
-                rest = &inside[end + 1..];
-            } else {
-                plain.push('$');
-                rest = after;
+        for token in scan(&text) {
+            let unterminated = |_| TemplateError::Unterminated {
+                text: text.clone(),
+                known: field.known(),
+            };
+            match token.map_err(unterminated)? {
+                Token::Text(plain) => pieces.push(Piece::Text(plain)),
+                Token::Placeholder(found) => pieces.push(placeholder(found, field, &text)?),
             }
-        }
-        plain.push_str(rest);
-        if !plain.is_empty() {
-            pieces.push(Piece::Text(plain));
         }
         Ok(Self { text, pieces })
     }
@@ -231,6 +243,82 @@ impl Template {
         }
         Ok(expanded)
     }
+}
+
+/// What is wrong with a `[[generate]]` table or one of its values.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TableError {
+    #[error(transparent)]
+    Template(#[from] TemplateError),
+    #[error("`tool` is empty; name a program, such as \"moc\", or its file")]
+    EmptyTool,
+    #[error("an output is empty; name the file the tool writes")]
+    EmptyOutput,
+    #[error(
+        "the output `{text}` is not a file name or a relative path with `/` separators\n  \
+         outputs lie in the step's own directory; name them relative to it, such as `moc_${{stem}}.cpp`"
+    )]
+    OutputNotRelative { text: String },
+    #[error(
+        "the output `{text}` leaves the step's own directory or has an empty part\n  \
+         outputs are file names, or paths without `.` and `..`, below the step's own directory"
+    )]
+    OutputLeavesDirectory { text: String },
+    #[error(
+        "`containing` has {word:?}, which is not an identifier\n  \
+         a file is chosen if it has one of the words as a whole identifier, such as `Q_OBJECT`"
+    )]
+    NotAnIdentifier { word: String },
+    #[error(
+        "[[generate]] `{name}` has both `for-each` and `inputs`\n  \
+         `for-each` runs the tool once for each file it matches, `inputs` once for all; keep one"
+    )]
+    BothForms { name: PackageName },
+    #[error(
+        "[[generate]] `{name}` has neither `for-each` nor `inputs`\n  \
+         name the files the tool reads: for-each = \"include/**/*.hpp\" runs it once for each, \
+         inputs = [\"resources/app.qrc\"] once for all"
+    )]
+    NoForm { name: PackageName },
+    #[error(
+        "`containing` of [[generate]] `{name}` chooses among the files of `for-each`, \
+         but the step has `inputs`\n  \
+         use for-each = \"<pattern>\" to run the tool for each chosen file, or remove `containing`"
+    )]
+    ContainingWithInputs { name: PackageName },
+    #[error(
+        "`tool` of [[generate]] `{name}` is {tool:?}, but a program that fracht builds stands alone in `tool`\n  \
+         write tool = \"{bin}\", and put what else the tool needs into `args`"
+    )]
+    BinNotAlone { name: PackageName, tool: String, bin: String },
+    #[error(
+        "`{bin}` in `outputs` of [[generate]] `{name}` stands for a program, \
+         but {text:?} names a file the tool writes\n  \
+         `${{bin:…}}` stands in `tool` and `args` only; name the output relative to the step's directory"
+    )]
+    BinInOutput { name: PackageName, bin: String, text: String },
+    #[error(
+        "[[generate]] `{name}` lists no `outputs`\n  \
+         name the files the tool writes, such as outputs = [\"moc_${{stem}}.cpp\"]"
+    )]
+    NoOutputs { name: PackageName },
+    #[error(
+        "[[generate]] `{name}` lists the output `{output}` twice\n  \
+         every output is a file of its own; remove one"
+    )]
+    DuplicateOutput { name: PackageName, output: String },
+    #[error(
+        "{text:?} in `{key}` of [[generate]] `{name}` stands for the file of one run, \
+         but the step has `inputs` and runs once for all of them\n  \
+         `${{input}}` and `${{stem}}` need for-each = \"<pattern>\"; \
+         name the files in `args` as they are"
+    )]
+    PerFileWithInputs { text: String, key: &'static str, name: PackageName },
+    #[error(
+        "{text:?} in `args` of [[generate]] `{name}` names output {number}, \
+         but `outputs` lists {listed}\n  add the output, or name one that is listed"
+    )]
+    OutputBeyondList { text: String, name: PackageName, number: usize, listed: usize },
 }
 
 /// `tool`: a program searched for in `PATH`, or a file.
@@ -318,13 +406,13 @@ impl Tool {
 }
 
 impl TryFrom<String> for Tool {
-    type Error = String;
+    type Error = TableError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         if text.trim().is_empty() {
-            return Err("`tool` is empty; name a program, such as \"moc\", or its file".to_owned());
+            return Err(TableError::EmptyTool);
         }
-        Template::parse(text, Field::Tool).map(Self)
+        Ok(Template::parse(text, Field::Tool).map(Self)?)
     }
 }
 
@@ -346,10 +434,10 @@ impl Arg {
 }
 
 impl TryFrom<String> for Arg {
-    type Error = String;
+    type Error = TableError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        Template::parse(text, Field::Args).map(Self)
+        Ok(Template::parse(text, Field::Args).map(Self)?)
     }
 }
 
@@ -370,7 +458,7 @@ impl Output {
 }
 
 impl TryFrom<String> for Output {
-    type Error = String;
+    type Error = TableError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         let template = Template::parse(text, Field::Outputs)?;
@@ -378,19 +466,13 @@ impl TryFrom<String> for Output {
         // A stem is the name of a file, so the parts of the path are as written.
         let sample = Self(template.clone()).with_stem("x");
         if sample.is_empty() {
-            return Err("an output is empty; name the file the tool writes".to_owned());
+            return Err(TableError::EmptyOutput);
         }
         if sample.starts_with('/') || sample.contains('\\') || sample.ends_with('/') {
-            return Err(format!(
-                "the output `{text}` is not a file name or a relative path with `/` separators\n  \
-                 outputs lie in the step's own directory; name them relative to it, such as `moc_${{stem}}.cpp`"
-            ));
+            return Err(TableError::OutputNotRelative { text: text.clone() });
         }
         if sample.split('/').any(|part| part == ".." || part == "." || part.is_empty()) {
-            return Err(format!(
-                "the output `{text}` leaves the step's own directory or has an empty part\n  \
-                 outputs are file names, or paths without `.` and `..`, below the step's own directory"
-            ));
+            return Err(TableError::OutputLeavesDirectory { text: text.clone() });
         }
         Ok(Self(template))
     }
@@ -408,16 +490,13 @@ impl Word {
 }
 
 impl TryFrom<String> for Word {
-    type Error = String;
+    type Error = TableError;
 
     fn try_from(word: String) -> Result<Self, Self::Error> {
         let mut chars = word.chars();
         let starts = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
         if !starts || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(format!(
-                "`containing` has {word:?}, which is not an identifier\n  \
-                 a file is chosen if it has one of the words as a whole identifier, such as `Q_OBJECT`"
-            ));
+            return Err(TableError::NotAnIdentifier { word });
         }
         Ok(Self(word))
     }
@@ -457,33 +536,22 @@ struct RawTable {
 }
 
 impl TryFrom<RawTable> for GenerateTable {
-    type Error = String;
+    type Error = TableError;
 
     fn try_from(raw: RawTable) -> Result<Self, Self::Error> {
         let RawTable { name, tool, for_each, containing, inputs, args, outputs } = raw;
         let form = match (for_each, inputs) {
             (Some(_), Some(_)) => {
-                return Err(format!(
-                    "[[generate]] `{name}` has both `for-each` and `inputs`\n  \
-                     `for-each` runs the tool once for each file it matches, `inputs` once for all; keep one"
-                ));
+                return Err(TableError::BothForms { name });
             }
             (None, None) => {
-                return Err(format!(
-                    "[[generate]] `{name}` has neither `for-each` nor `inputs`\n  \
-                     name the files the tool reads: for-each = \"include/**/*.hpp\" runs it once for each, \
-                     inputs = [\"resources/app.qrc\"] once for all"
-                ));
+                return Err(TableError::NoForm { name });
             }
             (Some(pattern), None) => {
                 Form::ForEach { pattern, containing: containing.unwrap_or_default() }
             }
             (None, Some(_)) if containing.is_some() => {
-                return Err(format!(
-                    "`containing` of [[generate]] `{name}` chooses among the files of `for-each`, \
-                     but the step has `inputs`\n  \
-                     use for-each = \"<pattern>\" to run the tool for each chosen file, or remove `containing`"
-                ));
+                return Err(TableError::ContainingWithInputs { name });
             }
             (None, Some(inputs)) => Form::Inputs(inputs),
         };
@@ -493,12 +561,11 @@ impl TryFrom<RawTable> for GenerateTable {
                 Piece::Bin(bin) => Some(bin.to_string()),
                 _ => None,
             });
-            return Err(format!(
-                "`tool` of [[generate]] `{name}` is {:?}, but a program that fracht builds stands alone in `tool`\n  \
-                 write tool = \"{}\", and put what else the tool needs into `args`",
-                tool.0.text,
-                bin.unwrap_or_default()
-            ));
+            return Err(TableError::BinNotAlone {
+                name,
+                tool: tool.0.text,
+                bin: bin.unwrap_or_default(),
+            });
         }
         let bin_in_output = outputs.iter().find_map(|output| {
             output.0.pieces.iter().find_map(|piece| match piece {
@@ -507,25 +574,17 @@ impl TryFrom<RawTable> for GenerateTable {
             })
         });
         if let Some((bin, text)) = bin_in_output {
-            return Err(format!(
-                "`{bin}` in `outputs` of [[generate]] `{name}` stands for a program, \
-                 but {text:?} names a file the tool writes\n  \
-                 `${{bin:…}}` stands in `tool` and `args` only; name the output relative to the step's directory"
-            ));
+            return Err(TableError::BinInOutput { name, bin, text });
         }
         if outputs.is_empty() {
-            return Err(format!(
-                "[[generate]] `{name}` lists no `outputs`\n  \
-                 name the files the tool writes, such as outputs = [\"moc_${{stem}}.cpp\"]"
-            ));
+            return Err(TableError::NoOutputs { name });
         }
         for (at, output) in outputs.iter().enumerate() {
             if outputs[..at].iter().any(|earlier| earlier.as_str() == output.as_str()) {
-                return Err(format!(
-                    "[[generate]] `{name}` lists the output `{}` twice\n  \
-                     every output is a file of its own; remove one",
-                    output.as_str()
-                ));
+                return Err(TableError::DuplicateOutput {
+                    name,
+                    output: output.as_str().to_owned(),
+                });
             }
         }
         if let Form::Inputs(_) = form {
@@ -536,13 +595,11 @@ impl TryFrom<RawTable> for GenerateTable {
                 .chain(outputs.iter().map(|output| (&output.0, "outputs")))
                 .find(|(template, _)| template.has(per_file));
             if let Some((template, key)) = used {
-                return Err(format!(
-                    "{:?} in `{key}` of [[generate]] `{name}` stands for the file of one run, \
-                     but the step has `inputs` and runs once for all of them\n  \
-                     `${{input}}` and `${{stem}}` need for-each = \"<pattern>\"; \
-                     name the files in `args` as they are",
-                    template.text
-                ));
+                return Err(TableError::PerFileWithInputs {
+                    text: template.text.clone(),
+                    key,
+                    name,
+                });
             }
         }
         for arg in &args {
@@ -551,12 +608,12 @@ impl TryFrom<RawTable> for GenerateTable {
                 _ => None,
             });
             if let Some(number) = beyond {
-                return Err(format!(
-                    "{:?} in `args` of [[generate]] `{name}` names output {number}, \
-                     but `outputs` lists {}\n  add the output, or name one that is listed",
-                    arg.0.text,
-                    outputs.len()
-                ));
+                return Err(TableError::OutputBeyondList {
+                    text: arg.0.text.clone(),
+                    name,
+                    number,
+                    listed: outputs.len(),
+                });
             }
         }
         Ok(Self { name, tool, form, args, outputs })
