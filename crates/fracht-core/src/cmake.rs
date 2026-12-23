@@ -253,20 +253,29 @@ impl OptionName {
     }
 }
 
+/// Why a string cannot be a CMake option.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum OptionNameError {
+    #[error(
+        "`{name}` is not a CMake variable name for `options`; use letters, digits, `_`, \
+         `.`, `+` and `-`, starting with a letter or `_`, and no type"
+    )]
+    Malformed { name: String },
+    #[error("`{name}` is set by fracht and cannot be an option\n  {advice}")]
+    SetByFracht { name: String, advice: &'static str },
+}
+
 impl TryFrom<String> for OptionName {
-    type Error = String;
+    type Error = OptionNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         let mut characters = name.chars();
         let first = characters.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
         if !first || !characters.all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c)) {
-            return Err(format!(
-                "`{name}` is not a CMake variable name for `options`; use letters, digits, `_`, \
-                 `.`, `+` and `-`, starting with a letter or `_`, and no type"
-            ));
+            return Err(OptionNameError::Malformed { name });
         }
         if let Some(advice) = set_by_fracht(&name) {
-            return Err(format!("`{name}` is set by fracht and cannot be an option\n  {advice}"));
+            return Err(OptionNameError::SetByFracht { name, advice });
         }
         Ok(Self(name))
     }
@@ -394,8 +403,18 @@ impl CMakeVersion {
     }
 }
 
+/// A string that is not a CMake version.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`{text}` is not a CMake version; write one to three numbers separated by dots, \
+     such as \"3.10\""
+)]
+pub struct CMakeVersionError {
+    pub text: String,
+}
+
 impl TryFrom<String> for CMakeVersion {
-    type Error = String;
+    type Error = CMakeVersionError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         let parts: Vec<&str> = text.split('.').collect();
@@ -405,10 +424,7 @@ impl TryFrom<String> for CMakeVersion {
         };
         let parsed: Vec<u64> = parts.iter().filter_map(number).collect();
         if parts.len() > 3 || parsed.len() != parts.len() {
-            return Err(format!(
-                "`{text}` is not a CMake version; write one to three numbers separated by dots, \
-                 such as \"3.10\""
-            ));
+            return Err(CMakeVersionError { text });
         }
         let mut numbers = [0; 3];
         numbers[..parsed.len()].copy_from_slice(&parsed);
@@ -711,10 +727,10 @@ mod tests {
             assert_eq!(name(good).unwrap().as_str(), good);
         }
         for bad in ["", "A=B", "A:BOOL", "-DX", "1X", "A B", "A;B", "Ä"] {
-            let error = name(bad).unwrap_err();
+            let error = name(bad).unwrap_err().to_string();
             assert!(error.starts_with(&format!("`{bad}` is not a CMake variable name")), "{error}");
         }
-        let error = name("CMAKE_BUILD_TYPE").unwrap_err();
+        let error = name("CMAKE_BUILD_TYPE").unwrap_err().to_string();
         assert!(error.starts_with("`CMAKE_BUILD_TYPE` is set by fracht and cannot be an option\n  the build type is always Release"), "{error}");
         assert!(name("cmake_build_type").is_ok());
     }
@@ -833,7 +849,7 @@ mod tests {
         assert!(!minimum("3.28.2").unwrap().is_met_by(&found("3.28.1")));
         assert_eq!(minimum("3.10").unwrap().to_string(), "3.10");
         for wrong in ["", "3.x", "3..1", "v3.10", "3.10.1.2", "3.10-rc1", " 3.10", "+3"] {
-            let error = minimum(wrong).unwrap_err();
+            let error = minimum(wrong).unwrap_err().to_string();
             assert!(error.starts_with(&format!("`{wrong}` is not a CMake version")), "{error}");
         }
     }

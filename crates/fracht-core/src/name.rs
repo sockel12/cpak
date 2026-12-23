@@ -174,8 +174,20 @@ impl SystemLib {
     }
 }
 
+/// An entry of `exports.system-libs` that is not a library name.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the entry {name:?} of `exports.system-libs` {problem}; \
+     it takes library names such as \"m\", which become -l<name>\n  {instead}"
+)]
+pub struct SystemLibError {
+    name: String,
+    problem: &'static str,
+    instead: String,
+}
+
 impl TryFrom<String> for SystemLib {
-    type Error = String;
+    type Error = SystemLibError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         let problem = if name.is_empty() {
@@ -195,10 +207,7 @@ impl TryFrom<String> for SystemLib {
                   such as link-flags = [\"-framework\", \"Cocoa\"]"
                 .to_owned(),
         };
-        Err(format!(
-            "the entry {name:?} of `exports.system-libs` {problem}; \
-             it takes library names such as \"m\", which become -l<name>\n  {instead}"
-        ))
+        Err(SystemLibError { name, problem, instead })
     }
 }
 
@@ -220,8 +229,19 @@ impl PartialEq<&str> for LibName {
     }
 }
 
+/// An entry of `exports.libs` that is not a library name.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the entry {name:?} of `exports.libs` {problem}; it takes the names of the libraries \
+     that the CMake build installs, such as \"greet\" for libgreet.a"
+)]
+pub struct LibNameError {
+    name: String,
+    problem: &'static str,
+}
+
 impl TryFrom<String> for LibName {
-    type Error = String;
+    type Error = LibNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         let problem = if name.is_empty() {
@@ -237,10 +257,7 @@ impl TryFrom<String> for LibName {
         } else {
             return Ok(Self(name));
         };
-        Err(format!(
-            "the entry {name:?} of `exports.libs` {problem}; it takes the names of the libraries \
-             that the CMake build installs, such as \"greet\" for libgreet.a"
-        ))
+        Err(LibNameError { name, problem })
     }
 }
 

@@ -40,6 +40,7 @@ pub mod placement;
 pub mod plan;
 pub mod resolve;
 pub mod run_env;
+pub mod scan;
 pub mod script_env;
 pub mod settings;
 pub mod size;
