@@ -420,6 +420,8 @@ impl Package {
                 .iter()
                 .map(|dir| dir.as_str().to_owned())
                 .collect(),
+            pkg_config: exports.pkg_config.clone(),
+            resolved: false,
             inputs: vec![cmake_lists.to_string_lossy().into_owned()],
         });
         let (include_dirs, private_include_dirs) = if cmake.is_some() {
@@ -474,7 +476,8 @@ impl Package {
     /// libraries that its CMake build installs.
     pub fn may_have_code(&self) -> bool {
         if self.is_built_by_cmake() {
-            return !self.manifest.exports.libs.is_empty();
+            return !self.manifest.exports.libs.is_empty()
+                || !self.manifest.exports.pkg_config.is_empty();
         }
         !self.sources.library.is_empty()
             || self.conditional_sources.iter().any(|files| !files.is_empty())

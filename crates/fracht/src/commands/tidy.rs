@@ -28,10 +28,11 @@ pub struct TidyArgs {
 }
 
 pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
-    let builds = Builds::open(context, &args.options)?;
+    let mut builds = Builds::open(context, &args.options)?;
     for build in &builds.sessions {
         build.root().check_tests()?;
     }
+    builds.resolve_exports(context, true, true)?;
     let database = {
         let _lock = builds.lock(context)?;
         let database = builds.write_compile_commands()?;

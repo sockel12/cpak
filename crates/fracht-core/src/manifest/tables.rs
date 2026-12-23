@@ -11,6 +11,7 @@ use super::profile::ProfileKind;
 use crate::cmake::{CMakeVersion, OptionName};
 use crate::name::{LibName, PackageName, SystemLib};
 use crate::path::RelativePath;
+use crate::pkg_config::ModuleName;
 use crate::placeholder::Expandable;
 use crate::target::Cfg;
 
@@ -160,6 +161,9 @@ pub struct Exports {
     pub system_libs: Vec<SystemLib>,
     /// Names of the libraries a CMake build installs, in link order.
     pub libs: Vec<LibName>,
+    /// Modules of the `.pc` files that a CMake build installs, which name
+    /// the libraries, defines and system libraries instead of `libs` and the keys beside it.
+    pub pkg_config: Vec<ModuleName>,
     /// Include directories below a CMake build's install prefix.
     pub include_dirs: Option<Vec<RelativePath>>,
 }
@@ -191,6 +195,7 @@ keyed_table!(
         FLAGS => lists.flags,
         LINK_FLAGS => lists.link_flags,
         "libs" => libs,
+        "pkg-config" => pkg_config,
         "include-dirs" => include_dirs,
     }
 );
@@ -243,6 +248,25 @@ mod tests {
         let libs: Vec<&str> = exports.system_libs.iter().map(SystemLib::as_str).collect();
         assert_eq!(libs, ["dl", "m", "stdc++fs", "pthread"]);
         assert!(parse_with("").unwrap().exports.lists.link_flags.is_empty());
+    }
+
+    #[test]
+    fn pkg_config_names_modules_of_the_install_in_both_tables_and_refuses_files_and_native_packages()
+     {
+        let manifest = parse_with(
+            "[build]\nsystem = \"cmake\"\n[exports]\npkg-config = [\"absl_strings\", \"absl_hash\"]\n\
+             [target.'cfg(unix)'.exports]\npkg-config = [\"extra\"]\n",
+        )
+        .unwrap();
+        let modules: Vec<&str> =
+            manifest.exports.pkg_config.iter().map(ModuleName::as_str).collect();
+        assert_eq!(modules, ["absl_strings", "absl_hash"]);
+        let error = parse_with("[exports]\npkg-config = [\"zlib.pc\"]\n").unwrap_err().to_string();
+        assert!(error.contains("`zlib.pc` names the file"), "{error}");
+        let error = parse_with("[exports]\npkg-config = [\"zlib\"]\n").unwrap_err().to_string();
+        assert!(error.contains("`pkg-config` under [exports] has no effect"), "{error}");
+        let error = parse_with("[exports]\npkg-config = \"zlib\"\n").unwrap_err().to_string();
+        assert!(error.contains("invalid type: string"), "{error}");
     }
 
     #[test]

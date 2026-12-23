@@ -62,6 +62,7 @@ pub struct TargetExports {
     pub lists: Lists<Expandable>,
     pub system_libs: Vec<SystemLib>,
     pub libs: Vec<LibName>,
+    pub pkg_config: Vec<ModuleName>,
 }
 
 #[derive(Default)]
@@ -111,6 +112,7 @@ conditional_table!(
         LINK_FLAGS => lists.link_flags,
         "system-libs" => system_libs,
         "libs" => libs,
+        "pkg-config" => pkg_config,
     }
 );
 
@@ -179,6 +181,7 @@ impl Manifest {
             exports.lists.extend(&more_exports.lists);
             exports.system_libs.extend(more_exports.system_libs.iter().cloned());
             exports.libs.extend(more_exports.libs.iter().cloned());
+            exports.pkg_config.extend(more_exports.pkg_config.iter().cloned());
             manifest.system_dependencies.extend(table.system_dependencies.clone());
         }
         manifest
@@ -409,7 +412,7 @@ defines = [\"WIN\"]
                 "[target.'cfg(unix)'.exports]\ninclude-dirs = [\"x\"]\n",
                 6,
                 "`include-dirs` cannot be made conditional; [target.'cfg(…)'.exports] takes \
-                 `defines`, `flags`, `link-flags`, `system-libs` and `libs`",
+                 `defines`, `flags`, `link-flags`, `system-libs`, `libs` and `pkg-config`",
             ),
             (
                 "[target.'cfg(unix)'.build]\ndefine = [\"X\"]\n",

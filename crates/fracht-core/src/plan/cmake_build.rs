@@ -84,10 +84,16 @@ impl Planner<'_> {
         };
         let libraries: Vec<PathBuf> =
             build.libs.iter().map(|lib| installed_libs.join(file_name(lib))).collect();
-        let installed = libraries.first().cloned();
+        // Where the libraries are is not known before the install if modules name them.
+        let installed = libraries.first().cloned().filter(|_| build.pkg_config.is_empty());
         let args = ["--build", &path_arg(&build_dir), "--target", "install"].map(str::to_owned);
         let action = self.push(Action {
-            step: Step::CMakeBuild { prefix: prefix.clone(), libs: build.libs.clone(), shared },
+            step: Step::CMakeBuild {
+                prefix: prefix.clone(),
+                libs: build.libs.clone(),
+                shared,
+                pkg_config: !build.pkg_config.is_empty(),
+            },
             package: unit.label().to_owned(),
             subject: unit.label().to_owned(),
             command: CommandSpec { program, args: args.to_vec(), cwd: build_dir.clone() },

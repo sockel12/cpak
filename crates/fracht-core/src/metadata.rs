@@ -469,7 +469,9 @@ fn has_code(
     generate: &[(Generator, Result<StepTool, String>)],
 ) -> bool {
     match manifest.build.system {
-        BuildSystem::Cmake => !manifest.exports.libs.is_empty(),
+        BuildSystem::Cmake => {
+            !manifest.exports.libs.is_empty() || !manifest.exports.pkg_config.is_empty()
+        }
         BuildSystem::Native => {
             !sources.library.is_empty()
                 || generate.iter().any(|(generator, _)| generator.sources().next().is_some())

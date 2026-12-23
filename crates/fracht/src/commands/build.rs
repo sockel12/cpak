@@ -69,7 +69,8 @@ pub struct TestArgs {
 }
 
 pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
-    let builds = Builds::open(context, &args.options)?;
+    let mut builds = Builds::open(context, &args.options)?;
+    builds.resolve_exports(context, false, !args.dry_run)?;
     let plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(false)).collect();
     if args.dry_run {
         for action in builds.actions(&plans)? {
@@ -84,6 +85,7 @@ pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
 
 pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
     let mut builds = Builds::open(context, &args.options)?;
+    builds.resolve_exports(context, false, true)?;
     let mut plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(false)).collect();
     let bin = args.bin.as_deref();
     let (at, program) = match builds.sessions.as_slice() {
@@ -124,6 +126,7 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     for build in &builds.sessions {
         build.root().check_tests()?;
     }
+    builds.resolve_exports(context, true, true)?;
     let plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(true)).collect();
     let Tests { members, tests: selected } =
         programs::tests(&built(&builds, &plans, |plan| &plan.tests), args.test.as_deref())?;
@@ -317,7 +320,8 @@ pub fn clean(context: &Context) -> crate::Result<()> {
 }
 
 pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
-    let builds = Builds::open(context, &args.options)?;
+    let mut builds = Builds::open(context, &args.options)?;
+    builds.resolve_exports(context, true, true)?;
     let _lock = builds.lock(context)?;
     let path = builds.write_compile_commands()?;
     context.shell.status("Wrote", context.shown(&path).display());

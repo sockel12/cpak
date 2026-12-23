@@ -1033,6 +1033,7 @@ fn built_by_cmake(name: &str, libs: &[&str]) -> Unit {
             libs: libs.iter().map(|&lib| lib.to_owned()).collect(),
             include_dirs: vec!["include".to_owned()],
             inputs: vec!["CMakeLists.txt".to_owned()],
+            ..CMakeBuild::default()
         }),
         ..Unit::default()
     }
@@ -1079,6 +1080,91 @@ fn cmake_package_is_configured_built_and_linked() {
     let link = plan.actions.last().unwrap();
     assert!(joined(link).contains(&format!("libapp.a {base}/prefix/lib/libfmt.a")));
     assert!(link.needs.contains(&1));
+}
+
+fn with_modules(mut unit: Unit, modules: &[&str]) -> Unit {
+    if let Some(build) = &mut unit.cmake {
+        build.pkg_config = modules.iter().map(|module| module.parse().unwrap()).collect();
+    }
+    unit
+}
+
+#[test]
+fn a_package_whose_modules_name_its_libraries_is_installed_before_they_are_known() {
+    let app =
+        Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+    let fmt = with_modules(built_by_cmake("fmt", &[]), &["fmt"]);
+    assert!(has_code(&fmt));
+    let plan = planned(&[app.clone(), fmt.clone()], false);
+    let build = plan.actions.iter().find(|a| a.title() == "Building fmt").unwrap();
+    assert!(matches!(build.step, Step::CMakeBuild { pkg_config: true, .. }));
+    assert_eq!(
+        build.output,
+        Path::new("/work/app/build/dev/cmake/fmt/build/install_manifest.txt"),
+        "what the install holds is not known yet, and the same output is named after it"
+    );
+
+    let mut known = fmt;
+    if let Some(build) = &mut known.cmake {
+        build.libs = vec!["fmt".to_owned()];
+        build.resolved = true;
+    }
+    let plan = planned(&[app, known], false);
+    let build = plan.actions.iter().find(|a| a.title() == "Building fmt").unwrap();
+    assert_eq!(build.output, Path::new("/work/app/build/dev/cmake/fmt/build/install_manifest.txt"));
+    let link = plan.actions.last().unwrap();
+    assert!(joined(link).contains("/work/app/build/dev/cmake/fmt/prefix/lib/libfmt.a"));
+}
+
+#[test]
+fn what_the_modules_name_goes_before_what_is_listed_and_nothing_twice() {
+    let mut unit = with_modules(built_by_cmake("abseil", &["extra", "absl_base"]), &["absl_hash"]);
+    unit.exported.defines = vec!["LISTED".to_owned()];
+    unit.system_libs = vec!["rt".to_owned()];
+    let exports = InstalledExports {
+        libs: vec!["absl_hash".to_owned(), "absl_base".to_owned()],
+        defines: vec!["LISTED".to_owned(), "FOUND".to_owned()],
+        system_libs: vec!["pthread".to_owned(), "rt".to_owned()],
+        include_dirs: vec!["include".to_owned(), "include/abseil".to_owned()],
+        link_flags: vec!["-framework".to_owned(), "Cocoa".to_owned()],
+        ..InstalledExports::default()
+    };
+    take_installed_exports(&mut unit, &exports);
+    let build = unit.cmake.as_ref().unwrap();
+    assert_eq!(build.libs, ["absl_hash", "absl_base", "extra"]);
+    assert_eq!(build.include_dirs, ["include", "include/abseil"]);
+    assert!(build.resolved);
+    assert_eq!(unit.exported.defines, ["LISTED", "FOUND"]);
+    assert_eq!(unit.system_libs, ["rt", "pthread"]);
+    assert_eq!(unit.exported.link_flags, ["-framework", "Cocoa"]);
+}
+
+#[test]
+fn only_the_installs_that_are_asked_for_are_kept_with_what_they_wait_for() {
+    let app =
+        Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1, 2], ..native("app") };
+    let spdlog =
+        Unit { dependencies: vec![2], ..with_modules(built_by_cmake("spdlog", &[]), &["spdlog"]) };
+    let fmt = built_by_cmake("fmt", &["fmt"]);
+    let plan = planned(&[app, spdlog, fmt], false);
+
+    let part = only_installing(&plan, &["spdlog"]);
+    let titles: Vec<String> = part.actions.iter().map(Action::title).collect();
+    assert_eq!(
+        titles,
+        ["Configuring fmt", "Building fmt", "Configuring spdlog", "Building spdlog"]
+    );
+    for (index, action) in part.actions.iter().enumerate() {
+        assert!(action.needs.iter().chain(&action.after).all(|&need| need < index), "{action:?}");
+    }
+    assert_eq!(part.actions[2].needs, [1], "the configuration of spdlog waits for fmt");
+    assert_eq!(part.actions[3].needs, [2]);
+    assert_eq!(
+        cmake_prefix(&part, "spdlog"),
+        Some(Path::new("/work/app/build/dev/cmake/spdlog/prefix"))
+    );
+    assert_eq!(cmake_prefix(&part, "other"), None);
+    assert!(only_installing(&plan, &["app"]).actions.is_empty());
 }
 
 #[test]
@@ -1345,7 +1431,8 @@ fn a_cmake_package_built_as_shared_libraries_is_linked_by_them_and_a_shared_one_
         Step::CMakeBuild {
             prefix: format!("{base}/prefix").into(),
             libs: vec!["fmt".to_owned()],
-            shared: true
+            shared: true,
+            pkg_config: false
         }
     );
     assert_eq!(build.output, Path::new(&format!("{base}/prefix/lib/libfmt.so")));

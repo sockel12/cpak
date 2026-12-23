@@ -179,6 +179,27 @@ impl Builds {
         Ok(Self { scope, sessions })
     }
 
+    /// Has the CMake packages whose `[exports]` name `pkg-config` modules installed,
+    /// so that what the modules say is known when the builds are planned, which
+    /// the commands do after this. `with_tests` includes what only the tests use.
+    /// Without `install` nothing is built and only an install that is there is read.
+    pub fn resolve_exports(
+        &mut self,
+        context: &Context,
+        with_tests: bool,
+        install: bool,
+    ) -> crate::Result<()> {
+        let pending = |session: &BuildSession| session.has_unread_exports(with_tests);
+        let mut lock = None;
+        for index in 0..self.sessions.len() {
+            if install && lock.is_none() && pending(&self.sessions[index]) {
+                lock = Some(self.lock(context)?);
+            }
+            self.sessions[index].resolve_exports(context, with_tests, install)?;
+        }
+        Ok(())
+    }
+
     /// The one build of a command that acts on one package.
     pub fn one(&self, command: &str) -> crate::Result<&BuildSession> {
         self.scope.one(command)?;
@@ -335,12 +356,16 @@ fn execute(context: &Context, parts: &[(&BuildSession, &BuildPlan)]) -> crate::R
     let cmake_builds = progress.cmake_builds.into_inner().unwrap_or_else(PoisonError::into_inner);
     for index in cmake_builds {
         let Some(action) = actions.get(index) else { continue };
-        let Step::CMakeBuild { prefix, libs, shared } = &action.step else { continue };
+        let Step::CMakeBuild { prefix, libs, shared, pkg_config } = &action.step else { continue };
         let build = combined.part.get(index).and_then(|&part| parts.get(part));
         let Some((build, _)) = build else { continue };
         let family = build.toolchain.family();
         let os = build.toolchain.target.target().os;
         let package = &action.subject;
+        // Modules name the libraries, which the other libraries of the install are not asked about.
+        if *pkg_config {
+            continue;
+        }
         let installed = fsx::files_below(&prefix.join("lib"))?;
         if *shared && let Some(error) = cmake::static_instead(family, package, &installed, libs, os)
         {
@@ -622,6 +647,138 @@ impl BuildSession {
             directories.entry(name.clone()).or_insert((dir, key.clone()));
         }
         directories
+    }
+
+    fn pending_exports(&self, plan: &BuildPlan) -> Vec<usize> {
+        let unread = |unit: &Unit| {
+            unit.cmake.as_ref().is_some_and(|build| !build.pkg_config.is_empty() && !build.resolved)
+        };
+        let planned = |unit: &Unit| {
+            let name = unit.name.as_ref();
+            name.is_some_and(|name| plan::cmake_prefix(plan, name.as_str()).is_some())
+        };
+        let units = self.units.iter().enumerate();
+        units.filter(|(_, unit)| unread(unit) && planned(unit)).map(|(index, _)| index).collect()
+    }
+
+    fn has_unread_exports(&self, with_tests: bool) -> bool {
+        !self.pending_exports(&self.plan(with_tests)).is_empty()
+            || self.tool_builds(with_tests).any(|tool| tool.has_unread_exports(false))
+    }
+
+    /// The units that `index` is linked with besides itself.
+    fn dependency_closure(&self, index: usize) -> Vec<usize> {
+        let mut seen = vec![false; self.units.len()];
+        let mut open = self.units[index].dependencies.clone();
+        let mut closure = Vec::new();
+        while let Some(next) = open.pop() {
+            if !std::mem::replace(&mut seen[next], true) {
+                closure.push(next);
+                open.extend(self.units[next].dependencies.iter().copied());
+            }
+        }
+        closure.sort_unstable();
+        closure
+    }
+
+    /// Installs the CMake packages whose `[exports]` have `pkg-config`, each
+    /// after those of its dependencies that have it, and reads what their
+    /// modules say. See [`Builds::resolve_exports`].
+    fn resolve_exports(
+        &mut self,
+        context: &Context,
+        with_tests: bool,
+        install: bool,
+    ) -> crate::Result<()> {
+        // The tools are built first: a step of this build may run one.
+        for tool in &mut self.tool_builds {
+            if tool.for_build || with_tests {
+                tool.session.resolve_exports(context, false, install)?;
+            }
+        }
+        loop {
+            let plan = self.plan(with_tests);
+            let pending = self.pending_exports(&plan);
+            let ready: Vec<usize> = pending
+                .iter()
+                .copied()
+                .filter(|&index| {
+                    self.dependency_closure(index).iter().all(|other| !pending.contains(other))
+                })
+                .collect();
+            if ready.is_empty() {
+                return Ok(());
+            }
+            if install {
+                let names: Vec<String> = ready
+                    .iter()
+                    .filter_map(|&index| self.units[index].name.as_ref())
+                    .map(ToString::to_string)
+                    .collect();
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let part = plan::only_installing(&plan, &names);
+                let builds = [(&*self, &part)];
+                let tools = tool_plans(&builds);
+                execute(context, &with_tools(&tools, &builds))?;
+            }
+            let mut read_any = false;
+            for index in ready {
+                read_any |= self.read_exports(context, index, &plan)?;
+            }
+            if !read_any {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Reads the modules of the install of the unit at `index`. False if there is no install.
+    fn read_exports(
+        &mut self,
+        context: &Context,
+        index: usize,
+        plan: &BuildPlan,
+    ) -> crate::Result<bool> {
+        let unit = &self.units[index];
+        let (Some(name), Some(build)) = (&unit.name, &unit.cmake) else { return Ok(false) };
+        let Some(prefix) = plan::cmake_prefix(plan, name.as_str()).filter(|dir| dir.is_dir())
+        else {
+            return Ok(false);
+        };
+        let (name, modules) = (name.to_string(), build.pkg_config.clone());
+        let shared = unit.shared.is_some();
+        let mut provided = BTreeSet::new();
+        for other in self.dependency_closure(index).into_iter().map(|other| &self.units[other]) {
+            match &other.cmake {
+                Some(cmake) => provided.extend(cmake.libs.iter().cloned()),
+                None => provided.extend(other.name.iter().map(ToString::to_string)),
+            }
+        }
+        let family = self.toolchain.family();
+        let os = self.toolchain.target.target().os;
+        let file_name = |lib: &str| match shared {
+            true => family.linker_name(lib, os),
+            false => family.static_library(lib),
+        };
+        let exports =
+            pkg_config::installed_exports(&name, prefix, &modules, &file_name, &provided, shared)?;
+        if shared {
+            let installed = fsx::files_below(&prefix.join("lib"))?;
+            if let Some(error) =
+                cmake::static_instead(family, &name, &installed, &exports.asked_for, os)
+            {
+                return Err(Box::new(error));
+            }
+        }
+        for note in &exports.notes {
+            let text = format!("package `{name}`: {}", note.text);
+            if !note.verbose {
+                context.shell.note(text);
+            } else {
+                context.shell.detail(text);
+            }
+        }
+        plan::take_installed_exports(&mut self.units[index], &exports);
+        Ok(true)
     }
 
     /// The builds of the tools whose programs the steps run, in the order

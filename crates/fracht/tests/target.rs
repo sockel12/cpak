@@ -122,7 +122,7 @@ fn mistakes_in_target_tables_are_errors_on_every_target() {
     p.write("Fracht.toml", &APP.replace("system-libs = [\"ws2_32\"]", "system-lib = [\"ws2_32\"]"));
     p.fracht("build").toolchain(&gcc).assert().failure().stderr_has(
         "unknown key `system-lib` under [target.'cfg(…)'.exports]; it takes `defines`, `flags`, \
-         `link-flags`, `system-libs` and `libs`",
+         `link-flags`, `system-libs`, `libs` and `pkg-config`",
     );
 
     p.write(

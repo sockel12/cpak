@@ -21,7 +21,8 @@ pub struct BundleArgs {
 
 pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     let started = Instant::now();
-    let builds = Builds::open(context, &args.options)?;
+    let mut builds = Builds::open(context, &args.options)?;
+    builds.resolve_exports(context, false, true)?;
     let build = builds.one("bundle")?;
     let plan = build.plan(false);
     if plan.programs.is_empty() {
