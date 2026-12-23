@@ -11,7 +11,6 @@ use std::time::Instant;
 
 use fracht_core::c_std::CStd;
 use fracht_core::combine::{self, Combined, Part};
-use fracht_core::compiler::CompilerFamily;
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::diagnostic::Place;
 use fracht_core::environment::ToolEnvironment;
@@ -751,12 +750,13 @@ fn execute(context: &Context, parts: &[(&BuildSession, &BuildPlan)]) -> crate::R
         let os = build.toolchain.target.target().os;
         let package = &action.subject;
         let installed = fsx::files_below(&prefix.join("lib"))?;
-        if *shared && let Some(error) = static_instead(family, package, &installed, libs, os) {
-            return Err(error.into());
+        if *shared && let Some(error) = cmake::static_instead(family, package, &installed, libs, os)
+        {
+            return Err(Box::new(error));
         }
         let unnamed = cmake::unnamed_libraries(family, &installed, libs);
         if !unnamed.is_empty() {
-            shell.warn(unnamed_libraries(family, package, &unnamed, libs));
+            shell.warn(cmake::unnamed_warning(family, package, &unnamed, libs));
         }
     }
     executed?;
@@ -1299,48 +1299,6 @@ impl Progress for Watching<'_> {
     fn repeated(&self, action: &Action, output: &str) {
         self.shell.repeated(action, output);
     }
-}
-
-fn unnamed_libraries(
-    family: &dyn CompilerFamily,
-    package: &str,
-    unnamed: &[String],
-    libs: &[String],
-) -> String {
-    let files: Vec<String> = unnamed.iter().map(|name| family.static_library(name)).collect();
-    let all: Vec<String> = libs.iter().chain(unnamed).map(|name| format!("{name:?}")).collect();
-    format!(
-        "package `{package}` installed {}, which `libs` under [exports] does not name, \
-         so nothing links it\n  \
-         add it to its {}: libs = [{}], in link order",
-        files.join(", "),
-        brand::MANIFEST_FILE,
-        all.join(", ")
-    )
-}
-
-/// The error for a CMake project built as shared libraries that installed
-/// an archive instead of one of them, as a project does that ignores
-/// `BUILD_SHARED_LIBS`. `installed` are the files below the prefix's `lib/`.
-fn static_instead(
-    family: &dyn CompilerFamily,
-    package: &str,
-    installed: &[String],
-    libs: &[String],
-    os: Option<fracht_core::target::Os>,
-) -> Option<String> {
-    let lib = libs.iter().find(|lib| {
-        let shared = family.linker_name(lib, os);
-        !installed.contains(&shared) && installed.contains(&family.static_library(lib))
-    })?;
-    Some(format!(
-        "package `{package}` is built as a shared library, but its CMake project installed {} \
-         and no {}: it builds a static library even with BUILD_SHARED_LIBS on\n  \
-         add `{package}` to `static` under [libraries], or have its CMakeLists.txt build \
-         `{lib}` with add_library({lib} SHARED …) or without a type",
-        family.static_library(lib),
-        family.linker_name(lib, os)
-    ))
 }
 
 pub fn check_build_dir(dir: &Path) -> crate::Result<()> {
