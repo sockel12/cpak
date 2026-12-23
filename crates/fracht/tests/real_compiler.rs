@@ -1359,6 +1359,7 @@ fn a_generator_built_from_a_build_dependency_writes_a_header_the_program_uses() 
 fn framework_app(
     cxx: &std::path::Path,
     extra_flags: &str,
+    rpath_ids: bool,
 ) -> std::io::Result<fracht_testkit::Project> {
     let p = project()
         .file(
@@ -1401,14 +1402,15 @@ fn framework_app(
         ("Mini", format!("-F{} -framework Base", fw.display())),
     ] {
         let binary = fw.join(format!("{name}.framework/Versions/A/{name}"));
+        let id = if rpath_ids {
+            format!("@rpath/{name}.framework/Versions/A/{name}")
+        } else {
+            binary.display().to_string()
+        };
         framework_files(&fw, name)?;
         compile(
             &fw,
-            format!(
-                "-dynamiclib -install_name {} -o {} {name}.cpp {link}",
-                binary.display(),
-                binary.display()
-            ),
+            format!("-dynamiclib -install_name {id} -o {} {name}.cpp {link}", binary.display()),
         );
         framework_links(&fw, name)?;
     }
@@ -1494,7 +1496,7 @@ fn a_bundle_for_macos_carries_the_frameworks_its_program_loads() {
         return;
     }
     let Some(cxx) = machine::cxx() else { return };
-    let p = framework_app(&cxx, "-framework CoreFoundation").unwrap();
+    let p = framework_app(&cxx, "-framework CoreFoundation", false).unwrap();
     let sys = p.root().with_file_name("sys");
     framework_bundle(&p)
         .assert()
@@ -1591,7 +1593,7 @@ fn a_framework_that_is_gone_stops_the_bundle_and_nothing_is_written() {
         return;
     }
     let Some(cxx) = machine::cxx() else { return };
-    let p = framework_app(&cxx, "-framework CoreFoundation").unwrap();
+    let p = framework_app(&cxx, "-framework CoreFoundation", false).unwrap();
     let sys = p.root().with_file_name("sys");
     p.fracht("build")
         .env("PKG_CONFIG_PATH", sys.join("pkgconfig"))
@@ -1609,4 +1611,60 @@ fn a_framework_that_is_gone_stops_the_bundle_and_nothing_is_written() {
         .stderr_has("Base.framework/Versions/A/Base, which is found nowhere")
         .stderr_has("it is no library of macOS");
     assert!(!p.root().join("build/dev/bundle").exists());
+}
+
+/// Frameworks as vendors ship them: their ids start with `@rpath/`, and the
+/// `.pc` file's own run path is dropped. fracht links the program with a
+/// run path to the directory of the frameworks, so that `fracht run` starts
+/// it, and the bundle holds no run path into this machine.
+#[test]
+fn frameworks_with_rpath_ids_run_from_the_build_and_start_from_the_bundle() {
+    if !machine::macos() || !machine::env() {
+        return;
+    }
+    let Some(cxx) = machine::cxx() else { return };
+    let p = framework_app(&cxx, "-framework CoreFoundation -Wl,-rpath,${prefix}", true).unwrap();
+    let sys = p.root().with_file_name("sys");
+    let env = |command: &str| {
+        p.fracht(command).env("PKG_CONFIG_PATH", sys.join("pkgconfig")).env("PKG_CONFIG_LIBDIR", "")
+    };
+    env("run").assert().success().stdout_has("mini+base+plain 3");
+    env("bundle").assert().success().stderr_has("1 program, 1 shared library, 2 frameworks");
+
+    let bundle = p.root().join("build/dev/bundle");
+    let run_paths = |file: &str| -> Vec<String> {
+        let out = p.command("/usr/bin/otool").arg("-l").arg(bundle.join(file)).assert().success();
+        let lines: Vec<&str> = out.stdout().lines().map(str::trim).collect();
+        let at = |line: &&str| line.starts_with("path ");
+        let after = |index: usize| lines.get(index + 1).filter(|next| at(next));
+        let found = lines.iter().enumerate().filter(|(_, line)| **line == "cmd LC_RPATH");
+        found
+            .filter_map(|(index, _)| after(index + 1).or(after(index + 2)))
+            .map(|line| {
+                line.trim_start_matches("path ").split(" (").next().unwrap_or("").to_owned()
+            })
+            .collect()
+    };
+    for file in [
+        "bin/app",
+        "Frameworks/Mini.framework/Versions/A/Mini",
+        "Frameworks/Base.framework/Versions/A/Base",
+        "lib/libplain.dylib",
+    ] {
+        let paths = run_paths(file);
+        assert!(paths.iter().all(|path| path.starts_with('@')), "{file}: {paths:?}");
+    }
+    assert_eq!(run_paths("bin/app"), ["@executable_path/../lib"]);
+
+    let moved = p.root().with_file_name("moved");
+    std::fs::rename(&bundle, &moved).unwrap();
+    std::fs::remove_dir_all(&sys).unwrap();
+    std::fs::remove_dir_all(p.root().join("build")).unwrap();
+    let moved = std::fs::canonicalize(&moved).unwrap();
+    p.command("/usr/bin/env")
+        .arg("-i")
+        .arg(moved.join("bin/app"))
+        .assert()
+        .success()
+        .stdout_has("mini+base+plain 3");
 }

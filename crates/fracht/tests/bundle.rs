@@ -1029,6 +1029,10 @@ fn the_frameworks_a_program_for_macos_loads_are_copied_whole_enough_to_be_signed
              built for",
         )
         .stderr_lacks("QtGui.framework, ");
+    let link = joined(&clang.link_of("app"));
+    assert_eq!(link.matches("-Wl,-rpath,").count(), 1, "one run path for the -F directory: {link}");
+    assert!(link.contains(&format!("-F{sys}/pc/../qt ")), "{link}");
+    assert!(link.contains(&format!("-Wl,-rpath,{sys}/pc/../qt ")), "{link}");
     let bundle = p.root().join("build/dev/bundle");
     let mut expected = vec!["bin/app".to_owned()];
     for name in ["QtCore", "QtGui"] {
