@@ -23,7 +23,6 @@ use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::run_env::{BundleValue, MergeError, Merged, VariableName};
 use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
-use fracht_core::tools::CMAKE;
 use fracht_core::workspace::RootTables;
 use fracht_core::{brand, cmake, compdb, generate, language, layout};
 use fracht_ops::conan::{self, ConanError, Environments};
@@ -37,7 +36,7 @@ use fracht_ops::run_env;
 use fracht_ops::session::Session;
 use fracht_ops::vendor::{self, Stale};
 use fracht_ops::workspace::{self as workspaces, Found, Workspace, WorkspaceError};
-use fracht_ops::{fsx, pkg_config, tools};
+use fracht_ops::{fsx, pkg_config};
 
 use crate::Context;
 use crate::libraries::Libraries;
@@ -1047,7 +1046,7 @@ impl BuildSession {
         }
         add_cxx_dialects(context, &mut toolchain, &units, level)?;
         add_c_standards(context, &mut toolchain, &units)?;
-        let cmake = find_cmake(&graph, env)?;
+        let cmake = fracht_ops::cmake::find(&graph, env)?;
         let cpus = || std::thread::available_parallelism().ok().map(usize::from);
         let jobs = options.jobs.or_else(cpus).unwrap_or(1).max(1);
         let target = if tool { None } else { options.target.clone() };
@@ -1310,62 +1309,6 @@ pub fn check_build_dir(dir: &Path) -> crate::Result<()> {
         .into());
     }
     Ok(())
-}
-
-/// CMake is only looked for, and only has to be new enough, if a package needs it.
-fn find_cmake(graph: &Graph, env: &Env) -> crate::Result<PathBuf> {
-    let mut built_by_cmake =
-        graph.nodes.iter().map(|node| &node.package).filter(|package| package.is_built_by_cmake());
-    let Some(first) = built_by_cmake.clone().next() else {
-        return Ok(PathBuf::from(cmake::PROGRAM));
-    };
-    let needing = |package: &Package| {
-        let package = &package.manifest.package;
-        format!("package `{}` is built with CMake", package.name)
-    };
-    let required = &graph.root().manifest.tools;
-    let program = tools::require(&CMAKE, env, required)
-        .map_err(|error| format!("{}, but {error}", needing(first)))?;
-    let version = tools::version(&program)?;
-    let lists = |package: &Package| package.cmake_source_dir().join(cmake::LISTS_FILE);
-    if let Some(package) = built_by_cmake.clone().find(|package| !lists(package).is_file()) {
-        let advice = match package.manifest.build.cmake.source_dir.as_ref() {
-            Some(dir) => format!("`source-dir` under [build.cmake] is `{}`", dir.as_str()),
-            None => {
-                "name a subdirectory that has one with `source-dir` under [build.cmake]".to_owned()
-            }
-        };
-        return Err(format!(
-            "{}, but it has no {}\n  looked in {}; {advice}",
-            needing(package),
-            cmake::LISTS_FILE,
-            package.cmake_source_dir().display()
-        )
-        .into());
-    }
-    let too_old = |package: &&Package| {
-        let minimum = package.manifest.build.cmake.minimum.as_ref();
-        minimum.is_some_and(|minimum| !version.as_ref().is_some_and(|v| minimum.is_met_by(v)))
-    };
-    if let Some(package) = built_by_cmake.find(too_old) {
-        return Err(format!(
-            "{} and needs version {} or newer, but {} is {}\n  \
-             put a newer cmake first in PATH",
-            needing(package),
-            package
-                .manifest
-                .build
-                .cmake
-                .minimum
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-            program.display(),
-            version.map_or_else(|| "of an unknown version".to_owned(), |v| v.to_string()),
-        )
-        .into());
-    }
-    Ok(program)
 }
 
 /// Has Conan install what `[conan]` of the root manifest names, unless it
