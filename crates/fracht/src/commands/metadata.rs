@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fracht_core::brand;
+use fracht_core::feature::FeatureSet;
 use fracht_core::generate::{StepTool, ToolKind};
 use fracht_core::libraries::Decision;
 use fracht_core::lockfile::Lockfile;
@@ -9,6 +10,7 @@ use fracht_core::metadata::{self, Input, WorkspaceInput, WorkspaceMetadata};
 use fracht_core::name::PackageName;
 use fracht_core::run_env::{Merged, VariableName};
 use fracht_core::target::{Target, TargetName};
+use fracht_core::workspace::RootTables;
 use fracht_ops::conan::Environments;
 use fracht_ops::generate::{Asker, ToolSearch};
 use fracht_ops::graph::Graph;
@@ -66,10 +68,6 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         }
     };
     let top = workspace.as_ref().map_or(&package.root, |workspace| &workspace.root).clone();
-    let conan = match &workspace {
-        Some(workspace) => workspace.root_tables.conan.clone(),
-        None => package.manifest.conan.clone(),
-    };
     let members = workspace.as_deref().map(members_of).transpose()?;
     let workspace_input =
         workspace.as_ref().zip(members.as_ref()).map(|(workspace, members)| WorkspaceInput {
@@ -88,6 +86,16 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         .target
         .as_ref()
         .map_or_else(pkg_config::host, |name| Target::from_triple(name.as_str()));
+    // This command asks for no compiler: a condition on `compiler` reads as for the usual one.
+    let on = run_env::On { target: &target, compiler: target.usual_compiler() };
+    let root_features = match &workspace {
+        Some(workspace) if workspace.root != package.root => Default::default(),
+        _ => features.clone(),
+    };
+    let conan = match &workspace {
+        Some(workspace) => workspace.root_tables.conan_on(&on.facts(&root_features)),
+        None => RootTables::from(&package.manifest).conan_on(&on.facts(&root_features)),
+    };
     let generated = match conan {
         Some(_) => conan::generators_dir(&top).into_iter().collect(),
         None => Vec::new(),
@@ -118,7 +126,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         }
         (lockfile, _, _) => lockfile,
     };
-    let declared = declared_run_env(context, &package, &graph)?;
+    let declared = declared_run_env(context, &package, &graph, &features, on)?;
     let libraries = match &graph {
         Ok(Some((graph, scope))) => dependency_libraries(graph, scope),
         _ => BTreeMap::new(),
@@ -138,7 +146,8 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
     }
     let path = environments.tools.path(std::env::var_os("PATH"));
     let mut search = ToolSearch { finder: &mut finder, path: path.as_deref(), without_install };
-    let generate: Vec<_> = package
+    let on_target = package.for_target(&on.facts(&features));
+    let generate: Vec<_> = on_target
         .generators
         .iter()
         .map(|generator| {
@@ -195,11 +204,13 @@ fn declared_run_env(
     context: &Context,
     package: &Package,
     graph: &crate::Result<Option<(Graph, Scope)>>,
+    features: &FeatureSet,
+    on: run_env::On<'_>,
 ) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
     let manifest = &package.manifest;
     let reason = match graph {
         Ok(None) => None,
-        Ok(Some((graph, _))) => return Ok(run_env::declared(graph, false)?),
+        Ok(Some((graph, _))) => return Ok(run_env::declared(graph, false, on)?),
         Err(reason) => Some(reason),
     };
     if let Some(reason) = reason {
@@ -210,7 +221,7 @@ fn declared_run_env(
             brand::TOOL_NAME
         ));
     }
-    Ok(run_env::declared_by(package))
+    Ok(run_env::declared_by(package, features, on))
 }
 
 /// The graph of the package as `fracht run --offline --locked` loads it,

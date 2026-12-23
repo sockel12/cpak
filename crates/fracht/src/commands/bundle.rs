@@ -74,9 +74,9 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     let found_by_programs = libraries.found().len();
 
     let mut copied = 0;
-    for package in build.packages(false) {
+    for (package, entries) in build.bundle_copies() {
         let name = package.manifest.package.name.as_str();
-        for entry in &package.manifest.bundle.copy {
+        for entry in &entries {
             let (source, several) = source_of(name, &package.root, &entry.from, &variables)?;
             let is_own = builds.scope.members.iter().any(|member| member.root == package.root);
             let source = if is_own {

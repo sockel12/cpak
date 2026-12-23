@@ -11,13 +11,14 @@ use std::time::Instant;
 
 use fracht_core::build_libraries::{self, Libraries};
 use fracht_core::combine::{self, Combined, Part};
+use fracht_core::conan::ConanTable;
 use fracht_core::environment::ToolEnvironment;
 use fracht_core::manifest::{LinkMode, Profile, ProfileKind};
 use fracht_core::name::{PackageName, package_id};
 use fracht_core::placement::{self, Key, Placeable};
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::run_env::{BundleValue, MergeError, Merged, VariableName};
-use fracht_core::target::{CompilerKind, TargetName};
+use fracht_core::target::{CfgFacts, CompilerKind, Target, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::{cmake, compdb, generate, language, layout};
 use fracht_ops::conan::{self, ConanError, Environments};
@@ -138,7 +139,10 @@ impl Builds {
         note_unused_conan(context, &graphs, &scope);
         note_links_leading_out(context, &graphs);
         crate::libraries::warn(context, &graphs, &scope);
-        let generated = install_conan(context, &scope, &env, session.http.offline())?;
+        let mut toolchains = Toolchains::new(&env);
+        let conan_table = conan_table(&scope, &graphs, &mut toolchains)?;
+        let generated =
+            install_conan(context, &scope, conan_table.as_ref(), &env, session.http.offline())?;
         let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
         let profile = scope.root_tables.profile.profile(profile_kind);
         let no_homes = BTreeMap::new();
@@ -150,7 +154,6 @@ impl Builds {
             homes: &no_homes,
             beside: None,
         };
-        let mut toolchains = Toolchains::new(&env);
         let homes = home_keys(&homes, &placing, &mut toolchains);
         let placing = Placing { homes: &homes, ..placing };
         let conan = Rc::new(ConanEnvironments::new(&scope));
@@ -485,6 +488,12 @@ fn home_keys(
     keys
 }
 
+/// The packages whose programs the steps of `units` run.
+fn tools_run_by(units: &[Unit]) -> BTreeSet<PackageName> {
+    let steps = units.iter().flat_map(|unit| &unit.generate);
+    steps.flat_map(|step| step.bin_refs()).map(|bin| bin.package.clone()).collect()
+}
+
 fn home_key(graph: &Graph, placing: &Placing<'_>, toolchains: &mut Toolchains<'_>) -> Option<Key> {
     let level = graph.root().manifest.package.cxx_std.map(|std| std.level);
     let (toolchain, _) = toolchains.for_level(level).ok()?;
@@ -513,13 +522,26 @@ impl BuildSession {
         let beside = (placing.scope.workspace.is_none() && options.target.is_none())
             .then(|| session.directories(&keys));
         let tool_placing = Placing { target: None, beside: beside.as_ref(), ..*placing };
-        let mut built = BTreeMap::new();
-        let mut tool_builds = Vec::new();
-        for tool in tool_graphs {
+        // A tool is built where a step that exists on this target runs it: a
+        // step of a table whose condition does not hold needs none. The
+        // tools come needed-first, so the dependents are seen first here.
+        let mut needed = tools_run_by(&session.units);
+        let mut laid = Vec::new();
+        for tool in tool_graphs.into_iter().rev() {
+            if !needed.contains(&tool.graph.root().manifest.package.name) {
+                continue;
+            }
             let shared = (generated, Rc::clone(&conan));
             let host = compilers.host();
-            let (mut build, _) =
+            let (build, _) =
                 Self::lay_down(context, tool.graph, &tool_placing, host, shared, options, true)?;
+            needed.extend(tools_run_by(&build.units));
+            laid.push((build, tool.for_build));
+        }
+        laid.reverse();
+        let mut built = BTreeMap::new();
+        let mut tool_builds = Vec::new();
+        for (mut build, for_build) in laid {
             generate::assign_built(&mut build.units, &built)?;
             let package = &build.root().manifest.package;
             let programs = build.plan(false).programs;
@@ -529,7 +551,7 @@ impl BuildSession {
                 programs: programs.collect(),
             };
             built.insert(package.name.clone(), made);
-            tool_builds.push(ToolSession { session: build, for_build: tool.for_build });
+            tool_builds.push(ToolSession { session: build, for_build });
         }
         generate::assign_built(&mut session.units, &built)?;
         session.tool_builds = tool_builds;
@@ -683,7 +705,7 @@ impl BuildSession {
         &self,
         tests: bool,
     ) -> Result<BTreeMap<VariableName, Merged<String>>, MergeError> {
-        run_env::declared(&self.graph, tests)
+        run_env::declared(&self.graph, tests, self.on(&self.toolchain.target.target()))
     }
 
     /// What Conan generated for `[conan]` of the root manifest.
@@ -693,15 +715,26 @@ impl BuildSession {
 
     /// `[bundle.env]` of the packages the programs are built from, merged.
     pub fn bundle_env(&self) -> Result<BTreeMap<VariableName, Merged<BundleValue>>, MergeError> {
-        run_env::bundle(&self.graph)
+        run_env::bundle(&self.graph, self.on(&self.toolchain.target.target()))
     }
 
-    /// The packages the programs, or with `tests` the test programs, are
-    /// built from, in the order of the graph's nodes.
-    pub fn packages(&self, tests: bool) -> impl Iterator<Item = &Package> {
-        let set = if tests { &self.graph.test } else { &self.graph.build };
+    fn on<'a>(&self, target: &'a Target) -> run_env::On<'a> {
+        run_env::On { target, compiler: CompilerKind::from(self.toolchain.id.vendor) }
+    }
+
+    /// `[bundle.copy]` of the packages the programs are built from, as it
+    /// reads for the target of the build, each package with its entries.
+    pub fn bundle_copies(&self) -> Vec<(&Package, Vec<fracht_core::bundle::CopyEntry>)> {
+        let target = self.toolchain.target.target();
+        let on = self.on(&target);
+        let set = &self.graph.build;
         let members = set.members.iter().zip(&self.graph.nodes);
-        members.filter(|(member, _)| member.is_some()).map(|(_, node)| &node.package)
+        let reached = members.filter_map(|(member, node)| Some((member.as_ref()?, &node.package)));
+        reached
+            .map(|(member, package)| {
+                (package, package.manifest.bundle_on(&on.facts(&member.features)).copy)
+            })
+            .collect()
     }
 
     /// Where each package's steps write, whether it has any or not.
@@ -782,10 +815,11 @@ pub fn check_build_dir(dir: &Path) -> crate::Result<()> {
 pub fn install_conan(
     context: &Context,
     scope: &Scope,
+    table: Option<&ConanTable>,
     env: &Env,
     offline: bool,
 ) -> crate::Result<Vec<PathBuf>> {
-    let Some(table) = &scope.root_tables.conan else { return Ok(Vec::new()) };
+    let Some(table) = table else { return Ok(Vec::new()) };
     let root = &scope.dir;
     let (owner, tools) = match (&scope.workspace, scope.members.first()) {
         (None, Some(package)) => (
@@ -818,6 +852,40 @@ pub fn install_conan(
         install.run(&shell::display(&command))?;
     }
     Ok(conan::generators_dir(root).into_iter().collect())
+}
+
+/// `[conan]` of the root manifest as it reads for the target of the command:
+/// the profiles of the `[target.'cfg(…)'.conan]` tables that hold replace
+/// those of `[conan]`. The compiler is asked only if such a table exists.
+pub fn conan_table(
+    scope: &Scope,
+    graphs: &[Graph],
+    toolchains: &mut Toolchains<'_>,
+) -> crate::Result<Option<ConanTable>> {
+    let tables = &scope.root_tables;
+    if !tables.conan_depends_on_target() {
+        return Ok(tables.conan.clone());
+    }
+    let top = graphs.iter().find(|graph| graph.root().root == scope.dir);
+    let level = top
+        .or(graphs.first())
+        .and_then(|graph| graph.root().manifest.package.cxx_std)
+        .map(|std| std.level);
+    let (toolchain, _) = toolchains.for_level(level)?;
+    let target = toolchain.target.target();
+    let features = match top {
+        Some(graph) => graph.build.members.first().cloned().flatten().unwrap_or_default().features,
+        None => {
+            let own = scope.members.iter().find(|member| member.root == scope.dir);
+            own.map(|own| own.manifest.features.defaults()).unwrap_or_default()
+        }
+    };
+    let facts = CfgFacts {
+        target: &target,
+        compiler: CompilerKind::from(toolchain.id.vendor),
+        features: &features,
+    };
+    Ok(tables.conan_on(&facts))
 }
 
 static NO_TOOLS: BTreeMap<String, fracht_core::version::VersionReq> = BTreeMap::new();

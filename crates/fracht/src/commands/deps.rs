@@ -20,6 +20,7 @@ use crate::build_session;
 use crate::error::CliError;
 use crate::graphs::{self, FeatureOptions, NetworkOptions};
 use crate::scope::{PackageSelection, Scope};
+use crate::toolchains::Toolchains;
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -147,7 +148,9 @@ fn all_nodes<'a>(scope: &Scope, graphs: &'a [Graph]) -> Vec<&'a Node> {
 pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let (scope, graphs, session) = load_everything(context, &args.network, &Locking::Keep, true)?;
     let env = Env::from_process();
-    build_session::install_conan(context, &scope, &env, session.http.offline())?;
+    let mut toolchains = Toolchains::new(&env);
+    let table = build_session::conan_table(&scope, &graphs, &mut toolchains)?;
+    build_session::install_conan(context, &scope, table.as_ref(), &env, session.http.offline())?;
     let is_member =
         |node: &&Node| scope.members.iter().any(|member| member.root == node.package.root);
     let fetched = all_nodes(&scope, &graphs).into_iter().filter(|node| !is_member(node)).count();
