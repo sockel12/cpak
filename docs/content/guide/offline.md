@@ -24,7 +24,7 @@ $ fracht vendor
 note: builds now use vendor/ for these packages; commit it together with Fracht.lock
 ```
 
-`fracht vendor` copies the sources of every dependency that comes from a registry, a URL or git into `vendor/<name>-<version>/`. Path dependencies and the built-in googletest are not copied. A build uses `vendor/` for a package when `Fracht.lock` records its version and the copy is still what `fracht vendor` copied there. Commit `vendor/` together with `Fracht.lock`, and run `fracht vendor` again after `fracht update` or `fracht add`: a build warns about every package that `vendor/` lacks or holds in another state, and takes it from its source. See [`fracht vendor`]({{< relref "commands/fracht-vendor.md" >}}) for what is checked.
+`fracht vendor` copies the sources of every dependency that comes from a registry, a URL or git into `vendor/<name>-<version>/`. Path dependencies and the built-in googletest are not copied. A build uses `vendor/` for a package when `Fracht.lock` records its version and the copy is still what `fracht vendor` copied there. Commit `vendor/` together with `Fracht.lock`, and run `fracht vendor` again after `fracht update` or `fracht add`: a build warns about every package that `vendor/` lacks or holds in another state, and takes it from its source. A copy of a git dependency that an older fracht vendored, from before fracht fetched submodules, lacks their files and still counts as what `fracht vendor` copied, so running it again keeps the copy: delete `vendor/<name>-<version>/` first. See [`fracht vendor`]({{< relref "commands/fracht-vendor.md" >}}) for what is checked.
 
 With `vendor/` in place, a build needs no registry configuration and no network.
 
