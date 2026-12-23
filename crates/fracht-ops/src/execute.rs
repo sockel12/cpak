@@ -476,6 +476,10 @@ fn perform(
         | Step::CMakeBuild { .. } => &[],
     };
     let snapshot = Snapshot::take(started, &action.inputs, &reported_inputs(action), built);
+    // A file of the last run would pass for what this run did not write.
+    if generates && let Some(path) = report_file(action) {
+        fsx::remove_file(path)?;
+    }
 
     let failure = |output: String, reason: String| {
         let title = action.title();
@@ -511,7 +515,11 @@ fn perform(
         progress.diagnostics(action, &text);
     }
 
-    let reported = reported_inputs(action);
+    let reported = if generates {
+        generated_inputs(action).map_err(|reason| failure(text.clone(), reason))?
+    } else {
+        reported_inputs(action)
+    };
     let fingerprint =
         snapshot.and_then(|snapshot| Fingerprint::of(command_hash, snapshot, &reported, text));
     if let Some(fingerprint) = fingerprint {
@@ -556,23 +564,70 @@ fn report_file(action: &Action) -> Option<&Path> {
     }
 }
 
-/// The headers and other files the compiler reports having read.
+/// The headers and other files the compiler, or the tool of a step, reports having read.
 fn reported_inputs(action: &Action) -> Vec<PathBuf> {
     let reported = match &action.headers {
         Some(HeaderReport::Depfile(path)) => {
-            let text = fsx::read_small_text(path, fsx::Small::BUILD_STATE).ok();
+            let kind = if matches!(action.step, Step::Generate { .. }) {
+                fsx::Small::DEPFILE
+            } else {
+                fsx::Small::BUILD_STATE
+            };
+            let text = fsx::read_small_text(path, kind).ok();
             text.iter().flat_map(|text| depfile::prerequisites(text)).collect()
         }
         None => Vec::new(),
     };
+    resolved(action, reported)
+}
+
+/// The paths of a report as the files they are: relative ones lie
+/// relative to where the command ran. A step's own outputs and report are
+/// not its inputs.
+fn resolved(action: &Action, reported: Vec<String>) -> Vec<PathBuf> {
+    let own: &[PathBuf] = match &action.step {
+        Step::Generate { outputs, .. } => outputs,
+        _ => &[],
+    };
     let mut inputs: Vec<PathBuf> = Vec::new();
     for prerequisite in reported {
         let path = action.command.cwd.join(prerequisite);
-        if !inputs.contains(&path) {
+        let is_own = own.contains(&path) || report_file(action) == Some(path.as_path());
+        if !is_own && !inputs.contains(&path) {
             inputs.push(path);
         }
     }
     inputs
+}
+
+/// What the tool of a step that asked for `${depfile}` says it read, after it ran.
+/// The error is the reason the step failed.
+fn generated_inputs(action: &Action) -> Result<Vec<PathBuf>, String> {
+    let Some(path) = report_file(action) else { return Ok(Vec::new()) };
+    let text = match fsx::read_small_text(path, fsx::Small::DEPFILE) {
+        Ok(text) => text,
+        Err(_) if !path.exists() => {
+            return Err(format!(
+                "it wrote no dependency file\n  its `args` name `${{depfile}}`, which is {}; \
+                 make the tool write the files it read there, as `protoc --dependency_out` does, \
+                 or remove the placeholder",
+                path.display()
+            ));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let reported = depfile::parse(&text)
+        .map_err(|error| format!("its dependency file {} is not valid: {error}", path.display()))?;
+    let inputs = resolved(action, reported);
+    match inputs.iter().find(|input| !input.exists()) {
+        Some(missing) => Err(format!(
+            "its dependency file lists {}, which does not exist\n  the tool must list \
+             files that it read; relative paths lie in {}",
+            missing.display(),
+            action.command.cwd.display()
+        )),
+        None => Ok(inputs),
+    }
 }
 
 #[cfg(test)]

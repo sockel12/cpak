@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use fracht_core::compiler::HeaderReport;
 use fracht_core::environment;
 use fracht_core::generate::{Tool, ToolKind};
 use fracht_core::name::PackageName;
@@ -183,6 +184,14 @@ pub fn remove_stale(plan: &BuildPlan, dirs: &[PathBuf]) -> Result<(), IoError> {
             _ => &[],
         })
         .map(PathBuf::as_path)
+        .chain(
+            plan.actions
+                .iter()
+                .filter(|action| matches!(action.step, Step::Generate { .. }))
+                .filter_map(|action| {
+                    action.headers.as_ref().map(|HeaderReport::Depfile(path)| path.as_path())
+                }),
+        )
         .collect();
     for dir in dirs {
         for file in fsx::files_below(dir)? {

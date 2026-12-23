@@ -107,6 +107,7 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `generate[].problem` | Present when it was not: the message, as `fracht build` prints it. |
 | `generate[].directory` | The step's directory, `build/<profile>/generated/<package>/<name>`. |
 | `generate[].outputs` | The files the step writes in the next build, sorted. They may not exist yet. |
+| `generate[].public` | `true` when the step has [`public = true`]({{< relref "reference/manifest.md#public-headers" >}}); left out otherwise. |
 | `workspace` | Present in a [workspace]({{< relref "reference/workspaces.md" >}}): the workspace the package is a member of. At a top without `[package]`, the output has only `format`, `fracht` and `workspace`. |
 | `workspace.directory` | The directory of the top `Fracht.toml`. |
 | `workspace.manifest` | The path of the top `Fracht.toml`. |
