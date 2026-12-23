@@ -281,7 +281,9 @@ impl Toolchain {
     /// that loads, besides the C++ library and `libSystem` of macOS, the
     /// shared libraries of its link line by their install names: each
     /// `-l<name>` that a `-L` directory has as `lib<name>.dylib`, and each
-    /// `.dylib` named by path; with the run paths of `-Wl,-rpath,<dir>`.
+    /// `.dylib` named by path, and each `-framework <Name>` that an `-F`
+    /// directory has as `<Name>.framework/<Name>`; with the run paths of
+    /// `-Wl,-rpath,<dir>`.
     /// With `-shared` and `-Wl,-install_name,<name>` it is a library.
     pub fn link_macho(&self) {
         fs::write(self.dir.join(LINK_MACHO_FILE), "").expect("switch to Mach-O programs");
@@ -632,10 +634,16 @@ fn linked_macho(args: &[String]) -> Vec<u8> {
         let file = fracht_core::macho::read(&bytes).ok()?;
         file.images.into_iter().next()?.id
     };
+    let framework_dirs: Vec<&str> = args.iter().filter_map(|arg| arg.strip_prefix("-F")).collect();
     let mut loads: Vec<String> = Vec::new();
     let mut rpaths: Vec<String> = Vec::new();
-    for arg in args {
-        let found = if let Some(name) = arg.strip_prefix("-l") {
+    for (at, arg) in args.iter().enumerate() {
+        let framework = (arg == "-framework").then(|| args.get(at + 1)).flatten();
+        let found = if let Some(name) = framework {
+            framework_dirs
+                .iter()
+                .find_map(|dir| id(&Path::new(dir).join(format!("{name}.framework/{name}"))))
+        } else if let Some(name) = arg.strip_prefix("-l") {
             dirs.iter().find_map(|dir| id(&Path::new(dir).join(format!("lib{name}.dylib"))))
         } else if let Some(dir) = arg.strip_prefix("-Wl,-rpath,") {
             rpaths.push(dir.to_owned());

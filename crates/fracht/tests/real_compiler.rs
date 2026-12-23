@@ -1349,3 +1349,264 @@ fn a_generator_built_from_a_build_dependency_writes_a_header_the_program_uses() 
         .stderr_has("   Compiling app src/main.cpp")
         .stdout_has("greeting v2");
 }
+
+/// Frameworks as Homebrew's Qt has them, built with the compiler of this
+/// Mac under `sys/fw`: `Mini` loads `Base`, and `Base` loads the plain
+/// library `libplain.dylib`. Each has `Versions/A` with its binary, its
+/// `Resources` and `Headers`, a debug variant, and the links that make
+/// the directory a framework. `Base` has two links in `Resources`, one
+/// inside the framework and one out of it.
+fn framework_app(
+    cxx: &std::path::Path,
+    extra_flags: &str,
+) -> std::io::Result<fracht_testkit::Project> {
+    let p = project()
+        .file(
+            "Fracht.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"11\"\n\n\
+             [system-dependencies]\nmini = \"1\"\n",
+        )
+        .file(
+            "src/main.cpp",
+            "#include <CoreFoundation/CoreFoundation.h>\n#include <cstdio>\nconst char *mini();\n\
+             int main() { std::printf(\"%s %d\\n\", mini(), static_cast<int>(CFStringGetLength(CFSTR(\"abc\")))); }\n",
+        )
+        .file("tests/app_test.cpp", "int main() {}\n")
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("../sys/plain/plain.cpp", "const char *plain() { return \"plain\"; }\n")
+        .file(
+            "../sys/fw/Base.cpp",
+            "#include <string>\nconst char *plain();\n\
+             const char *base() { static std::string t = std::string(\"base+\") + plain(); return t.c_str(); }\n",
+        )
+        .file(
+            "../sys/fw/Mini.cpp",
+            "#include <string>\nconst char *base();\n\
+             const char *mini() { static std::string t = std::string(\"mini+\") + base(); return t.c_str(); }\n",
+        )
+        .file("../sys/secret.txt", "secret\n")
+        .build();
+    let sys = p.root().with_file_name("sys");
+    let compile = |dir: &std::path::Path, args: String| {
+        p.command(cxx).dir(dir).args(&args).assert().success();
+    };
+    let plain = sys.join("plain").display().to_string();
+    compile(
+        &sys.join("plain"),
+        format!("-dynamiclib -install_name {plain}/libplain.dylib -o libplain.dylib plain.cpp"),
+    );
+    let fw = sys.join("fw");
+    for (name, link) in [
+        ("Base", format!("-L{plain} -lplain")),
+        ("Mini", format!("-F{} -framework Base", fw.display())),
+    ] {
+        let binary = fw.join(format!("{name}.framework/Versions/A/{name}"));
+        framework_files(&fw, name)?;
+        compile(
+            &fw,
+            format!(
+                "-dynamiclib -install_name {} -o {} {name}.cpp {link}",
+                binary.display(),
+                binary.display()
+            ),
+        );
+        framework_links(&fw, name)?;
+    }
+    let resources = fw.join("Base.framework/Versions/A/Resources");
+    p.write("../sys/fw/Base.framework/Versions/A/Resources/greeting.txt", "hello\n");
+    std::os::unix::fs::symlink("../../../../../secret.txt", resources.join("outside.txt"))?;
+    std::os::unix::fs::symlink("greeting.txt", resources.join("greeting.link"))?;
+    p.write(
+        "../sys/pkgconfig/mini.pc",
+        &format!(
+            "prefix={}\nName: mini\nVersion: 1.0\nLibs: -F${{prefix}} -framework Mini {extra_flags}\n",
+            fw.display()
+        ),
+    );
+    Ok(p)
+}
+
+/// The directories and files of a framework `name` under `fw`, but its binary.
+fn framework_files(fw: &std::path::Path, name: &str) -> std::io::Result<()> {
+    let version = fw.join(format!("{name}.framework/Versions/A"));
+    std::fs::create_dir_all(version.join("Resources"))?;
+    std::fs::create_dir_all(version.join("Headers"))?;
+    std::fs::write(version.join(format!("Headers/{name}.h")), "#pragma once\n")?;
+    std::fs::write(
+        version.join("Resources/Info.plist"),
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n\
+             <key>CFBundleExecutable</key><string>{name}</string>\n\
+             <key>CFBundleIdentifier</key><string>test.fracht.{name}</string>\n\
+             <key>CFBundlePackageType</key><string>FMWK</string>\n\
+             <key>CFBundleVersion</key><string>1</string>\n</dict></plist>\n"
+        ),
+    )
+}
+
+/// The debug variant and the links of a framework `name` under `fw`, whose binary is built.
+fn framework_links(fw: &std::path::Path, name: &str) -> std::io::Result<()> {
+    let version = fw.join(format!("{name}.framework/Versions/A"));
+    std::fs::copy(version.join(name), version.join(format!("{name}_debug")))?;
+    let top = fw.join(format!("{name}.framework"));
+    std::os::unix::fs::symlink("A", top.join("Versions/Current"))?;
+    for (link, target) in [
+        (name, format!("Versions/Current/{name}")),
+        ("Resources", "Versions/Current/Resources".to_owned()),
+        ("Headers", "Versions/Current/Headers".to_owned()),
+    ] {
+        std::os::unix::fs::symlink(target, top.join(link))?;
+    }
+    Ok(())
+}
+
+/// The files and links below `dir`, sorted, a link with its target.
+fn tree(dir: &std::path::Path) -> std::io::Result<Vec<String>> {
+    fn walk(dir: &std::path::Path, prefix: &str, found: &mut Vec<String>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                found.push(format!("{name} -> {}", std::fs::read_link(entry.path())?.display()));
+            } else if kind.is_dir() {
+                walk(&entry.path(), &format!("{name}/"), found)?;
+            } else {
+                found.push(name);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(dir, "", &mut found)?;
+    found.sort();
+    Ok(found)
+}
+
+fn framework_bundle(p: &fracht_testkit::Project) -> fracht_testkit::Cmd {
+    let sys = p.root().with_file_name("sys");
+    p.fracht("bundle").env("PKG_CONFIG_PATH", sys.join("pkgconfig")).env("PKG_CONFIG_LIBDIR", "")
+}
+
+#[test]
+fn a_bundle_for_macos_carries_the_frameworks_its_program_loads() {
+    if !machine::macos() || !machine::env() {
+        return;
+    }
+    let Some(cxx) = machine::cxx() else { return };
+    let p = framework_app(&cxx, "-framework CoreFoundation").unwrap();
+    let sys = p.root().with_file_name("sys");
+    framework_bundle(&p)
+        .assert()
+        .success()
+        .stderr_has("     Bundled build/dev/bundle: 1 program, 1 shared library, 2 frameworks")
+        .stderr_has(
+            "note: the bundle leaves these libraries to the machine it runs on: \
+             CoreFoundation.framework, libSystem.B.dylib, libc++.1.dylib\n",
+        )
+        .stderr_has(
+            "note: the framework Base.framework has a symbolic link that fracht does not copy: \
+             Versions/A/Resources/outside.txt -> ../../../../../secret.txt",
+        );
+    let bundle = p.root().join("build/dev/bundle");
+    let seals = |tree: Vec<String>| -> Vec<String> {
+        tree.into_iter().filter(|path| !path.contains("_CodeSignature")).collect()
+    };
+    let mut expected = vec!["bin/app".to_owned(), "lib/libplain.dylib".to_owned()];
+    for name in ["Base", "Mini"] {
+        let top = format!("Frameworks/{name}.framework");
+        expected.extend([
+            format!("{top}/{name} -> Versions/Current/{name}"),
+            format!("{top}/Resources -> Versions/Current/Resources"),
+            format!("{top}/Versions/A/{name}"),
+            format!("{top}/Versions/A/Resources/Info.plist"),
+            format!("{top}/Versions/Current -> A"),
+        ]);
+    }
+    expected.extend([
+        "Frameworks/Base.framework/Versions/A/Resources/greeting.link -> greeting.txt".to_owned(),
+        "Frameworks/Base.framework/Versions/A/Resources/greeting.txt".to_owned(),
+    ]);
+    expected.sort();
+    assert_eq!(seals(tree(&bundle).unwrap()), expected);
+
+    let load_names = |file: &str| -> Vec<String> {
+        let out = p.command("/usr/bin/otool").arg("-L").arg(bundle.join(file)).assert().success();
+        out.stdout()
+            .lines()
+            .skip(1)
+            .map(|line| line.split(" (").next().unwrap().trim().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        load_names("bin/app"),
+        [
+            "@loader_path/../Frameworks/Mini.framework/Versions/A/Mini",
+            "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+            "/usr/lib/libc++.1.dylib",
+            "/usr/lib/libSystem.B.dylib",
+        ]
+    );
+
+    let moved = p.root().with_file_name("moved");
+    std::fs::rename(&bundle, &moved).unwrap();
+    std::fs::remove_dir_all(&sys).unwrap();
+    std::fs::remove_dir_all(p.root().join("build")).unwrap();
+    let moved = std::fs::canonicalize(&moved).unwrap();
+    for name in ["Base", "Mini"] {
+        p.command("/usr/bin/codesign")
+            .arg("--verify")
+            .arg("--deep")
+            .arg("--strict")
+            .arg(moved.join(format!("Frameworks/{name}.framework")))
+            .assert()
+            .success();
+    }
+    p.command("/usr/bin/env")
+        .arg("-i")
+        .arg(moved.join("bin/app"))
+        .assert()
+        .success()
+        .stdout_has("mini+base+plain 3");
+    let started =
+        p.command(moved.join("bin/app")).env("DYLD_PRINT_LIBRARIES", "1").assert().success();
+    let images: Vec<&str> = started
+        .stderr()
+        .lines()
+        .filter_map(|line| line.find(" /").map(|at| line[at + 1..].trim()))
+        .filter(|path| !path.starts_with("/usr/lib/") && !path.starts_with("/System/"))
+        .collect();
+    assert!(images.iter().any(|path| path.ends_with("/Frameworks/Base.framework/Versions/A/Base")));
+    assert!(images.iter().any(|path| path.ends_with("/lib/libplain.dylib")));
+    let moved_text = moved.display().to_string();
+    assert!(
+        images.iter().all(|path| path.starts_with(&moved_text) || path.ends_with("/bin/app")),
+        "{images:#?}"
+    );
+}
+
+#[test]
+fn a_framework_that_is_gone_stops_the_bundle_and_nothing_is_written() {
+    if !machine::macos() || !machine::env() {
+        return;
+    }
+    let Some(cxx) = machine::cxx() else { return };
+    let p = framework_app(&cxx, "-framework CoreFoundation").unwrap();
+    let sys = p.root().with_file_name("sys");
+    p.fracht("build")
+        .env("PKG_CONFIG_PATH", sys.join("pkgconfig"))
+        .env("PKG_CONFIG_LIBDIR", "")
+        .assert()
+        .success();
+    let base = sys.join("fw/Base.framework/Versions/A/Base");
+    std::fs::remove_file(&base).unwrap();
+    let base_link = sys.join("fw/Base.framework/Base");
+    assert!(std::fs::metadata(&base_link).is_err(), "the link dangles");
+    framework_bundle(&p)
+        .assert()
+        .failure()
+        .stderr_has("Mini.framework/Versions/A/Mini loads ")
+        .stderr_has("Base.framework/Versions/A/Base, which is found nowhere")
+        .stderr_has("it is no library of macOS");
+    assert!(!p.root().join("build/dev/bundle").exists());
+}
