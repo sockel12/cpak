@@ -1,16 +1,18 @@
 //! `git` dependencies, through the `git` program: a bare clone per
-//! repository under the home directory and one exported tree per commit.
-//! Every run of `git` in fracht goes through [`Git`].
+//! repository under the home directory and one exported tree per commit,
+//! with the trees of its submodules in it. Every run of `git` in fracht goes
+//! through [`Git`].
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
-use fracht_core::archive;
+use fracht_core::archive::{self, Entry};
 use fracht_core::commit::CommitId;
 use fracht_core::manifest::GitReference;
+use fracht_core::submodule::{self, SubmoduleError, Tree};
 
-use crate::fsx::{self, IoError};
+use crate::fsx::{self, FileLock, IoError};
 use crate::session::Session;
 use crate::store;
 
@@ -28,11 +30,32 @@ pub enum GitError {
     #[error("{url} has not been fetched before and `--offline` forbids the network")]
     Offline { url: String },
     #[error(
+        "the commit {commit} of {url} has not been fetched before and `--offline` forbids the network"
+    )]
+    OfflineCommit { url: String, commit: CommitId },
+    #[error(
+        "{url} has no commit {commit} on a branch or tag, and fetching the commit itself failed\n  \
+         the commit may have been removed, or the server or this git does not hand out \
+         single commits"
+    )]
+    NoSuchCommit { url: String, commit: CommitId },
+    #[error(
         "`git rev-parse` named `{output}` as the commit of {reference} in {url}, which is not a commit id"
     )]
     NotACommit { url: String, reference: String, output: String },
     #[error("{url} at {commit}: {source}")]
     Archive { url: String, commit: CommitId, source: archive::ArchiveError },
+    #[error("{url} at {commit}: {source}")]
+    Submodules { url: String, commit: CommitId, source: SubmoduleError },
+    #[error("the submodule `{path}` of {parent}: {source}")]
+    Submodule { parent: String, path: String, source: Box<GitError> },
+    #[error(
+        "the submodules nest deeper than {} levels below the dependency, the last at {url}",
+        submodule::MAX_DEPTH
+    )]
+    TooDeep { url: String },
+    #[error("{url} brings more than {} submodules, nested ones included", submodule::MAX_COUNT)]
+    TooMany { url: String },
     #[error(transparent)]
     Io(#[from] IoError),
 }
@@ -45,7 +68,6 @@ pub fn checkout(
     reference: &GitReference,
     locked_commit: Option<&CommitId>,
 ) -> Result<Checkout, GitError> {
-    let fetch_url = session.settings.mirrored(url);
     let key = store::key(url);
     let trees = session.home.sources()?.join("git");
     let tree = |commit: &CommitId| trees.join(format!("{key}-{commit}"));
@@ -53,50 +75,7 @@ pub fn checkout(
         return Ok(Checkout { dir: tree(commit), commit: commit.clone() });
     }
 
-    let repository = session.home.git()?.join(&key);
-    // Other fracht processes may clone or fetch the same repository.
-    let _lock = fsx::lock(&store::lock_file(&repository), || {})?;
-    let offline = session.http.offline();
-    let git = |args: &[&str]| run(url, Git::new().git_dir(&repository), args);
-    store::remove_partials(&repository)?;
-    let usable = || {
-        repository.join("HEAD").is_file()
-            && repository.join("objects").is_dir()
-            && git(&["rev-parse", "--git-dir"]).is_ok()
-    };
-    if repository.exists() && !usable() {
-        fsx::remove_dir_all(&repository)?;
-    }
-    if !repository.is_dir() {
-        if offline {
-            return Err(GitError::Offline { url: url.to_owned() });
-        }
-        let partial = store::partial(&repository);
-        let target = partial.to_string_lossy().into_owned();
-        let cloned =
-            run(url, Git::new(), &["clone", "--bare", "--quiet", "--", &fetch_url, &target])
-                .and_then(|_| {
-                    std::fs::rename(&partial, &repository)
-                        .map_err(|error| GitError::Io(fsx::error("create", &repository)(error)))
-                });
-        if let Err(error) = cloned {
-            let _ = fsx::remove_dir_all(&partial);
-            return Err(error);
-        }
-    } else if !offline
-        && !locked_commit.is_some_and(|commit| git(&["cat-file", "-e", commit.as_str()]).is_ok())
-    {
-        git(&[
-            "fetch",
-            "--quiet",
-            "--force",
-            "--tags",
-            "--",
-            &fetch_url,
-            "+refs/heads/*:refs/heads/*",
-        ])?;
-    }
-
+    let repository = Repository::open(session, url, locked_commit)?;
     let commit = match locked_commit {
         Some(commit) => commit.clone(),
         None => {
@@ -107,7 +86,7 @@ pub fn checkout(
             };
             // No `--`: it would end the revisions, and `--verify` would find none. The
             // name starts with `refs/`, or with a rev that the manifest keeps from `-`.
-            let output = git(&["rev-parse", "--verify", "--quiet", &name])?;
+            let output = repository.git(&["rev-parse", "--verify", "--quiet", &name])?;
             let output = String::from_utf8_lossy(&output).trim().to_owned();
             output.parse().map_err(|_| GitError::NotACommit {
                 url: url.to_owned(),
@@ -118,16 +97,174 @@ pub fn checkout(
     };
     let destination = tree(&commit);
     if !destination.is_dir() {
-        // Plain tar: git 1.7.1 on CentOS 6 cannot write compressed archives.
-        let tar = git(&["archive", "--format=tar", commit.as_str()])?;
-        let entries = archive::unpack_tar(&tar).map_err(|source| GitError::Archive {
-            url: url.to_owned(),
-            commit: commit.clone(),
-            source,
-        })?;
+        let mut count = 0;
+        let entries = export(session, repository, &commit, 0, &mut count)?;
         store::place(&destination, &entries)?;
     }
     Ok(Checkout { dir: destination, commit })
+}
+
+/// The files of `commit` and, below their paths, those of its submodules.
+/// Their URLs and paths come from the dependency and are checked in
+/// [`submodule::submodules`]; git only ever reads them from the object
+/// database, so no file of a dependency acts as git configuration or hook.
+fn export(
+    session: &Session,
+    repository: Repository,
+    commit: &CommitId,
+    depth: usize,
+    count: &mut usize,
+) -> Result<Vec<Entry>, GitError> {
+    let url = repository.url.clone();
+    let listing = repository.git(&["ls-tree", "-r", "-z", commit.as_str()])?;
+    let listed = |source| GitError::Submodules { url: url.clone(), commit: commit.clone(), source };
+    let tree = Tree::parse(&listing).map_err(listed)?;
+    let gitmodules = match (&tree.gitmodules, tree.gitlinks.is_empty()) {
+        (Some(blob), false) => {
+            let text = repository.git(&["cat-file", "blob", blob])?;
+            Some(String::from_utf8_lossy(&text).into_owned())
+        }
+        _ => None,
+    };
+    let submodules = submodule::submodules(&url, &tree, gitmodules.as_deref()).map_err(listed)?;
+    // Plain tar: git 1.7.1 on CentOS 6 cannot write compressed archives.
+    let tar = repository.git(&["archive", "--format=tar", commit.as_str()])?;
+    let in_tree = |source| GitError::Archive { url: url.clone(), commit: commit.clone(), source };
+    let mut entries = archive::unpack_tar(&tar).map_err(in_tree)?;
+    // Other fracht processes wait for this repository only while it is read.
+    drop(repository);
+    if submodules.is_empty() {
+        return Ok(entries);
+    }
+    for found in submodules {
+        let within = |source| within(&url, found.path.as_str(), source);
+        // Gitlinks cannot form a cycle without a hash collision, but a chain can be long.
+        if depth >= submodule::MAX_DEPTH {
+            return Err(within(GitError::TooDeep { url: found.url }));
+        }
+        *count += 1;
+        if *count > submodule::MAX_COUNT {
+            return Err(GitError::TooMany { url });
+        }
+        let nested = Repository::open(session, &found.url, Some(&found.commit))
+            .and_then(|repository| repository.fetch_commit(session, &found.commit))
+            .and_then(|repository| export(session, repository, &found.commit, depth + 1, count))
+            .map_err(within)?;
+        let prefix = found.path.as_str();
+        entries.extend(
+            nested
+                .into_iter()
+                .map(|entry| Entry { path: format!("{prefix}/{}", entry.path), ..entry }),
+        );
+    }
+    archive::check_names(&entries).map_err(in_tree)?;
+    Ok(entries)
+}
+
+/// An error of a submodule, named by its path from the top of the dependency.
+fn within(parent: &str, path: &str, source: GitError) -> GitError {
+    match source {
+        GitError::Submodule { path: inner, source, .. } => GitError::Submodule {
+            parent: parent.to_owned(),
+            path: format!("{path}/{inner}"),
+            source,
+        },
+        source => GitError::Submodule {
+            parent: parent.to_owned(),
+            path: path.to_owned(),
+            source: Box::new(source),
+        },
+    }
+}
+
+/// The bare clone of a repository below the home directory, locked while
+/// this is held.
+struct Repository {
+    url: String,
+    fetch_url: String,
+    dir: PathBuf,
+    _lock: FileLock,
+}
+
+impl Repository {
+    /// Clones the repository, or fetches its branches and tags unless it
+    /// already has `wanted`.
+    fn open(session: &Session, url: &str, wanted: Option<&CommitId>) -> Result<Self, GitError> {
+        let fetch_url = session.settings.mirrored(url);
+        let dir = session.home.git()?.join(store::key(url));
+        // Other fracht processes may clone or fetch the same repository.
+        let lock = fsx::lock(&store::lock_file(&dir), || {})?;
+        let repository = Self { url: url.to_owned(), fetch_url, dir, _lock: lock };
+        let offline = session.http.offline();
+        store::remove_partials(&repository.dir)?;
+        let usable = || {
+            repository.dir.join("HEAD").is_file()
+                && repository.dir.join("objects").is_dir()
+                && repository.git(&["rev-parse", "--git-dir"]).is_ok()
+        };
+        if repository.dir.exists() && !usable() {
+            fsx::remove_dir_all(&repository.dir)?;
+        }
+        if !repository.dir.is_dir() {
+            if offline {
+                return Err(GitError::Offline { url: url.to_owned() });
+            }
+            let partial = store::partial(&repository.dir);
+            let target = partial.to_string_lossy().into_owned();
+            let cloned = run(
+                url,
+                Git::new(),
+                &["clone", "--bare", "--quiet", "--", &repository.fetch_url, &target],
+            )
+            .and_then(|_| {
+                std::fs::rename(&partial, &repository.dir)
+                    .map_err(|error| GitError::Io(fsx::error("create", &repository.dir)(error)))
+            });
+            if let Err(error) = cloned {
+                let _ = fsx::remove_dir_all(&partial);
+                return Err(error);
+            }
+        } else if !offline && !wanted.is_some_and(|commit| repository.has(commit)) {
+            repository.git(&[
+                "fetch",
+                "--quiet",
+                "--force",
+                "--tags",
+                "--",
+                &repository.fetch_url,
+                "+refs/heads/*:refs/heads/*",
+            ])?;
+        }
+        Ok(repository)
+    }
+
+    /// Makes sure that `commit` is there, also if no branch or tag holds it,
+    /// as a submodule's commit need not be on one.
+    fn fetch_commit(self, session: &Session, commit: &CommitId) -> Result<Self, GitError> {
+        if self.has(commit) {
+            return Ok(self);
+        }
+        if session.http.offline() {
+            return Err(GitError::OfflineCommit { url: self.url.clone(), commit: commit.clone() });
+        }
+        // Not every server hands out a commit that no branch or tag holds, and
+        // old git cannot ask for one, so a failure here is no error yet. The
+        // ref keeps the commit from `git gc`.
+        let refspec = format!("+{commit}:refs/fracht/{commit}");
+        let _ = self.git(&["fetch", "--quiet", "--", &self.fetch_url, &refspec]);
+        if self.has(commit) {
+            return Ok(self);
+        }
+        Err(GitError::NoSuchCommit { url: self.url.clone(), commit: commit.clone() })
+    }
+
+    fn has(&self, commit: &CommitId) -> bool {
+        self.git(&["cat-file", "-e", commit.as_str()]).is_ok()
+    }
+
+    fn git(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
+        run(&self.url, Git::new().git_dir(&self.dir), args)
+    }
 }
 
 fn run(url: &str, git: Git, args: &[&str]) -> Result<Vec<u8>, GitError> {
