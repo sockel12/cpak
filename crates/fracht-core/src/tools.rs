@@ -413,7 +413,7 @@ Error reading /p/.clang-format: Invalid argument
             command: CommandSpec { program: "g++".into(), args: Vec::new(), cwd: root.into() },
             inputs: vec![source],
             output: PathBuf::new(),
-            depfile: None,
+            headers: None,
             fingerprint: PathBuf::new(),
             needs: Vec::new(),
             after: Vec::new(),

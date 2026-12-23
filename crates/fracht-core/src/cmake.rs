@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::compiler::CompilerFamily;
 use crate::cxx_std::CxxStd;
-use crate::layout;
 use crate::toolchain::{Driver, StdFlag, Toolchain};
 use crate::version::Version;
 
@@ -25,10 +25,14 @@ const HEADER: &str = "# Written by fracht. Changes are overwritten.\n";
 
 /// The names of the static libraries among `files`, the files below the
 /// `lib/` directory of an install, that `libs` does not name.
-pub fn unnamed_libraries(files: &[String], libs: &[String]) -> Vec<String> {
+pub fn unnamed_libraries(
+    family: &dyn CompilerFamily,
+    files: &[String],
+    libs: &[String],
+) -> Vec<String> {
     let mut unnamed: Vec<String> = files
         .iter()
-        .filter_map(|file| layout::static_library_name(file))
+        .filter_map(|file| family.static_library_name(file))
         .filter(|name| !name.contains('/') && !libs.iter().any(|l| l == name))
         .map(str::to_owned)
         .collect();
@@ -49,7 +53,7 @@ pub struct ToolchainFile<'a> {
     pub cxx_gnu: bool,
     /// The flag for the package's own C standard.
     pub c_std_flag: Option<&'a StdFlag>,
-    /// Optimization and debug flags of the profile, its defines as `-D` and its flags.
+    /// The code generation and defines of the profile as the family spells them, then its flags.
     /// CMake puts them after `exported_flags`, unlike a native compile.
     pub flags: &'a [String],
     /// `link-flags` of the profile.
@@ -421,6 +425,7 @@ impl fmt::Display for CMakeVersion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compiler::gnu::Gnu;
     use crate::target::Triple;
     use crate::toolchain::{CompilerId, Vendor};
 
@@ -428,10 +433,10 @@ mod tests {
     fn static_libraries_that_libs_does_not_name_are_found() {
         let files = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
         let installed = files(&["libz.a", "libcm.a", "cmake", "libcm.so", "lib.a", "libx/libx.a"]);
-        assert_eq!(unnamed_libraries(&installed, &[]), ["cm", "z"]);
-        assert_eq!(unnamed_libraries(&installed, &files(&["cm"])), ["z"]);
-        assert!(unnamed_libraries(&installed, &files(&["z", "cm"])).is_empty());
-        assert!(unnamed_libraries(&files(&["cmake"]), &[]).is_empty());
+        assert_eq!(unnamed_libraries(&Gnu, &installed, &[]), ["cm", "z"]);
+        assert_eq!(unnamed_libraries(&Gnu, &installed, &files(&["cm"])), ["z"]);
+        assert!(unnamed_libraries(&Gnu, &installed, &files(&["z", "cm"])).is_empty());
+        assert!(unnamed_libraries(&Gnu, &files(&["cmake"]), &[]).is_empty());
     }
 
     #[test]

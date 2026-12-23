@@ -77,6 +77,9 @@ update `Cargo.lock` with a plain `cargo build` before `cargo xtask`.
   parsing, so an invalid one cannot exist.
 - **Commands are data.** Build a program-plus-arguments value; never
   concatenate a command line into a string.
+- **Flags belong to the compiler family.** Only `crates/fracht-core/src/compiler/`
+  spells a compiler or linker flag; the planner asks it in domain values.
+  See "Adding a compiler family" in `docs/content/contributing/repository.md`.
 - **Errors are typed** (`thiserror`) in core and ops. A user-facing message
   says what failed, why, and what to do about it.
 - **No panics in product code.** `unwrap`, `expect` and `panic!` are denied by

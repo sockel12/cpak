@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::brand;
 use crate::c_std::{CStd, CYear};
+use crate::compiler::{self, CompilerFamily};
 use crate::cxx_std::{CxxStandard, CxxStd};
 use crate::generate::StepTool;
 use crate::pkg_config::{Found, ModuleName};
@@ -49,9 +50,8 @@ pub struct CStandard {
 }
 
 impl CStandard {
-    fn draft_flag(self, gnu: bool) -> String {
-        let names = CStd { year: self.year, gnu }.flag_names();
-        format!("-std={}", names.last().map_or("", String::as_str))
+    fn draft_flag(self, gnu: bool, family: &dyn CompilerFamily) -> String {
+        draft_flag(family, compiler::Standard::C(CStd { year: self.year, gnu }))
     }
 }
 
@@ -63,10 +63,14 @@ pub struct Standard {
 }
 
 impl Standard {
-    fn draft_flag(self) -> String {
-        let names = self.standard.flag_names();
-        format!("-std={}", names.last().copied().unwrap_or_default())
+    fn draft_flag(self, family: &dyn CompilerFamily) -> String {
+        draft_flag(family, compiler::Standard::Cxx(self.standard.into()))
     }
+}
+
+/// How the compiler is asked for a standard that it knows only as a draft.
+fn draft_flag(family: &dyn CompilerFamily, standard: compiler::Standard) -> String {
+    family.standard_flags(standard).pop().unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -389,6 +393,7 @@ fn row<const N: usize>(cells: [&str; N]) -> Vec<String> {
 }
 
 fn compiler_rows(compiler: &Compiler) -> Vec<Vec<String>> {
+    let family = compiler.toolchain.family();
     let standards: Vec<String> = compiler
         .standards
         .iter()
@@ -396,7 +401,7 @@ fn compiler_rows(compiler: &Compiler) -> Vec<Vec<String>> {
             if known.complete {
                 known.standard.to_string()
             } else {
-                format!("{} (draft only, {})", known.standard, known.draft_flag())
+                format!("{} (draft only, {})", known.standard, known.draft_flag(family))
             }
         })
         .collect();
@@ -415,6 +420,7 @@ fn compiler_rows(compiler: &Compiler) -> Vec<Vec<String>> {
 }
 
 fn c_standards(compiler: &Compiler) -> String {
+    let family = compiler.toolchain.family();
     let standards: Vec<String> = compiler
         .c_standards
         .iter()
@@ -422,7 +428,7 @@ fn c_standards(compiler: &Compiler) -> String {
             if known.complete {
                 known.year.to_string()
             } else {
-                format!("{} (draft only, {})", known.year, known.draft_flag(false))
+                format!("{} (draft only, {})", known.year, known.draft_flag(false, family))
             }
         })
         .collect();
@@ -468,10 +474,8 @@ fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<Strin
     let mut rows = vec![row(["name", &package.name]), row(["version", &package.version])];
     if let Some(cxx_std) = package.cxx_std {
         let support = compiler.map(|compiler| {
-            let draft = || {
-                let names = cxx_std.flag_names();
-                format!("-std={}", names.last().map_or("", String::as_str))
-            };
+            let draft =
+                || draft_flag(compiler.toolchain.family(), compiler::Standard::Cxx(cxx_std));
             let known = compiler.support(cxx_std.level).map(|known| (known.complete, draft()));
             verdict(compiler.toolchain.id.to_string(), known)
         });
@@ -480,7 +484,8 @@ fn package_rows(package: &Package, compiler: Option<&Compiler>) -> Vec<Vec<Strin
     if let Some(c_std) = package.c_std {
         let support = compiler.map(|compiler| {
             let known = compiler.c_support(c_std);
-            let known = known.map(|known| (known.complete, known.draft_flag(c_std.gnu)));
+            let family = compiler.toolchain.family();
+            let known = known.map(|known| (known.complete, known.draft_flag(c_std.gnu, family)));
             verdict(compiler.c_name(), known)
         });
         rows.push(row(["c-std", &format!("{c_std}{}", support.unwrap_or_default())]));

@@ -10,6 +10,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::SystemTime;
 
+use fracht_core::compiler::HeaderReport;
 use fracht_core::environment::{self, ToolEnvironment};
 use fracht_core::plan::{Action, BuildPlan, CommandSpec, Step};
 use fracht_core::{depfile, layout};
@@ -370,18 +371,32 @@ fn perform(
 ) -> Result<Performed, Stop> {
     let command = &action.command;
     let program = command.program.as_os_str().as_encoded_bytes();
-    let generates = matches!(action.step, Step::Generate { .. });
+    let generates = match action.step {
+        Step::Generate { .. } => true,
+        Step::Compile { .. }
+        | Step::Archive
+        | Step::Link
+        | Step::CMakeConfigure { .. }
+        | Step::CMakeBuild { .. } => false,
+    };
     // A generator does not depend on the compiler, but on the environment it runs with.
     let salted = if generates { salt.tools.fingerprint.as_str() } else { salt.build };
     let parts = [salted.as_bytes(), program, command.cwd.as_os_str().as_encoded_bytes()];
     // Files that an action writes for its command belong to the command.
     let written = match &action.step {
         Step::CMakeConfigure { files, .. } => files.as_slice(),
-        _ => &[],
+        Step::Compile { .. }
+        | Step::Archive
+        | Step::Link
+        | Step::Generate { .. }
+        | Step::CMakeBuild { .. } => &[],
     };
     let written = written.iter().map(|file| file.contents.as_bytes());
     // So are the files a CMake build or a generator watches, so that an added one calls for a run.
-    let watches = generates || matches!(action.step, Step::CMakeBuild { .. });
+    let watches = match action.step {
+        Step::Generate { .. } | Step::CMakeBuild { .. } => true,
+        Step::Compile { .. } | Step::Archive | Step::Link | Step::CMakeConfigure { .. } => false,
+    };
     let watched: &[PathBuf] = if watches { &action.inputs } else { &[] };
     let watched = watched.iter().map(|path| path.as_os_str().as_encoded_bytes());
     let command_hash = fingerprint::command_hash(
@@ -395,7 +410,11 @@ fn perform(
 
     let outputs = match &action.step {
         Step::Generate { outputs, .. } => outputs.as_slice(),
-        _ => std::slice::from_ref(&action.output),
+        Step::Compile { .. }
+        | Step::Archive
+        | Step::Link
+        | Step::CMakeConfigure { .. }
+        | Step::CMakeBuild { .. } => std::slice::from_ref(&action.output),
     };
     let missing = || outputs.iter().find(|output| !output.exists());
     let recorded =
@@ -414,7 +433,7 @@ fn perform(
     progress.started(action);
     // Without its fingerprint, the output of an interrupted run is never taken for valid.
     fsx::remove_file(fingerprint_path)?;
-    for path in outputs.iter().chain(&action.depfile) {
+    for path in outputs.iter().map(PathBuf::as_path).chain(report_file(action)) {
         if let Some(parent) = path.parent() {
             fsx::create_dir_all(parent)?;
         }
@@ -437,20 +456,24 @@ fn perform(
                 fsx::remove_file(output)?;
             }
         }
-        _ => {}
+        Step::Compile { .. } | Step::Link | Step::CMakeBuild { .. } => {}
     }
-    // Only a dependency file reports inputs, which are compared with the start.
-    let (started, _marker) = match action.depfile {
+    // Only the inputs a step reports are compared with the start.
+    let (started, _marker) = match action.headers {
         Some(_) => {
             let (started, marker) = StartMarker::write(fingerprint_path)?;
             (started, Some(marker))
         }
         None => (SystemTime::now(), None),
     };
-    // The dependency file still names the headers of the last run.
+    // The report still names the headers of the last run.
     let built = match &action.step {
         Step::Generate { built, .. } => built.as_slice(),
-        _ => &[],
+        Step::Compile { .. }
+        | Step::Archive
+        | Step::Link
+        | Step::CMakeConfigure { .. }
+        | Step::CMakeBuild { .. } => &[],
     };
     let snapshot = Snapshot::take(started, &action.inputs, &reported_inputs(action), built);
 
@@ -526,14 +549,24 @@ impl Drop for StartMarker {
     }
 }
 
+/// The file the step writes its report of further inputs into.
+fn report_file(action: &Action) -> Option<&Path> {
+    match action.headers.as_ref()? {
+        HeaderReport::Depfile(path) => Some(path),
+    }
+}
+
 /// The headers and other files the compiler reports having read.
 fn reported_inputs(action: &Action) -> Vec<PathBuf> {
-    let reported = action
-        .depfile
-        .as_ref()
-        .and_then(|depfile| fsx::read_small_text(depfile, fsx::Small::BUILD_STATE).ok());
+    let reported = match &action.headers {
+        Some(HeaderReport::Depfile(path)) => {
+            let text = fsx::read_small_text(path, fsx::Small::BUILD_STATE).ok();
+            text.iter().flat_map(|text| depfile::prerequisites(text)).collect()
+        }
+        None => Vec::new(),
+    };
     let mut inputs: Vec<PathBuf> = Vec::new();
-    for prerequisite in reported.iter().flat_map(|text| depfile::prerequisites(text)) {
+    for prerequisite in reported {
         let path = action.command.cwd.join(prerequisite);
         if !inputs.contains(&path) {
             inputs.push(path);
@@ -598,7 +631,7 @@ mod tests {
             command: CommandSpec { program: dir.join("tool"), args: Vec::new(), cwd: dir.clone() },
             inputs: Vec::new(),
             output: dir.join(format!("{index}.out")),
-            depfile: None,
+            headers: None,
             fingerprint: dir.join(format!("{index}.fingerprint")),
             needs: Vec::new(),
             after: Vec::new(),
