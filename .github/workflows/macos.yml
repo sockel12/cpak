@@ -33,3 +33,32 @@ jobs:
         env:
           # What the runner has, so that the tests that need it cannot skip; see the testing page.
           FRACHT_TEST_REQUIRE: cmake,cxx,env,git,macos,sh
+
+  # Apart from `checks`, so that ConanCenter being down does not hide the result of `cargo xtask ci`.
+  conan:
+    name: Real Conan 1 and 2 (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The requirement files were compiled for Python 3.11 and later: older ones lack typing_extensions.
+      - name: Install Conan 1 and Conan 2, each in its own virtualenv
+        run: |
+          python3 --version
+          for major in 1 2; do
+            python3 -m venv "$RUNNER_TEMP/conan$major"
+            "$RUNNER_TEMP/conan$major/bin/pip" install --quiet --require-hashes \
+              --requirement "xtask/conan/conan$major/requirements.txt"
+          done
+      # What Conan downloads from ConanCenter, and what it builds for the compiler of the runner.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/conan-homes
+          key: conan-homes-macos-${{ hashFiles('xtask/conan/**') }}
+      - run: |
+          cargo xtask conan \
+            --conan1 "$RUNNER_TEMP/conan1/bin/conan" \
+            --conan2 "$RUNNER_TEMP/conan2/bin/conan" \
+            --cache "$RUNNER_TEMP/conan-homes"

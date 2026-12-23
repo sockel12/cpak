@@ -25,6 +25,22 @@ const TEST: &str = include_str!("../conan/app/tests/app_test.cpp");
 const GCC_11: &str = "[settings]\nos=Linux\narch=x86_64\nbuild_type=Release\ncompiler=gcc\n\
                       compiler.version=11\ncompiler.libcxx=libstdc++11\n";
 
+/// On macOS the newest `apple-clang` that Conan 1.x knows; the installed
+/// one may be newer, and Conan 1 refuses a version its settings lack.
+const APPLE_CLANG_16: &str = "[settings]\nos=Macos\narch={arch}\nbuild_type=Release\n\
+                              compiler=apple-clang\ncompiler.version=16\ncompiler.libcxx=libc++\n";
+
+/// The profile of Conan 1 and its name: Conan 1 detects nothing that its
+/// binaries on ConanCenter match.
+fn conan1_profile(os: &str, arch: &str) -> (&'static str, String) {
+    if os == "macos" {
+        let arch = if arch == "aarch64" { "armv8" } else { arch };
+        ("apple-clang16", APPLE_CLANG_16.replace("{arch}", arch))
+    } else {
+        ("gcc11", GCC_11.to_owned())
+    }
+}
+
 #[derive(Default, PartialEq, Debug)]
 struct Options {
     conan1: Option<PathBuf>,
@@ -157,9 +173,9 @@ fn scenario(conan: &Conan, fracht: &Path, work: &Path, homes: &Path) -> Result<(
     let dir = work.join(format!("conan{major}"));
 
     let profile = if major == 1 {
-        let profiles = homes.user.join(".conan/profiles");
-        write(&profiles.join("gcc11"), GCC_11)?;
-        Some("gcc11")
+        let (name, text) = conan1_profile(std::env::consts::OS, std::env::consts::ARCH);
+        write(&homes.user.join(".conan/profiles").join(name), &text)?;
+        Some(name)
     } else {
         shell::run_quiet(
             conan_command(&conan.program, &homes).args(["profile", "detect", "--force"]),
@@ -195,6 +211,16 @@ fn scenario(conan: &Conan, fracht: &Path, work: &Path, homes: &Path) -> Result<(
     write(&app.join("include/app/app.hpp"), "#pragma once\n")?;
     write(&app.join("src/main.cpp"), MAIN)?;
     write(&app.join("tests/app_test.cpp"), TEST)?;
+
+    step("conan install --build=missing: what ConanCenter has no binary for here is built once");
+    let prebuilt = dir.join("prebuilt");
+    let mut install = conan_command(&conan.program, &homes);
+    install.arg("install").arg(app.join("conanfile.txt"));
+    install.arg(if major == 1 { "-if" } else { "-of" }).arg(&prebuilt);
+    if let Some(profile) = profile {
+        install.args(["-pr", profile]);
+    }
+    shell::run_quiet(install.arg("--build=missing"))?;
 
     let tool = Fracht::new(fracht, &dir.join("fracht-home"))
         .with_env("CONAN", &conan.program.display().to_string())
@@ -232,7 +258,7 @@ fn scenario(conan: &Conan, fracht: &Path, work: &Path, homes: &Path) -> Result<(
          found again",
     );
     let build_profile = if major == 1 {
-        GCC_11.to_owned()
+        conan1_profile(std::env::consts::OS, std::env::consts::ARCH).1
     } else {
         fs::read_to_string(homes.home.join("profiles/default"))?
     };
@@ -250,7 +276,61 @@ fn scenario(conan: &Conan, fracht: &Path, work: &Path, homes: &Path) -> Result<(
     if last.stderr.contains("Installing conanfile.txt") {
         return Err(format!("the run after it started Conan again:\n{}", last.stderr).into());
     }
-    Ok(())
+
+    step("fracht bundle --release: the bundle starts from another directory, with no environment");
+    tool.ok(&app, &["bundle", "--release"])?;
+    let bundle = dir.join("moved");
+    shell::run_quiet(
+        Command::new("cp").arg("-R").arg(app.join("build/release/bundle")).arg(&bundle),
+    )?;
+    fs::rename(app.join("build"), app.join("build.away"))?;
+    program_from_the_bundle(&std::fs::canonicalize(&bundle)?)
+}
+
+/// Starts the program of a bundle with an empty environment; the two
+/// libraries of Conan must come from the bundle, which on macOS dyld says.
+fn program_from_the_bundle(bundle: &Path) -> Result<()> {
+    let mut command = Command::new(bundle.join("bin/app"));
+    command.env_clear();
+    if cfg!(target_os = "macos") {
+        command.env("DYLD_PRINT_LIBRARIES", "1");
+    }
+    let ran = scenario::output(&mut command)?;
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    if !ran.status.success() {
+        return Err(
+            format!("the bundled program failed with {}\n{stdout}{stderr}", ran.status).into()
+        );
+    }
+    has(&stdout, "fmt 110002 zlib 1.3.1 OUR_MODULE_PATH=(unset)")?;
+    let strangers = outside_the_bundle(&stderr, bundle);
+    if strangers.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the bundled program loaded libraries from outside it:\n{}",
+            strangers.join("\n")
+        )
+        .into())
+    }
+}
+
+/// The libraries that `DYLD_PRINT_LIBRARIES` lists from neither the bundle
+/// nor the system.
+fn outside_the_bundle(printed: &str, bundle: &Path) -> Vec<String> {
+    let bundle = bundle.to_string_lossy();
+    printed
+        .lines()
+        .filter_map(|line| line.strip_prefix("dyld[")?.split_once("> "))
+        .map(|(_, path)| path.trim())
+        .filter(|path| {
+            !path.starts_with("/usr/lib/")
+                && !path.starts_with("/System/")
+                && !path.starts_with(bundle.as_ref())
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 fn program_saw_the_libraries(ran: &Ran) -> Result<()> {
@@ -294,6 +374,24 @@ mod tests {
         assert!(error.contains("needs a value"), "{error}");
         let error = parse(&strings(&["--what"]), none).unwrap_err().to_string();
         assert!(error.contains("unknown argument `--what`"), "{error}");
+    }
+
+    #[test]
+    fn conan_1_gets_the_compiler_of_the_platform() {
+        let (name, text) = conan1_profile("macos", "aarch64");
+        assert_eq!(name, "apple-clang16");
+        assert!(text.contains("os=Macos\narch=armv8\n"), "{text}");
+        assert!(conan1_profile("macos", "x86_64").1.contains("arch=x86_64\n"));
+        let (name, text) = conan1_profile("linux", "x86_64");
+        assert_eq!((name, text.as_str()), ("gcc11", GCC_11));
+    }
+
+    #[test]
+    fn libraries_outside_the_bundle_and_the_system_are_found() {
+        let printed = "dyld[1] <A> /tmp/b/bin/app\ndyld[1] <B> /tmp/b/lib/libz.1.dylib\n\
+                       dyld[1] <C> /usr/lib/libSystem.B.dylib\ndyld[1] <D> /home/x/lib/libfmt.dylib\n\
+                       fmt 1\n";
+        assert_eq!(outside_the_bundle(printed, Path::new("/tmp/b")), ["/home/x/lib/libfmt.dylib"]);
     }
 
     #[test]

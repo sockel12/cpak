@@ -204,6 +204,8 @@ Use `mode=check` where the packages are installed already: Conan then fails with
 
 The run environment that the packages define (`LD_LIBRARY_PATH`, `PATH`, and what recipes set, such as `QT_PLUGIN_PATH`) is given to the programs that `fracht run` and `fracht test` start. fracht applies Conan's scripts to its own environment as a shell would: a variable they set has Conan's value even if your shell set another, and `PATH`-like lists keep your shell's directories behind Conan's. `[run.env]` then adds its variables, except those your shell already sets.
 
+On macOS, Conan's run environment sets `DYLD_LIBRARY_PATH` for shared libraries. fracht gives it to the programs it starts, but macOS removes every `DYLD_*` variable when a protected program such as `/bin/sh` or `/usr/bin/env` starts, so a script that starts with `#!/bin/sh` does not see it. The programs that fracht builds do not need it: it links their shared libraries with run paths. See [the limits]({{< relref "reference/limitations.md" >}}) for what was run.
+
 The tools of [`[[generate]]`]({{< relref "guide/generating-code.md" >}}) steps get the run environment too, so that `moc` of a shared Qt finds its libraries, and the build environment of `[tool_requires]`, so that `tool = "protoc"` finds Conan's `protoc`:
 
 ```ini
