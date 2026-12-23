@@ -1048,3 +1048,63 @@ fn a_build_profile_needs_a_conan_that_knows_it_and_an_empty_one_is_an_error() {
         .stderr_has("an empty build profile names nothing")
         .stderr_has("or leave `build-profile` out");
 }
+
+#[test]
+fn profiles_that_a_profile_includes_are_watched_with_it() {
+    if !machine::shell() {
+        return;
+    }
+    for (version, profiles) in [(CONAN_1, ".conan/profiles"), (CONAN_2, ".conan2/profiles")] {
+        for key in ["profile", "build-profile"] {
+            let p =
+                app(&with_profiles(&format!("{key} = \"cross\"\n")).replacen(PACKAGE, "", 1), ZLIB);
+            p.write("cross", "include(base)\ninclude(./mid)\n[settings]\narch=armv8\n");
+            p.write(format!("../home/{profiles}/base"), "[settings]\nos=Linux\n");
+            p.write("mid", "include(leaf)\ninclude(../elsewhere)\n");
+            p.write(format!("../home/{profiles}/leaf"), "[settings]\ncompiler=gcc\n");
+            let gcc = p.install(fakecc::gcc("13.2.0"));
+            let conan = p.install_conan(fakecc::conan(version));
+            let installs = |expected: usize, after: &str| {
+                conan.clear_invocations();
+                isolated(&p, "build", &gcc, &conan).assert().success();
+                assert_eq!(conan.installs().len(), expected, "{version} {key}: {after}");
+            };
+            installs(1, "the first build");
+            installs(0, "nothing changed");
+            p.write(format!("../home/{profiles}/base"), "[settings]\nos=Linux\n");
+            installs(0, "an included profile that was only written again");
+            p.write(format!("../home/{profiles}/base"), "[settings]\nos=Macos\n");
+            installs(1, "an included profile of the home changed");
+            p.write("mid", "include(leaf)\ninclude(../elsewhere)\n# edited\n");
+            installs(1, "an included profile of the package changed");
+            p.write(format!("../home/{profiles}/leaf"), "[settings]\ncompiler=clang\n");
+            installs(1, "a profile that an included profile includes changed");
+            installs(0, "and stayed");
+            p.write("../elsewhere", "[settings]\nbuild_type=Debug\n");
+            installs(1, "an include that was missing appeared");
+            p.write("../elsewhere", "include(cross)\n");
+            installs(1, "it now includes the profile that includes it");
+            installs(0, "a cycle ends and gives a stable record");
+        }
+    }
+}
+
+#[test]
+fn an_include_that_only_conan_can_evaluate_is_not_followed() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(&with_profiles("profile = \"cross\"\n").replacen(PACKAGE, "", 1), ZLIB);
+    p.write("cross", "include({{ profile_dir }}/base)\ninclude($BASE)\n[settings]\narch=armv8\n");
+    p.write("base", "[settings]\nos=Linux\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_2));
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    p.write("base", "[settings]\nos=Macos\n");
+    conan.clear_invocations();
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 0);
+    p.write("cross", "include({{ profile_dir }}/base)\n[settings]\narch=x86_64\n");
+    isolated(&p, "build", &gcc, &conan).assert().success();
+    assert_eq!(conan.installs().len(), 1, "the profile itself is still watched");
+}
