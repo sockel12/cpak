@@ -19,7 +19,7 @@ use fracht_core::feature::Selection;
 use fracht_core::manifest::{LinkMode, ManifestError, Profile, ProfileKind};
 use fracht_core::message;
 use fracht_core::name::{PackageName, package_id};
-use fracht_core::placement::{self, Key};
+use fracht_core::placement::{self, Key, Placeable};
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::run_env::{BundleValue, MergeError, Merged, VariableName};
 use fracht_core::target::{CompilerKind, TargetName};
@@ -873,40 +873,39 @@ impl Placing<'_> {
     /// the key of each unit.
     fn place_members(&self, graph: &Graph, laid: &mut Laid, tool: bool) -> Vec<Key> {
         let test_dir = laid.out_dir.join(layout::TEST_VARIANT_DIR);
-        let places: Vec<Option<placement::Place>> = laid
+        let placeable: Vec<Option<Placeable<'_>>> = laid
             .units
             .nodes
             .iter()
             .zip(&laid.units.units)
             .map(|(&node, unit)| {
                 let package = &graph.nodes.get(node)?.package;
-                let fixed = unit.out_dir.as_ref().is_some_and(|dir| *dir != test_dir);
-                if fixed || (!tool && (node == 0 || self.scope.workspace.is_none())) {
-                    return None;
-                }
-                let name = &package.manifest.package.name;
-                let deps_dir = laid.shared_dir.join(plan::DEPENDENCIES_DIR);
-                let id = package_id(name, &package.manifest.package.version);
-                let member = self.scope.members.iter().find(|m| m.root == package.root);
-                if let (Some(member), Some(_)) = (member, &self.scope.workspace) {
-                    let name = &member.manifest.package.name;
-                    let target = if tool { None } else { self.target };
-                    let dir =
-                        layout::member_out_dir(&self.scope.dir, target, self.profile_kind, name);
-                    let key = self.homes.get(&member.root).cloned().flatten();
-                    return Some(placement::Place::Member(placement::Home { dir, key }));
-                }
-                // The tool itself keeps a directory of its own for its programs.
-                let beside = self.beside.filter(|_| node != 0).and_then(|beside| beside.get(name));
-                Some(match beside {
-                    Some((dir, key)) => {
-                        let home = placement::Home { dir: dir.clone(), key: Some(key.clone()) };
-                        placement::Place::Beside { home, deps_dir, id }
-                    }
-                    None => placement::Place::Shared { deps_dir, id },
+                Some(Placeable {
+                    is_root: node == 0,
+                    fixed: unit.out_dir.as_ref().is_some_and(|dir| *dir != test_dir),
+                    root: &package.root,
+                    name: &package.manifest.package.name,
+                    version: &package.manifest.package.version,
                 })
             })
             .collect();
+        let members: Vec<(&Path, &PackageName)> = self
+            .scope
+            .members
+            .iter()
+            .map(|member| (member.root.as_path(), &member.manifest.package.name))
+            .collect();
+        let placing = placement::Placing {
+            workspace: self.scope.workspace.as_ref().map(|_| self.scope.dir.as_path()),
+            members: &members,
+            target: self.target,
+            profile: self.profile_kind,
+            homes: self.homes,
+            beside: self.beside,
+            tool,
+            shared_dir: &laid.shared_dir,
+        };
+        let places = placement::places(&placeable, &placing);
         let units = &mut laid.units.units;
         let pic = plan::position_independent(units);
         let common = format!("{}\0{}\0pic={pic}", laid.identity, self.profile.fingerprint());
@@ -926,26 +925,19 @@ fn home_keys(
     placing: &Placing<'_>,
     toolchains: &mut Toolchains<'_>,
 ) -> BTreeMap<PathBuf, Option<Key>> {
-    let mut keys: BTreeMap<PathBuf, Option<Key>> = BTreeMap::new();
     let is_member = |root: &Path| placing.scope.members.iter().any(|m| m.root == root);
-    let mut pending: Vec<&Graph> = homes.iter().collect();
-    // A member's key takes those of the members it reaches; they form no cycle.
-    while !pending.is_empty() {
-        let ready =
-            |graph: &&Graph| {
-                graph.nodes.iter().skip(1).all(|node| {
-                    !is_member(&node.package.root) || keys.contains_key(&node.package.root)
-                })
-            };
-        let (now, later): (Vec<&Graph>, Vec<&Graph>) = pending.into_iter().partition(ready);
-        if now.is_empty() {
-            break;
-        }
-        for graph in now {
-            let key = home_key(graph, &Placing { homes: &keys, ..*placing }, toolchains);
-            keys.insert(graph.root().root.clone(), key);
-        }
-        pending = later;
+    let reached: Vec<(&Path, Vec<&Path>)> = homes
+        .iter()
+        .map(|graph| {
+            let members = graph.nodes.iter().skip(1).map(|node| node.package.root.as_path());
+            (graph.root().root.as_path(), members.filter(|root| is_member(root)).collect())
+        })
+        .collect();
+    let mut keys: BTreeMap<PathBuf, Option<Key>> = BTreeMap::new();
+    for at in placement::home_order(&reached) {
+        let Some(graph) = homes.get(at) else { continue };
+        let key = home_key(graph, &Placing { homes: &keys, ..*placing }, toolchains);
+        keys.insert(graph.root().root.clone(), key);
     }
     keys
 }
