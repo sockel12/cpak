@@ -160,6 +160,8 @@ pub(super) enum Link {
     Dir(PathBuf),
     /// `-l`, by name.
     Library(String),
+    /// `-F`: a directory searched for frameworks.
+    FrameworkDir(PathBuf),
     Other(LinkItem),
 }
 
@@ -180,6 +182,8 @@ pub(super) fn link(words: &[String]) -> Vec<Link> {
             links.push(Link::Dir(PathBuf::from(dir)));
         } else if let Some(name) = value("-l") {
             links.push(Link::Library(name));
+        } else if let Some(dir) = value("-F") {
+            links.push(Link::FrameworkDir(PathBuf::from(dir)));
         } else if word == "-Wl,-rpath" || word == "-Wl,-R" || word == "-rpath" || word == "-R" {
             words.next();
         } else if is_run_path(word) {
@@ -191,6 +195,17 @@ pub(super) fn link(words: &[String]) -> Vec<Link> {
         }
     }
     links
+}
+
+/// Whether `dir` is one of the directories where the system keeps its
+/// frameworks, which the loader searches anyway: `/System/Library/Frameworks`,
+/// `/Library/Frameworks` and those of an SDK.
+pub fn is_default_framework_dir(dir: &std::path::Path) -> bool {
+    let dir = dir.to_string_lossy();
+    let dir = dir.trim_end_matches('/');
+    dir == "/System/Library/Frameworks"
+        || dir == "/Library/Frameworks"
+        || dir.ends_with(".sdk/System/Library/Frameworks")
 }
 
 fn is_run_path(word: &str) -> bool {
@@ -222,6 +237,19 @@ mod tests {
         );
         assert_eq!(dirs, [PathBuf::from("/opt/q/include"), PathBuf::from("/opt/r")]);
         assert_eq!(flags, [vec!["-DQT"], vec!["-include", "q.h"], vec!["-pthread"]]);
+    }
+
+    #[test]
+    fn the_default_framework_directories_are_the_systems() {
+        for dir in [
+            "/System/Library/Frameworks",
+            "/Library/Frameworks/",
+            "/Applications/Xcode.app/SDKs/MacOSX.sdk/System/Library/Frameworks",
+        ] {
+            assert!(is_default_framework_dir(std::path::Path::new(dir)), "{dir}");
+        }
+        assert!(!is_default_framework_dir(std::path::Path::new("/opt/qt/lib")));
+        assert!(!is_default_framework_dir(std::path::Path::new("/Library/Frameworks/Sub")));
     }
 
     #[test]
