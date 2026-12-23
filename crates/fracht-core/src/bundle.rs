@@ -2,14 +2,15 @@
 //! they load and what packages ask to copy, which starts on a machine that
 //! has none of the libraries installed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::macho::{Change, MacosVersion};
 use crate::path::RelativePath;
-use crate::run_env::{BundlePiece, BundleValue, VariableName};
+use crate::run_env::{BundlePiece, BundleValue, Origin, VariableName};
 
 /// Below the directory of a profile: the bundle, written anew each time.
 pub const BUNDLE_DIR: &str = "bundle";
@@ -282,6 +283,129 @@ pub fn library_dirs(
     dirs
 }
 
+/// What the status line says a bundle holds.
+pub fn contents(programs: usize, libraries: usize, copied: usize, scripts: bool) -> String {
+    let count =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut parts = vec![
+        count(programs, "program", "programs"),
+        count(libraries, "shared library", "shared libraries"),
+    ];
+    if copied > 0 {
+        parts.push(count(copied, "copied file", "copied files"));
+    }
+    if scripts {
+        parts.push(count(programs, "start script", "start scripts"));
+    }
+    parts.join(", ")
+}
+
+/// The newest of the oldest macOS versions the files of a bundle start on,
+/// with the first file by place that needs it.
+pub fn oldest_macos(changes: &BTreeMap<String, Change>) -> Option<(MacosVersion, String)> {
+    let mut oldest: Option<(MacosVersion, String)> = None;
+    for (place, change) in changes {
+        if let Some(version) = change.min_macos
+            && oldest.as_ref().is_none_or(|(known, _)| version > *known)
+        {
+            oldest = Some((version, place.clone()));
+        }
+    }
+    oldest
+}
+
+/// The note on the libraries the bundle leaves to the machine it runs on:
+/// `system`, and `absent`, those loaded only if they are there, which were
+/// not here either. `oldest` is what [`oldest_macos`] says, for macOS.
+pub fn left_to_the_machine(
+    system: &BTreeSet<String>,
+    absent: &BTreeSet<String>,
+    macos: bool,
+    oldest: Option<&(MacosVersion, String)>,
+) -> Option<String> {
+    if system.is_empty() && absent.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = system.union(absent).map(String::as_str).collect();
+    let mut why = match oldest {
+        _ if !macos => "they belong to the system; build the bundle on the oldest system it \
+                        must run on, since a program built against a newer glibc does not \
+                        start on an older one"
+            .to_owned(),
+        Some((version, place)) => format!(
+            "they belong to macOS; the bundle starts on macOS {version} and later, which \
+             {place} was built for (-mmacosx-version-min)"
+        ),
+        None => "they belong to macOS".to_owned(),
+    };
+    if !absent.is_empty() {
+        let names: Vec<&str> = absent.iter().map(String::as_str).collect();
+        let (is, it) = if names.len() == 1 { ("is", "it") } else { ("are", "they") };
+        why.push_str(&format!(
+            "; {} {is} loaded only if {it} {is} there, and {it} {is} not here either",
+            names.join(", ")
+        ));
+    }
+    Some(format!(
+        "the bundle leaves these libraries to the machine it runs on: {}\n  {why}",
+        names.join(", ")
+    ))
+}
+
+/// The note on `names`, the libraries in `lib/` that only copied files
+/// load, unless the start scripts set [`LIBRARY_PATH`] in `env`, or the
+/// bundle is for macOS, where a library is found by its install name.
+pub fn loaded_by_copies_only(
+    names: &[&str],
+    env: &BTreeMap<VariableName, BundleValue>,
+    macos: bool,
+) -> Option<String> {
+    if macos || names.is_empty() || env.keys().any(|name| name.as_str() == LIBRARY_PATH) {
+        return None;
+    }
+    Some(format!(
+        "lib/ holds libraries that only copied files load: {}\n  \
+         a library loaded later, such as a plugin, finds them only through LD_LIBRARY_PATH; \
+         set it under [bundle.env]: LD_LIBRARY_PATH = \"${{bundle-dir}}/lib\"",
+        names.join(", ")
+    ))
+}
+
+/// The note on `missing`, what [`crate::run_env::not_bundled`] says.
+pub fn not_bundled(missing: &[(String, Origin)]) -> Option<String> {
+    if missing.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = missing
+        .iter()
+        .map(|(name, origin)| match origin {
+            Origin::Declared(package) => {
+                format!("  {name}, from [run.env] of package `{package}`\n")
+            }
+            Origin::Generated => format!("  {name}, from the run environment of [conan]\n"),
+        })
+        .collect();
+    Some(format!(
+        "`fracht run` gives the programs variables that the bundle does not set:\n{}  \
+         if a program needs one, copy what it names with [[bundle.copy]] and set it under [bundle.env]",
+        lines.concat()
+    ))
+}
+
+/// The note on `from` of `package`, which copies from `source`, the first
+/// of the several directories its variable names.
+pub fn several_dirs(package: &str, from: &CopySource, source: &Path) -> String {
+    let variable = match from {
+        CopySource::Variable { name, .. } => name.to_string(),
+        CopySource::Package(path) => path.as_str().to_owned(),
+    };
+    format!(
+        "`{variable}` names several directories; [[bundle.copy]] of package `{package}` copies \
+         `{from}` from the first, {}",
+        source.display()
+    )
+}
+
 /// `text` in single quotes, each `'` in it as `'\''`.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
@@ -306,6 +430,107 @@ mod tests {
 
     fn source(text: &str) -> Result<CopySource, BundleTableError> {
         CopySource::try_from(text.to_owned())
+    }
+
+    #[test]
+    fn the_status_line_counts_what_the_bundle_holds() {
+        assert_eq!(contents(1, 0, 0, false), "1 program, 0 shared libraries");
+        assert_eq!(
+            contents(2, 1, 3, true),
+            "2 programs, 1 shared library, 3 copied files, 2 start scripts"
+        );
+        assert_eq!(contents(1, 2, 1, false), "1 program, 2 shared libraries, 1 copied file");
+    }
+
+    #[test]
+    fn the_newest_minimum_of_macos_is_the_oldest_the_bundle_starts_on() {
+        let change = |min_macos| Change { edits: Vec::new(), min_macos };
+        let changes = BTreeMap::from([
+            ("bin/app".to_owned(), change(Some(MacosVersion(0x000b_0000)))),
+            ("lib/a.dylib".to_owned(), change(Some(MacosVersion(0x000d_0000)))),
+            ("lib/b.dylib".to_owned(), change(Some(MacosVersion(0x000d_0000)))),
+            ("lib/c.dylib".to_owned(), change(None)),
+        ]);
+        assert_eq!(
+            oldest_macos(&changes),
+            Some((MacosVersion(0x000d_0000), "lib/a.dylib".to_owned()))
+        );
+        assert_eq!(oldest_macos(&BTreeMap::new()), None);
+    }
+
+    #[test]
+    fn the_libraries_left_to_the_machine_are_named_with_why() {
+        let set = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        let (none, libc) = (BTreeSet::new(), set(&["libc.so.6"]));
+        assert_eq!(left_to_the_machine(&none, &none, false, None), None);
+        assert_eq!(
+            left_to_the_machine(&libc, &none, false, None).unwrap(),
+            "the bundle leaves these libraries to the machine it runs on: libc.so.6\n  \
+             they belong to the system; build the bundle on the oldest system it must run on, \
+             since a program built against a newer glibc does not start on an older one"
+        );
+        let oldest = (MacosVersion(0x000d_0000), "bin/app".to_owned());
+        let system = set(&["libSystem.B.dylib"]);
+        let absent = set(&["libweak.dylib"]);
+        assert_eq!(
+            left_to_the_machine(&system, &absent, true, Some(&oldest)).unwrap(),
+            "the bundle leaves these libraries to the machine it runs on: libSystem.B.dylib, \
+             libweak.dylib\n  they belong to macOS; the bundle starts on macOS 13.0 and later, \
+             which bin/app was built for (-mmacosx-version-min); libweak.dylib is loaded only if \
+             it is there, and it is not here either"
+        );
+        let two = set(&["libweak.dylib", "libz.dylib"]);
+        let note = left_to_the_machine(&none, &two, true, None).unwrap();
+        assert!(
+            note.ends_with(
+                "they belong to macOS; libweak.dylib, libz.dylib are loaded only if they are \
+                 there, and they are not here either"
+            ),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn libraries_only_copied_files_load_need_the_library_path_outside_macos() {
+        let none = BTreeMap::new();
+        assert_eq!(
+            loaded_by_copies_only(&["libplugin.so"], &none, false).unwrap(),
+            "lib/ holds libraries that only copied files load: libplugin.so\n  \
+             a library loaded later, such as a plugin, finds them only through LD_LIBRARY_PATH; \
+             set it under [bundle.env]: LD_LIBRARY_PATH = \"${bundle-dir}/lib\""
+        );
+        assert_eq!(loaded_by_copies_only(&["libplugin.so"], &none, true), None);
+        assert_eq!(loaded_by_copies_only(&[], &none, false), None);
+        let value = BundleValue::try_from("${bundle-dir}/lib".to_owned()).unwrap();
+        let set =
+            BTreeMap::from([(VariableName::try_from(LIBRARY_PATH.to_owned()).unwrap(), value)]);
+        assert_eq!(loaded_by_copies_only(&["libplugin.so"], &set, false), None);
+    }
+
+    #[test]
+    fn variables_the_bundle_does_not_set_are_listed_with_where_they_come_from() {
+        assert_eq!(not_bundled(&[]), None);
+        let missing = [
+            ("APP_MODE".to_owned(), Origin::Declared("app".to_owned())),
+            ("QT_PLUGIN_PATH".to_owned(), Origin::Generated),
+        ];
+        assert_eq!(
+            not_bundled(&missing).unwrap(),
+            "`fracht run` gives the programs variables that the bundle does not set:\n  \
+             APP_MODE, from [run.env] of package `app`\n  \
+             QT_PLUGIN_PATH, from the run environment of [conan]\n  \
+             if a program needs one, copy what it names with [[bundle.copy]] and set it under [bundle.env]"
+        );
+    }
+
+    #[test]
+    fn a_variable_with_several_directories_copies_from_the_first() {
+        let from = source("${env:QT_PLUGIN_PATH}/platforms").unwrap();
+        assert_eq!(
+            several_dirs("app", &from, Path::new("/qt/plugins/platforms")),
+            "`QT_PLUGIN_PATH` names several directories; [[bundle.copy]] of package `app` copies \
+             `${env:QT_PLUGIN_PATH}/platforms` from the first, /qt/plugins/platforms"
+        );
     }
 
     #[test]
