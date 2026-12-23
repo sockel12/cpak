@@ -16,13 +16,16 @@ fracht-ops = { path = "crates/fracht-ops" }
 fracht-registry = { path = "crates/fracht-registry" }
 fracht-testkit = { path = "crates/fracht-testkit" }
 
+bzip2-rs = "0.1"
 clap = { version = "4.6", features = ["derive"] }
 flate2 = "1.1"
 include_dir = "0.7"
 libc = "0.2"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 pubgrub = "0.4"
+ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
