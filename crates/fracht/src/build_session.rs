@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use fracht_core::build_libraries::{self, Libraries};
@@ -40,6 +40,7 @@ use fracht_ops::workspace::{self as workspaces, Found, Workspace, WorkspaceError
 use fracht_ops::{fsx, pkg_config};
 
 use crate::Context;
+use crate::error::CliError;
 use crate::shell::{self, Shell};
 
 #[derive(clap::Args)]
@@ -188,12 +189,11 @@ impl Scope {
                 package.check_layout()?;
                 let own = &package.manifest.package.name;
                 if let Some(name) = selection.packages.iter().find(|name| *name != own) {
-                    return Err(format!(
-                        "`-p {name}` names no package here: {} holds the package `{own}`, which is \
-                         in no workspace\n  leave `-p` out, or run the command in the package `{name}`",
-                        dir.display()
-                    )
-                    .into());
+                    return Err(Box::new(CliError::NotHere {
+                        name: name.clone(),
+                        dir,
+                        own: own.clone(),
+                    }));
                 }
                 let root_tables = RootTables::from(&package.manifest);
                 Ok(Self {
@@ -260,18 +260,15 @@ impl Scope {
     pub fn one(&self, command: &str) -> crate::Result<&Package> {
         match (self.selected().collect::<Vec<_>>().as_slice(), &self.workspace) {
             ([one], _) => Ok(one),
-            (several, Some(workspace)) => Err(format!(
-                "`{} {command}` acts on one package, but {} members of the workspace in {} are selected\n  \
-                 choose one with `-p <name>`, or run the command in its directory; the members are {}",
-                brand::TOOL_NAME,
-                several.len(),
-                workspace.root.display(),
-                fracht_core::feature::listed(
-                    self.members.iter().map(|member| member.manifest.package.name.as_str())
-                )
-            )
-            .into()),
-            _ => Err(format!("`{} {command}` found no package to act on", brand::TOOL_NAME).into()),
+            (several, Some(workspace)) => Err(Box::new(CliError::SeveralSelected {
+                command: command.to_owned(),
+                count: several.len(),
+                top: workspace.root.clone(),
+                members: fracht_core::feature::listed(
+                    self.members.iter().map(|member| member.manifest.package.name.as_str()),
+                ),
+            })),
+            _ => Err(Box::new(CliError::NoneSelected { command: command.to_owned() })),
         }
     }
 
@@ -427,12 +424,7 @@ fn load(
         && !options.features.is_empty()
         && scope.selected.len() > 1
     {
-        return Err(format!(
-            "`--features` names features of one package, but {} members of the workspace are selected\n  \
-             choose the member with `-p <name>`",
-            scope.selected.len()
-        )
-        .into());
+        return Err(Box::new(CliError::FeaturesOfSeveral(scope.selected.len())));
     }
     // Before anything is downloaded, so that a mistyped name is not hidden
     // behind a missing download.
@@ -458,8 +450,8 @@ fn load(
     warn_about_withheld_credentials(context, &session);
     let loaded = match &scope.workspace {
         None => {
-            let root = scope.members.first().cloned().ok_or("no package to load")?;
-            let need = needs.first().map(|(_, need)| *need).ok_or("no package to load")?;
+            let root = scope.members.first().cloned().ok_or(CliError::NothingToLoad)?;
+            let need = needs.first().map(|(_, need)| *need).ok_or(CliError::NothingToLoad)?;
             graph::load(root, &session, locking, need)
                 .map(|graph| Loaded { graphs: vec![graph], homes: Vec::new() })
         }
@@ -590,7 +582,7 @@ impl Builds {
     /// The one build of a command that acts on one package.
     pub fn one(&self, command: &str) -> crate::Result<&BuildSession> {
         self.scope.one(command)?;
-        self.sessions.first().ok_or_else(|| "no package to build".into())
+        Ok(self.sessions.first().ok_or(CliError::NothingToBuild)?)
     }
 
     /// Waits until no other command uses the build directory.
@@ -767,9 +759,9 @@ fn execute(context: &Context, parts: &[(&BuildSession, &BuildPlan)]) -> crate::R
 /// for all the graphs of a command.
 struct Toolchains<'a> {
     env: &'a Env,
-    /// With the message to give if the graph turns out to compile C++
+    /// With the error to give if the graph turns out to compile C++
     /// without a C++ compiler.
-    found: BTreeMap<Option<CxxStd>, (Toolchain, Option<String>)>,
+    found: BTreeMap<Option<CxxStd>, (Toolchain, Option<Arc<DetectError>>)>,
 }
 
 impl<'a> Toolchains<'a> {
@@ -777,7 +769,10 @@ impl<'a> Toolchains<'a> {
         Self { env, found: BTreeMap::new() }
     }
 
-    fn for_level(&mut self, level: Option<CxxStd>) -> crate::Result<(Toolchain, Option<String>)> {
+    fn for_level(
+        &mut self,
+        level: Option<CxxStd>,
+    ) -> crate::Result<(Toolchain, Option<Arc<DetectError>>)> {
         if let Some(found) = self.found.get(&level) {
             return Ok(found.clone());
         }
@@ -786,8 +781,13 @@ impl<'a> Toolchains<'a> {
         // missing C++ compiler is an error only if the graph turns out to need one.
         let found = match detect::detect(env, level) {
             Err(error @ (DetectError::NoCompiler | DetectError::NoCrossCompiler { .. })) => {
-                let message = error.to_string();
-                (detect::detect_c_only(env, error)?, Some(message))
+                let missing = match &error {
+                    DetectError::NoCrossCompiler { target } => {
+                        DetectError::NoCrossCompiler { target: target.clone() }
+                    }
+                    _ => DetectError::NoCompiler,
+                };
+                (detect::detect_c_only(env, error)?, Some(Arc::new(missing)))
             }
             detected => (detected?, None),
         };
@@ -1036,8 +1036,8 @@ impl BuildSession {
         language::check(&units, 0)?;
         let compiles_cxx =
             units.iter().enumerate().any(|(index, unit)| language::compiles_cxx(unit, index == 0));
-        if let Some(message) = missing_cxx.filter(|_| compiles_cxx) {
-            return Err(message.into());
+        if let Some(missing) = missing_cxx.filter(|_| compiles_cxx) {
+            return Err(Box::new(missing));
         }
         add_cxx_dialects(context, &mut toolchain, &units, level)?;
         add_c_standards(context, &mut toolchain, &units)?;
@@ -1296,12 +1296,7 @@ impl Progress for Watching<'_> {
 
 pub fn check_build_dir(dir: &Path) -> crate::Result<()> {
     if dir.exists() && !dir.is_dir() {
-        return Err(format!(
-            "{} is not a directory, but fracht keeps its build output in a directory of that name\n  \
-             move or rename it",
-            dir.display()
-        )
-        .into());
+        return Err(Box::new(CliError::BuildDirNotADir(dir.to_owned())));
     }
     Ok(())
 }

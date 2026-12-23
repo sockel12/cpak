@@ -17,6 +17,7 @@ use fracht_ops::workspace::{self, Found, Workspace};
 use fracht_ops::{conan, graph, pkg_config, run_env, script_env};
 
 use crate::build_session::{self, FeatureOptions, PackageSelection, Scope};
+use crate::error::CliError;
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -101,15 +102,13 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         conan.as_ref().is_some_and(|table| !conan::has_current_install(&top, table));
     let locked = top.join(brand::LOCK_FILE).is_file();
     // A member needs its graph even without dependencies: the lockfile holds every member's.
-    let graph = match (manifest.dependencies.is_empty() && workspace.is_none(), locked) {
-        (true, _) => Ok(None),
-        (false, false) if manifest.dependencies.is_empty() => Ok(None),
-        (false, false) => Err(format!("{} is missing", brand::LOCK_FILE)),
-        (false, true) => match load_graph(context, &package, &args.features) {
-            Ok(loaded) => Ok(Some(loaded)),
-            Err(error) => Err(error.to_string()),
-        },
-    };
+    let graph: crate::Result<_> =
+        match (manifest.dependencies.is_empty() && workspace.is_none(), locked) {
+            (true, _) => Ok(None),
+            (false, false) if manifest.dependencies.is_empty() => Ok(None),
+            (false, false) => Err(Box::new(CliError::NoLockfile)),
+            (false, true) => load_graph(context, &package, &args.features).map(Some),
+        };
     let lockfile = match (lockfile, &workspace, &graph) {
         (Some(lockfile), Some(_), Ok(Some((graph, _)))) => Some(reached(lockfile, graph)),
         (Some(_), Some(_), Err(error)) => {
@@ -194,7 +193,7 @@ fn dependency_libraries(graph: &Graph, scope: &Scope) -> BTreeMap<String, Decisi
 fn declared_run_env(
     context: &Context,
     package: &Package,
-    graph: &Result<Option<(Graph, Scope)>, String>,
+    graph: &crate::Result<Option<(Graph, Scope)>>,
 ) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
     let manifest = &package.manifest;
     let reason = match graph {
@@ -224,7 +223,7 @@ fn load_graph(
     let selection = PackageSelection { packages: vec![name], workspace: false };
     let scope = Scope::find(context, &selection)?;
     let graphs = build_session::load_graphs_offline(context, &scope, features)?;
-    let graph = graphs.into_iter().next().ok_or("the package has no graph")?;
+    let graph = graphs.into_iter().next().ok_or(CliError::NoGraph)?;
     Ok((graph, scope))
 }
 

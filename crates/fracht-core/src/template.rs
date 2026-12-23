@@ -4,7 +4,9 @@
 
 use crate::cxx_std::CxxStd;
 use crate::license::License;
-use crate::name::PackageName;
+use crate::manifest::Manifest;
+use crate::name::{InvalidName, PackageName};
+use crate::{brand, layout};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateFile {
@@ -80,6 +82,90 @@ pub fn unusable_name(name: &PackageName) -> Option<UnusableName> {
         _ => Unusable::Keyword { ident },
     };
     Some(UnusableName { name: name.clone(), reason })
+}
+
+/// A name that `fracht new` or `fracht init` cannot give the package.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NameError {
+    #[error("{0}")]
+    Invalid(InvalidName),
+    #[error("{error}\n  `--name {lower}` would be valid")]
+    InvalidButLower { error: InvalidName, lower: String },
+    #[error(
+        "{error}\n  `--name {lower}` keeps the directory `{dir}` and names the package `{lower}`"
+    )]
+    DirInvalidButLower { error: InvalidName, dir: String, lower: String },
+    #[error("{0}\n  use `--name` to give the package another name than its directory")]
+    DirInvalid(InvalidName),
+    #[error(
+        "{manifest} names the package `{name}`, but `--name {explicit}` was given\n  \
+         leave out `--name`, or change `name` in {manifest} first",
+        manifest = brand::MANIFEST_FILE
+    )]
+    NotTheManifests { name: PackageName, explicit: String },
+    #[error(
+        "{reason}\n  `--name` gives the package another name, such as `my-{name}`, \
+         whatever its directory is called"
+    )]
+    Unusable { name: PackageName, reason: String },
+}
+
+/// The name of a new package: `explicit`, given with `--name`, or else the
+/// name of its directory, `dir`.
+pub fn package_name(dir: &str, explicit: Option<&str>) -> Result<PackageName, NameError> {
+    let lower_fits = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        lower.parse::<PackageName>().is_ok().then_some(lower)
+    };
+    if let Some(name) = explicit {
+        return name.parse::<PackageName>().map_err(|error| match lower_fits(name) {
+            Some(lower) => NameError::InvalidButLower { error, lower },
+            None => NameError::Invalid(error),
+        });
+    }
+    dir.parse().map_err(|error| match lower_fits(dir) {
+        Some(lower) => NameError::DirInvalidButLower { error, dir: dir.to_owned(), lower },
+        None => NameError::DirInvalid(error),
+    })
+}
+
+/// The name of a package whose manifest exists: what it says, which
+/// `explicit`, given with `--name`, may only repeat.
+pub fn manifest_name(name: &PackageName, explicit: Option<&str>) -> Result<PackageName, NameError> {
+    match explicit {
+        Some(explicit) if explicit != name.as_str() => {
+            Err(NameError::NotTheManifests { name: name.clone(), explicit: explicit.to_owned() })
+        }
+        _ => Ok(name.clone()),
+    }
+}
+
+/// Refuses `name` if `files`, about to be written, would not build with
+/// it: code in a namespace it cannot name, or a manifest that makes the
+/// package depend on itself.
+pub fn check_name(name: &PackageName, files: &[TemplateFile]) -> Result<(), NameError> {
+    let code = [layout::SOURCE_DIR, layout::INCLUDE_DIR, layout::TEST_DIR];
+    let writes_code =
+        files.iter().any(|file| code.contains(&file.path.split('/').next().unwrap_or_default()));
+    let mut reason =
+        unusable_name(name).filter(|_| writes_code).map(|unusable| unusable.to_string());
+    let manifest = files.iter().find(|file| file.path == brand::MANIFEST_FILE);
+    let text = manifest.and_then(|file| std::str::from_utf8(&file.contents).ok());
+    let manifest = text.and_then(|text| Manifest::parse(text).ok());
+    if let Some(manifest) = manifest
+        && (manifest.dependencies.contains_key(name)
+            || manifest.dev_dependencies.contains_key(name)
+            || manifest.build_dependencies.contains_key(name))
+    {
+        reason = Some(format!(
+            "the package name `{name}` cannot be used: the template makes `{name}` a dependency, \
+             and a package cannot depend on itself"
+        ));
+    }
+    match reason {
+        Some(reason) => Err(NameError::Unusable { name: name.clone(), reason }),
+        None => Ok(()),
+    }
 }
 
 pub fn render(
@@ -194,5 +280,70 @@ mod tests {
         assert_eq!(error.file, "README.md");
         assert_eq!(error.placeholder, "nmae");
         assert!(error.to_string().contains("placeholder `{{nmae}}`"), "{error}");
+    }
+
+    #[test]
+    fn a_name_comes_from_name_or_the_directory_with_a_hint_where_lowercase_fits() {
+        assert_eq!(package_name("dir", Some("app")).unwrap().as_str(), "app");
+        assert_eq!(package_name("app", None).unwrap().as_str(), "app");
+        assert_eq!(
+            package_name("dir", Some("Foo")).unwrap_err().to_string(),
+            "invalid package name `Foo`: it must start with a lowercase letter from `a` to `z`\n  \
+             `--name foo` would be valid"
+        );
+        assert_eq!(
+            package_name("dir", Some("a b")).unwrap_err().to_string(),
+            "invalid package name `a b`: only lowercase ASCII letters, digits, `-` and `_` are allowed"
+        );
+        assert_eq!(
+            package_name("Foo", None).unwrap_err().to_string(),
+            "invalid package name `Foo`: it must start with a lowercase letter from `a` to `z`\n  \
+             `--name foo` keeps the directory `Foo` and names the package `foo`"
+        );
+        assert_eq!(
+            package_name("a b", None).unwrap_err().to_string(),
+            "invalid package name `a b`: only lowercase ASCII letters, digits, `-` and `_` are \
+             allowed\n  use `--name` to give the package another name than its directory"
+        );
+    }
+
+    #[test]
+    fn an_existing_manifest_names_the_package() {
+        let app: PackageName = "app".parse().unwrap();
+        assert_eq!(manifest_name(&app, None).unwrap(), app);
+        assert_eq!(manifest_name(&app, Some("app")).unwrap(), app);
+        assert_eq!(
+            manifest_name(&app, Some("other")).unwrap_err().to_string(),
+            "Fracht.toml names the package `app`, but `--name other` was given\n  \
+             leave out `--name`, or change `name` in Fracht.toml first"
+        );
+    }
+
+    #[test]
+    fn a_name_the_new_files_cannot_build_with_is_refused() {
+        let file = |path: &str, contents: &str| TemplateFile {
+            path: path.to_owned(),
+            contents: contents.as_bytes().to_vec(),
+        };
+        let std: PackageName = "std".parse().unwrap();
+        let code = [file("src/std.cpp", "")];
+        assert_eq!(
+            check_name(&std, &code).unwrap_err().to_string(),
+            "the package name `std` cannot be used for new code: the namespace `std` belongs to \
+             the standard library\n  `--name` gives the package another name, such as `my-std`, \
+             whatever its directory is called"
+        );
+        assert_eq!(check_name(&std, &[file("README.md", "")]), Ok(()));
+        let googletest: PackageName = "googletest".parse().unwrap();
+        let manifest = "[package]\nname = \"googletest\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\
+                        [dev-dependencies]\ngoogletest = \"1\"\n";
+        assert_eq!(
+            check_name(&googletest, &[file("Fracht.toml", manifest)]).unwrap_err().to_string(),
+            "the package name `googletest` cannot be used: the template makes `googletest` a \
+             dependency, and a package cannot depend on itself\n  `--name` gives the package \
+             another name, such as `my-googletest`, whatever its directory is called"
+        );
+        let app: PackageName = "app".parse().unwrap();
+        assert_eq!(check_name(&app, &code), Ok(()));
     }
 }

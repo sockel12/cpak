@@ -8,7 +8,6 @@ use fracht_core::manifest_edit::{
     self, BUILD_DEPENDENCIES, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
 };
 use fracht_core::name::{PackageName, RegistryName, package_id};
-use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
 use fracht_ops::detect::Env;
 use fracht_ops::fsx;
@@ -17,6 +16,7 @@ use fracht_ops::package::{Package, UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
 use crate::build_session::{self, FeatureOptions, NetworkOptions, PackageSelection, Scope};
+use crate::error::CliError;
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -280,8 +280,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
         }
         (Some(path), ..) => with_version(vec![("path", path.clone().into())]),
         (_, Some(git), ..) => {
-            let (key, reference) =
-                reference.ok_or("a git dependency needs --tag, --rev or --branch")?;
+            let (key, reference) = reference.ok_or(CliError::GitWithoutReference)?;
             with_version(vec![("git", git.clone().into()), (key, reference.into())])
         }
         (_, _, Some(url), Some(sha256)) => NewDependency::Table(vec![
@@ -376,20 +375,12 @@ fn no_version(
     offered: usize,
     standard: Option<fracht_core::cxx_std::CxxStd>,
     unconfigured: Option<&Path>,
-) -> String {
+) -> CliError {
+    let name = name.clone();
     if offered == 0 {
-        let hint = unconfigured.map(|settings| {
-            format!(
-                "\n  no registry is configured; add [registries.{DEFAULT_REGISTRY}] with its `index` to {}",
-                settings.display()
-            )
-        });
-        format!("`{name}` was not found in any source{}", hint.unwrap_or_default())
+        CliError::NotFound { name, settings: unconfigured.map(Path::to_owned) }
     } else {
-        let with = standard.map(|standard| format!(" with {standard}")).unwrap_or_default();
-        format!(
-            "none of the {offered} versions of `{name}` can be used{with}; name a requirement with `{name}@<req>` to see why"
-        )
+        CliError::NoUsableVersion { name, offered, standard }
     }
 }
 
@@ -435,11 +426,9 @@ fn rewrite_manifest(
         }
         Err(error) => match fsx::replace(path, original) {
             Ok(()) => Err(error),
-            Err(restoring) => Err(format!(
-                "{error}\n{restoring}\n  {} keeps the change; undo it by hand",
-                path.display()
-            )
-            .into()),
+            Err(restoring) => {
+                Err(Box::new(CliError::NotRestored { error, restoring, path: path.to_owned() }))
+            }
         },
     }
 }
