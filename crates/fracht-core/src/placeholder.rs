@@ -118,8 +118,7 @@ pub(crate) fn parts(
 ) -> Result<Vec<Part>, PlaceholderError> {
     let mut parts = Vec::new();
     for token in scan(text) {
-        let unterminated =
-            |_| PlaceholderError::Unterminated { text: text.to_owned(), advice };
+        let unterminated = |_| PlaceholderError::Unterminated { text: text.to_owned(), advice };
         match token.map_err(unterminated)? {
             Token::Text(plain) => parts.push(Part::Text(plain)),
             Token::Placeholder(found) => {

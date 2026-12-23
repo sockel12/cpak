@@ -44,14 +44,20 @@ impl ProfileName {
     }
 }
 
+/// A profile name that is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "an empty profile names nothing; \
+     write the name of a Conan profile, such as \"default\", or leave `profile` out"
+)]
+pub struct EmptyProfile;
+
 impl TryFrom<String> for ProfileName {
-    type Error = String;
+    type Error = EmptyProfile;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         if name.trim().is_empty() {
-            return Err("an empty profile names nothing; \
-                 write the name of a Conan profile, such as \"default\", or leave `profile` out"
-                .to_owned());
+            return Err(EmptyProfile);
         }
         Ok(Self(name))
     }

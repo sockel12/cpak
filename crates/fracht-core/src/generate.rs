@@ -216,10 +216,8 @@ impl Template {
     fn parse(text: String, field: Field) -> Result<Self, TemplateError> {
         let mut pieces = Vec::new();
         for token in scan(&text) {
-            let unterminated = |_| TemplateError::Unterminated {
-                text: text.clone(),
-                known: field.known(),
-            };
+            let unterminated =
+                |_| TemplateError::Unterminated { text: text.clone(), known: field.known() };
             match token.map_err(unterminated)? {
                 Token::Text(plain) => pieces.push(Piece::Text(plain)),
                 Token::Placeholder(found) => pieces.push(placeholder(found, field, &text)?),

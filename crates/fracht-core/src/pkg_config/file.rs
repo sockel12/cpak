@@ -314,9 +314,20 @@ fn expand(value: &str, variables: &BTreeMap<String, String>) -> Result<String, E
     Ok(expanded)
 }
 
+/// What is wrong with the value of a `Requires:` line.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+enum RequiresError {
+    #[error("`{rest}` has a comparison without a module name before it")]
+    NoModule { rest: String },
+    #[error("`{operator}` after `{module}` is not a comparison; use <, <=, =, !=, >= or >")]
+    NotAComparison { operator: String, module: String },
+    #[error("`{module} {operator}` has no version after the comparison")]
+    NoVersion { module: String, operator: String },
+}
+
 /// `foo >= 1.2, bar baz`: names separated by commas or spaces, each with an
 /// optional comparison and version.
-fn parse_requires(text: &str) -> Result<Vec<Required>, String> {
+fn parse_requires(text: &str) -> Result<Vec<Required>, RequiresError> {
     let is_separator = |c: char| c.is_whitespace() || c == ',';
     let is_operator = |c: char| matches!(c, '<' | '>' | '=' | '!');
     let mut required = Vec::new();
@@ -329,7 +340,7 @@ fn parse_requires(text: &str) -> Result<Vec<Required>, String> {
         let end = rest.find(|c: char| is_separator(c) || is_operator(c)).unwrap_or(rest.len());
         let (module, after) = rest.split_at(end);
         if module.is_empty() {
-            return Err(format!("`{rest}` has a comparison without a module name before it"));
+            return Err(RequiresError::NoModule { rest: rest.to_owned() });
         }
         let after_space = after.trim_start();
         let operator_end = after_space.find(|c: char| !is_operator(c)).unwrap_or(after_space.len());
@@ -338,16 +349,19 @@ fn parse_requires(text: &str) -> Result<Vec<Required>, String> {
             None
         } else {
             let operator = &after_space[..operator_end];
-            let comparison = Comparison::parse(operator).ok_or_else(|| {
-                format!(
-                    "`{operator}` after `{module}` is not a comparison; use <, <=, =, !=, >= or >"
-                )
-            })?;
+            let comparison =
+                Comparison::parse(operator).ok_or_else(|| RequiresError::NotAComparison {
+                    operator: operator.to_owned(),
+                    module: module.to_owned(),
+                })?;
             let version_text = after_space[operator_end..].trim_start();
             let version_end = version_text.find(is_separator).unwrap_or(version_text.len());
             let version = &version_text[..version_end];
             if version.is_empty() {
-                return Err(format!("`{module} {operator}` has no version after the comparison"));
+                return Err(RequiresError::NoVersion {
+                    module: module.to_owned(),
+                    operator: operator.to_owned(),
+                });
             }
             rest = &version_text[version_end..];
             Some(Constraint { comparison, version: version.to_owned() })

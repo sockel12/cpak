@@ -37,8 +37,23 @@ impl ModuleName {
     }
 }
 
+/// Why a string is not the name of a pkg-config module.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ModuleNameError {
+    #[error(
+        "`{name}` names the file; a pkg-config module is named without `.pc`, \
+         so write `{stem}`"
+    )]
+    NamesFile { name: String, stem: String },
+    #[error(
+        "`{name}` is not a pkg-config module name: it {problem}\n  \
+         a module is named after its .pc file without `.pc`, such as `zlib` for zlib.pc"
+    )]
+    Malformed { name: String, problem: &'static str },
+}
+
 impl FromStr for ModuleName {
-    type Err = String;
+    type Err = ModuleNameError;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         let problem = if name.is_empty() {
@@ -52,22 +67,19 @@ impl FromStr for ModuleName {
         } else if name.contains([',', '<', '>', '=', '!']) {
             "contains `,`, `<`, `>`, `=` or `!`, which pkg-config reads as list or comparison"
         } else if let Some(stem) = name.strip_suffix(".pc") {
-            return Err(format!(
-                "`{name}` names the file; a pkg-config module is named without `.pc`, \
-                 so write `{stem}`"
-            ));
+            return Err(ModuleNameError::NamesFile {
+                name: name.to_owned(),
+                stem: stem.to_owned(),
+            });
         } else {
             return Ok(Self(name.to_owned()));
         };
-        Err(format!(
-            "`{name}` is not a pkg-config module name: it {problem}\n  \
-             a module is named after its .pc file without `.pc`, such as `zlib` for zlib.pc"
-        ))
+        Err(ModuleNameError::Malformed { name: name.to_owned(), problem })
     }
 }
 
 impl TryFrom<String> for ModuleName {
-    type Error = String;
+    type Error = ModuleNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         name.parse()
@@ -190,7 +202,7 @@ mod tests {
             ("z>=1", "reads as list or comparison"),
             ("zlib.pc", "so write `zlib`"),
         ] {
-            let error = name.parse::<ModuleName>().unwrap_err();
+            let error = name.parse::<ModuleName>().unwrap_err().to_string();
             assert!(error.contains(problem), "{name}: {error}");
         }
     }

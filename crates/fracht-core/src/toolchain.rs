@@ -76,7 +76,10 @@ impl Driver {
     /// A value that `find` resolves as a whole names the program, even with
     /// spaces in its path. Otherwise the first word is the program and the
     /// others are its arguments. The error is the word that was not found.
-    pub fn parse(value: &str, find: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, String> {
+    pub fn parse(
+        value: &str,
+        find: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Result<Self, DriverNotFound> {
         if let Some(program) = find(value) {
             return Ok(Self::new(program));
         }
@@ -85,9 +88,16 @@ impl Driver {
         let args: Vec<String> = words.map(str::to_owned).collect();
         match find(first) {
             Some(program) if !args.is_empty() => Ok(Self { program, args }),
-            _ => Err(first.to_owned()),
+            _ => Err(DriverNotFound { word: first.to_owned() }),
         }
     }
+}
+
+/// The word of a `CXX` or `CC` value that names no program.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{word}")]
+pub struct DriverNotFound {
+    pub word: String,
 }
 
 impl fmt::Display for Driver {
@@ -160,8 +170,8 @@ mod tests {
         assert_eq!(parsed("/opt/my tools/g++").as_deref(), Ok("/bin//opt/my tools/g++"));
         assert_eq!(parsed("ccache  g++").as_deref(), Ok("/bin/ccache g++"));
         assert_eq!(parsed("clang++ -stdlib=libc++").as_deref(), Ok("/bin/clang++ -stdlib=libc++"));
-        assert_eq!(parsed("distcc g++"), Err("distcc".to_owned()));
-        assert_eq!(parsed("missing"), Err("missing".to_owned()));
+        assert_eq!(parsed("distcc g++"), Err(DriverNotFound { word: "distcc".to_owned() }));
+        assert_eq!(parsed("missing"), Err(DriverNotFound { word: "missing".to_owned() }));
     }
 
     #[test]

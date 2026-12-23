@@ -10,7 +10,9 @@ use fracht_core::compiler::{self, CompilerFamily, Language, Standard, gnu};
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
 use fracht_core::environment;
 use fracht_core::target::{Mismatch, TargetName, Triple};
-use fracht_core::toolchain::{self, CompilerId, Driver, StdFlag, Toolchain, Vendor};
+use fracht_core::toolchain::{
+    self, CompilerId, Driver, DriverNotFound, StdFlag, Toolchain, Vendor,
+};
 
 const CXX_NAMES: [&str; 3] = ["c++", "g++", "clang++"];
 const CC_NAMES: [&str; 3] = ["cc", "gcc", "clang"];
@@ -85,13 +87,15 @@ impl Env {
     ) -> Result<Option<Driver>, DetectError> {
         let Some(value) = value else { return Ok(None) };
         let text = value.to_string_lossy();
-        Driver::parse(&text, |name| self.find(OsStr::new(name))).map(Some).map_err(|word| {
-            if word == text {
-                DetectError::ChosenToolMissing { variable, value: text.into_owned() }
-            } else {
-                DetectError::ChosenDriverMissing { variable, value: text.into_owned(), word }
-            }
-        })
+        Driver::parse(&text, |name| self.find(OsStr::new(name))).map(Some).map_err(
+            |DriverNotFound { word }| {
+                if word == text {
+                    DetectError::ChosenToolMissing { variable, value: text.into_owned() }
+                } else {
+                    DetectError::ChosenDriverMissing { variable, value: text.into_owned(), word }
+                }
+            },
+        )
     }
 }
 
