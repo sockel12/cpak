@@ -19,6 +19,9 @@
 //! [`Toolchain::link_elf`], a linked program is an ELF file that needs the
 //! shared libraries named on the link line, as a real linker writes it, and
 //! cannot run; with `-shared` and `-Wl,-soname,<name>` it is a shared library.
+//! After [`Toolchain::link_macho`] it is a Mach-O file in the same way, and
+//! a compiler for an Apple target comes with an `install_name_tool` that
+//! changes such files and a `codesign` that only records its call.
 //!
 //! A line `// fakecc meet: <here> <there>` has the compilation create the
 //! file `here` and wait until `there` exists, so two compilations that wait
@@ -63,6 +66,10 @@ const LOG_FILE: &str = "invocations.jsonl";
 const EDITED_FILE: &str = "edit-while-compiling";
 /// Present while linked programs are ELF files with a dynamic section.
 const LINK_ELF_FILE: &str = "link-elf";
+/// Present while linked programs are Mach-O files with load commands.
+const LINK_MACHO_FILE: &str = "link-macho";
+const INSTALL_NAME_TOOL: &str = "install_name_tool";
+const CODESIGN: &str = "codesign";
 const ARCHIVER: &str = "ar";
 const STDERR: &str = "// fakecc stderr:";
 const MEET: &str = "// fakecc meet:";
@@ -185,6 +192,11 @@ impl Toolchain {
         for tool in [cxx, cc, identity.archiver_name()] {
             bins::install_fakecc(&dir.join(tool));
         }
+        if identity.target.contains("-apple-") {
+            for tool in [INSTALL_NAME_TOOL, CODESIGN] {
+                bins::install_fakecc(&dir.join(tool));
+            }
+        }
         let identity_json = serde_json::to_string(&identity).expect("serialize identity");
         fs::write(dir.join(IDENTITY_FILE), identity_json).expect("write identity file");
         Self { dir, identity }
@@ -263,6 +275,27 @@ impl Toolchain {
     /// `DT_SONAME`; with the run paths of `-Wl,-rpath,<dir>` as `DT_RUNPATH`.
     pub fn link_elf(&self) {
         fs::write(self.dir.join(LINK_ELF_FILE), "").expect("switch to ELF programs");
+    }
+
+    /// From now on a linked program is a Mach-O file for Apple silicon
+    /// that loads, besides the C++ library and `libSystem` of macOS, the
+    /// shared libraries of its link line by their install names: each
+    /// `-l<name>` that a `-L` directory has as `lib<name>.dylib`, and each
+    /// `.dylib` named by path; with the run paths of `-Wl,-rpath,<dir>`.
+    /// With `-shared` and `-Wl,-install_name,<name>` it is a library.
+    pub fn link_macho(&self) {
+        fs::write(self.dir.join(LINK_MACHO_FILE), "").expect("switch to Mach-O programs");
+    }
+
+    /// The calls of `install_name_tool`, by the file each changed.
+    pub fn name_changes(&self) -> Vec<Invocation> {
+        let calls = self.invocations().into_iter();
+        calls.filter(|call| call.program == INSTALL_NAME_TOOL).collect()
+    }
+
+    /// Takes `install_name_tool` away, as on a Mac without the command line tools.
+    pub fn remove_install_name_tool(&self) {
+        let _ = fs::remove_file(self.dir.join(INSTALL_NAME_TOOL));
     }
 
     pub fn stop_editing(&self) {
@@ -465,6 +498,12 @@ impl Identity {
         if program == self.archiver_name() {
             return archive(args);
         }
+        if program == INSTALL_NAME_TOOL {
+            return change_names(args);
+        }
+        if program == CODESIGN {
+            return Reply::default();
+        }
         if let Some(answer) = self.query(program, args) {
             return Reply::printing(answer);
         }
@@ -530,6 +569,11 @@ fn link(args: &[String], output: &Path) -> Reply {
         make_executable(output);
         return Reply::default();
     }
+    if myself.parent().is_some_and(|dir| dir.join(LINK_MACHO_FILE).is_file()) {
+        write_output(output, linked_macho(args));
+        make_executable(output);
+        return Reply::default();
+    }
     bins::link_fakecc(&myself, output);
     let objects = args.iter().filter(|arg| arg.ends_with(".o"));
     let texts = objects.filter_map(|object| fs::read_to_string(object).ok());
@@ -577,6 +621,60 @@ fn linked_elf(args: &[String]) -> Vec<u8> {
             crate::elf::shared_library(soname, &needed, run_path)
         }
         _ => crate::elf::program(&needed, run_path),
+    }
+}
+
+/// The Mach-O file a linker would write for `args`; see [`Toolchain::link_macho`].
+fn linked_macho(args: &[String]) -> Vec<u8> {
+    let dirs: Vec<&str> = args.iter().filter_map(|arg| arg.strip_prefix("-L")).collect();
+    let id = |path: &Path| {
+        let bytes = fs::read(path).ok()?;
+        let file = fracht_core::macho::read(&bytes).ok()?;
+        file.images.into_iter().next()?.id
+    };
+    let mut loads: Vec<String> = Vec::new();
+    let mut rpaths: Vec<String> = Vec::new();
+    for arg in args {
+        let found = if let Some(name) = arg.strip_prefix("-l") {
+            dirs.iter().find_map(|dir| id(&Path::new(dir).join(format!("lib{name}.dylib"))))
+        } else if let Some(dir) = arg.strip_prefix("-Wl,-rpath,") {
+            rpaths.push(dir.to_owned());
+            None
+        } else if !arg.starts_with('-') && arg.ends_with(".dylib") {
+            id(Path::new(arg))
+        } else {
+            None
+        };
+        if let Some(name) = found.filter(|name| !loads.contains(name)) {
+            loads.push(name);
+        }
+    }
+    loads.extend(["/usr/lib/libc++.1.dylib", "/usr/lib/libSystem.B.dylib"].map(str::to_owned));
+    let loads: Vec<&str> = loads.iter().map(String::as_str).collect();
+    let rpaths: Vec<&str> = rpaths.iter().map(String::as_str).collect();
+    let install_name = args.iter().find_map(|arg| arg.strip_prefix("-Wl,-install_name,"));
+    match install_name {
+        Some(id) if args.iter().any(|arg| arg == "-shared") => {
+            crate::macho::library(id, &loads, &rpaths)
+        }
+        _ => crate::macho::program(&loads, &rpaths),
+    }
+}
+
+/// Changes the Mach-O file that ends `args` as `install_name_tool` would.
+fn change_names(args: &[String]) -> Reply {
+    let Some((file, options)) = args.split_last() else {
+        return Reply::failing("error: install_name_tool: no input file specified\n".to_owned());
+    };
+    let changed = fs::read(file)
+        .map_err(|error| format!("can't open file: {file} ({error})"))
+        .and_then(|bytes| crate::macho::install_name_tool(&bytes, options));
+    match changed {
+        Ok(bytes) => {
+            write_output(Path::new(file), bytes);
+            Reply::default()
+        }
+        Err(message) => Reply::failing(format!("error: install_name_tool: {message} in: {file}\n")),
     }
 }
 

@@ -10,8 +10,8 @@ use std::process::Command;
 pub const REQUIRE_ENV: &str = "FRACHT_TEST_REQUIRE";
 
 /// What `FRACHT_TEST_REQUIRE` may name.
-pub const REQUIREMENTS: [&str; 8] =
-    ["clang-format", "cmake", "cross-compiler", "cxx", "env", "git", "linux", "sh"];
+pub const REQUIREMENTS: [&str; 9] =
+    ["clang-format", "cmake", "cross-compiler", "cxx", "env", "git", "linux", "macos", "sh"];
 
 const TOOL_DIRS: [&str; 3] = ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
 
@@ -53,6 +53,22 @@ pub fn linux() -> bool {
         skip("linux", "this is not Linux");
     }
     linux
+}
+
+/// Requirement `macos`: the system runs Mach-O programs with dyld, and has
+/// the Xcode command line tools that came with the compiler.
+pub fn macos() -> bool {
+    let macos = cfg!(target_os = "macos");
+    if !macos {
+        skip("macos", "this is not macOS");
+    }
+    macos
+}
+
+/// Whether `fracht bundle` bundles shared libraries for this system:
+/// Linux, requirement `linux`, or macOS.
+pub fn bundles_libraries() -> bool {
+    cfg!(target_os = "macos") || linux()
 }
 
 /// Requirement `env`; the kernel-smoke guest has none.
