@@ -75,10 +75,18 @@ fn parse(args: &[String], environment: impl Fn(&str) -> Option<String>) -> Resul
 
 pub fn run(args: &[String]) -> Result<()> {
     let options = parse(args, |name| std::env::var(name).ok())?;
+    let work = std::env::temp_dir().join(format!("fracht-conan-{}", std::process::id()));
+    if work.exists() {
+        fs::remove_dir_all(&work)?;
+    }
+    let homes = match &options.cache {
+        Some(cache) => std::path::absolute(cache)?,
+        None => work.join("homes"),
+    };
     let mut conans = Vec::new();
     for (major, path) in [(1, &options.conan1), (2, &options.conan2)] {
         if let Some(path) = path {
-            conans.push(Conan::find(major, path)?);
+            conans.push(Conan::find(major, path, &Homes::of(&homes, major))?);
         }
     }
     let fracht = match &options.fracht {
@@ -89,15 +97,7 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err("`c++` is not on PATH; the Conan scenario needs a C++ compiler".into());
     }
 
-    let work = std::env::temp_dir().join(format!("fracht-conan-{}", std::process::id()));
-    if work.exists() {
-        fs::remove_dir_all(&work)?;
-    }
     fs::create_dir_all(&work)?;
-    let homes = match &options.cache {
-        Some(cache) => std::path::absolute(cache)?,
-        None => work.join("homes"),
-    };
     for conan in &conans {
         println!("conan: Conan {} ({})", conan.version, conan.program.display());
         if let Err(error) = scenario(conan, &fracht, &work, &homes) {
@@ -117,7 +117,8 @@ struct Conan {
 }
 
 impl Conan {
-    fn find(major: u32, program: &Path) -> Result<Conan> {
+    /// Even `--version` makes Conan write its home, so it gets the one of the scenario.
+    fn find(major: u32, program: &Path, homes: &Homes) -> Result<Conan> {
         let program = std::path::absolute(program)?;
         if !program.is_file() {
             return Err(format!(
@@ -127,7 +128,7 @@ impl Conan {
             )
             .into());
         }
-        let said = scenario::stdout_of(Command::new(&program).arg("--version"))?;
+        let said = scenario::stdout_of(conan_command(&program, homes).arg("--version"))?;
         let version = parse_version(&said)
             .filter(|version| version.split('.').next() == Some(&major.to_string()))
             .ok_or_else(|| {
@@ -163,13 +164,19 @@ struct Homes {
     home: PathBuf,
 }
 
+impl Homes {
+    fn of(homes: &Path, major: u32) -> Homes {
+        Homes {
+            user: homes.join(format!("conan{major}/user")),
+            home: homes.join(format!("conan{major}/home")),
+        }
+    }
+}
+
 fn scenario(conan: &Conan, fracht: &Path, work: &Path, homes: &Path) -> Result<()> {
     let major = conan.major;
     let step = |what: &str| println!("conan {}: {what}", conan.version);
-    let homes = Homes {
-        user: homes.join(format!("conan{major}/user")),
-        home: homes.join(format!("conan{major}/home")),
-    };
+    let homes = Homes::of(homes, major);
     let dir = work.join(format!("conan{major}"));
 
     let profile = if major == 1 {
