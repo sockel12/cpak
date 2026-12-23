@@ -286,7 +286,7 @@ fracht runs the program that `CONAN` names, or else `conan` in `PATH`, and asks 
 
 | | Conan 1.x | Conan 2.x |
 |---|---|---|
-| Output option | `-if` | `-of` |
+| Output option | `-if`, and `-of` with the same directory from 1.45 | `-of` |
 | Generators added | `pkg_config`, `virtualenv`, `VirtualRunEnv`, `VirtualBuildEnv` | `PkgConfigDeps`, `VirtualRunEnv`, `VirtualBuildEnv` |
 | Run environment read | `environment.sh.env`, then `conanrun.sh` | `conanrun.sh` |
 | Build environment read | `conanbuild.sh` | `conanbuild.sh` |
@@ -355,7 +355,7 @@ error: conan install failed (exit status: 1); its messages are above
 
 Nothing is compiled, and the next command runs Conan again.
 
-A `conanfile.py` whose `layout()` moves the generated files below the output directory, such as `cmake_layout`, works: fracht takes the directory below `build/conan/` that holds `conanrun.sh`.
+A `conanfile.py` with `layout()`, such as `basic_layout` or `cmake_layout`, works: its folders are rooted in the output directory, and fracht takes the directory below `build/conan/` that holds `conanrun.sh`, wherever the layout puts it, also a `self.folders.generators` of the recipe. Conan 2 does that with `-of`. Conan 1 puts the generated files of such a recipe into the package's source tree unless it is given `-of` besides `-if`, which fracht does from Conan 1.45, the first version that knows `-of`; with an older Conan 1 a `layout()` is not supported: its `runenv_info` and `buildenv_info` do not arrive, and the programs of `tool_requires` are not found.
 
 ### When Conan runs again
 
@@ -777,7 +777,7 @@ If `source-dir` has no `CMakeLists.txt`, the build stops before running CMake an
 
 ### [build.test]
 
-Settings for compiling the package's own test sources: every file of the default test program and of each [`[[test]]`](#bin-and-test). They do not reach the library, the programs or any other package.
+Settings for compiling the package's own test sources: every file of the default test program and of each [`[[test]]`](#bin-and-test). They do not reach the library, the programs or any other package. Besides these, the test sources get `FRACHT_BIN_<NAME>`, the path of each program of the package; see [Testing a program of the package]({{< relref "guide/testing.md#testing-a-program-of-the-package" >}}).
 
 ```toml
 [build.test]

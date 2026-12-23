@@ -346,6 +346,7 @@ dependencies = [
  "include_dir",
  "serde_json",
  "tar",
+ "thiserror",
 ]
 
 [[package]]
