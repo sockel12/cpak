@@ -45,7 +45,7 @@ $ fracht fmt                # format with clang-format; --check changes nothing
 $ fracht tidy               # check with clang-tidy
 ```
 
-Programs go to `build/dev/bin/<name>`, the test program to `build/dev/bin/<name>-tests`, and with `--release` to `build/release/`. A warning is shown again on every build, under a `Fresh` line, until it is fixed. The flags that matter:
+Programs go to `build/dev/bin/<name>`, the test program to `build/dev/bin/<name>-tests`, and with `--release` to `build/release/`. A test that runs one of the package's programs takes its path from the macro `FRACHT_BIN_<NAME>` (`FRACHT_BIN_MY_TOOL` for `my-tool`), a string literal that `fracht test` defines for the test sources; do not write `build/dev/bin/...` into a test. A warning is shown again on every build, under a `Fresh` line, until it is fixed. The flags that matter:
 
 | Flag | Effect |
 |---|---|

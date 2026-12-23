@@ -913,12 +913,13 @@ fn profile_settings_and_test_settings_have_their_place_on_every_command_line() {
         );
         let tail = from(test, "-DCHECKED");
         assert!(
-                tail.starts_with(
-                    "-DCHECKED -DLOW -DAPP_API -DOWN -DDATA=\"/work/app/tests/data\" -fsanitize=address \
+            tail.starts_with(
+                "-DCHECKED -DLOW -DAPP_API -DOWN -DDATA=\"/work/app/tests/data\" \
+                     -DFRACHT_BIN_APP=\"/work/app/build/dev/bin/app\" -fsanitize=address \
                      -flow -include low.h -fapp -include app.h -fown -ftest -MD"
-                ),
-                "{tail}"
-            );
+            ),
+            "{tail}"
+        );
     }
     let dependency = args("low src/low.cpp");
     assert!(dependency.contains(" -w -iquote /work/low/include -iquote /work/low/src -DCHECKED -DLOW -fsanitize=address -flow"), "{dependency}");
@@ -1603,4 +1604,71 @@ fn the_planner_leaves_every_argument_and_file_name_to_the_compiler_family() {
         let legacy = plan.actions.iter().find(|a| a.subject == "app src/legacy.c").unwrap();
         assert_eq!(legacy.command.args[..2], ["compile:C", "standard:gnu99"].map(str::to_owned));
     }
+}
+
+fn app_with_programs(programs: Vec<Program>) -> Vec<Unit> {
+    let app = Unit {
+        main: Some("src/main.cpp".to_owned()),
+        programs,
+        test_sources: vec!["tests/app_test.cpp".to_owned()],
+        ..native("app")
+    };
+    vec![app]
+}
+
+fn compile_of<'a>(plan: &'a BuildPlan, source: &str) -> &'a Action {
+    let found = plan.actions.iter().find(|action| action.subject.ends_with(source));
+    found.unwrap()
+}
+
+#[test]
+fn test_sources_are_compiled_with_the_path_of_every_program_of_the_package() {
+    let units = app_with_programs(vec![program("my-tool", &["src/bin/my-tool.cpp"])]);
+    let plan = planned(&units, true);
+
+    let test = joined(compile_of(&plan, "tests/app_test.cpp"));
+    assert!(test.contains(" -DFRACHT_BIN_APP=\"/work/app/build/dev/bin/app\" "), "{test}");
+    assert!(test.contains(" -DFRACHT_BIN_MY_TOOL=\"/work/app/build/dev/bin/my-tool\" "), "{test}");
+    for source in ["src/app.cpp", "src/main.cpp", "src/bin/my-tool.cpp"] {
+        assert!(!joined(compile_of(&plan, source)).contains("FRACHT_BIN_"), "{source}");
+    }
+    let link = plan.actions.iter().find(|a| a.step == Step::Link && a.subject == "my-tool");
+    assert!(link.is_some_and(|link| link.output == plan.programs[1].path));
+}
+
+#[test]
+fn the_path_of_a_program_in_the_macro_is_the_one_of_the_profile() {
+    let units = app_with_programs(Vec::new());
+    let toolchain = toolchain();
+    let release = profile(ProfileKind::Release);
+    let plan = plan(&PlanInput {
+        units: &units,
+        root: 0,
+        test_root: 0,
+        toolchain: &toolchain,
+        cxx_std: Some(CxxStd::Cxx17),
+        cmake: Path::new("/tc/cmake"),
+        profile: &release,
+        out_dir: Path::new("/work/app/build/x86_64-unknown-linux-musl/release"),
+        with_tests: true,
+    });
+    let test = joined(compile_of(&plan, "tests/app_test.cpp"));
+    let wanted = "-DFRACHT_BIN_APP=\"/work/app/build/x86_64-unknown-linux-musl/release/bin/app\"";
+    assert!(test.contains(wanted), "{test}");
+    assert_eq!(plan.programs[0].path, Path::new(&wanted[18..wanted.len() - 1]));
+}
+
+#[test]
+fn a_package_without_programs_gets_no_macros_and_the_dependencies_none_at_all() {
+    let without = Unit { main: None, ..app_with_programs(Vec::new()).remove(0) };
+    let gtest = Unit { test_sources: vec!["tests/t.cpp".to_owned()], ..native("low") };
+    let app = Unit { dependencies: vec![1], ..without };
+    let plan = planned(&[app, gtest], true);
+    assert!(plan.actions.iter().all(|action| !joined(action).contains("FRACHT_BIN_")));
+
+    let with_main = app_with_programs(Vec::new()).remove(0);
+    let low = Unit { main: Some("src/main.cpp".to_owned()), ..native("low") };
+    let plan = planned(&[Unit { dependencies: vec![1], ..with_main }, low], true);
+    let uses = |source: &str| joined(compile_of(&plan, source)).contains("FRACHT_BIN_LOW");
+    assert!(!uses("tests/app_test.cpp") && !uses("low.cpp"));
 }
