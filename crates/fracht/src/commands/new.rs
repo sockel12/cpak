@@ -5,7 +5,7 @@ use fracht_core::c_std::{CStd, CYear};
 use fracht_core::cxx_std::CxxStd;
 use fracht_core::license::{self, License};
 use fracht_core::manifest::Manifest;
-use fracht_core::template::TemplateFile;
+use fracht_core::template::{ExistingCode, TemplateFile};
 use fracht_core::workspace::{self as workspace_core, Membership};
 use fracht_core::workspace_edit;
 use fracht_core::{brand, layout, manifest_edit, template};
@@ -120,8 +120,8 @@ fn create(context: &Context, path: &Path, options: &Options, mode: Mode) -> crat
         .or(existing.as_ref().and_then(|manifest| manifest.package.cxx_std).map(|std| std.level));
     let cxx_std = known_std.unwrap_or_else(|| default_standard(context));
     let code = match mode {
-        Mode::Create => Code::default(),
-        Mode::AddMissing => Code::find(&dir)?,
+        Mode::Create => ExistingCode::default(),
+        Mode::AddMissing => existing_code(&dir)?,
     };
     let lib = if code.in_src { code.main.is_none() } else { options.lib };
     let home = Home::from_env().ok();
@@ -336,57 +336,10 @@ pub(super) fn extend_gitignore(dir: &Path, wanted: &[u8]) -> crate::Result<Optio
     Ok(Some(missing.join(", ")))
 }
 
-/// The C and C++ files a directory has before `init`. The template's code
-/// is not added next to them: a second `main`, or the template's sample
-/// library compiled into the user's, is not what anyone wants.
-#[derive(Default)]
-struct Code {
-    in_src: bool,
-    in_tests: bool,
-    /// Relative to `src/`.
-    main: Option<String>,
-    /// Whether any of it is C.
-    has_c: bool,
-}
-
-impl Code {
-    fn find(dir: &Path) -> crate::Result<Self> {
-        let code_below = |sub: &str| -> crate::Result<Vec<String>> {
-            let files = fsx::files_below(&dir.join(sub))?;
-            Ok(files.into_iter().filter(|file| layout::is_code(file)).collect())
-        };
-        let src = code_below(layout::SOURCE_DIR)?;
-        let main = src.iter().find(|file| layout::is_main_source(file)).cloned();
-        let tests = code_below(layout::TEST_DIR)?;
-        let has_c = src.iter().chain(&tests).any(|file| layout::is_c_source(file));
-        Ok(Self { in_src: !src.is_empty(), in_tests: !tests.is_empty(), main, has_c })
-    }
-
-    fn keeps_out(&self, path: &str) -> bool {
-        let top = path.split('/').next().unwrap_or_default();
-        let sample = [layout::SOURCE_DIR, layout::INCLUDE_DIR, layout::TEST_DIR];
-        // The template's tests test the template's sources, so they stay out with them.
-        (self.in_src && sample.contains(&top)) || (self.in_tests && top == layout::TEST_DIR)
-    }
-
-    fn explain(&self, left_out: &[&str]) -> String {
-        if !self.in_src {
-            return format!(
-                "tests/ already has sources, so the template's tests were left out: {}",
-                left_out.join(", ")
-            );
-        }
-        let kind = match &self.main {
-            Some(main) => format!("src/{main} makes the package an application"),
-            None => "without src/main.cpp the package is a library; \
-                     a program's source goes in src/main.cpp or src/bin/<name>.cpp"
-                .to_owned(),
-        };
-        format!(
-            "src/ already has sources, so the template's sources, headers and tests were left out: {}\n  {kind}",
-            left_out.join(", ")
-        )
-    }
+fn existing_code(dir: &Path) -> crate::Result<ExistingCode> {
+    let src = fsx::files_below(&dir.join(layout::SOURCE_DIR))?;
+    let tests = fsx::files_below(&dir.join(layout::TEST_DIR))?;
+    Ok(ExistingCode::of(&src, &tests))
 }
 
 /// A package without a repository is still a package: failing to create one only warns.

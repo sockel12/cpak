@@ -168,6 +168,58 @@ pub fn check_name(name: &PackageName, files: &[TemplateFile]) -> Result<(), Name
     }
 }
 
+/// The C and C++ files a directory has before `init`. The template's code
+/// is not added next to them: a second `main`, or the template's sample
+/// library compiled into the user's, is not what anyone wants.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ExistingCode {
+    pub in_src: bool,
+    pub in_tests: bool,
+    /// Relative to `src/`.
+    pub main: Option<String>,
+    /// Whether any of it is C.
+    pub has_c: bool,
+}
+
+impl ExistingCode {
+    /// From the files below `src/` and `tests/`, relative to them.
+    pub fn of(src: &[String], tests: &[String]) -> Self {
+        let src: Vec<&String> = src.iter().filter(|file| layout::is_code(file)).collect();
+        let tests: Vec<&String> = tests.iter().filter(|file| layout::is_code(file)).collect();
+        let main = src.iter().find(|file| layout::is_main_source(file)).map(|file| (*file).clone());
+        let has_c = src.iter().chain(&tests).any(|file| layout::is_c_source(file));
+        Self { in_src: !src.is_empty(), in_tests: !tests.is_empty(), main, has_c }
+    }
+
+    /// Whether the template's file at `path` stays out.
+    pub fn keeps_out(&self, path: &str) -> bool {
+        let top = path.split('/').next().unwrap_or_default();
+        let sample = [layout::SOURCE_DIR, layout::INCLUDE_DIR, layout::TEST_DIR];
+        // The template's tests test the template's sources, so they stay out with them.
+        (self.in_src && sample.contains(&top)) || (self.in_tests && top == layout::TEST_DIR)
+    }
+
+    /// Why the template's files `left_out` were.
+    pub fn explain(&self, left_out: &[&str]) -> String {
+        if !self.in_src {
+            return format!(
+                "tests/ already has sources, so the template's tests were left out: {}",
+                left_out.join(", ")
+            );
+        }
+        let kind = match &self.main {
+            Some(main) => format!("src/{main} makes the package an application"),
+            None => "without src/main.cpp the package is a library; \
+                     a program's source goes in src/main.cpp or src/bin/<name>.cpp"
+                .to_owned(),
+        };
+        format!(
+            "src/ already has sources, so the template's sources, headers and tests were left out: {}\n  {kind}",
+            left_out.join(", ")
+        )
+    }
+}
+
 pub fn render(
     files: &[TemplateFile],
     values: &Values,
@@ -228,6 +280,33 @@ fn unknown_placeholder(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_code_keeps_out_what_it_would_clash_with() {
+        let files =
+            |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let none = ExistingCode::of(&files(&["README.md"]), &[]);
+        assert_eq!(none, ExistingCode::default());
+        assert!(!none.keeps_out("src/main.cpp"));
+
+        let app = ExistingCode::of(&files(&["main.cpp", "notes.txt"]), &[]);
+        assert_eq!(app.main.as_deref(), Some("main.cpp"));
+        assert!(app.keeps_out("src/lib.cpp") && app.keeps_out("include/a.hpp"));
+        assert!(app.keeps_out("tests/a.cpp") && !app.keeps_out("Fracht.toml"));
+        assert_eq!(
+            app.explain(&["src/main.cpp"]),
+            "src/ already has sources, so the template's sources, headers and tests were left \
+             out: src/main.cpp\n  src/main.cpp makes the package an application"
+        );
+
+        let tests_only = ExistingCode::of(&[], &files(&["a.c"]));
+        assert!(tests_only.has_c && !tests_only.in_src);
+        assert!(tests_only.keeps_out("tests/a.cpp") && !tests_only.keeps_out("src/main.cpp"));
+        assert_eq!(
+            tests_only.explain(&["tests/a.cpp"]),
+            "tests/ already has sources, so the template's tests were left out: tests/a.cpp"
+        );
+    }
 
     #[test]
     fn keywords_main_and_std_are_unusable_names_for_new_code() {
