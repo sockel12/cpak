@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     CodeGeneration, Compile, CompileCommand, CompilerFamily, HeaderReport, IncludeDir, Invocation,
-    Language, Link, LinkKind, RunPaths, Standard, SystemLibraries, Warnings,
+    Language, Link, LinkKind, RunPaths, Standard, SystemLibraries, Warnings, c_string_literal,
 };
 use crate::libraries::{self, Soversion};
 use crate::manifest::{LinkMode, OptLevel};
@@ -104,6 +104,9 @@ impl CompilerFamily for Gnu {
         }
         args.extend(compile.system_flags.iter().cloned());
         args.extend(self.defines(compile.defines));
+        args.extend(compile.path_defines.iter().map(|define| {
+            format!("-D{}={}", define.name, c_string_literal(&define.path.to_string_lossy()))
+        }));
         if compile.threads {
             args.push("-pthread".to_owned());
         }
@@ -240,6 +243,7 @@ mod tests {
 
     use super::*;
     use crate::c_std::{CStd, CYear};
+    use crate::compiler::PathDefine;
     use crate::cxx_std::{CxxStandard, CxxStd};
     use crate::manifest::Lists;
     use crate::pkg_config::LinkItem;
@@ -324,6 +328,34 @@ mod tests {
     }
 
     #[test]
+    fn a_path_define_is_one_argument_with_a_c_string_literal() {
+        let path = Path::new("/a b/\"q\\/app?");
+        let compiled = Gnu.compile(
+            &linux(),
+            &Compile {
+                language: Language::Cxx,
+                standard: None,
+                code: DEV,
+                position_independent: false,
+                warnings: Warnings::Shown,
+                include_dirs: &[],
+                system_flags: &[],
+                defines: &["A=1"],
+                path_defines: &[PathDefine { name: "FRACHT_BIN_APP", path }],
+                threads: false,
+                flags: &[],
+                source: Path::new("t.cpp"),
+                object: Path::new("t.o"),
+            },
+        );
+        let args = &compiled.invocation.args;
+        let wanted = r#"-DFRACHT_BIN_APP="/a b/\"q\\/app\?""#;
+        let at = args.iter().position(|arg| arg == wanted);
+        assert!(at > args.iter().position(|arg| arg == "-DA=1"), "{args:?}");
+        assert!(at.is_some(), "{args:?}");
+    }
+
+    #[test]
     fn a_compile_has_its_standard_code_warnings_headers_flags_and_depfile_in_that_order() {
         let std = StdFlag { flag: "-std=c++17".to_owned(), complete: true };
         let (own, quoted, system) =
@@ -343,6 +375,7 @@ mod tests {
                 ],
                 system_flags: &["-DZ_DLL".to_owned()],
                 defines: &["A=1"],
+                path_defines: &[],
                 threads: true,
                 flags: &["-fno-rtti"],
                 source: Path::new("/p/src/a.cpp"),
@@ -372,6 +405,7 @@ mod tests {
                 include_dirs: &[],
                 system_flags: &[],
                 defines: &[],
+                path_defines: &[],
                 threads: false,
                 flags: &[],
                 source: Path::new("z.c"),

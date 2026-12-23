@@ -5,7 +5,7 @@ use super::{
     Action, CMAKE_PREFIX_DIR, CommandSpec, OBJ_DIR, Planner, Role, Step, is_gnu, link_order,
     uses_threads,
 };
-use crate::compiler::{CodeGeneration, Compile, IncludeDir, Language, Warnings};
+use crate::compiler::{CodeGeneration, Compile, IncludeDir, Language, PathDefine, Warnings};
 use crate::layout;
 
 impl Planner<'_> {
@@ -19,6 +19,19 @@ impl Planner<'_> {
             }
             None => unit.include_dirs.clone(),
         }
+    }
+
+    /// The macro and the path of each program of the package, which its test
+    /// sources are compiled with.
+    fn program_paths(&self) -> Vec<(String, PathBuf)> {
+        let root = &self.input.units[self.input.root];
+        layout::programs(root.label(), root.main.as_ref(), &root.programs)
+            .iter()
+            .map(|program| {
+                let path = layout::executable_path(self.input.out_dir, &program.file);
+                (layout::bin_macro(program.name), path)
+            })
+            .collect()
     }
 
     pub(super) fn compile(&mut self, index: usize, source: &str, role: Role) -> usize {
@@ -89,6 +102,10 @@ impl Planner<'_> {
         let defines: Vec<&str> = list(List::Defines).map(String::as_str).collect();
         let flags: Vec<&str> = list(List::Flags).map(String::as_str).collect();
 
+        let programs = if is_test { self.program_paths() } else { Vec::new() };
+        let path_defines: Vec<PathDefine<'_>> =
+            programs.iter().map(|(name, path)| PathDefine { name, path }).collect();
+
         let compiled = self.family.compile(
             toolchain,
             &Compile {
@@ -100,6 +117,7 @@ impl Planner<'_> {
                 include_dirs: &include_dirs,
                 system_flags: &system.compile,
                 defines: &defines,
+                path_defines: &path_defines,
                 threads: closure.iter().any(|&unit| uses_threads(&input.units[unit])),
                 flags: &flags,
                 source: &source_path,

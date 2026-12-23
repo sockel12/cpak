@@ -777,7 +777,7 @@ If `source-dir` has no `CMakeLists.txt`, the build stops before running CMake an
 
 ### [build.test]
 
-Settings for compiling the package's own test sources: every file of the default test program and of each [`[[test]]`](#bin-and-test). They do not reach the library, the programs or any other package.
+Settings for compiling the package's own test sources: every file of the default test program and of each [`[[test]]`](#bin-and-test). They do not reach the library, the programs or any other package. Besides these, the test sources get `FRACHT_BIN_<NAME>`, the path of each program of the package; see [Testing a program of the package]({{< relref "guide/testing.md#testing-a-program-of-the-package" >}}).
 
 ```toml
 [build.test]

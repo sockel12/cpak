@@ -141,12 +141,46 @@ pub struct Compile<'a> {
     /// The compile flags of the system dependencies, as their `.pc` files give them.
     pub system_flags: &'a [String],
     pub defines: &'a [&'a str],
+    /// Macros that stand for a C string literal holding a path, by name.
+    pub path_defines: &'a [PathDefine<'a>],
     /// Whether the code uses threads, as `pthread` among the system libraries says.
     pub threads: bool,
     /// The flags of the manifests, passed on as they are written.
     pub flags: &'a [&'a str],
     pub source: &'a Path,
     pub object: &'a Path,
+}
+
+/// A macro defined as a string literal that holds `path`, however the
+/// family has to write it for the path to arrive intact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathDefine<'a> {
+    pub name: &'a str,
+    pub path: &'a Path,
+}
+
+/// `value` as a C string literal, with the characters that would end it or
+/// be read differently escaped.
+pub fn c_string_literal(value: &str) -> String {
+    let mut literal = String::with_capacity(value.len() + 2);
+    literal.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' | '"' | '?' => {
+                literal.push('\\');
+                literal.push(c);
+            }
+            c if c.is_control() => {
+                let mut buffer = [0; 4];
+                for byte in c.encode_utf8(&mut buffer).bytes() {
+                    literal.push_str(&format!("\\{byte:03o}"));
+                }
+            }
+            c => literal.push(c),
+        }
+    }
+    literal.push('"');
+    literal
 }
 
 pub struct CompileCommand {
@@ -206,4 +240,18 @@ pub enum RunPaths<'a> {
     /// finds what the libraries need; `libraries` are named on the link
     /// line so that each is loaded as the program's own.
     Bundle { link_dirs: &'a [PathBuf], libraries: &'a [PathBuf] },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::c_string_literal;
+
+    #[test]
+    fn a_c_string_literal_escapes_what_would_end_or_change_it() {
+        assert_eq!(c_string_literal("/a b/app"), r#""/a b/app""#);
+        assert_eq!(c_string_literal(r#"a"b\c"#), r#""a\"b\\c""#);
+        assert_eq!(c_string_literal("a??/b"), r#""a\?\?/b""#);
+        assert_eq!(c_string_literal("a\nb\tc"), r#""a\012b\011c""#);
+        assert_eq!(c_string_literal("ä"), "\"ä\"");
+    }
 }
