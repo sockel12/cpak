@@ -264,7 +264,7 @@ fn add(total: u64, bytes: u64, limit: Limit) -> Result<u64, ArchiveError> {
 /// differ only by case, of which one would replace the other where case
 /// does not count. Unicode normalization, which macOS also ignores, is not
 /// compared.
-fn check_names(entries: &[Entry]) -> Result<(), ArchiveError> {
+pub fn check_names(entries: &[Entry]) -> Result<(), ArchiveError> {
     let mut seen: HashMap<String, &str> = HashMap::new();
     let mut files = HashSet::new();
     for entry in entries {
