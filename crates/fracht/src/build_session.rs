@@ -1512,14 +1512,6 @@ pub fn waiting(context: &Context) {
     context.shell.status("Blocking", "waiting for another build of this directory");
 }
 
-pub fn missing_target(package: &Package, what: &str, file: &str) -> String {
-    format!(
-        "package `{}` has no {what}\n  add {file} to get one; {} needs no change",
-        package.manifest.package.name,
-        brand::MANIFEST_FILE
-    )
-}
-
 /// `[run.env]` of the packages of `graph` that the programs, or with `tests`
 /// the test programs, are built from, merged.
 pub fn declared_run_env(

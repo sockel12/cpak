@@ -38,6 +38,7 @@ pub mod pkg_config;
 pub mod placeholder;
 pub mod placement;
 pub mod plan;
+pub mod programs;
 pub mod resolve;
 pub mod run_env;
 pub mod script_env;

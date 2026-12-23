@@ -7,6 +7,7 @@ use fracht_core::bundle::{self, BUNDLE_DIR};
 use fracht_core::elf::{Start, Walk};
 use fracht_core::macho::{self, Change, Cpu, Placed};
 use fracht_core::pkg_config::Defaults;
+use fracht_core::programs;
 use fracht_core::run_env::{self, Origin};
 use fracht_core::target::Os;
 use fracht_ops::bundle::{
@@ -16,7 +17,7 @@ use fracht_ops::bundle::{
 use fracht_ops::detect::{self, Env};
 
 use crate::Context;
-use crate::build_session::{self, BuildOptions, Builds};
+use crate::build_session::{BuildOptions, Builds};
 
 #[derive(clap::Args)]
 pub struct BundleArgs {
@@ -69,10 +70,8 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     let build = builds.one("bundle")?;
     let plan = build.plan(false);
     if plan.programs.is_empty() {
-        let missing = "src/main.cpp or src/bin/<name>.cpp";
-        return Err(
-            build_session::missing_target(build.root(), "program to bundle", missing).into()
-        );
+        let package = &build.root().manifest.package.name;
+        return Err(Box::new(programs::no_program(package, "program to bundle")));
     }
     let _lock = builds.lock(context)?;
     builds.write_compile_commands()?;

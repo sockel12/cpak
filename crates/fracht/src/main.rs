@@ -1,5 +1,6 @@
 mod build_session;
 mod commands;
+mod error;
 mod libraries;
 mod shell;
 mod templates;
@@ -12,10 +13,9 @@ use clap::{Parser, Subcommand};
 use fracht_core::brand;
 
 use crate::commands::{build, cache, deps, doctor, fmt, lsp, new, publish, self_test, tidy};
+use crate::error::CliError;
+pub use crate::error::{Error, Result};
 use crate::shell::{MessageFormat, Shell};
-
-pub type Error = Box<dyn std::error::Error>;
-pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Parser)]
 #[command(
@@ -141,8 +141,7 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
     if let Some(directory) = directory {
         enter(&directory)?;
     }
-    let cwd = std::env::current_dir()
-        .map_err(|error| format!("cannot find the current directory: {error}"))?;
+    let cwd = std::env::current_dir().map_err(CliError::NoCurrentDir)?;
     let context = Context { cwd, shell, top: OnceLock::new() };
     match command {
         Command::New(args) => new::new(&context, &args)?,
@@ -182,8 +181,9 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
 fn enter(directory: &Path) -> Result<()> {
     if !directory.is_dir() {
         let what = if directory.exists() { "is not a directory" } else { "does not exist" };
-        return Err(format!("`-C {}` {what}", directory.display()).into());
+        return Err(Box::new(CliError::NoDirectory { dir: directory.to_owned(), what }));
     }
-    std::env::set_current_dir(directory)
-        .map_err(|error| format!("cannot change to `-C {}`: {error}", directory.display()).into())
+    std::env::set_current_dir(directory).map_err(|source| {
+        Box::new(CliError::CannotEnter { dir: directory.to_owned(), source }).into()
+    })
 }
