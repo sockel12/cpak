@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
+use fracht_core::build_libraries::{self, Libraries};
 use fracht_core::c_std::CStd;
 use fracht_core::combine::{self, Combined, Part};
 use fracht_core::cxx_std::{CxxStandard, CxxStd};
@@ -39,7 +40,6 @@ use fracht_ops::workspace::{self as workspaces, Found, Workspace, WorkspaceError
 use fracht_ops::{fsx, pkg_config};
 
 use crate::Context;
-use crate::libraries::Libraries;
 use crate::shell::{self, Shell};
 
 #[derive(clap::Args)]
@@ -854,7 +854,7 @@ impl Placing<'_> {
         let target = toolchain.target.target();
         let compiler = CompilerKind::from(toolchain.id.vendor);
         let test_dir = out_dir.join(layout::TEST_VARIANT_DIR);
-        let libraries = Libraries::new(graph, self.scope);
+        let libraries = crate::libraries::of(graph, self.scope);
         let pic = libraries.position_independent().then_some("position-independent");
         let units = graph.units(&target, compiler, &test_dir, |node, fixed_inputs| {
             let package = &node.package.manifest.package;
@@ -954,7 +954,7 @@ fn home_key(graph: &Graph, placing: &Placing<'_>, toolchains: &mut Toolchains<'_
     let level = graph.root().manifest.package.cxx_std.map(|std| std.level);
     let (toolchain, _) = toolchains.for_level(level).ok()?;
     let mut laid = placing.lay_out(graph, &toolchain, false).ok()?;
-    laid.libraries.mark(graph, &mut laid.units.units);
+    laid.libraries.mark(&mut laid.units.units);
     placing.place_members(graph, &mut laid, false).into_iter().next()
 }
 
@@ -1024,7 +1024,10 @@ impl BuildSession {
         let triple = toolchain.target.as_str().to_owned();
         let kind = (&profile, profile_kind);
         let units = &mut laid.units.units;
-        laid.libraries.apply(context, &graph, units, test_root, kind, (&triple, target.os))?;
+        for name in laid.libraries.mark(units) {
+            context.shell.warn(build_libraries::headers_only_warning(&name));
+        }
+        laid.libraries.check(units, test_root, kind, (&triple, target.os))?;
         let link_static = profile.link == LinkMode::Static;
         let mut finder = pkg_config::finder(&target, generated);
         pkg_config::resolve_units(&mut finder, units, link_static)?;

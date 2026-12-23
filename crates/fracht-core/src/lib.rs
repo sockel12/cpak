@@ -1,6 +1,7 @@
 pub mod activate;
 pub mod archive;
 pub mod brand;
+pub mod build_libraries;
 pub mod bundle;
 pub mod c_std;
 pub mod checksum;

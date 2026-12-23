@@ -17,7 +17,6 @@ use fracht_ops::workspace::{self, Found, Workspace};
 use fracht_ops::{conan, graph, pkg_config, run_env, script_env};
 
 use crate::build_session::{self, FeatureOptions, PackageSelection, Scope};
-use crate::libraries::Libraries;
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -178,7 +177,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
 
 /// How the dependencies with code of their own are built, by name.
 fn dependency_libraries(graph: &Graph, scope: &Scope) -> BTreeMap<String, Decision> {
-    let libraries = Libraries::new(graph, scope);
+    let libraries = crate::libraries::of(graph, scope);
     let with_code = graph.nodes.iter().skip(1).map(|node| &node.package);
     with_code
         .filter(|package| package.may_have_code())

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use fracht_core::brand;
+use fracht_core::build_libraries::Libraries;
 use fracht_core::feature::{self, FeatureEntry, FeatureName, FeatureSet, Selection};
 use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{
@@ -16,7 +17,6 @@ use fracht_ops::package::{Package, UPSTREAM_DIR, VENDOR_DIR};
 use fracht_ops::vendor;
 
 use crate::build_session::{self, FeatureOptions, NetworkOptions, PackageSelection, Scope};
-use crate::libraries::Libraries;
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -110,7 +110,7 @@ pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
     let (graphs, _) =
         build_session::load_graphs(context, &scope, &args.network, &locking, Some(&args.features))?;
     let trees: Vec<String> =
-        graphs.iter().map(|graph| render(graph, &Libraries::new(graph, &scope))).collect();
+        graphs.iter().map(|graph| render(graph, &crate::libraries::of(graph, &scope))).collect();
     let _ = shell::stdout(&trees.join("\n"));
     Ok(())
 }
