@@ -40,6 +40,9 @@ pub struct Compiler {
     pub c_id: Option<CompilerId>,
     /// The C standards the C compiler accepts, oldest first.
     pub c_standards: Vec<CStandard>,
+    /// For a target that needs them, the tools that `fracht bundle` changes
+    /// libraries with, and where they are.
+    pub bundle_tools: Vec<(&'static str, Option<PathBuf>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -408,7 +411,7 @@ fn compiler_rows(compiler: &Compiler) -> Vec<Vec<String>> {
     let standards = if standards.is_empty() { "none".to_owned() } else { standards.join(", ") };
     let toolchain = &compiler.toolchain;
     // The compilers as they are run, arguments included.
-    vec![
+    let mut rows = vec![
         row(["c++", &toolchain.cxx.to_string()]),
         row(["identity", &toolchain.id.to_string()]),
         row(["target", toolchain.target.as_str()]),
@@ -416,7 +419,17 @@ fn compiler_rows(compiler: &Compiler) -> Vec<Vec<String>> {
         row(["standards", &format!("{standards}\n{}", c_standards(compiler))]),
         row(["cc", &toolchain.cc.to_string()]),
         row(["ar", &toolchain.ar.display().to_string()]),
-    ]
+    ];
+    for (name, path) in &compiler.bundle_tools {
+        let shown = match path {
+            Some(path) => path.display().to_string(),
+            None => "not found; `fracht bundle` needs it, from the Xcode command line tools \
+                     (xcode-select --install)"
+                .to_owned(),
+        };
+        rows.push(row([name, &shown]));
+    }
+    rows
 }
 
 fn c_standards(compiler: &Compiler) -> String {
@@ -588,6 +601,7 @@ mod tests {
                 CStandard { year: CYear::C90, complete: true },
                 CStandard { year: CYear::C99, complete: true },
             ],
+            bundle_tools: Vec::new(),
         }
     }
 
@@ -688,6 +702,27 @@ Tools
 ";
         assert_eq!(render(&report()), expected);
         assert!(report().problems().is_empty());
+    }
+
+    #[test]
+    fn the_tools_that_bundle_for_macos_are_shown_found_or_not() {
+        let mut report = report();
+        if let Ok(compiler) = report.compiler.as_mut() {
+            compiler.bundle_tools = vec![
+                ("install_name_tool", Some("/usr/bin/install_name_tool".into())),
+                ("codesign", None),
+            ];
+        }
+        let text = render(&report);
+        assert!(
+            text.contains(
+                "  ar                 /usr/bin/ar\n  install_name_tool  /usr/bin/install_name_tool\n  \
+                 codesign           not found; `fracht bundle` needs it, from the Xcode command \
+                 line tools (xcode-select --install)\n"
+            ),
+            "{text}"
+        );
+        assert!(report.problems().is_empty(), "only bundling needs them");
     }
 
     #[test]
