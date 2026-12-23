@@ -117,6 +117,8 @@ impl ConanEnvironments {
 pub struct Builds {
     pub scope: Scope,
     pub sessions: Vec<BuildSession>,
+    /// When the installs that came before the build began, which `Finished` counts.
+    install_began: Option<Instant>,
 }
 
 impl Builds {
@@ -176,7 +178,7 @@ impl Builds {
                 )
             })
             .collect::<crate::Result<_>>()?;
-        Ok(Self { scope, sessions })
+        Ok(Self { scope, sessions, install_began: None })
     }
 
     /// Has the CMake packages whose `[exports]` name `pkg-config` modules installed,
@@ -193,6 +195,7 @@ impl Builds {
         let mut lock = None;
         for index in 0..self.sessions.len() {
             if install && lock.is_none() && pending(&self.sessions[index]) {
+                self.install_began.get_or_insert_with(Instant::now);
                 lock = Some(self.lock(context)?);
             }
             self.sessions[index].resolve_exports(context, with_tests, install)?;
@@ -244,7 +247,7 @@ impl Builds {
 
     /// Builds `plans`, one for each session, under one lock, as one graph.
     pub fn build(&self, context: &Context, plans: &[BuildPlan]) -> crate::Result<()> {
-        let started = Instant::now();
+        let started = self.install_began.unwrap_or_else(Instant::now);
         let _lock = self.lock(context)?;
         self.write_compile_commands()?;
         let builds: Vec<(&BuildSession, &BuildPlan)> = self.sessions.iter().zip(plans).collect();
