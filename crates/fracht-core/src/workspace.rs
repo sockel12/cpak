@@ -13,7 +13,7 @@ use crate::c_std::CStd;
 use crate::conan::ConanTable;
 use crate::cxx_std::CxxStandard;
 use crate::libraries::LibrariesTable;
-use crate::manifest::{Dependency, Manifest, Profiles};
+use crate::manifest::{Dependency, Manifest, Override, Patch, Profiles, Replacements};
 use crate::name::PackageName;
 use crate::path::RelativePath;
 use crate::pattern;
@@ -431,6 +431,8 @@ pub struct RootTables {
     pub conan: Option<ConanTable>,
     pub libraries: Option<LibrariesTable>,
     pub profile: Profiles,
+    /// `[patch]` and `[override]`, which a member may not have.
+    pub replacements: Replacements,
 }
 
 impl From<&Manifest> for RootTables {
@@ -439,6 +441,7 @@ impl From<&Manifest> for RootTables {
             conan: manifest.conan.clone(),
             libraries: manifest.libraries.clone(),
             profile: manifest.profile.clone(),
+            replacements: Replacements::of(manifest),
         }
     }
 }
@@ -464,12 +467,17 @@ struct VirtualManifest {
     libraries: Option<LibrariesTable>,
     #[serde(default)]
     profile: Profiles,
+    #[serde(default)]
+    patch: BTreeMap<PackageName, Patch>,
+    #[serde(default, rename = "override")]
+    overrides: BTreeMap<PackageName, Override>,
 }
 
 /// Reads the tables a top manifest without `[package]` may have.
 pub fn virtual_root_tables(text: &str) -> Result<RootTables, toml::de::Error> {
-    let VirtualManifest { conan, libraries, profile, .. } = toml::from_str(text)?;
-    Ok(RootTables { conan, libraries, profile })
+    let VirtualManifest { conan, libraries, profile, patch, overrides, .. } = toml::from_str(text)?;
+    let replacements = Replacements::new(&patch, &overrides);
+    Ok(RootTables { conan, libraries, profile, replacements })
 }
 
 /// The manifest without its `[workspace]` table, if it has one.
@@ -676,9 +684,12 @@ mod tests {
 
     #[test]
     fn a_virtual_top_has_only_its_own_tables() {
-        let tables =
-            virtual_root_tables("[workspace]\nmembers = []\n[profile.dev]\nopt-level = 1\n")
-                .unwrap();
+        let tables = virtual_root_tables(
+            "[workspace]\nmembers = []\n[profile.dev]\nopt-level = 1\n\
+             [patch]\nfmt = { path = \"../fmt\" }\n[override]\nzlib = \"1.3\"\n",
+        )
+        .unwrap();
+        assert_eq!(tables.replacements.tables(), ["patch", "override"]);
         assert_eq!(tables.conan, None);
         assert_ne!(tables.profile, Profiles::default());
         let error = virtual_root_tables("[workspace]\n[dependencies]\nfmt = \"1\"\n").unwrap_err();
