@@ -2,12 +2,13 @@
 
 use std::path::PathBuf;
 
-use fracht_core::cmake::{LISTS_FILE, PROGRAM};
+use fracht_core::cmake::{CMakeVersion, LISTS_FILE, PROGRAM, minimum_required};
 use fracht_core::name::PackageName;
 use fracht_core::tools::CMAKE;
 use fracht_core::version::Version;
 
 use crate::detect::Env;
+use crate::fsx;
 use crate::graph::Graph;
 use crate::package::Package;
 use crate::tools::{self, ToolError};
@@ -43,7 +44,7 @@ fn source_dir_advice(source_dir: Option<&str>) -> String {
 /// The CMake program for `graph`. It is only looked for, and only has to be
 /// new enough, if a package is built with it.
 pub fn find(graph: &Graph, env: &Env) -> Result<PathBuf, CMakeError> {
-    let mut built_by_cmake =
+    let built_by_cmake =
         graph.nodes.iter().map(|node| &node.package).filter(|package| package.is_built_by_cmake());
     let Some(first) = built_by_cmake.clone().next() else {
         return Ok(PathBuf::from(PROGRAM));
@@ -62,20 +63,28 @@ pub fn find(graph: &Graph, env: &Env) -> Result<PathBuf, CMakeError> {
             source_dir: source_dir.map(|dir| dir.as_str().to_owned()),
         });
     }
-    let too_old = |package: &&Package| {
-        let minimum = package.manifest.build.cmake.minimum.as_ref();
-        minimum.is_some_and(|minimum| !version.as_ref().is_some_and(|v| minimum.is_met_by(v)))
-    };
-    if let Some(package) = built_by_cmake.find(too_old) {
-        let minimum = package.manifest.build.cmake.minimum.as_ref();
-        return Err(CMakeError::TooOld {
-            package: name(package),
-            minimum: minimum.map(ToString::to_string).unwrap_or_default(),
-            program,
-            found: version,
-        });
+    for package in built_by_cmake {
+        let Some(minimum) = minimum_of(package) else { continue };
+        if !version.as_ref().is_some_and(|found| minimum.is_met_by(found)) {
+            return Err(CMakeError::TooOld {
+                package: name(package),
+                minimum: minimum.to_string(),
+                program,
+                found: version,
+            });
+        }
     }
     Ok(program)
+}
+
+/// The CMake version that a package needs: the `minimum` of its manifest, or
+/// else the one its top-level `CMakeLists.txt` asks for, if fracht can read it.
+fn minimum_of(package: &Package) -> Option<CMakeVersion> {
+    if let Some(minimum) = &package.manifest.build.cmake.minimum {
+        return Some(minimum.clone());
+    }
+    let lists = package.cmake_source_dir().join(LISTS_FILE);
+    minimum_required(&fsx::read_small_text(&lists, fsx::Small::CMAKE_LISTS).ok()?)
 }
 
 #[cfg(test)]
