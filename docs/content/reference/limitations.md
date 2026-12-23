@@ -23,9 +23,13 @@ This page lists what fracht does not do.
 
 ## Bundles
 
-- **Shared libraries are bundled on Linux only.** [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) reads ELF files; there is no Mach-O support. On macOS only programs that load no shared library outside the system can be bundled. There is no bundle for Windows.
-- **The libraries of glibc, musl and the system are never bundled.** Build the bundle on the oldest system it must run on.
-- **Libraries opened with `dlopen` are bundled only if their files are copied** with [`[[bundle.copy]]`]({{< relref "reference/manifest.md#bundlecopy" >}}). The program finds a library that only such a file needs only through `LD_LIBRARY_PATH`, which `[bundle.env]` has to set.
+- **Shared libraries are bundled on Linux and macOS only.** [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) reads ELF and Mach-O files. There is no bundle for Windows.
+- **No frameworks in a bundle for macOS.** A program that loads a framework outside macOS, such as Homebrew's Qt (`QtCore.framework`), cannot be bundled; one that loads plain libraries (`.dylib`) can.
+- **A bundle for macOS is signed ad hoc only.** It starts on Macs it is copied to with `cp`, `scp` or `rsync`. Signing with a Developer ID and notarization, which Gatekeeper wants for a bundle that is downloaded, are left to you; see [`fracht bundle`]({{< relref "commands/fracht-bundle.md#macos" >}}). A file with a signature of its own, a copied plugin for example, is signed anew ad hoc once fracht changes it.
+- **A bundle for macOS needs `install_name_tool` and `codesign`** of the Xcode command line tools as soon as a file in it has to be changed, which is the case for every program that loads a library outside macOS. A file without room in its header for the new names cannot be changed; it has to be linked with `-Wl,-headerpad_max_install_names`.
+- **A universal library keeps an absolute run path that only some of its processors' code has**, since `install_name_tool` removes a run path only from all of them.
+- **The libraries of glibc, musl and the system are never bundled.** Build the bundle on the oldest system it must run on. On macOS, the bundle starts on the macOS its newest program or library was built for and later ones.
+- **Libraries opened with `dlopen` are bundled only if their files are copied** with [`[[bundle.copy]]`]({{< relref "reference/manifest.md#bundlecopy" >}}). On Linux, the program finds a library that only such a file needs only through `LD_LIBRARY_PATH`, which `[bundle.env]` has to set; on macOS the copies are changed to find it.
 - **The variables of Conan's run environment are not carried into the bundle by themselves.** They point into Conan's cache; copy what they name and set them under [`[bundle.env]`]({{< relref "reference/manifest.md#bundleenv" >}}).
 - **A `${env:NAME}` that holds several directories copies from the first only.**
 - **A library that only the shell's `LD_LIBRARY_PATH` finds is not bundled.** [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) looks in the run paths of the link, in the directories that Conan's run environment and `[run.env]` themselves put into `LD_LIBRARY_PATH`, and in the run paths of the libraries; a library found nowhere else is left to the machine and listed.

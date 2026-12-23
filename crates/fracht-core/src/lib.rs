@@ -26,6 +26,7 @@ pub mod libraries;
 pub mod license;
 pub mod locale;
 pub mod lockfile;
+pub mod macho;
 pub mod manifest;
 pub mod manifest_edit;
 pub mod message;

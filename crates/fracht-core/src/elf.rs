@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+use crate::bundle::{Files, Found, is_file_name};
+
 const MAGIC: &[u8; 4] = b"\x7fELF";
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
@@ -250,14 +252,6 @@ pub struct Start {
     pub dynamic: Dynamic,
 }
 
-/// A shared library the walk found.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Found {
-    /// Its name in the bundle: its `DT_SONAME`, or the needed name if it has none.
-    pub file_name: String,
-    pub path: PathBuf,
-}
-
 /// The shared libraries that files load, found where fracht linked them
 /// from, and the names it left to the system.
 #[derive(Clone, Debug, Default)]
@@ -268,11 +262,6 @@ pub struct Walk {
     needs: BTreeMap<PathBuf, Vec<usize>>,
     /// Needed names that are left to the system, sorted.
     pub system: BTreeSet<String>,
-}
-
-/// What reads the files the walk looks at: `None` for a file that is not there.
-pub trait Files {
-    fn read(&mut self, path: &Path) -> Option<Vec<u8>>;
 }
 
 /// The libraries of glibc and musl and their loaders, which belong to the
@@ -301,12 +290,6 @@ fn is_c_library(name: &str) -> bool {
         "libmemusage.so",
     ];
     PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-}
-
-/// Whether a name from a file can be the name of a file in a directory of
-/// the bundle: one normal component, so that it cannot lead elsewhere.
-pub fn is_file_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
 /// A directory of a run path with `$ORIGIN` replaced by the directory of
