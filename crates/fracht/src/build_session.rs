@@ -1310,10 +1310,16 @@ fn unnamed_libraries(
 ) -> String {
     let files: Vec<String> = unnamed.iter().map(|name| family.static_library(name)).collect();
     let all: Vec<String> = libs.iter().chain(unnamed).map(|name| format!("{name:?}")).collect();
+    let order = if unnamed.len() > 1 {
+        "\n  the new names are sorted, which is not link order: a library goes before the \
+         libraries it needs"
+    } else {
+        ""
+    };
     format!(
         "package `{package}` installed {}, which `libs` under [exports] does not name, \
          so nothing links it\n  \
-         add it to its {}: libs = [{}], in link order",
+         add it to its {}: libs = [{}], in link order{order}",
         files.join(", "),
         brand::MANIFEST_FILE,
         all.join(", ")
