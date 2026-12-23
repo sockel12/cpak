@@ -34,7 +34,16 @@ error: 1 of 2 test programs failed
   build/dev/bin/app-tests (exit status: 1)
 ```
 
-Ctrl-C while several run ends fracht at once, while the test program that is running may still be shutting down; see [Limitations]({{< relref "reference/limitations.md#commands" >}}).
+Ctrl-C while several run does not end fracht at once. The terminal sends the signal to the test program that is running as well; fracht says that it waits for that program, starts no further one, and when the program has ended prints which test programs passed, failed, were interrupted and did not run, and ends with exit code 130:
+
+```text
+error: interrupted: 1 of 3 test programs ran to the end
+  build/dev/bin/app-tests: passed
+  build/dev/bin/app-second-tests: interrupted (signal: 2 (SIGINT))
+  build/dev/bin/app-third-tests: not run
+```
+
+A second Ctrl-C ends fracht at once, with exit code 130, and leaves the test program to end by itself. Only Ctrl-C, that is `SIGINT`, is treated so; `SIGTERM` sent to fracht ends it as before. Ctrl-C while fracht still builds ends it at once; see [Build output]({{< relref "reference/build-output.md" >}}) for why that leaves nothing half built that a later build would take for finished. With one test program, which takes the place of fracht, the program gets Ctrl-C alone.
 
 In a package with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}), Conan's run environment is applied to fracht's environment for the test programs as `fracht run` applies it for programs: a variable that Conan sets has Conan's value even if the shell set another, and lists such as `LD_LIBRARY_PATH` get Conan's directories in front of the shell's. Then the variables of [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) of the packages of the tests, dev-dependencies included, are added, except those already set in fracht's own environment.
 
