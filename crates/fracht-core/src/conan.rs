@@ -103,8 +103,13 @@ impl TryFrom<String> for ProfileName {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Dialect {
     pub major: u64,
-    /// The option that names the directory the generated files go to.
+    /// The option that names the directory Conan keeps what it learnt of the install in.
     output_option: &'static str,
+    /// An option, and the first version that knows it, that roots the
+    /// folders of a conanfile's `layout()`. Conan 1 without it puts the
+    /// generated files of such a conanfile into the package's source tree,
+    /// not below `output_option`'s directory.
+    layout_root: Option<(&'static str, (u64, u64))>,
     /// Added on the command line, so that the conanfile can stay as it is:
     /// first the one that writes `.pc` files, then those of the run
     /// environment, then the one of the build environment.
@@ -133,6 +138,7 @@ const DIALECTS: [Dialect; 2] = [
     Dialect {
         major: 1,
         output_option: "-if",
+        layout_root: Some(("-of", (1, 37))),
         // `virtualenv` holds what recipes set with `env_info`, the way of
         // Conan 1 recipes; `VirtualRunEnv` what they set with `runenv_info`
         // and the library and program directories. The legacy
@@ -153,6 +159,7 @@ const DIALECTS: [Dialect; 2] = [
     Dialect {
         major: 2,
         output_option: "-of",
+        layout_root: None,
         generators: &["PkgConfigDeps", "VirtualRunEnv", "VirtualBuildEnv"],
         run_scripts: &[("conanrun.sh", Sourcing::AsItIs)],
         build_scripts: &[("conanbuild.sh", Sourcing::AsItIs)],
@@ -220,6 +227,11 @@ impl Dialect {
             self.output_option.to_owned(),
             output_dir.to_string_lossy().into_owned(),
         ];
+        if let Some((option, since)) = self.layout_root
+            && (conan.1.major, conan.1.minor) >= since
+        {
+            args.extend([option.to_owned(), output_dir.to_string_lossy().into_owned()]);
+        }
         for generator in self.generators {
             args.extend(["-g".to_owned(), (*generator).to_owned()]);
         }
@@ -549,11 +561,19 @@ mod tests {
     }
 
     #[test]
+    fn conan_1_roots_a_layout_below_the_output_directory_from_the_version_that_knows_how() {
+        let roots = |version: &str| args(version, &table(None)).contains(" -of /o");
+        assert!(roots("1.37.0") && roots("1.66.0"));
+        assert!(!roots("1.36.2") && !roots("1.24.0"));
+        assert_eq!(args("2.35.0", &table(None)).matches(" -of ").count(), 1);
+    }
+
+    #[test]
     fn each_major_version_gets_its_own_options_and_generators() {
         assert_eq!(
             args("1.66.0", &table(Some("gcc11"))).replace("/o", "/p/build/conan"),
-            "install conanfile.txt -if /p/build/conan -g pkg_config -g virtualenv \
-             -g VirtualRunEnv -g VirtualBuildEnv -pr gcc11"
+            "install conanfile.txt -if /p/build/conan -of /p/build/conan -g pkg_config \
+             -g virtualenv -g VirtualRunEnv -g VirtualBuildEnv -pr gcc11"
         );
         assert_eq!(
             args("2.35.0", &table(None)).replace("/o", "/p/build/conan"),
