@@ -84,43 +84,68 @@ impl fmt::Display for CopySource {
 }
 
 impl TryFrom<String> for CopySource {
-    type Error = String;
+    type Error = BundleTableError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         let Some(rest) = text.strip_prefix("${env:") else {
             if text.contains("${") {
-                return Err(format!(
-                    "`{text}` has a placeholder that is not at its start; `from` is a path inside \
-                     the package, or starts with `${{env:NAME}}`, a variable of the run environment"
-                ));
+                return Err(BundleTableError::PlaceholderNotAtStart { text });
             }
-            return RelativePath::try_from(text).map(Self::Package);
+            return RelativePath::try_from(text).map(Self::Package).map_err(BundleTableError::Path);
         };
         let Some((name, after)) = rest.split_once('}') else {
-            return Err(format!("`${{env:` without a closing `}}` in {text:?}"));
+            return Err(BundleTableError::Unclosed { text });
         };
-        let name = VariableName::try_from(name.to_owned())?;
+        let name = VariableName::try_from(name.to_owned()).map_err(BundleTableError::Variable)?;
         let below = match after {
             "" | "/" => None,
             _ => {
                 let Some(below) = after.strip_prefix('/') else {
-                    return Err(format!(
-                        "in `{text}`, `${{env:{name}}}` must be followed by `/` and a path, or by nothing"
-                    ));
+                    return Err(BundleTableError::NotFollowedByPath { text, name });
                 };
                 if below.contains("${") {
-                    return Err(format!(
-                        "`{text}` has more than one placeholder; it may have one, at its start"
-                    ));
+                    return Err(BundleTableError::SeveralPlaceholders { text });
                 }
-                Some(
-                    RelativePath::try_from(below.to_owned())
-                        .map_err(|error| format!("the path after `${{env:{name}}}`: {error}"))?,
-                )
+                let below = RelativePath::try_from(below.to_owned())
+                    .map_err(|error| BundleTableError::PathAfter { name: name.clone(), error })?;
+                Some(below)
             }
         };
         Ok(Self::Variable { name, below })
     }
+}
+
+/// A `from` or `to` of `[[bundle.copy]]` that is none.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BundleTableError {
+    #[error(
+        "`{text}` has a placeholder that is not at its start; `from` is a path inside \
+         the package, or starts with `${{env:NAME}}`, a variable of the run environment"
+    )]
+    PlaceholderNotAtStart { text: String },
+    #[error("{0}")]
+    Path(String),
+    #[error("`${{env:` without a closing `}}` in {text:?}")]
+    Unclosed { text: String },
+    #[error("{0}")]
+    Variable(String),
+    #[error("in `{text}`, `${{env:{name}}}` must be followed by `/` and a path, or by nothing")]
+    NotFollowedByPath { text: String, name: VariableName },
+    #[error("`{text}` has more than one placeholder; it may have one, at its start")]
+    SeveralPlaceholders { text: String },
+    #[error("the path after `${{env:{name}}}`: {error}")]
+    PathAfter { name: VariableName, error: String },
+    #[error(
+        "`{path}` is not a relative path with `/` separators; \
+         write it relative to the bundle, such as `share/app/config`"
+    )]
+    NotRelative { path: String },
+    #[error("`{path}` leaves the bundle through `..`")]
+    LeavesBundle { path: String },
+    #[error(
+        "`{path}` is the bundle itself; name a file or directory inside it, such as `share/app`"
+    )]
+    IsBundle { path: String },
 }
 
 /// A path inside the bundle, with `/` separators.
@@ -135,26 +160,22 @@ impl BundlePath {
 }
 
 impl TryFrom<String> for BundlePath {
-    type Error = String;
+    type Error = BundleTableError;
 
     fn try_from(path: String) -> Result<Self, Self::Error> {
         let parts: Vec<&str> =
             path.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
         if path.starts_with('/') || path.contains('\\') {
-            return Err(format!(
-                "`{path}` is not a relative path with `/` separators; \
-                 write it relative to the bundle, such as `share/app/config`"
-            ));
+            return Err(BundleTableError::NotRelative { path });
         }
         if parts.contains(&"..") {
-            return Err(format!("`{path}` leaves the bundle through `..`"));
+            return Err(BundleTableError::LeavesBundle { path });
         }
         if parts.is_empty() {
-            return Err(format!(
-                "`{path}` is the bundle itself; name a file or directory inside it, such as `share/app`"
-            ));
+            return Err(BundleTableError::IsBundle { path });
         }
-        Ok(Self(parts.join("/")))
+        let joined = parts.join("/");
+        Ok(Self(joined))
     }
 }
 
@@ -283,7 +304,7 @@ mod tests {
     }
     use crate::manifest::testing::parse_with;
 
-    fn source(text: &str) -> Result<CopySource, String> {
+    fn source(text: &str) -> Result<CopySource, BundleTableError> {
         CopySource::try_from(text.to_owned())
     }
 
@@ -331,7 +352,7 @@ mod tests {
             ("${env:X}/${env:Y}", "has more than one placeholder"),
             ("${HOME}/x", "has a placeholder that is not at its start"),
         ] {
-            let error = source(text).unwrap_err();
+            let error = source(text).unwrap_err().to_string();
             assert!(error.contains(problem), "{text}: {error}");
         }
         for (to, problem) in [
@@ -341,7 +362,7 @@ mod tests {
             (".", "is the bundle itself"),
             ("", "is the bundle itself"),
         ] {
-            let error = BundlePath::try_from(to.to_owned()).unwrap_err();
+            let error = BundlePath::try_from(to.to_owned()).unwrap_err().to_string();
             assert!(error.contains(problem), "{to}: {error}");
         }
         let error = parse_with("[[bundle.copy]]\nfrom = \"x\"\n").unwrap_err().to_string();
