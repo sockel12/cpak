@@ -167,28 +167,28 @@ impl Install {
         let profiles_of = |profile: Option<&conan::ProfileName>| {
             conan.dialect.profile_files(profile, root, var, user_home.as_deref())
         };
-        let mut profiles = profiles_of(table.profile.as_ref());
+        let mut roots = profiles_of(table.profile.as_ref());
         if let Some(build) = &table.build_profile {
-            let build_files = profiles_of(Some(build));
-            let new: Vec<PathBuf> =
-                build_files.into_iter().filter(|file| !profiles.contains(file)).collect();
-            profiles.extend(new);
+            roots.extend(profiles_of(Some(build)));
         }
-        let files =
-            std::iter::once(conanfile).chain(profiles).chain([conan::lockfile(root, table)]);
-        let inputs =
-            files.map(|path| Ok((digest(&path)?, path))).collect::<Result<Vec<_>, IoError>>()?;
+        let profiles_dir = conan.dialect.profiles_dir(var, user_home.as_deref());
+        let profiles = conan::profile_closure(&roots, profiles_dir.as_deref(), |path| {
+            fsx::read_small_text(path, fsx::Small::PROFILE).ok()
+        });
+        let mut inputs = vec![(conanfile.clone(), digest(&conanfile)?)];
+        inputs.extend(profiles.into_iter().map(|path| {
+            let digest = profile_digest(&path);
+            (path, digest)
+        }));
+        let lockfile = conan::lockfile(root, table);
+        inputs.push((lockfile.clone(), digest(&lockfile)?));
         let args = conan.dialect.install_args(
             table,
             &output_dir(root),
             (&conan.program, &conan.version),
         )?;
-        let record = Record {
-            conan: conan.version.clone(),
-            program: conan.program.clone(),
-            args,
-            inputs: inputs.into_iter().map(|(digest, path)| (path, digest)).collect(),
-        };
+        let record =
+            Record { conan: conan.version.clone(), program: conan.program.clone(), args, inputs };
         Ok(Self { record, root: root.to_owned() })
     }
 
@@ -305,6 +305,12 @@ fn proven(root: &Path) -> Option<(Record, Proof)> {
         return None;
     }
     Some((Record::parse(&text)?, proof))
+}
+
+/// The digest of a profile, none for one that is not there or cannot be
+/// read in full: Conan reports what is wrong with it when it runs.
+fn profile_digest(path: &Path) -> Option<Sha256> {
+    fsx::read_small(path, fsx::Small::PROFILE).ok().map(|bytes| Sha256::of(&bytes))
 }
 
 fn digest(path: &Path) -> Result<Option<Sha256>, IoError> {

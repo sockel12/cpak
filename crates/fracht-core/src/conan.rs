@@ -23,6 +23,9 @@ const GENERATORS_MARKER: &str = "conanrun.sh";
 const DEFAULT_PROFILE: &str = "default";
 /// Next to the conanfile, Conan's own lockfile.
 const LOCKFILE: &str = "conan.lock";
+/// The most profile files followed from the profiles of one install, so
+/// that a cycle that spells its path anew each time ends.
+const MAX_PROFILE_FILES: usize = 256;
 
 /// The `[conan]` table.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -276,14 +279,97 @@ impl Dialect {
         if Path::new(name).is_absolute() {
             return vec![PathBuf::from(name)];
         }
+        let in_home = self.profiles_dir(var, user_home).map(|dir| dir.join(name));
+        let named = profile.map(|_| root.join(name));
+        named.into_iter().chain(in_home).collect()
+    }
+
+    /// Where Conan keeps its named profiles.
+    pub fn profiles_dir(
+        &self,
+        var: impl Fn(&str) -> Option<String>,
+        user_home: Option<&Path>,
+    ) -> Option<PathBuf> {
         let home = match var(self.home_variable).filter(|value| !value.is_empty()) {
             Some(home) => Some(PathBuf::from(home)),
             None => user_home.map(|home| home.join(self.home_in_user_home)),
         };
-        let named = profile.map(|_| root.join(name));
-        let in_home = home.map(|home| home.join(self.profiles_in_home).join(name));
-        named.into_iter().chain(in_home).collect()
+        home.map(|home| home.join(self.profiles_in_home))
     }
+}
+
+/// The names in the `include(…)` statements of a profile, which Conan reads
+/// from the lines before its first `[section]`, in both major versions. An
+/// include that holds a Jinja expression (`{{`, `{%`) or a Conan 1 variable
+/// (`$NAME`) is left out: what it names is known only to Conan, which
+/// evaluates it.
+pub fn profile_includes(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            break;
+        }
+        let name = line.strip_prefix("include(").and_then(|rest| rest.strip_suffix(')'));
+        if let Some(name) = name.map(str::trim)
+            && !name.is_empty()
+            && !["$", "{{", "{%"].iter().any(|mark| name.contains(mark))
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// The files Conan may read for an include in the profile `from`: the
+/// name itself if it is an absolute path; below the including file's
+/// directory if it starts with `./` or `..`; otherwise in `profiles_dir`
+/// first, then below the including file's directory.
+fn include_files(name: &str, from: &Path, profiles_dir: Option<&Path>) -> Vec<PathBuf> {
+    if Path::new(name).is_absolute() {
+        return vec![PathBuf::from(name)];
+    }
+    let beside = from.parent().map(|dir| dir.join(name).components().collect::<PathBuf>());
+    if name.starts_with("./") || name.starts_with(".\\") || name.starts_with("..") {
+        return beside.into_iter().collect();
+    }
+    profiles_dir.map(|dir| dir.join(name)).into_iter().chain(beside).collect()
+}
+
+/// `roots` and, after each, the files it includes, and theirs, each file
+/// once, in the order a depth-first walk meets them. A file that is not
+/// there, or that `read` cannot give, has no includes but stays listed, so
+/// that it counts when it appears. A cycle ends where it comes back, and at
+/// most [`MAX_PROFILE_FILES`] files are listed.
+pub fn profile_closure(
+    roots: &[PathBuf],
+    profiles_dir: Option<&Path>,
+    mut read: impl FnMut(&Path) -> Option<String>,
+) -> Vec<PathBuf> {
+    fn visit(
+        file: &Path,
+        profiles_dir: Option<&Path>,
+        read: &mut impl FnMut(&Path) -> Option<String>,
+        found: &mut Vec<PathBuf>,
+    ) {
+        if found.len() >= MAX_PROFILE_FILES || found.iter().any(|seen| seen == file) {
+            return;
+        }
+        found.push(file.to_owned());
+        let Some(text) = read(file) else { return };
+        for name in profile_includes(&text) {
+            for candidate in include_files(&name, file, profiles_dir) {
+                visit(&candidate, profiles_dir, read, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for root in roots {
+        visit(root, profiles_dir, &mut read, &mut found);
+    }
+    found
 }
 
 fn existing(
@@ -585,6 +671,75 @@ mod tests {
             ["/etc/conan/gcc11"]
         );
         assert!(dialect("2.1.0").profile_files(None, root, unset, None).is_empty());
+    }
+
+    fn closure(files: &[(&str, &str)], roots: &[&str]) -> Vec<String> {
+        let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+        let read = |path: &Path| {
+            files
+                .iter()
+                .find(|(name, _)| Path::new(name) == path)
+                .map(|(_, text)| (*text).to_owned())
+        };
+        profile_closure(&roots, Some(Path::new("/h/profiles")), read)
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn includes_are_read_from_the_lines_before_the_first_section() {
+        let text = "# c\ninclude(base)\n  include( ./b )  \nCC=gcc\ninclude(\n\
+                    include(x\n[settings]\ninclude(late)\n";
+        assert_eq!(profile_includes(text), ["base", "./b"]);
+        let unresolved = "include({{ profile_dir }}/a)\ninclude({% if x %}a{% endif %})\n\
+                          include($BASE/x)\ninclude(ok)\n";
+        assert_eq!(profile_includes(unresolved), ["ok"]);
+        assert!(profile_includes("[settings]\ninclude(a)\n").is_empty());
+    }
+
+    #[test]
+    fn an_include_is_looked_for_where_conan_looks() {
+        let from = Path::new("/p/profiles/arm");
+        let dir = Some(Path::new("/h/profiles"));
+        let paths = |name| {
+            include_files(name, from, dir)
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths("base"), ["/h/profiles/base", "/p/profiles/base"]);
+        assert_eq!(paths("./base"), ["/p/profiles/base"]);
+        assert_eq!(paths("../common/base"), ["/p/profiles/../common/base"]);
+        assert_eq!(paths("/etc/conan/base"), ["/etc/conan/base"]);
+        assert_eq!(include_files("base", from, None), [PathBuf::from("/p/profiles/base")]);
+    }
+
+    #[test]
+    fn a_profile_brings_the_profiles_it_includes_and_theirs_each_once() {
+        let files = [
+            ("/p/arm", "include(mid)\ninclude(./other)\n[settings]\n"),
+            ("/h/profiles/mid", "include(leaf)\ninclude(/p/other)\n"),
+            ("/h/profiles/leaf", "[settings]\n"),
+            ("/p/other", "include(leaf)\n"),
+        ];
+        assert_eq!(
+            closure(&files, &["/p/arm"]),
+            ["/p/arm", "/h/profiles/mid", "/h/profiles/leaf", "/p/other", "/p/leaf", "/p/mid"]
+        );
+    }
+
+    #[test]
+    fn cycles_and_missing_files_end_and_stay_listed() {
+        let files = [("/p/a", "include(./b)\n"), ("/p/b", "include(./a)\ninclude(./gone)\n")];
+        assert_eq!(closure(&files, &["/p/a"]), ["/p/a", "/p/b", "/p/gone"]);
+        assert_eq!(closure(&files, &["/p/a", "/p/b"]), ["/p/a", "/p/b", "/p/gone"]);
+        let listed = |roots: &[PathBuf]| {
+            profile_closure(roots, None, |_| Some("include(../loop/a)\n".to_owned()))
+        };
+        let roots = [PathBuf::from("/p/loop/a")];
+        assert_eq!(listed(&roots).len(), MAX_PROFILE_FILES);
+        assert_eq!(listed(&roots), listed(&roots));
     }
 
     #[test]

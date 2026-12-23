@@ -46,6 +46,7 @@ impl Small {
     pub const LOCKFILE: Small = Small { what: "a lockfile", limit: 16 << 20 };
     pub const SETTINGS: Small = Small { what: "a settings file", limit: 1 << 20 };
     pub const PKG_CONFIG: Small = Small { what: "a .pc file", limit: 256 << 10 };
+    pub const PROFILE: Small = Small { what: "a Conan profile", limit: 1 << 20 };
     pub const RECORD: Small = Small { what: "a record of fracht", limit: 1 << 20 };
     pub const SCRIPT: Small = Small { what: "a script that Conan generated", limit: 4 << 20 };
     /// What fracht and the compiler leave in `build/` for the next build.
