@@ -3,13 +3,13 @@ title: Generating code
 weight: 35
 summary: Run moc, rcc, protoc or a script of your own before the package is compiled.
 ---
-Some libraries need a program to write C++ before the compiler runs: Qt's `moc` and `rcc`, `protoc` for Protocol Buffers, or a script that turns a table into code. A `[[generate]]` table in `Fracht.toml` names such a program. fracht runs it before it compiles the package, compiles the sources it writes into the package's library, and runs it again only when what it reads, its arguments or the program change. Every key is described in [the manifest]({{< relref "reference/manifest.md#generate" >}}).
+Some libraries need a program to write C++ before the compiler runs: Qt's `moc`, `uic` and `rcc`, `protoc` for Protocol Buffers, or a script that turns a table into code. A `[[generate]]` table in `Fracht.toml` names such a program. fracht runs it before it compiles the package, compiles the sources it writes into the package's library, and runs it again only when what it reads, its arguments or the program change. Every key is described in [the manifest]({{< relref "reference/manifest.md#generate" >}}).
 
 A step runs one program with its arguments, without a shell. It runs in the package directory and writes below `build/<profile>/generated/<package>/<name>/`, never into the package itself.
 
-## Qt: moc and rcc
+## Qt: moc, uic and rcc
 
-`moc` runs once for each header that declares a class with `Q_OBJECT` or `Q_GADGET`; `rcc` runs once for all resources.
+`moc` runs once for each header that declares a class with `Q_OBJECT` or `Q_GADGET`; `uic` runs once for each `.ui` file of Qt Designer; `rcc` runs once for all resources.
 
 ```toml
 [package]
@@ -30,6 +30,13 @@ args = ["${input}", "-o", "${output}"]
 outputs = ["moc_${stem}.cpp"]
 
 [[generate]]
+name = "uic"
+tool = "${pkg-config:Qt6Core:libexecdir}/uic"
+for-each = "ui/*.ui"
+args = ["${input}", "-o", "${output}"]
+outputs = ["ui_${stem}.h"]
+
+[[generate]]
 name = "resources"
 tool = "${pkg-config:Qt6Core:libexecdir}/rcc"
 inputs = ["resources/app.qrc", "resources/**"]
@@ -37,8 +44,9 @@ args = ["--name", "app", "resources/app.qrc", "-o", "${output}"]
 outputs = ["qrc_app.cpp"]
 ```
 
-- Qt 6 installs `moc` and `rcc` outside `PATH`, in the directory that the variable `libexecdir` of `Qt6Core.pc` names. `${pkg-config:Qt6Core:libexecdir}` reads it from the `.pc` file that fracht found for `Qt6Core`, so the module must be under `[system-dependencies]`. Where `moc` is in `PATH`, as with Qt 5, `tool = "moc"` is enough.
-- The same works for a Qt from Conan, shared or static, with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}): the tools run with Conan's run environment, so `moc` and `rcc` find Qt's shared libraries without anything exported in the shell. See [Tools from Conan](#tools-from-conan).
+- Qt 6 installs `moc`, `uic` and `rcc` outside `PATH`, in the directory that the variable `libexecdir` of `Qt6Core.pc` names. `${pkg-config:Qt6Core:libexecdir}` reads it from the `.pc` file that fracht found for `Qt6Core`, so the module must be under `[system-dependencies]`. Where they are in `PATH`, as with Qt 5, `tool = "moc"` is enough.
+- The same works for a Qt from Conan, with [`[conan]`]({{< relref "reference/manifest.md#conan" >}}): the tools run with Conan's run environment, so they find Qt's shared libraries without anything exported in the shell. With Conan 1 and `qt/5.15.14` the three programs are in Qt's `bin/`, which Conan puts in `PATH`, and `tool = "moc"`, `"uic"` and `"rcc"` found them; with `qt/6.7.3` (Conan 1) and `qt/6.12.1` (Conan 2) they are in `libexec/`, and `${pkg-config:Qt6Core:libexecdir}` did. The runs, with the versions, are on [Shipping a program]({{< relref "guide/shipping.md#a-qt-program-and-its-plugins" >}}). See [Tools from Conan](#tools-from-conan).
+- `uic` writes `ui_mainform.h` for `ui/mainform.ui`. The step's directory is on the package's include path, so `#include "ui_mainform.h"` finds it, and so does `#include "ui/ui_mainform.h"`. Changing the `.ui` file runs `uic` again and compiles only the files that include the header.
 - `containing` chooses the headers that need `moc`. A header without the words is not passed to it, and adding `Q_OBJECT` to one later runs `moc` for it on the next build.
 - `moc_window.cpp` for `include/viewer/window.hpp` is in `build/dev/generated/viewer/moc/include/viewer/`, and it is compiled into the library with the package's flags.
 - `resources/**` lists the files that `app.qrc` names, so that a changed icon runs `rcc` again. fracht does not read the `.qrc` file.

@@ -9,6 +9,9 @@
 //!   by Conan 1's `virtualenv`.
 //! - `# buildenv: NAME=value` is one set for building (`buildenv_info`),
 //!   written by `VirtualBuildEnv`.
+//! - `# import: <path>` is a file that Conan 1 copies into the output
+//!   directory for an `[imports]` line of a `conanfile.txt`, such as a plugin
+//!   of a package; Conan 2 has no `[imports]` and ignores it.
 //! - `# layout: <dir>` puts the generated files of Conan 2 into that
 //!   directory below the output directory, as a conanfile's `layout()` does.
 //!
@@ -178,6 +181,11 @@ impl ConanIdentity {
                         prefix.display()
                     ),
                 );
+            }
+        }
+        if self.major() == 1 {
+            for path in directives(conanfile, "import") {
+                write_output(&out.join(path), "fake imported file\n");
             }
         }
         let lib_dirs: Vec<String> = requires
