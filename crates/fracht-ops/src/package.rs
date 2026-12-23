@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fracht_core::generate::{GenerateError, Generator};
+use fracht_core::generate::{GenerateError, GenerateTable, Generator};
 use fracht_core::layout::{self, AngleInclude, LayoutError, Sources};
 use fracht_core::manifest::{BuildSystem, Manifest, ManifestError, Table};
 use fracht_core::path::RelativePath;
@@ -37,6 +37,9 @@ pub struct Package {
     conditional_sources: Vec<Vec<String>>,
     /// The `[[generate]]` steps with the files they read; their tools are not looked for yet.
     pub generators: Vec<Generator>,
+    /// The steps of each target table, in the order of the tables; `for_target` keeps those of
+    /// the tables that apply.
+    conditional_generators: Vec<Vec<Generator>>,
     /// The symbolic links among the sources that lead out of the package and
     /// are not followed, relative to the source root, sorted.
     pub leading_out: Vec<String>,
@@ -177,6 +180,7 @@ impl Package {
             sources,
             conditional_sources: Vec::new(),
             generators: Vec::new(),
+            conditional_generators: Vec::new(),
             leading_out,
         };
         // The sources of a recipe are known once its code has been fetched.
@@ -186,7 +190,7 @@ impl Package {
     /// Points a package that does not follow the fixed layout to its code.
     pub fn with_source(mut self, source_root: &Path) -> Result<Self, PackageError> {
         self.source_root = source_root.to_owned();
-        self.generators = self.match_generators()?;
+        (self.generators, self.conditional_generators) = self.match_generators()?;
         // A package in the fixed layout was arranged when it was loaded.
         if self.manifest.uses_fixed_layout() {
             return Ok(self);
@@ -250,15 +254,15 @@ impl Package {
     }
 
     /// Finds the files that each `[[generate]]` step reads.
-    fn match_generators(&self) -> Result<Vec<Generator>, PackageError> {
+    fn match_generators(&self) -> Result<(Vec<Generator>, Vec<Vec<Generator>>), PackageError> {
         let manifest = &self.manifest;
-        if manifest.generate.is_empty() {
-            return Ok(Vec::new());
+        if manifest.all_generate().next().is_none() {
+            return Ok((Vec::new(), vec![Vec::new(); manifest.target.iter().count()]));
         }
         // What fracht writes into a package of the user is never an input.
         let skipped: &[&str] = if manifest.source.is_none() { &OWN_DIRS } else { &[] };
         let mut dirs: Vec<String> =
-            manifest.generate.iter().flat_map(|step| step.searched_dirs()).collect();
+            manifest.all_generate().flat_map(|(_, step)| step.searched_dirs()).collect();
         dirs.sort();
         dirs.dedup();
         let mut files = Vec::new();
@@ -272,14 +276,17 @@ impl Package {
         }
         files.sort();
         let read = |file: &str| fsx::read(&self.source_root.join(file)).map_err(PackageError::Io);
-        manifest
-            .generate
+        let matched = |step: &GenerateTable| {
+            let runs = step.runs(&manifest.package.name, &files, read)?;
+            Ok::<_, PackageError>(Generator::new(step, &self.root, runs))
+        };
+        let own = manifest.generate.iter().map(matched).collect::<Result<_, _>>()?;
+        let conditional = manifest
+            .target
             .iter()
-            .map(|step| {
-                let runs = step.runs(&manifest.package.name, &files, read)?;
-                Ok(Generator::new(step, &self.root, runs))
-            })
-            .collect()
+            .map(|table| table.generate.iter().map(matched).collect::<Result<_, _>>())
+            .collect::<Result<_, _>>()?;
+        Ok((own, conditional))
     }
 
     /// The package as it is built where `facts` hold: with the settings and
@@ -296,13 +303,19 @@ impl Package {
             sources.library.dedup();
         }
         sources.exclude(&manifest.build.exclude);
+        let mut generators = self.generators.clone();
+        let steps = self.manifest.target.iter().zip(&self.conditional_generators);
+        for (_, matched) in steps.filter(|(table, _)| table.cfg.matches(facts)) {
+            generators.extend(matched.iter().cloned());
+        }
         Self {
             root: self.root.clone(),
             source_root: self.source_root.clone(),
             manifest,
             sources,
             conditional_sources: Vec::new(),
-            generators: self.generators.clone(),
+            generators,
+            conditional_generators: Vec::new(),
             leading_out: self.leading_out.clone(),
         }
     }
@@ -479,6 +492,10 @@ impl Package {
         !self.sources.library.is_empty()
             || self.conditional_sources.iter().any(|files| !files.is_empty())
             || generate::sources(&self.generators).next().is_some()
+            || self
+                .conditional_generators
+                .iter()
+                .any(|steps| generate::sources(steps).next().is_some())
     }
 }
 
@@ -506,6 +523,7 @@ mod tests {
             sources,
             conditional_sources: Vec::new(),
             generators: Vec::new(),
+            conditional_generators: Vec::new(),
             leading_out: Vec::new(),
         }
     }

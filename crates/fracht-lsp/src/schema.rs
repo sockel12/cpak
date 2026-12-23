@@ -445,6 +445,29 @@ const TARGET: &[KeyDoc] = &[
         "system-dependencies",
         "Adds to `[system-dependencies]` where the condition holds, replacing an entry of the same name.",
     ),
+    key(
+        "run",
+        "Adds to `[run.env]` where the condition holds, replacing a variable of the same name.",
+    ),
+    key("bundle", "Adds to `[bundle]` where the condition holds."),
+    key(
+        "generate",
+        "Steps that exist only where the condition holds, as `[[target.'cfg(…)'.generate]]`; their names are unique across the package.",
+    ),
+    key(
+        "conan",
+        "Replaces `profile` or `build-profile` of `[conan]` where the condition holds. `conanfile` cannot be conditional.",
+    ),
+];
+const TARGET_CONAN: &[KeyDoc] = &[
+    key(
+        "profile",
+        "Replaces `profile` of `[conan]` where the condition holds: the Conan profile of the machine the program runs on.",
+    ),
+    key(
+        "build-profile",
+        "Replaces `build-profile` of `[conan]` where the condition holds: the Conan profile of the machine that builds.",
+    ),
 ];
 const SYSTEM_DEPENDENCY: &[KeyDoc] = &[
     key(
@@ -850,6 +873,54 @@ static TABLES: &[TableDoc] = &[
         Keys::Fixed(TARGET_EXPORTS),
     ),
     manifest(
+        &["target", "*", "run"],
+        "what-can-be-conditional",
+        "Adds to `[run.env]` where the condition holds.",
+        Keys::Fixed(RUN),
+    ),
+    manifest(
+        &["target", "*", "run", "env"],
+        "what-can-be-conditional",
+        "Variables for the programs and test programs that fracht starts, where the condition holds; they replace those of `[run.env]` with the same name.",
+        Keys::Free("an environment variable"),
+    ),
+    manifest(
+        &["target", "*", "bundle"],
+        "what-can-be-conditional",
+        "Adds to `[bundle]` where the condition holds.",
+        Keys::Fixed(BUNDLE),
+    ),
+    manifest(
+        &["target", "*", "bundle", "env"],
+        "what-can-be-conditional",
+        "Variables that the start scripts of the bundle set where the condition holds; they replace those of `[bundle.env]` with the same name.",
+        Keys::Free("an environment variable"),
+    ),
+    TableDoc {
+        kind: FileKind::Manifest,
+        path: &["target", "*", "bundle", "copy"],
+        array: true,
+        about: "A file or directory that `fracht bundle` copies into the bundle where the condition holds.",
+        page: Page::Manifest,
+        anchor: "what-can-be-conditional",
+        keys: Keys::Fixed(BUNDLE_COPY),
+    },
+    TableDoc {
+        kind: FileKind::Manifest,
+        path: &["target", "*", "generate"],
+        array: true,
+        about: "A program that writes sources before the package is compiled, where the condition holds.",
+        page: Page::Manifest,
+        anchor: "what-can-be-conditional",
+        keys: Keys::Fixed(GENERATE),
+    },
+    manifest(
+        &["target", "*", "conan"],
+        "what-can-be-conditional",
+        "Replaces the profiles of `[conan]` where the condition holds.",
+        Keys::Fixed(TARGET_CONAN),
+    ),
+    manifest(
         &["source"],
         "source",
         "Makes the package a recipe for code someone else maintains.",
@@ -1010,7 +1081,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 36);
+        assert_eq!(probed, 41);
     }
 
     #[test]
@@ -1049,7 +1120,7 @@ mod tests {
                     ["dependencies", "*"] => ("[features]\nf = [\"x/y\"]\n", "version = \"1\"\n"),
                     ["dev-dependencies" | "build-dependencies", "*"]
                     | ["workspace", "dependencies", "*"] => ("", "version = \"1\"\n"),
-                    ["generate"] => {
+                    ["generate"] | ["target", _, "generate"] => {
                         ("", "name = \"g\"\ntool = \"t\"\ninputs = []\noutputs = [\"a.h\"]\n")
                     }
                     _ => ("", ""),

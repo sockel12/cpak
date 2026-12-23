@@ -111,6 +111,15 @@ impl Target {
         Self { os, arch }
     }
 
+    /// The compiler that is usual for the system, for a command that does
+    /// not look for one: Clang on macOS and FreeBSD, GCC elsewhere.
+    pub fn usual_compiler(&self) -> CompilerKind {
+        match self.os {
+            Some(Os::Macos | Os::Freebsd) => CompilerKind::Clang,
+            _ => CompilerKind::Gcc,
+        }
+    }
+
     pub fn is_recognized(&self) -> bool {
         self.os.is_some() && self.arch.is_some()
     }

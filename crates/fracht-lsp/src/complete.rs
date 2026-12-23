@@ -320,7 +320,17 @@ mod tests {
             assert!(tables.contains(&table.to_owned()), "{table}: {tables:?}");
         }
         assert!(!tables.iter().any(|table| table.contains('*') || table == "bin"), "{tables:?}");
-        assert_eq!(labels(FileKind::Manifest, "[[|"), ["bundle.copy", "bin", "test", "generate"]);
+        assert_eq!(
+            labels(FileKind::Manifest, "[[|"),
+            [
+                "bundle.copy",
+                "target.'cfg(unix)'.bundle.copy",
+                "target.'cfg(unix)'.generate",
+                "bin",
+                "test",
+                "generate"
+            ]
+        );
         let targets = labels(FileKind::Manifest, "[target.|");
         assert!(targets.contains(&"'cfg(os = \"macos\")'.build".to_owned()), "{targets:?}");
 
