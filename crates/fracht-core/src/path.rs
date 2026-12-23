@@ -30,21 +30,32 @@ impl AsRef<str> for RelativePath {
     }
 }
 
+/// Why a text is not a [`RelativePath`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidPath {
+    #[error("an empty path names nothing; write `.` for the package root")]
+    Empty,
+    #[error(
+        "`{path}` is not a relative path with `/` separators; \
+         write it relative to the package root, such as `build/cmake`"
+    )]
+    NotRelative { path: String },
+    #[error("`{path}` leaves the package through `..`")]
+    LeavesPackage { path: String },
+}
+
 impl TryFrom<String> for RelativePath {
-    type Error = String;
+    type Error = InvalidPath;
 
     fn try_from(path: String) -> Result<Self, Self::Error> {
         if path.is_empty() {
-            return Err("an empty path names nothing; write `.` for the package root".to_owned());
+            return Err(InvalidPath::Empty);
         }
         if path.starts_with('/') || path.contains('\\') {
-            return Err(format!(
-                "`{path}` is not a relative path with `/` separators; \
-                 write it relative to the package root, such as `build/cmake`"
-            ));
+            return Err(InvalidPath::NotRelative { path });
         }
         if path.split('/').any(|part| part == "..") {
-            return Err(format!("`{path}` leaves the package through `..`"));
+            return Err(InvalidPath::LeavesPackage { path });
         }
         Ok(Self(path))
     }

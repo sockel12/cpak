@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::brand;
 use crate::compiler::CompilerFamily;
 use crate::cxx_std::CxxStd;
+use crate::target::Os;
 use crate::toolchain::{Driver, StdFlag, Toolchain};
 use crate::version::Version;
 
@@ -38,6 +40,69 @@ pub fn unnamed_libraries(
         .collect();
     unnamed.sort();
     unnamed
+}
+
+/// The warning about `unnamed`, the static libraries that the CMake project
+/// of `package` installed and `libs` does not name.
+pub fn unnamed_warning(
+    family: &dyn CompilerFamily,
+    package: &str,
+    unnamed: &[String],
+    libs: &[String],
+) -> String {
+    let files: Vec<String> = unnamed.iter().map(|name| family.static_library(name)).collect();
+    let all: Vec<String> = libs.iter().chain(unnamed).map(|name| format!("{name:?}")).collect();
+    let order = if unnamed.len() > 1 {
+        "\n  the new names are sorted, which is not link order: a library goes before the \
+         libraries it needs"
+    } else {
+        ""
+    };
+    format!(
+        "package `{package}` installed {}, which `libs` under [exports] does not name, \
+         so nothing links it\n  \
+         add it to its {}: libs = [{}], in link order{order}",
+        files.join(", "),
+        brand::MANIFEST_FILE,
+        all.join(", ")
+    )
+}
+
+/// A CMake project built as shared libraries that installed an archive
+/// instead of one of them, as a project does that ignores `BUILD_SHARED_LIBS`.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "package `{package}` is built as a shared library, but its CMake project installed {archive} \
+     and no {shared}: it builds a static library even with BUILD_SHARED_LIBS on\n  \
+     add `{package}` to `static` under [libraries], or have its CMakeLists.txt build \
+     `{lib}` with add_library({lib} SHARED …) or without a type"
+)]
+pub struct StaticInstead {
+    pub package: String,
+    pub archive: String,
+    pub shared: String,
+    pub lib: String,
+}
+
+/// The first of `libs` of which `installed`, the files below the prefix's
+/// `lib/`, has the archive but not the shared library.
+pub fn static_instead(
+    family: &dyn CompilerFamily,
+    package: &str,
+    installed: &[String],
+    libs: &[String],
+    os: Option<Os>,
+) -> Option<StaticInstead> {
+    let lib = libs.iter().find(|lib| {
+        let shared = family.linker_name(lib, os);
+        !installed.contains(&shared) && installed.contains(&family.static_library(lib))
+    })?;
+    Some(StaticInstead {
+        package: package.to_owned(),
+        archive: family.static_library(lib),
+        shared: family.linker_name(lib, os),
+        lib: lib.clone(),
+    })
 }
 
 pub struct ToolchainFile<'a> {
@@ -453,6 +518,45 @@ mod tests {
         assert_eq!(unnamed_libraries(&Gnu, &installed, &files(&["cm"])), ["z"]);
         assert!(unnamed_libraries(&Gnu, &installed, &files(&["z", "cm"])).is_empty());
         assert!(unnamed_libraries(&Gnu, &files(&["cmake"]), &[]).is_empty());
+    }
+
+    #[test]
+    fn libraries_that_libs_does_not_name_are_named_with_the_line_that_adds_them() {
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            unnamed_warning(&Gnu, "cm", &names(&["extra", "z"]), &names(&["cm"])),
+            "package `cm` installed libextra.a, libz.a, which `libs` under [exports] does not \
+             name, so nothing links it\n  \
+             add it to its Fracht.toml: libs = [\"cm\", \"extra\", \"z\"], in link order\n  \
+             the new names are sorted, which is not link order: a library goes before the \
+             libraries it needs"
+        );
+        assert_eq!(
+            unnamed_warning(&Gnu, "cm", &names(&["z"]), &names(&["cm"])),
+            "package `cm` installed libz.a, which `libs` under [exports] does not name, so \
+             nothing links it\n  \
+             add it to its Fracht.toml: libs = [\"cm\", \"z\"], in link order"
+        );
+    }
+
+    #[test]
+    fn an_archive_without_its_shared_library_is_refused() {
+        let files = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
+        let libs = files(&["cm", "z"]);
+        let linux = Some(Os::Linux);
+        let error = static_instead(&Gnu, "cm", &files(&["libcm.so", "libz.a"]), &libs, linux);
+        assert_eq!(
+            error.unwrap().to_string(),
+            "package `cm` is built as a shared library, but its CMake project installed libz.a \
+             and no libz.so: it builds a static library even with BUILD_SHARED_LIBS on\n  \
+             add `cm` to `static` under [libraries], or have its CMakeLists.txt build \
+             `z` with add_library(z SHARED …) or without a type"
+        );
+        let macos = static_instead(&Gnu, "cm", &files(&["libcm.a"]), &libs, Some(Os::Macos));
+        assert_eq!(macos.map(|error| error.shared), Some("libcm.dylib".to_owned()));
+        let both = files(&["libcm.so", "libcm.a", "libz.so"]);
+        assert_eq!(static_instead(&Gnu, "cm", &both, &libs, linux), None);
+        assert_eq!(static_instead(&Gnu, "cm", &files(&[]), &libs, linux), None);
     }
 
     #[test]

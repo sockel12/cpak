@@ -9,6 +9,7 @@ use fracht_ops::package::Package;
 use fracht_ops::tools::{self, FixesDir, Outcome};
 
 use crate::build_session::{BuildOptions, BuildSession, Builds};
+use crate::error::CliError;
 use crate::shell::MessageFormat;
 use crate::{Context, shell};
 
@@ -62,13 +63,8 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
             work.push((build, sources));
         }
         if let Some(at) = matched.iter().position(|matched| !matched) {
-            return Err(format!(
-                "{} is not a source file of a selected member of the workspace\n  \
-                 clang-tidy checks the files that are compiled; \
-                 headers are checked through the sources that include them",
-                args.files[at].display()
-            )
-            .into());
+            let file = args.files.get(at).cloned().unwrap_or_default();
+            return Err(Box::new(CliError::NotASource { file, package: None }));
         }
     }
     let total: usize = work.iter().map(|(_, sources)| sources.len()).sum();
@@ -85,13 +81,7 @@ pub fn tidy(context: &Context, args: &TidyArgs) -> crate::Result<()> {
         return Ok(());
     }
     failed.sort();
-    let files = if total == 1 { "file" } else { "files" };
-    let mut message =
-        format!("clang-tidy reported errors in {} of {} {files}", failed.len(), total);
-    for name in failed {
-        message.push_str(&format!("\n  {name}"));
-    }
-    Err(message.into())
+    Err(Box::new(CliError::TidyReported { failed, total }))
 }
 
 /// Checks `sources` of the package of `build`; the names of those with errors.
@@ -164,8 +154,9 @@ fn tidy_package(
             let outcome = tools::run(&command)?;
             pass_on(context, package, "Applying the fixes clang-tidy suggested", &outcome);
             if !outcome.success {
-                let program = apply_replacements.display();
-                return Err(format!("{program} failed ({})", outcome.status).into());
+                let program = apply_replacements.clone();
+                let status = outcome.status.to_string();
+                return Err(Box::new(CliError::ToolFailed { program, status }));
             }
         }
     }
@@ -221,14 +212,8 @@ fn selected(
     for file in files {
         let wanted = real(&context.cwd.join(file));
         let Some(position) = real_units.iter().position(|unit| *unit == wanted) else {
-            return Err(format!(
-                "{} is not a source file of package `{}`\n  \
-                 clang-tidy checks the files that are compiled; \
-                 headers are checked through the sources that include them",
-                file.display(),
-                package.manifest.package.name
-            )
-            .into());
+            let package = Some(package.manifest.package.name.clone());
+            return Err(Box::new(CliError::NotASource { file: file.clone(), package }));
         };
         chosen.push(units[position].clone());
     }

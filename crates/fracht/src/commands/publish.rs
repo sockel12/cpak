@@ -9,7 +9,8 @@ use fracht_ops::package;
 use fracht_ops::publish::{self, Packed};
 use fracht_ops::registry::RegistryError;
 
-use crate::build_session::{self, NetworkOptions};
+use crate::graphs::{self, NetworkOptions};
+use crate::scope;
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -58,7 +59,7 @@ pub struct YankArgs {
 }
 
 pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
-    let (dir, root) = build_session::root_package(context, args.member.as_ref(), "package")?;
+    let (dir, root) = scope::root_package(context, args.member.as_ref(), "package")?;
     root.check_tests()?;
     let packed = publish::pack(&root)?;
     packed.notes.iter().for_each(|note| context.shell.note(note));
@@ -92,12 +93,12 @@ pub fn package(context: &Context, args: &PackageArgs) -> crate::Result<()> {
 }
 
 pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
-    let (dir, root) = build_session::root_package(context, args.member.as_ref(), "publish")?;
+    let (dir, root) = scope::root_package(context, args.member.as_ref(), "publish")?;
     root.check_tests()?;
     let Packed { archive, entry, notes, .. } = publish::pack(&root)?;
     notes.iter().for_each(|note| context.shell.note(note));
     let entry = entry.published_to(&args.registry);
-    let session = build_session::open_session(context, Some(&dir), &args.network)?;
+    let session = graphs::open_session(context, Some(&dir), &args.network)?;
     let registry =
         session.registry(&args.registry).ok_or_else(|| RegistryError::NotConfigured {
             registry: args.registry.to_string(),
@@ -155,7 +156,7 @@ fn note_rewrites(context: &Context, name: &PackageName, rewrites: u32) {
 pub fn yank(context: &Context, args: &YankArgs) -> crate::Result<()> {
     let name = match &args.package {
         Some(name) => name.clone(),
-        None => build_session::root_package(context, None, "yank")?.1.manifest.package.name,
+        None => scope::root_package(context, None, "yank")?.1.manifest.package.name,
     };
     // Naming the package makes the command usable outside of any package.
     let project = match fracht_ops::workspace::find(&context.cwd) {
@@ -163,7 +164,7 @@ pub fn yank(context: &Context, args: &YankArgs) -> crate::Result<()> {
         Ok(fracht_ops::workspace::Found::Workspace { workspace, .. }) => Some(workspace.root),
         Err(_) => package::locate(&context.cwd).ok(),
     };
-    let session = build_session::open_session(context, project.as_deref(), &args.network)?;
+    let session = graphs::open_session(context, project.as_deref(), &args.network)?;
     let registry = session.registry(&args.registry).ok_or_else(|| {
         RegistryError::NotConfigured { registry: args.registry.to_string(), package: name.clone() }
     })?;

@@ -6,10 +6,16 @@
 //! no member is built in a directory of its configuration that all members
 //! share.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::checksum::Sha256;
-use crate::plan::Unit;
+use crate::layout;
+use crate::manifest::ProfileKind;
+use crate::name::{PackageName, package_id};
+use crate::plan::{DEPENDENCIES_DIR, Unit};
+use crate::target::TargetName;
+use crate::version::Version;
 
 /// Below a member's directory: the prefix of a directory of a configuration
 /// other than the member's own, followed by the start of its key.
@@ -100,6 +106,100 @@ pub fn place(
         keys[unit] = Some(key);
     }
     keys.into_iter().map(|key| key.unwrap_or_else(|| Key(Sha256::of(&[])))).collect()
+}
+
+/// A unit of a graph as [`places`] sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct Placeable<'a> {
+    /// It is built from the graph's root.
+    pub is_root: bool,
+    /// It has a directory of its own already: its source cannot change.
+    pub fixed: bool,
+    /// The directory of its package.
+    pub root: &'a Path,
+    pub name: &'a PackageName,
+    pub version: &'a Version,
+}
+
+/// What decides where the units of a graph go besides the units.
+#[derive(Clone, Copy, Debug)]
+pub struct Placing<'a> {
+    /// The top of the workspace, if the build is in one.
+    pub workspace: Option<&'a Path>,
+    /// The members of the workspace, or the package, by directory.
+    pub members: &'a [(&'a Path, &'a PackageName)],
+    pub target: Option<&'a TargetName>,
+    pub profile: ProfileKind,
+    /// The key of each member, by its directory, as it is built on its own.
+    pub homes: &'a BTreeMap<PathBuf, Option<Key>>,
+    /// For the build of a tool: where the build of the root of the command
+    /// has each package, with its key, if that build is for the same machine
+    /// and in no workspace.
+    pub beside: Option<&'a BTreeMap<PackageName, (PathBuf, Key)>>,
+    /// The build is of a tool, for the machine that builds.
+    pub tool: bool,
+    /// The profile's directory, which every member shares.
+    pub shared_dir: &'a Path,
+}
+
+/// Where each unit whose directory depends on its key goes, by unit, for
+/// [`place`]: in a workspace the units of the other members, and those of
+/// the other packages whose source can change. In the build of a tool,
+/// every unit whose source can change, the tool's included.
+pub fn places(units: &[Option<Placeable<'_>>], placing: &Placing<'_>) -> Vec<Option<Place>> {
+    let place = |unit: &Placeable<'_>| {
+        if unit.fixed || (!placing.tool && (unit.is_root || placing.workspace.is_none())) {
+            return None;
+        }
+        let deps_dir = placing.shared_dir.join(DEPENDENCIES_DIR);
+        let id = package_id(unit.name, unit.version);
+        let member = placing.members.iter().find(|(root, _)| *root == unit.root);
+        if let (Some((root, name)), Some(top)) = (member, placing.workspace) {
+            let target = if placing.tool { None } else { placing.target };
+            let dir = layout::member_out_dir(top, target, placing.profile, name);
+            let key = placing.homes.get(*root).cloned().flatten();
+            return Some(Place::Member(Home { dir, key }));
+        }
+        // The tool itself keeps a directory of its own for its programs.
+        let beside =
+            placing.beside.filter(|_| !unit.is_root).and_then(|beside| beside.get(unit.name));
+        Some(match beside {
+            Some((dir, key)) => {
+                let home = Home { dir: dir.clone(), key: Some(key.clone()) };
+                Place::Beside { home, deps_dir, id }
+            }
+            None => Place::Shared { deps_dir, id },
+        })
+    };
+    units.iter().map(|unit| unit.as_ref().and_then(place)).collect()
+}
+
+/// The order in which the keys of the members that `homes` holds can be
+/// found, by their place there: each after the members it reaches, since
+/// its key takes theirs. `homes` has, for each member's build on its own,
+/// the member's directory and those of the members its build reaches. A
+/// member that reaches one whose key cannot be found is left out.
+pub fn home_order(homes: &[(&Path, Vec<&Path>)]) -> Vec<usize> {
+    let mut found: BTreeSet<&Path> = BTreeSet::new();
+    let mut order = Vec::new();
+    let mut pending: Vec<usize> = (0..homes.len()).collect();
+    while !pending.is_empty() {
+        let ready = |at: &usize| {
+            homes.get(*at).is_some_and(|(_, reached)| reached.iter().all(|dir| found.contains(dir)))
+        };
+        let (now, later): (Vec<usize>, Vec<usize>) = pending.into_iter().partition(ready);
+        if now.is_empty() {
+            break;
+        }
+        for at in now {
+            if let Some((dir, _)) = homes.get(at) {
+                found.insert(dir);
+            }
+            order.push(at);
+        }
+        pending = later;
+    }
+    order
 }
 
 fn shared_dir(deps_dir: &Path, id: &str, key: &Key) -> PathBuf {
@@ -302,5 +402,127 @@ mod tests {
         assert_eq!(keys[0], reversed_keys[2]);
         assert_eq!(dependencies_first(&reversed), [0, 1, 2]);
         assert_eq!(dependencies_first(&units), [2, 1, 0]);
+    }
+
+    fn key(text: &str) -> Key {
+        Key(Sha256::of(text.as_bytes()))
+    }
+
+    struct Graph {
+        names: Vec<PackageName>,
+        roots: Vec<PathBuf>,
+        version: Version,
+    }
+
+    impl Graph {
+        /// `app` in a workspace in /w with the member `core`, and `zlib`, a
+        /// path dependency, and `fmt`, which has a directory of its own.
+        fn new() -> Self {
+            let names = ["app", "core", "zlib", "fmt"].map(|name| name.parse().unwrap()).to_vec();
+            let roots = ["/w/app", "/w/core", "/z", "/home/fmt"].map(PathBuf::from).to_vec();
+            Self { names, roots, version: "1.0.0".parse().unwrap() }
+        }
+
+        fn units(&self) -> Vec<Option<Placeable<'_>>> {
+            (0..self.names.len())
+                .map(|at| {
+                    Some(Placeable {
+                        is_root: at == 0,
+                        fixed: at == 3,
+                        root: &self.roots[at],
+                        name: &self.names[at],
+                        version: &self.version,
+                    })
+                })
+                .collect()
+        }
+    }
+
+    fn shown(places: &[Option<Place>]) -> Vec<String> {
+        let home = |home: &Home| {
+            format!("{} {:?}", home.dir.display(), home.key.as_ref().map(|key| &key.as_str()[..4]))
+        };
+        places
+            .iter()
+            .map(|place| match place {
+                None => "-".to_owned(),
+                Some(Place::Member(member)) => format!("member {}", home(member)),
+                Some(Place::Shared { deps_dir, id }) => {
+                    format!("shared {} {id}", deps_dir.display())
+                }
+                Some(Place::Beside { home: beside, deps_dir, id }) => {
+                    format!("beside {} {} {id}", home(beside), deps_dir.display())
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn in_a_workspace_members_go_home_and_other_changing_packages_are_shared() {
+        let graph = Graph::new();
+        let (app, core) = (&graph.names[0], &graph.names[1]);
+        let members = [(Path::new("/w/app"), app), (Path::new("/w/core"), core)];
+        let core_key = key("core");
+        let homes = BTreeMap::from([(PathBuf::from("/w/core"), Some(core_key.clone()))]);
+        let placing = Placing {
+            workspace: Some(Path::new("/w")),
+            members: &members,
+            target: None,
+            profile: ProfileKind::Dev,
+            homes: &homes,
+            beside: None,
+            tool: false,
+            shared_dir: Path::new("/w/build/dev"),
+        };
+        let core_prefix = &core_key.as_str()[..4];
+        assert_eq!(
+            shown(&places(&graph.units(), &placing)),
+            [
+                "-".to_owned(),
+                format!("member /w/build/dev/core Some({core_prefix:?})"),
+                "shared /w/build/dev/deps zlib-1.0.0".to_owned(),
+                "-".to_owned(),
+            ]
+        );
+        let alone = Placing { workspace: None, ..placing };
+        assert_eq!(shown(&places(&graph.units(), &alone)), ["-", "-", "-", "-"]);
+    }
+
+    #[test]
+    fn a_tool_places_its_own_unit_and_reuses_what_the_build_has_beside_it() {
+        let graph = Graph::new();
+        let app = &graph.names[0];
+        let members = [(Path::new("/w/app"), app)];
+        let zlib_key = key("zlib");
+        let beside = BTreeMap::from([(
+            graph.names[2].clone(),
+            ("/w/build/dev/deps/zlib-1".into(), zlib_key),
+        )]);
+        let homes = BTreeMap::new();
+        let placing = Placing {
+            workspace: None,
+            members: &members,
+            target: None,
+            profile: ProfileKind::Release,
+            homes: &homes,
+            beside: Some(&beside),
+            tool: true,
+            shared_dir: Path::new("/w/build/release"),
+        };
+        let shown = shown(&places(&graph.units(), &placing));
+        assert_eq!(shown[0], "shared /w/build/release/deps app-1.0.0");
+        assert_eq!(shown[1], "shared /w/build/release/deps core-1.0.0");
+        assert!(shown[2].starts_with("beside /w/build/dev/deps/zlib-1 Some("), "{}", shown[2]);
+        assert!(shown[2].ends_with(" /w/build/release/deps zlib-1.0.0"), "{}", shown[2]);
+        assert_eq!(shown[3], "-");
+    }
+
+    #[test]
+    fn members_are_found_after_the_members_they_reach() {
+        let (a, b, c, d) = (Path::new("/a"), Path::new("/b"), Path::new("/c"), Path::new("/d"));
+        let homes = [(a, vec![b, c]), (b, vec![c]), (c, vec![]), (d, vec![Path::new("/gone")])];
+        assert_eq!(home_order(&homes), [2, 1, 0]);
+        assert_eq!(home_order(&[(a, vec![]), (b, vec![])]), [0, 1]);
+        assert!(home_order(&[]).is_empty());
     }
 }

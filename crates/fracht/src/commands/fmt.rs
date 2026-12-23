@@ -6,7 +6,8 @@ use fracht_core::tools::{self as tool, FormatMode};
 use fracht_ops::detect::Env;
 use fracht_ops::tools;
 
-use crate::build_session::{PackageSelection, Scope};
+use crate::error::{CliError, Error};
+use crate::scope::{PackageSelection, Scope};
 use crate::{Context, shell};
 
 #[derive(clap::Args)]
@@ -71,7 +72,7 @@ pub fn fmt(context: &Context, args: &FmtArgs) -> crate::Result<()> {
     }
 
     let mut unformatted = BTreeSet::new();
-    let mut failure = None;
+    let mut failure: Option<Error> = None;
     tools::run_all(&commands, jobs, |index, result| match result {
         Ok(outcome) if outcome.success => {}
         Ok(outcome) => {
@@ -81,13 +82,15 @@ pub fn fmt(context: &Context, args: &FmtArgs) -> crate::Result<()> {
                 unformatted.extend(found.into_iter().map(|file| format!("{prefix}{file}")));
             } else {
                 shell::stderr(&outcome.stderr);
-                failure = Some(format!("{} failed ({})", clang_format.display(), outcome.status));
+                let status = outcome.status.to_string();
+                failure =
+                    Some(Box::new(CliError::ToolFailed { program: clang_format.clone(), status }));
             }
         }
-        Err(error) => failure = Some(error.to_string()),
+        Err(error) => failure = Some(Box::new(error)),
     });
     if let Some(failure) = failure {
-        return Err(failure.into());
+        return Err(failure);
     }
 
     let all = count(total);
@@ -100,12 +103,7 @@ pub fn fmt(context: &Context, args: &FmtArgs) -> crate::Result<()> {
             for file in &unformatted {
                 let _ = shell::stdout(&format!("{file}\n"));
             }
-            return Err(format!(
-                "{} of {all} need formatting\n  `{} fmt` formats them",
-                unformatted.len(),
-                brand::TOOL_NAME
-            )
-            .into());
+            return Err(Box::new(CliError::NeedFormatting { count: unformatted.len(), all }));
         }
     }
     Ok(())
