@@ -26,6 +26,7 @@ pub mod layout;
 pub mod libraries;
 pub mod license;
 pub mod locale;
+pub mod lock_changes;
 pub mod lockfile;
 pub mod macho;
 pub mod manifest;

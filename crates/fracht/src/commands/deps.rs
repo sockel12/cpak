@@ -3,7 +3,8 @@ use std::path::Path;
 use fracht_core::brand;
 use fracht_core::build_libraries::Libraries;
 use fracht_core::feature::{self, FeatureEntry, FeatureName, FeatureSet, Selection};
-use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
+use fracht_core::lock_changes::{self, Locked};
+use fracht_core::lockfile::{GitSource, LockedSource, Lockfile};
 use fracht_core::manifest_edit::{
     self, BUILD_DEPENDENCIES, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
 };
@@ -222,7 +223,7 @@ pub fn update(context: &Context, args: &UpdateArgs) -> crate::Result<()> {
     // moved on, and such a resolution may fail or already be the update.
     let scope = Scope::find(context, &PackageSelection::default())?;
     let before = match graph::read_lockfile(&scope.dir.join(brand::LOCK_FILE))? {
-        Some(lockfile) => locked(&lockfile),
+        Some(lockfile) => lock_changes::of_lockfile(&lockfile),
         None => {
             let (scope, graphs, _) = load_everything(context, &args.network, &Locking::Keep, true)?;
             versions(&scope, &graphs)
@@ -434,25 +435,6 @@ fn rewrite_manifest(
     }
 }
 
-/// A package as `update` compares it: name, version, and where it came from.
-struct Locked {
-    name: String,
-    version: String,
-    /// The commit for git, else the lockfile's source.
-    source: String,
-}
-
-impl Locked {
-    fn new(name: &PackageName, version: &Version, source: Option<&LockedSource>) -> Self {
-        let source = match source {
-            Some(LockedSource::Git(git)) => git.commit.abbreviated(7).to_owned(),
-            Some(source) => source.to_string(),
-            None => "path".to_owned(),
-        };
-        Self { name: name.to_string(), version: version.to_string(), source }
-    }
-}
-
 fn versions(scope: &Scope, graphs: &[Graph]) -> Vec<Locked> {
     let package = |node: &Node| {
         let package = &node.package.manifest.package;
@@ -461,40 +443,13 @@ fn versions(scope: &Scope, graphs: &[Graph]) -> Vec<Locked> {
     all_nodes(scope, graphs).into_iter().map(package).collect()
 }
 
-fn locked(lockfile: &Lockfile) -> Vec<Locked> {
-    let package = |package: &LockedPackage| {
-        Locked::new(&package.name, &package.version, package.source.as_ref())
-    };
-    lockfile.packages.iter().map(package).collect()
-}
-
 /// Says what differs between two resolutions; false if nothing does.
 fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> bool {
-    let mut changed = false;
-    for new in after {
-        let name = &new.name;
-        match before.iter().find(|old| old.name == new.name) {
-            Some(old) => {
-                let moved = format!("{} -> {}", old.source, new.source);
-                let text = match (old.version == new.version, old.source == new.source) {
-                    (true, true) => continue,
-                    (true, false) => format!("{name}: {moved}"),
-                    (false, true) => format!("{name} {} -> {}", old.version, new.version),
-                    (false, false) => {
-                        format!("{name} {} -> {} ({moved})", old.version, new.version)
-                    }
-                };
-                context.shell.status("Updating", text);
-            }
-            None => context.shell.status("Adding", format!("{name} {}", new.version)),
-        }
-        changed = true;
+    let changes = lock_changes::changes(before, after);
+    for change in &changes {
+        context.shell.status(change.status, &change.text);
     }
-    for old in before.iter().filter(|old| after.iter().all(|kept| kept.name != old.name)) {
-        context.shell.status("Removing", format!("{} {}", old.name, old.version));
-        changed = true;
-    }
-    changed
+    !changes.is_empty()
 }
 
 /// The packages that `fracht test` builds, each with its dependencies where it
