@@ -685,6 +685,24 @@ fn several_unnamed_libraries_are_listed_with_a_note_that_they_are_sorted() {
         .stderr_has("the new names are sorted, which is not link order");
 }
 
+#[test]
+fn advice_on_unnamed_libraries_leaves_out_a_name_that_matches_no_file() {
+    let p = app_using_greet();
+    p.write(
+        "../greet/Fracht.toml",
+        &GREET_MANIFEST.replace("libs = [\"greet\"]", "libs = [\"gree\"]"),
+    );
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .failure()
+        .stderr_has("installed libgreet.a, which `libs`")
+        .stderr_has("libs = [\"greet\"], in link order");
+}
+
 #[cfg(unix)]
 #[test]
 fn symbolic_link_to_a_named_library_is_not_reported() {
