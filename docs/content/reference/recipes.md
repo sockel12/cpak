@@ -209,6 +209,18 @@ system-libs = ["ws2_32", "crypt32"]
 - `include-dirs` are directories below the install prefix. The default is `include`. Dependents get them as system include directories.
 - `defines`, `flags`, `link-flags` and `system-libs` reach the packages that depend on it as for a native package.
 
+### Writing a recipe
+
+Read the project's `CMakeLists.txt` and build once with `libs = []`; fracht then names what the install produced.
+
+- `cmake_minimum_required(VERSION 3.15...3.31)` gives `minimum`, the number before `...`. Without `minimum`, an old CMake stops with its own message instead of fracht's.
+- The `option(…)` lines give the options to set. The project is the top-level project of the build, so options that default to on there, such as tests, examples, documentation, command-line tools and a shared library, are on unless the recipe turns them off.
+- The warning that names the installed libraries lists them in alphabetical order, which is not link order. A project with several libraries, such as Abseil, needs them in order: a library before the libraries it needs. The `Requires:` lines of its `lib/pkgconfig/*.pc` files in the install prefix give the order.
+- A project that defines macros for its users, such as spdlog with `SPDLOG_COMPILED_LIB` and `SPDLOG_FMT_EXTERNAL`, lists them as `INTERFACE_COMPILE_DEFINITIONS` in `lib/cmake/<name>/*Targets.cmake`, and its system libraries as `INTERFACE_LINK_LIBRARIES`. fracht does not read these files: put the defines into `defines` and the libraries into `system-libs` of `[exports]`, with `[target.'cfg(…)'.exports]` for libraries that exist on one system only, such as `rt`.
+- `version` must be SemVer: `20260817.0` becomes `20260817.0.0`, `2026-12-08` becomes `2026.12.8`.
+- A library of headers only needs no CMake. Leave out `system = "cmake"` and `sources`, and name the header directory with `include-dirs` under `[build]`; under `[exports]` it is an error.
+- Check the recipe from its own directory first, as a `path` dependency of a small program, before you publish it: published versions cannot change.
+
 ### What fracht sets
 
 | Setting | Value |
