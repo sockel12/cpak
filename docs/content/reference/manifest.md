@@ -224,7 +224,7 @@ Run paths in the file (`-Wl,-rpath,…`, `-Wl,-R…`, `-R…`, `-Wl,-rpath -Wl,<
 
 For every program and test program that it links, fracht adds one `-Wl,-rpath,<dir>` for each directory that is not a default linker directory and holds a shared library that the link uses: one found for a `-l`, or given as a path to a `.so` or `.dylib`. `fracht run`, `fracht test` and a debugger then start the program without `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`, on macOS too. A fully static link (`link = "static"`) gets none.
 
-`fracht bundle` links the program in the bundle with a run path relative to the program instead; see [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}).
+`fracht bundle` links the program in the bundle with a run path relative to the program instead, and on macOS changes the copies of the libraries to load each other relative to themselves; see [`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}).
 
 The run paths are absolute paths of the build machine. See [Portable binaries]({{< relref "guide/portable-binaries.md#libraries-of-the-system" >}}).
 
@@ -470,7 +470,7 @@ For each package of the build fracht takes, in this order: the root's `shared` o
 - A package of headers only has nothing to build and stays as it is.
 - If the root package itself is shared, its programs and test programs link its shared library and no static library of its dependencies, which are inside it. They can call only what the shared library took from those static libraries, the object files it uses; another function of them is an `undefined reference` when the program is linked. Make that dependency shared too. See [When the package itself is shared]({{< relref "guide/shared-libraries.md#when-the-package-itself-is-shared" >}}).
 
-[`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) copies the shared packages that a program loads into `lib/` of the bundle, under their sonames, as it does the shared libraries of the system.
+[`fracht bundle`]({{< relref "commands/fracht-bundle.md" >}}) copies the shared packages that a program loads into `lib/` of the bundle, under their sonames, on macOS under their file names, as it does the shared libraries of the system.
 
 ### What is refused
 
@@ -656,7 +656,7 @@ export \
 exec "$@"
 ```
 
-The script never sets `LD_LIBRARY_PATH` on its own. A program finds its libraries through its run path, but not those that only a library opened later, such as a plugin, needs; set `LD_LIBRARY_PATH = "${bundle-dir}/lib"` here for them. Without `[bundle.env]` there is no script, and `bin/<program>` is started directly.
+The script never sets `LD_LIBRARY_PATH` on its own. A program finds its libraries through its run path, but on Linux not those that only a library opened later, such as a plugin, needs; set `LD_LIBRARY_PATH = "${bundle-dir}/lib"` here for them. On macOS that is not needed, since fracht changes the copied files to find them. Without `[bundle.env]` there is no script, and `bin/<program>` is started directly.
 
 ## [profile.dev] and [profile.release]
 

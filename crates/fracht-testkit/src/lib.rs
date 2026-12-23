@@ -7,6 +7,7 @@ pub mod fakecc;
 #[cfg(feature = "lsp")]
 pub mod lsp;
 pub mod machine;
+pub mod macho;
 
 mod bins;
 mod cmd;

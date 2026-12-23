@@ -18,6 +18,28 @@ pub const BIN_DIR: &str = "bin";
 pub const LIB_DIR: &str = "lib";
 /// The run path that a program in the bundle finds its libraries by.
 pub const RUN_PATH: &str = "$ORIGIN/../lib";
+/// The same for a program for macOS.
+pub const MACOS_RUN_PATH: &str = "@executable_path/../lib";
+
+/// A shared library that a walk from the programs found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Its name in `lib/` of the bundle: its `DT_SONAME` or the last part
+    /// of its install name, or else the name it was loaded by.
+    pub file_name: String,
+    pub path: PathBuf,
+}
+
+/// What reads the files a walk looks at: `None` for a file that is not there.
+pub trait Files {
+    fn read(&mut self, path: &Path) -> Option<Vec<u8>>;
+}
+
+/// Whether a name from a file can be the name of a file in a directory of
+/// the bundle: one normal component, so that it cannot lead elsewhere.
+pub fn is_file_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
 
 /// `[bundle]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -215,6 +237,8 @@ fn shell_value(value: &BundleValue) -> String {
 
 /// The variable that the loader searches before any run path of a library.
 pub const LIBRARY_PATH: &str = "LD_LIBRARY_PATH";
+/// The same on macOS, where it is searched for the last part of every install name.
+pub const MACOS_LIBRARY_PATH: &str = "DYLD_LIBRARY_PATH";
 
 /// Where the libraries of a bundle are looked for: the run paths the
 /// programs are linked with, then `library_path`, the library path of the

@@ -116,17 +116,42 @@ impl<'de> Deserialize<'de> for Dependency {
     }
 }
 
+/// What is wrong with a dependency written as a table.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DependencyError {
+    #[error(
+        "`workspace` takes the dependency from [workspace.dependencies], but this package \
+         is not a member of a workspace; write the requirement itself, or list the package \
+         under `members` of the {} with [workspace] above it",
+        crate::brand::MANIFEST_FILE
+    )]
+    WorkspaceWithoutWorkspace,
+    #[error("a dependency needs `version`, `path`, `git` or `url`")]
+    NoSource,
+    /// Keys that do not go together; the text says which.
+    #[error("{0}")]
+    Combination(&'static str),
+    #[error("a git dependency needs exactly one of `tag`, `rev` or `branch`")]
+    GitReference,
+    #[error("a `url` dependency needs `sha256`")]
+    UrlWithoutChecksum,
+    #[error("`path`, `git` and `url` exclude each other")]
+    SourcesExclude,
+    #[error("`{key}` is `{value}`, which git would read as an option; it cannot start with `-`")]
+    GitOption { key: String, value: String },
+    #[error(
+        "`git` is `{url}`, which names the remote helper `{helper}` instead of a repository; \
+         write a URL such as https://example.com/repo.git, or a path"
+    )]
+    GitHelper { url: String, helper: String },
+}
+
 impl TryFrom<DependencyTable> for Dependency {
-    type Error = String;
+    type Error = DependencyError;
 
     fn try_from(mut table: DependencyTable) -> Result<Self, Self::Error> {
         if table.workspace.is_some() {
-            return Err(format!(
-                "`workspace` takes the dependency from [workspace.dependencies], but this package \
-                 is not a member of a workspace; write the requirement itself, or list the package \
-                 under `members` of the {} with [workspace] above it",
-                crate::brand::MANIFEST_FILE
-            ));
+            return Err(DependencyError::WorkspaceWithoutWorkspace);
         }
         let optional = table.optional;
         let default_features = table.default_features;
@@ -137,7 +162,7 @@ impl TryFrom<DependencyTable> for Dependency {
 }
 
 impl TryFrom<DependencyTable> for DependencySource {
-    type Error = String;
+    type Error = DependencyError;
 
     fn try_from(table: DependencyTable) -> Result<Self, Self::Error> {
         let DependencyTable { version, registry, path, git, tag, rev, branch, url, sha256, .. } =
@@ -146,7 +171,7 @@ impl TryFrom<DependencyTable> for DependencySource {
 
         match (path, git, url) {
             (None, None, None) => {
-                let req = version.ok_or("a dependency needs `version`, `path`, `git` or `url`")?;
+                let req = version.ok_or(DependencyError::NoSource)?;
                 reject(has_reference, "`tag`, `rev` and `branch` need `git`")?;
                 reject(sha256.is_some(), "`sha256` needs `url`")?;
                 Ok(Self::Registry { req, registry })
@@ -171,10 +196,7 @@ impl TryFrom<DependencyTable> for DependencySource {
                         GitReference::Branch(git_argument("branch", branch)?)
                     }
                     _ => {
-                        return Err(
-                            "a git dependency needs exactly one of `tag`, `rev` or `branch`"
-                                .to_owned(),
-                        );
+                        return Err(DependencyError::GitReference);
                     }
                 };
                 Ok(Self::Git { url, reference, req: version })
@@ -184,27 +206,25 @@ impl TryFrom<DependencyTable> for DependencySource {
                     has_reference || version.is_some() || registry.is_some(),
                     "`url` only combines with `sha256`",
                 )?;
-                let sha256 = sha256.ok_or("a `url` dependency needs `sha256`")?;
+                let sha256 = sha256.ok_or(DependencyError::UrlWithoutChecksum)?;
                 Ok(Self::Url { url, sha256 })
             }
-            _ => Err("`path`, `git` and `url` exclude each other".to_owned()),
+            _ => Err(DependencyError::SourcesExclude),
         }
     }
 }
 
 /// git reads an argument that starts with `-` as an option, wherever it stands.
-fn git_argument(key: &str, value: String) -> Result<String, String> {
+fn git_argument(key: &str, value: String) -> Result<String, DependencyError> {
     if value.starts_with('-') {
-        return Err(format!(
-            "`{key}` is `{value}`, which git would read as an option; it cannot start with `-`"
-        ));
+        return Err(DependencyError::GitOption { key: key.to_owned(), value });
     }
     Ok(value)
 }
 
 /// git hands a URL of the form `<transport>::<address>` to the remote
 /// helper `git-remote-<transport>`, which may run any command, as `ext::` does.
-fn git_url(url: &str) -> Result<(), String> {
+fn git_url(url: &str) -> Result<(), DependencyError> {
     git_argument("git", url.to_owned())?;
     let scheme_end = url
         .char_indices()
@@ -213,17 +233,16 @@ fn git_url(url: &str) -> Result<(), String> {
         })
         .map_or(url.len(), |(at, _)| at);
     if scheme_end > 0 && url[scheme_end..].starts_with("::") {
-        return Err(format!(
-            "`git` is `{url}`, which names the remote helper `{}` instead of a repository; \
-             write a URL such as https://example.com/repo.git, or a path",
-            &url[..scheme_end]
-        ));
+        return Err(DependencyError::GitHelper {
+            url: url.to_owned(),
+            helper: url[..scheme_end].to_owned(),
+        });
     }
     Ok(())
 }
 
-fn reject(condition: bool, message: &str) -> Result<(), String> {
-    if condition { Err(message.to_owned()) } else { Ok(()) }
+fn reject(condition: bool, message: &'static str) -> Result<(), DependencyError> {
+    if condition { Err(DependencyError::Combination(message)) } else { Ok(()) }
 }
 
 #[cfg(test)]

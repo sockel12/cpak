@@ -80,7 +80,8 @@ fn compiler(env: &Env) -> Result<Compiler, DetectError> {
     };
     let c_standards =
         c_standards.into_iter().map(|(year, complete)| CStandard { year, complete }).collect();
-    Ok(Compiler { toolchain, standards, c_id, c_standards })
+    let bundle_tools = detect::bundle_tools(env, &toolchain);
+    Ok(Compiler { toolchain, standards, c_id, c_standards, bundle_tools })
 }
 
 fn lookup(tool: &Tool, env: &Env) -> Lookup {

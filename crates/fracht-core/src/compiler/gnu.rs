@@ -156,7 +156,7 @@ impl CompilerFamily for Gnu {
                 }
             }
         }
-        args.extend(run_path_args(&link.run_paths));
+        args.extend(run_path_args(&link.run_paths, os));
         args.extend(["-o".to_owned(), path_arg(link.output)]);
         Invocation { program: driver.program.clone(), args }
     }
@@ -169,7 +169,7 @@ impl CompilerFamily for Gnu {
     ) -> Vec<String> {
         let mut args: Vec<String> = libraries.iter().map(|library| path_arg(library)).collect();
         args.extend(system_args(system));
-        args.extend(run_path_args(&RunPaths::Absolute(run_paths)));
+        args.extend(run_path_args(&RunPaths::Absolute(run_paths), None));
         args
     }
 }
@@ -206,10 +206,17 @@ fn system_args(system: &SystemLibraries<'_>) -> Vec<String> {
     args
 }
 
-fn run_path_args(run_paths: &RunPaths<'_>) -> Vec<String> {
+fn run_path_args(run_paths: &RunPaths<'_>, os: Option<Os>) -> Vec<String> {
     let run_path = |dir: &str| format!("-Wl,-rpath,{dir}");
     match *run_paths {
         RunPaths::Absolute(dirs) => dirs.iter().map(|dir| run_path(&path_arg(dir))).collect(),
+        // ld64 knows neither `-rpath-link` nor `--no-as-needed`, and needs
+        // neither: dyld resolves `@rpath` through the program for every
+        // library. The room in the header is for `fracht bundle`, which
+        // changes the names that the program loads its libraries by.
+        RunPaths::Bundle { .. } if os == Some(Os::Macos) => {
+            vec![run_path(bundle::MACOS_RUN_PATH), "-Wl,-headerpad_max_install_names".to_owned()]
+        }
         RunPaths::Bundle { link_dirs, libraries } => {
             let mut args = vec![run_path(bundle::RUN_PATH)];
             args.extend(link_dirs.iter().map(|dir| format!("-Wl,-rpath-link,{}", path_arg(dir))));
@@ -454,6 +461,23 @@ mod tests {
         assert_eq!(
             link(&[]),
             "/tc/g++ main.o -Wl,-rpath,$ORIGIN/../lib -Wl,-rpath-link,/opt/z/lib -o /o/bundle-bin/app"
+        );
+        let for_macos = joined(&Gnu.link(
+            &macos(),
+            &Link {
+                kind: LinkKind::Program { mode: LinkMode::Dynamic },
+                language: Language::Cxx,
+                inputs: &paths(&["main.o"]),
+                flags: &[],
+                system: system(&[], &[]),
+                run_paths: RunPaths::Bundle { link_dirs: &link_dirs, libraries: &libraries },
+                output: Path::new("/o/bundle-bin/app"),
+            },
+        ));
+        assert_eq!(
+            for_macos,
+            "/tc/g++ main.o -Wl,-rpath,@executable_path/../lib -Wl,-headerpad_max_install_names \
+             -o /o/bundle-bin/app"
         );
     }
 

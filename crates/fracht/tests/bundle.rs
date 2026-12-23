@@ -3,7 +3,7 @@
 //! themselves, and packages declare what else a program needs at run time.
 
 use fracht_testkit::fakecc::{self, Invocation, SHOWN_VARIABLES, Toolchain};
-use fracht_testkit::{Cmd, Project, elf, machine, project};
+use fracht_testkit::{Cmd, Project, elf, machine, macho, project};
 
 const PACKAGE: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n\n";
 
@@ -221,9 +221,10 @@ fn without_elf_files_only_programs_without_shared_libraries_can_be_bundled() {
     let gcc = p.install(fakecc::gcc("13.2.0"));
     let program = p.root().join("build/dev/bin/app");
     isolated(&p, "bundle", &gcc).assert().failure().stderr_has(&format!(
-        "error: cannot bundle {}: it is no ELF file, and fracht bundles shared libraries for Linux only so far\n  \
-         it is linked with shared libraries from {}/pc/../png/lib, {}/pc/../z/lib; on this system a bundle \
-         can hold only programs that load no shared library but the system's",
+        "error: cannot bundle {}: it is no ELF file, and fracht bundles shared libraries of ELF \
+         files, for Linux, and of Mach-O files, for macOS, only\n  \
+         it is linked with shared libraries from {}/pc/../png/lib, {}/pc/../z/lib; for this target \
+         a bundle can hold only programs that load no shared library but the system's",
         program.display(),
         sys(&p),
         sys(&p)
@@ -634,4 +635,292 @@ fn a_dependency_copies_only_from_inside_its_own_directory() {
     p.write("../secret/credentials.toml", "token = \"mine\"\n");
     p.fracht("bundle").toolchain(&gcc_for(&p)).assert().success();
     assert_eq!(p.read("build/dev/bundle/share/x/credentials.toml"), "token = \"mine\"\n");
+}
+
+const MAC: &str = "arm64-apple-darwin23.0.0";
+
+fn mac_clang(p: &Project) -> Toolchain {
+    let clang = p.install(fakecc::clang("17.0.0").target(MAC));
+    clang.link_macho();
+    clang
+}
+
+/// What a Mach-O file for Apple silicon loads, where it looks, and its install name.
+fn mach_o(path: &std::path::Path) -> Option<fracht_core::macho::MachO> {
+    std::fs::read(path).ok().and_then(|bytes| fracht_core::macho::read(&bytes).ok())
+}
+
+fn loads(file: &fracht_core::macho::MachO) -> Vec<String> {
+    let image = file.image(fracht_core::macho::Cpu::ARM64);
+    image
+        .map(|image| image.loads.iter().map(|load| load.name.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// As Homebrew installs them: `png` loads `z` by its absolute install name
+/// and `deep` beside itself, and `weak` weakly, which is nowhere; `z` is a
+/// universal file for Intel and Apple silicon.
+fn install_mac_libraries(p: &Project) {
+    let sys = sys(p);
+    p.write(
+        "../sys/pc/png.pc",
+        "prefix=${pcfiledir}/../png\nName: png\nVersion: 1.6.43\n\
+         Libs: -L${prefix}/lib -lpng\nRequires: zlib\n",
+    );
+    p.write(
+        "../sys/pc/zlib.pc",
+        "prefix=${pcfiledir}/../z\nName: zlib\nVersion: 1.3.1\nLibs: -L${prefix}/lib -lz\n",
+    );
+    let png = macho::library(
+        &format!("{sys}/png/lib/libpng16.16.dylib"),
+        &[
+            &format!("{sys}/z/lib/libz.1.dylib"),
+            "@loader_path/../../deep/libdeep.3.dylib",
+            "weak:/opt/nowhere/libweak.dylib",
+            "/usr/lib/libSystem.B.dylib",
+        ],
+        &[&format!("{sys}/png/lib")],
+    );
+    let z_image = |cpu| fracht_core::macho::Image {
+        cpu,
+        ..macho::image(
+            fracht_core::macho::FileKind::Library,
+            Some(&format!("{sys}/z/lib/libz.1.dylib")),
+            &["/usr/lib/libSystem.B.dylib"],
+            &[],
+        )
+    };
+    let z = macho::universal(&[
+        z_image(fracht_core::macho::Cpu::X86_64),
+        z_image(fracht_core::macho::Cpu::ARM64),
+    ]);
+    for (file, bytes) in [
+        ("png/lib/libpng.dylib", &png),
+        ("png/lib/libpng16.16.dylib", &png),
+        ("z/lib/libz.dylib", &z),
+        ("z/lib/libz.1.dylib", &z),
+        ("deep/libdeep.3.dylib", &macho::library("@rpath/libdeep.3.dylib", &[], &[])),
+    ] {
+        p.write_bytes(format!("../sys/{file}"), bytes);
+    }
+}
+
+#[test]
+fn a_program_for_macos_gets_its_libraries_beside_it_loaded_relative_to_each_file() {
+    let p = app("[system-dependencies]\npng = \"1\"\n");
+    install_mac_libraries(&p);
+    let clang = mac_clang(&p);
+    let sys = sys(&p);
+
+    isolated(&p, "bundle", &clang)
+        .assert()
+        .success()
+        .stderr_has("     Linking app for the bundle")
+        .stderr_has("     Bundled build/dev/bundle: 1 program, 3 shared libraries")
+        .stderr_has(
+            "note: the bundle leaves these libraries to the machine it runs on: \
+             libSystem.B.dylib, libc++.1.dylib, libweak.dylib\n  \
+             they belong to macOS; the bundle starts on macOS 14.0 and later, which bin/app was \
+             built for (-mmacosx-version-min); libweak.dylib is loaded only if it is there, and \
+             it is not here either",
+        )
+        .stderr_lacks("LD_LIBRARY_PATH");
+
+    let out = p.root().join("build/dev");
+    let link = joined(&clang.link_of("bundle-bin/app"));
+    assert!(
+        link.ends_with(&format!(
+            "-lpng -lz -Wl,-rpath,@executable_path/../lib -Wl,-headerpad_max_install_names -o {}",
+            out.join("bundle-bin/app").display()
+        )),
+        "{link}"
+    );
+    let bundle = out.join("bundle");
+    assert_eq!(
+        files(&bundle),
+        ["bin/app", "lib/libdeep.3.dylib", "lib/libpng16.16.dylib", "lib/libz.1.dylib"]
+    );
+    let program = mach_o(&bundle.join("bin/app")).unwrap();
+    assert_eq!(
+        loads(&program),
+        [
+            "@loader_path/../lib/libpng16.16.dylib",
+            "@loader_path/../lib/libz.1.dylib",
+            "/usr/lib/libc++.1.dylib",
+            "/usr/lib/libSystem.B.dylib",
+        ]
+    );
+    assert_eq!(program.images[0].rpaths, ["@executable_path/../lib"]);
+    let png = mach_o(&bundle.join("lib/libpng16.16.dylib")).unwrap();
+    assert_eq!(png.images[0].id.as_deref(), Some("@rpath/libpng16.16.dylib"));
+    assert_eq!(
+        loads(&png),
+        [
+            "@loader_path/libz.1.dylib",
+            "@loader_path/libdeep.3.dylib",
+            "/opt/nowhere/libweak.dylib",
+            "/usr/lib/libSystem.B.dylib",
+        ]
+    );
+    assert!(png.images[0].rpaths.is_empty(), "nothing outside the bundle is searched");
+    let z = mach_o(&bundle.join("lib/libz.1.dylib")).unwrap();
+    assert!(z.universal, "a universal library stays universal");
+    assert!(z.images.iter().all(|image| image.id.as_deref() == Some("@rpath/libz.1.dylib")));
+
+    let build_program = mach_o(&out.join("bin/app")).unwrap();
+    assert_eq!(loads(&build_program)[0], format!("{sys}/png/lib/libpng16.16.dylib"));
+    let original = mach_o(&p.root().with_file_name("sys").join("png/lib/libpng16.16.dylib"));
+    assert_eq!(
+        original.unwrap().images[0].rpaths,
+        [format!("{sys}/png/lib")],
+        "only copies change"
+    );
+
+    let changed: Vec<String> =
+        clang.name_changes().iter().filter_map(|call| call.args.last().cloned()).collect();
+    let place = |name: &str| bundle.join(name).display().to_string();
+    assert_eq!(
+        changed,
+        [place("bin/app"), place("lib/libpng16.16.dylib"), place("lib/libz.1.dylib")]
+    );
+    let signed = clang.invocations().into_iter().filter(|call| call.program == "codesign");
+    let signed: Vec<String> = signed.map(|call| call.args.join(" ")).collect();
+    assert_eq!(signed[0], format!("--force --sign - {}", place("bin/app")));
+    assert_eq!(signed.len(), 3, "every changed file is signed anew, and only those");
+}
+
+#[test]
+fn a_shared_package_for_macos_is_bundled_and_the_build_paths_are_dropped() {
+    let p = app("[dependencies]\ngeometry = { path = \"../geometry\" }\n\n\
+         [libraries]\nshared = [\"geometry\"]\n");
+    p.write(
+        "../geometry/Fracht.toml",
+        "[package]\nname = \"geometry\"\nversion = \"1.4.0\"\ncxx-std = \"17\"\n",
+    );
+    p.write("../geometry/include/geometry/geometry.hpp", "#pragma once\n");
+    p.write("../geometry/src/geometry.cpp", "int area() { return 1; }\n");
+    let clang = mac_clang(&p);
+    p.fracht("bundle")
+        .toolchain(&clang)
+        .assert()
+        .success()
+        .stderr_has("     Linking libgeometry.1.dylib")
+        .stderr_has("     Bundled build/dev/bundle: 1 program, 1 shared library")
+        .stderr_has(
+            "note: the bundle leaves these libraries to the machine it runs on: \
+             libSystem.B.dylib, libc++.1.dylib\n  they belong to macOS; the bundle starts on \
+             macOS 14.0 and later, which bin/app was built for (-mmacosx-version-min)",
+        );
+    let bundle = p.root().join("build/dev/bundle");
+    assert_eq!(files(&bundle), ["bin/app", "lib/libgeometry.1.dylib"]);
+    let program = mach_o(&bundle.join("bin/app")).unwrap();
+    assert_eq!(loads(&program)[0], "@loader_path/../lib/libgeometry.1.dylib");
+    let built = p.root().join("build/dev").display().to_string();
+    for file in ["bin/app", "lib/libgeometry.1.dylib"] {
+        let image = &mach_o(&bundle.join(file)).unwrap().images[0];
+        let outside = image.rpaths.iter().chain(image.loads.iter().map(|load| &load.name));
+        assert!(outside.clone().all(|path| !path.contains(&built)), "{file}: {image:?}");
+    }
+}
+
+/// The plugin is opened by the program and loads `libQtGui`, which nothing else loads.
+#[test]
+fn a_library_that_only_a_copied_file_loads_is_found_from_where_the_copy_is() {
+    let p = app("[[bundle.copy]]\nfrom = \"plugins\"\nto = \"plugins\"\n");
+    let sys = sys(&p);
+    let gui = format!("{sys}/qt/lib/libQtGui.6.dylib");
+    p.write_bytes("../sys/qt/lib/libQtGui.6.dylib", &macho::library(&gui, &[], &[]));
+    let plugin = macho::write(&fracht_core::macho::MachO {
+        universal: false,
+        images: vec![macho::image(
+            fracht_core::macho::FileKind::Bundle,
+            None,
+            &[&gui, "/usr/lib/libSystem.B.dylib"],
+            &[&format!("{sys}/qt/lib")],
+        )],
+    });
+    p.write_bytes("plugins/platforms/libqcocoa.dylib", &plugin);
+    p.write("plugins/qt.conf", "[Paths]\n");
+    let clang = mac_clang(&p);
+
+    p.fracht("bundle")
+        .toolchain(&clang)
+        .assert()
+        .success()
+        .stderr_has("     Bundled build/dev/bundle: 1 program, 1 shared library, 2 copied files")
+        .stderr_lacks("only copied files load");
+    let bundle = p.root().join("build/dev/bundle");
+    assert_eq!(
+        files(&bundle),
+        ["bin/app", "lib/libQtGui.6.dylib", "plugins/platforms/libqcocoa.dylib", "plugins/qt.conf"]
+    );
+    let copy = mach_o(&bundle.join("plugins/platforms/libqcocoa.dylib")).unwrap();
+    assert_eq!(
+        loads(&copy),
+        ["@loader_path/../../lib/libQtGui.6.dylib", "/usr/lib/libSystem.B.dylib"]
+    );
+    assert!(copy.images[0].rpaths.is_empty());
+    let original = std::fs::read(p.root().join("plugins/platforms/libqcocoa.dylib")).unwrap();
+    assert_eq!(original, plugin, "the package's file stays");
+    assert_eq!(p.read("build/dev/bundle/plugins/qt.conf"), "[Paths]\n");
+}
+
+#[test]
+fn what_cannot_be_bundled_for_macos_is_refused_with_the_reason() {
+    let p = app("[system-dependencies]\npng = \"1\"\n");
+    install_mac_libraries(&p);
+    let clang = mac_clang(&p);
+    let sys = sys(&p);
+    let png = p.root().with_file_name("sys").join("png/lib/libpng16.16.dylib");
+    let intact = std::fs::read(&png).unwrap();
+
+    std::fs::write(&png, &intact[..40]).unwrap();
+    isolated(&p, "bundle", &clang).assert().failure().stderr_has(&format!(
+        "error: cannot bundle: {} loads {sys}/png/lib/libpng16.16.dylib, but it is a Mach-O \
+         file that cannot be read: its load commands run past its end",
+        p.root().join("build/dev/bin/app").display()
+    ));
+
+    let framework = macho::library(
+        &format!("{sys}/png/lib/libpng16.16.dylib"),
+        &[&format!("{sys}/Qt/QtCore.framework/Versions/A/QtCore")],
+        &[],
+    );
+    std::fs::write(&png, framework).unwrap();
+    isolated(&p, "bundle", &clang).assert().failure().stderr_has(&format!(
+        "error: cannot bundle: {} loads the framework {sys}/Qt/QtCore.framework/Versions/A/QtCore, \
+         and fracht bundles no framework but those of macOS\n  link with a plain library of it \
+         (`.dylib`) instead, or ship the program as an application bundle made in another way",
+        png.display()
+    ));
+
+    let gone =
+        macho::library(&format!("{sys}/png/lib/libpng16.16.dylib"), &["@rpath/libgone.dylib"], &[]);
+    std::fs::write(&png, gone).unwrap();
+    isolated(&p, "bundle", &clang).assert().failure().stderr_has(&format!(
+        "error: cannot bundle: {} loads @rpath/libgone.dylib, which is found nowhere\n  fracht \
+         looked for {sys}/pc/../png/lib/libgone.dylib, {sys}/pc/../z/lib/libgone.dylib; it is no \
+         library of macOS",
+        png.display()
+    ));
+
+    std::fs::write(&png, &intact).unwrap();
+    clang.remove_install_name_tool();
+    let without_path = isolated(&p, "bundle", &clang).env("PATH", clang.dir());
+    without_path.assert().failure().stderr_has(&format!(
+        "error: cannot bundle for macOS: install_name_tool is neither next to the compiler {} nor \
+         in PATH\n  fracht changes the libraries in the bundle with install_name_tool and signs \
+         them with codesign; both come with the Xcode command line tools: xcode-select --install",
+        clang.cxx().display()
+    ));
+    let plain = app("");
+    let clang = mac_clang(&plain);
+    clang.remove_install_name_tool();
+    plain
+        .fracht("bundle")
+        .toolchain(&clang)
+        .assert()
+        .success()
+        .stderr_has("Bundled build/dev/bundle: 1 program, 0 shared libraries")
+        .stderr_lacks("Linking app for the bundle");
 }

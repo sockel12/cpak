@@ -49,10 +49,10 @@ struct RawTable {
 }
 
 impl TryFrom<RawTable> for ConanTable {
-    type Error = String;
+    type Error = EmptyProfile;
 
     fn try_from(raw: RawTable) -> Result<Self, Self::Error> {
-        let named = |value: Option<String>, what: &str, key: &str| {
+        let named = |value: Option<String>, what: &'static str, key: &'static str| {
             value.map(|name| ProfileName::parse(name, what, key)).transpose()
         };
         Ok(Self {
@@ -72,20 +72,27 @@ impl ProfileName {
         &self.0
     }
 
-    /// `what` and `key` name the profile in the message for an empty one.
-    fn parse(name: String, what: &str, key: &str) -> Result<Self, String> {
+    fn parse(name: String, what: &'static str, key: &'static str) -> Result<Self, EmptyProfile> {
         if name.trim().is_empty() {
-            return Err(format!(
-                "an empty {what} names nothing; \
-                 write the name of a Conan profile, such as \"default\", or leave `{key}` out"
-            ));
+            return Err(EmptyProfile { what, key });
         }
         Ok(Self(name))
     }
 }
 
+/// A profile name that is empty; `what` and `key` say which of the two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "an empty {what} names nothing; \
+     write the name of a Conan profile, such as \"default\", or leave `{key}` out"
+)]
+pub struct EmptyProfile {
+    what: &'static str,
+    key: &'static str,
+}
+
 impl TryFrom<String> for ProfileName {
-    type Error = String;
+    type Error = EmptyProfile;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         Self::parse(name, "profile", "profile")

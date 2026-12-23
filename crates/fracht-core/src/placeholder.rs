@@ -6,6 +6,8 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::scan::{Token, scan};
+
 /// What the placeholders of one package stand for.
 #[derive(Clone, Copy, Debug)]
 pub struct Facts<'a> {
@@ -74,7 +76,7 @@ impl fmt::Display for Expandable {
 }
 
 impl TryFrom<String> for Expandable {
-    type Error = String;
+    type Error = PlaceholderError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         let names = FACTS.map(|(name, _)| name);
@@ -97,41 +99,39 @@ pub(crate) enum Part {
     Placeholder(usize),
 }
 
+/// A text that has a placeholder which is not allowed, or one left open.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceholderError {
+    #[error("`${{` without a closing `}}` in {text:?}; {advice}")]
+    Unterminated { text: String, advice: &'static str },
+    #[error("unknown placeholder `${{{name}}}` in {text:?}; {advice}")]
+    Unknown { name: String, text: String, advice: &'static str },
+}
+
 /// Splits `text` at its placeholders, each of which must be one of `known`
-/// as written between `${` and `}`. `$$` is a `$` of its own; a `$`
-/// followed by anything but `{` or `$` is kept, as in `-Wl,-rpath,$ORIGIN`.
-/// `advice` ends the message about a placeholder that is not known.
-pub(crate) fn parts(text: &str, known: &[&str], advice: &str) -> Result<Vec<Part>, String> {
+/// as written between `${` and `}`. `advice` ends the message about a
+/// placeholder that is not known.
+pub(crate) fn parts(
+    text: &str,
+    known: &[&str],
+    advice: &'static str,
+) -> Result<Vec<Part>, PlaceholderError> {
     let mut parts = Vec::new();
-    let mut plain = String::new();
-    let mut rest = text;
-    while let Some(position) = rest.find('$') {
-        plain.push_str(&rest[..position]);
-        let after = &rest[position + 1..];
-        if let Some(after) = after.strip_prefix('$') {
-            plain.push('$');
-            rest = after;
-        } else if let Some(inside) = after.strip_prefix('{') {
-            let Some(end) = inside.find('}') else {
-                return Err(format!("`${{` without a closing `}}` in {text:?}; {advice}"));
-            };
-            let name = &inside[..end];
-            let Some(index) = known.iter().position(|known| *known == name) else {
-                return Err(format!("unknown placeholder `${{{name}}}` in {text:?}; {advice}"));
-            };
-            if !plain.is_empty() {
-                parts.push(Part::Text(std::mem::take(&mut plain)));
+    for token in scan(text) {
+        let unterminated = |_| PlaceholderError::Unterminated { text: text.to_owned(), advice };
+        match token.map_err(unterminated)? {
+            Token::Text(plain) => parts.push(Part::Text(plain)),
+            Token::Placeholder(found) => {
+                let Some(index) = known.iter().position(|known| *known == found.raw) else {
+                    return Err(PlaceholderError::Unknown {
+                        name: found.raw.to_owned(),
+                        text: text.to_owned(),
+                        advice,
+                    });
+                };
+                parts.push(Part::Placeholder(index));
             }
-            parts.push(Part::Placeholder(index));
-            rest = &inside[end + 1..];
-        } else {
-            plain.push('$');
-            rest = after;
         }
-    }
-    plain.push_str(rest);
-    if !plain.is_empty() {
-        parts.push(Part::Text(plain));
     }
     Ok(parts)
 }
@@ -187,7 +187,7 @@ mod tests {
             ("V=${version", "`${` without a closing `}` in \"V=${version\""),
             ("${name}${", "`${` without a closing `}`"),
         ] {
-            let error = Expandable::try_from(text.to_owned()).unwrap_err();
+            let error = Expandable::try_from(text.to_owned()).unwrap_err().to_string();
             assert!(error.starts_with(problem) && error.ends_with(known), "{error}");
         }
     }

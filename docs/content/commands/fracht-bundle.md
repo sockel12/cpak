@@ -20,7 +20,7 @@ The bundle holds:
 | Path | Contents |
 |---|---|
 | `bin/<program>` | Every program of the package: those of `src/main.*`, `src/bin/` and `[[bin]]`. |
-| `lib/<soname>` | The shared libraries the programs load that are not the system's, copied as files, links followed, under the name in their `DT_SONAME`, or under the name the program needs when the `DT_SONAME` is not a plain file name, such as one with `/` or `..`. |
+| `lib/<soname>` | The shared libraries the programs load that are not the system's, copied as files, links followed, under the name in their `DT_SONAME`, or under the name the program needs when the `DT_SONAME` is not a plain file name, such as one with `/` or `..`. On macOS under the last part of their install name, such as `libz.1.dylib`; see [macOS](#macos). |
 | | What the [`[[bundle.copy]]`]({{< relref "reference/manifest.md#bundlecopy" >}}) entries of the packages of the build copy. |
 | `<program>` | A start script per program, only if some package of the build has [`[bundle.env]`]({{< relref "reference/manifest.md#bundleenv" >}}). |
 
@@ -33,7 +33,7 @@ error: package `app` has no program to bundle
 
 ### Which libraries
 
-fracht reads the dynamic section of the programs itself, ELF files of 32 and 64 bit and both byte orders; it needs no `readelf`, `ldd` or `patchelf`. A library that a program needs (`DT_NEEDED`) is bundled if it is found
+This section is about Linux and the other systems of ELF files; [macOS](#macos) has its own. fracht reads the dynamic section of the programs itself, ELF files of 32 and 64 bit and both byte orders; it needs no `readelf`, `ldd` or `patchelf`. A library that a program needs (`DT_NEEDED`) is bundled if it is found
 
 1. in a directory that fracht linked a run path for, which are the directories of the packages built as [shared libraries]({{< relref "guide/shared-libraries.md" >}}) and those of the shared libraries of [`[system-dependencies]`]({{< relref "reference/manifest.md#run-paths" >}}), or then
 2. in a directory of `LD_LIBRARY_PATH` of the run environment that fracht computed for `fracht run`, the one that [`[conan]`]({{< relref "reference/manifest.md#the-run-environment" >}}) generated with [`[run.env]`]({{< relref "reference/manifest.md#runenv" >}}) over it. Only the directories that Conan's scripts themselves name count, as they name them in a known environment: what a shell happens to have in `LD_LIBRARY_PATH` never ends up in a bundle, and a shell that sourced `conanrun.sh` before gives the same bundle as one that did not. Or then
@@ -53,17 +53,64 @@ The second link line is the first one with each absolute `-Wl,-rpath,<dir>` repl
 - one `-Wl,-rpath-link,<dir>` per directory of the run paths of the first link, and
 - `-Wl,--no-as-needed` followed by the path of every library bundled for that program, which are those it loads directly or through other bundled libraries.
 
-`$ORIGIN/../lib` lets the program find its libraries wherever the bundle is. But a run path of a program applies only to the libraries that the program itself names, and a library that only another library needs is looked for in the run path of that library, which for a library built by a package manager may point to where it was built, Conan's cache for example. Naming every bundled library on the link line makes each one a library of the program, so the loader has it loaded before it is looked for. No library is changed.
+`$ORIGIN/../lib` lets the program find its libraries wherever the bundle is. But a run path of a program applies only to the libraries that the program itself names, and a library that only another library needs is looked for in the run path of that library, which for a library built by a package manager may point to where it was built, Conan's cache for example. Naming every bundled library on the link line makes each one a library of the program, so the loader has it loaded before it is looked for. On Linux no library is changed.
 
 A program linked with `link = "static"` loads no library: the bundle has no `lib/`, and the program is not linked again. A program whose link has no run paths and that loads no library outside the system's is copied as built.
 
-### Systems
+### macOS
 
-Bundling shared libraries works for ELF files, so on Linux. On macOS a program that loads only the system's libraries can be bundled; it is copied as built. A program that is no ELF file and is linked with shared libraries of system dependencies is an error:
+For a target of macOS, fracht reads the Mach-O files of the programs itself: 64-bit files and universal ones, of which it reads the code for the processor of the target. A library that a file loads, normally, weakly, lazily or re-exported, is looked for as dyld looks for it when `fracht run` starts the program:
+
+1. by the last part of its name in a directory of `DYLD_LIBRARY_PATH` of the run environment, as for `LD_LIBRARY_PATH` above;
+2. then by the name itself: an absolute install name as it is, `@rpath/…` in the run paths (`LC_RPATH`) of the file and of the files that loaded it, `@loader_path/…` beside the file and `@executable_path/…` beside the program.
+
+A file of another processor is passed over. A library of macOS, any name below `/usr/lib/`, `/System/` or `/Library/Apple/`, is never bundled; macOS keeps them in its shared cache, not as files. A weak library found nowhere is left to the machine and named in the note. Any other library found nowhere is an error, since the program starts on no Mac without it:
 
 ```text
-error: cannot bundle /home/me/app/build/dev/bin/app: it is no ELF file, and fracht bundles shared libraries for Linux only so far
-  it is linked with shared libraries from /opt/homebrew/opt/zlib/lib; on this system a bundle can hold only programs that load no shared library but the system's
+error: cannot bundle: /Users/me/app/build/dev/bin/app loads @rpath/libgone.dylib, which is found nowhere
+  fracht looked for /opt/homebrew/lib/libgone.dylib; it is no library of macOS, so the program starts neither here nor on another Mac without it: install it, or link with it where it is
+```
+
+A library is bundled as `lib/<name>`, the last part of its install name: Homebrew's `/opt/homebrew/opt/zlib/lib/libz.1.dylib` is `lib/libz.1.dylib`, whichever link to it the program was linked with, and the file is copied, not the link. A framework outside macOS, such as `QtCore.framework`, is refused, since a framework is a directory with more than the library:
+
+```text
+error: cannot bundle: /Users/me/app/build/dev/bin/app loads the framework /opt/homebrew/opt/qt/lib/QtCore.framework/Versions/A/QtCore, and fracht bundles no framework but those of macOS
+  link with a plain library of it (`.dylib`) instead, or ship the program as an application bundle made in another way
+```
+
+The program is linked a second time as on Linux, with `-Wl,-rpath,@executable_path/../lib -Wl,-headerpad_max_install_names` in place of its absolute run paths. A library of a package manager loads others by absolute names, which a run path does not change, so fracht then changes the copies in the bundle, never the originals, with `install_name_tool`:
+
+- every name by which a file loads a library of `lib/` becomes one relative to that file: `@loader_path/../lib/libz.1.dylib` in `bin/app`, `@loader_path/libz.1.dylib` in `lib/libpng16.16.dylib`, `@loader_path/../../lib/libz.1.dylib` in a file copied to `plugins/platforms/`. It holds whoever loads the file, a plugin opened with `dlopen` too;
+- every absolute run path is removed, so that no library is looked for outside the bundle, also not in a Homebrew of the other Mac or where it was built;
+- a library's install name becomes `@rpath/<name>`.
+
+A changed file loses its signature, and Apple silicon runs no code without one, so fracht signs each changed file anew, ad hoc, with `codesign --force --sign -`. Both tools come with the Xcode command line tools, as the compiler does; fracht looks for them next to the compiler and then in `PATH`, and [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) shows where. A bundle that needs no change, such as that of a program that loads only the system's libraries, needs neither. Without them:
+
+```text
+error: cannot bundle for macOS: install_name_tool is neither next to the compiler /usr/bin/c++ nor in PATH
+  fracht changes the libraries in the bundle with install_name_tool and signs them with codesign; both come with the Xcode command line tools: xcode-select --install
+```
+
+The files that `[[bundle.copy]]` copies are changed the same way if they are Mach-O files for the target, so a plugin finds the libraries that only it loads without `DYLD_LIBRARY_PATH`. The start script never sets `DYLD_LIBRARY_PATH`: macOS removes the variable before it starts a program of the system such as `/bin/sh` or `/usr/bin/env`, a program with the hardened runtime ignores it, and it would change where every program started from the bundle finds its libraries.
+
+The note lists the libraries of macOS that the bundle leaves to the machine, and the oldest macOS it starts on: the newest of what the programs and libraries were built for.
+
+```text
+note: the bundle leaves these libraries to the machine it runs on: libSystem.B.dylib, libc++.1.dylib
+  they belong to macOS; the bundle starts on macOS 14.0 and later, which lib/libz.1.dylib was built for (-mmacosx-version-min)
+```
+
+A library built by Homebrew is built for the macOS it was installed on. To ship to older ones, build the program and its libraries with `-mmacosx-version-min=<version>` in `flags` and `link-flags` of the [profile]({{< relref "reference/manifest.md#profiledev-and-profilerelease" >}}), and the libraries likewise, as Conan does with `os.version`.
+
+A bundle is signed ad hoc only: it runs on the Mac it was built on and on others from a directory copied with `cp`, `scp` or `rsync`. A bundle downloaded with a browser or mailed gets the quarantine attribute, and Gatekeeper refuses to start it; to ship to other people, sign the files with a Developer ID (`codesign --sign "Developer ID Application: …" --options runtime`), notarize them with `xcrun notarytool` and staple the ticket, or let the user remove the attribute with `xattr -dr com.apple.quarantine <bundle>`.
+
+### Systems
+
+Bundling shared libraries works for ELF files, so on Linux and the other systems that use them, and for Mach-O files on macOS. For any other target, a program that is neither and is linked with shared libraries of system dependencies is an error:
+
+```text
+error: cannot bundle C:\app\build\dev\bin\app.exe: it is no ELF file, and fracht bundles shared libraries of ELF files, for Linux, and of Mach-O files, for macOS, only
+  it is linked with shared libraries from C:\deps\lib; for this target a bundle can hold only programs that load no shared library but the system's
 ```
 
 The libraries of glibc and of the system are never bundled. A program built against a newer glibc does not start on an older one, so build the bundle on the oldest system it must run on; see [Portable binaries]({{< relref "guide/portable-binaries.md" >}}) and [Old systems]({{< relref "reference/old-systems.md" >}}).
@@ -84,7 +131,7 @@ note: the bundle leaves these libraries to the machine it runs on: libc.so.6, li
 
 The parts "copied files" and "start script" are left out when there are none. Further notes:
 
-Libraries that only copied files load, left out when `[bundle.env]` sets `LD_LIBRARY_PATH`:
+Libraries that only copied files load, left out when `[bundle.env]` sets `LD_LIBRARY_PATH`, and on macOS, where the copies are changed to find them:
 
 ```text
 note: lib/ holds libraries that only copied files load: libQt6XcbQpa.so.6
@@ -195,7 +242,7 @@ The same without changing the lockfile or touching the network.
 $ cp -r build/release/bundle /opt/app && /opt/app/bin/app
 ```
 
-Runs the bundle from another place; with `[bundle.env]`, start `/opt/app/app` instead.
+Runs the bundle from another place; with `[bundle.env]`, start `/opt/app/app` instead. On macOS, `cp -R` the same way.
 
 ## See also
 
