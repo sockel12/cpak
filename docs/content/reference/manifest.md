@@ -728,8 +728,8 @@ Any key that cannot have an effect for the kind of package is an error that says
 
 | Package | Keys that are an error |
 |---|---|
-| Fixed layout | `[build] include-dirs`, `private-include-dirs`; `[build.cmake] options`, `minimum`; `[exports] libs`, `include-dirs` |
-| Names its `sources`, or a recipe | `[build] link-flags`; `[build.cmake] options`, `minimum`; `[exports] libs`, `include-dirs` |
+| Fixed layout | `[build] include-dirs`, `private-include-dirs`; `[build.cmake] options`, `minimum`; `[exports] libs`, `pkg-config`, `include-dirs` |
+| Names its `sources`, or a recipe | `[build] link-flags`; `[build.cmake] options`, `minimum`; `[exports] libs`, `pkg-config`, `include-dirs` |
 | Recipe without `sources` | as above, and `[build] defines`, `flags`, `private-include-dirs` |
 | `system = "cmake"` | `[build] sources`, `include-dirs`, `private-include-dirs`, `defines`, `flags`, `link-flags`, `exclude` |
 
@@ -1047,6 +1047,7 @@ What dependents get besides headers and library.
 | `link-flags` | list of strings | `[]` | Linker flags for every program and test program that contains this package. Takes placeholders. |
 | `system-libs` | list of strings | `[]` | System libraries to link, as `-l<name>`. `"pthread"` becomes `-pthread` for compiling and linking. |
 | `libs` | list of strings | `[]` | CMake builds only, an error otherwise. The libraries the build installs into `lib/`, without `lib` and `.a` (or `.so`, `.dylib` for a [shared](#libraries) package), in link order. A name that is empty, starts with `-`, or contains whitespace, `/`, `\` or `..` is an error. |
+| `pkg-config` | list of strings | `[]` | CMake builds only, an error otherwise. Modules of the `.pc` files that the build installs, such as `["spdlog"]`, read from the install prefix after the build. The libraries in link order, the defines, the include directories and the system libraries come from them and from the modules of the prefix they require; `libs`, `defines` and `system-libs` beside them are added. A module that the prefix does not have is an error. See [Recipes]({{< relref "reference/recipes.md#taking-the-exports-from-the-pc-files" >}}). |
 | `include-dirs` | list of strings | `["include"]` | CMake builds only, an error otherwise. Include directories below the install prefix. They must lie below it, as paths in `[build]` must lie inside the package. |
 
 ```toml
@@ -1256,7 +1257,7 @@ One compiler builds the package and all its dependencies, so the target tables o
 | `[target.'cfg(…)'.build]` | `defines`, `flags`, `link-flags`, `exclude`, `sources` |
 | `[target.'cfg(…)'.build.cmake]` | `options` |
 | `[target.'cfg(…)'.build.test]` | `defines`, `flags` |
-| `[target.'cfg(…)'.exports]` | `defines`, `flags`, `link-flags`, `system-libs`, `libs` |
+| `[target.'cfg(…)'.exports]` | `defines`, `flags`, `link-flags`, `system-libs`, `libs`, `pkg-config` |
 | `[target.'cfg(…)'.system-dependencies]` | The entries of [`[system-dependencies]`](#system-dependencies). |
 
 The keys mean what they mean in `[build]`, `[build.cmake]`, `[build.test]` and `[exports]`, and are checked the same way. [Placeholders](#placeholders) are replaced after the tables that hold have been added. Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]` and the dependencies:
