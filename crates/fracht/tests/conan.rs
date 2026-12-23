@@ -694,6 +694,39 @@ fn the_run_environment_is_the_same_whether_the_shell_sourced_conan_s_scripts_or_
 }
 
 #[test]
+fn a_directory_that_conan_1_imports_is_bundled_where_no_variable_names_it() {
+    if !machine::shell() {
+        return;
+    }
+    let p = app(
+        "[conan]\nconanfile = \"conanfile.txt\"\n\n\
+         [[bundle.copy]]\nfrom = \"build/conan/plugins/platforms\"\nto = \"plugins/platforms\"\n\n\
+         [bundle.env]\nQT_PLUGIN_PATH = \"${bundle-dir}/plugins\"\n",
+        "[requires]\nzlib/1.3.1\n# import: plugins/platforms/libqoffscreen.so\n",
+    );
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let conan = p.install_conan(fakecc::conan(CONAN_1));
+    isolated(&p, "bundle", &gcc, &conan).assert().success().stderr_has("1 copied file");
+    assert_eq!(
+        p.read("build/dev/bundle/plugins/platforms/libqoffscreen.so"),
+        "fake imported file\n"
+    );
+    assert!(p.read("build/dev/bundle/app").contains("QT_PLUGIN_PATH="));
+
+    let unnamed = app(
+        "[conan]\nconanfile = \"conanfile.txt\"\n\n\
+         [[bundle.copy]]\nfrom = \"${env:QT_PLUGIN_PATH}/platforms\"\nto = \"plugins/platforms\"\n",
+        ZLIB,
+    );
+    let gcc = unnamed.install(fakecc::gcc("13.2.0"));
+    let conan = unnamed.install_conan(fakecc::conan(CONAN_1));
+    isolated(&unnamed, "bundle", &gcc, &conan)
+        .assert()
+        .failure()
+        .stderr_has("but no program that fracht starts gets `QT_PLUGIN_PATH`");
+}
+
+#[test]
 fn conan_s_value_wins_over_the_shell_s_and_the_shell_s_over_run_env() {
     if !machine::shell() {
         return;
