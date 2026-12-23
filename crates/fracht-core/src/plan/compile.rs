@@ -17,8 +17,18 @@ impl Planner<'_> {
                 let prefix = self.cmake_dir(index).join(CMAKE_PREFIX_DIR);
                 build.include_dirs.iter().map(|dir| prefix.join(dir)).collect()
             }
-            None => unit.include_dirs.clone(),
+            None => {
+                // Dependencies are planned before the units that use them.
+                let public = self.generated[index].iter().flat_map(|g| g.public_dirs.iter());
+                unit.include_dirs.iter().chain(public).cloned().collect()
+            }
         }
+    }
+
+    /// The actions that write the generated headers that the units depending
+    /// on this one include: they run before such a unit is compiled.
+    pub(super) fn public_writers(&self, index: usize) -> Vec<usize> {
+        self.generated[index].iter().flat_map(|g| g.public_actions.iter().copied()).collect()
     }
 
     /// The macro and the path of each program of the package, which its test
@@ -90,6 +100,7 @@ impl Planner<'_> {
         let mut dependency_dirs = Vec::new();
         for &dependency in dependencies {
             dependency_dirs.extend(self.include_dirs(dependency));
+            after.extend(self.public_writers(dependency));
             if input.units[dependency].cmake.is_some() {
                 after.extend(self.built[dependency].as_ref().map(|built| built.action));
             }

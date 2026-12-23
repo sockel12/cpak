@@ -490,3 +490,257 @@ fn package_leaves_the_generated_files_out_and_packs_what_the_steps_read() {
     }
     assert!(!out.contains("notes/todo.txt"), "{out}");
 }
+
+const PROTOC: &str = "tool = \"protoc\"\nfor-each = \"proto/*.proto\"\n\
+                      outputs = [\"${stem}.pb.h\", \"${stem}.pb.cc\"]\n";
+
+/// `app` includes `<m.pb.h>` of the package `protos`, which has a public step and a private one.
+fn with_public_protos(manifest_of_protos: &str) -> Project {
+    project()
+        .file(
+            "Fracht.toml",
+            &format!("{PACKAGE}[dependencies]\nprotos = {{ path = \"protos\" }}\n"),
+        )
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("src/main.cpp", "#include <m.pb.h>\nint main() {}\n")
+        .file("tests/app_test.cpp", "#include <m.pb.h>\nint main() {}\n")
+        .file(
+            "protos/Fracht.toml",
+            &format!(
+                "[package]\nname = \"protos\"\nversion = \"1.0.0\"\ncxx-std = \"17\"\n\n\
+                 {manifest_of_protos}"
+            ),
+        )
+        .file("protos/proto/m.proto", "// fakegen sleeps: 300\n// fakegen output: struct M {};\n")
+        .file("protos/include/protos/protos.hpp", "#pragma once\n")
+        .file("protos/src/protos.cpp", "#include \"m.pb.h\"\n")
+        .build()
+}
+
+const PUBLIC_AND_PRIVATE: &str = "[[generate]]\nname = \"shared\"\n\
+    tool = \"protoc\"\nfor-each = \"proto/*.proto\"\nargs = [\"--cpp_out=${output-dir}\", \"${input}\"]\n\
+    outputs = [\"${stem}.pb.h\", \"${stem}.pb.cc\"]\npublic = true\n\n\
+    [[generate]]\nname = \"hidden\"\ntool = \"protoc\"\nfor-each = \"proto/*.proto\"\n\
+    args = [\"--cpp_out=${output-dir}\", \"${input}\"]\noutputs = [\"${stem}.pb.h\", \"${stem}.pb.cc\"]\n";
+
+#[test]
+fn a_public_step_puts_its_directory_on_the_include_path_of_the_packages_that_use_the_package() {
+    let p = with_public_protos(PUBLIC_AND_PRIVATE);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let protoc = p.install_generator(fakecc::generator("protoc"));
+    p.fracht("build -j4")
+        .toolchain(&gcc)
+        .generators(&[&protoc])
+        .assert()
+        .success()
+        .stderr_has("Generating protos shared proto/m.proto")
+        .stderr_has("Generating protos hidden proto/m.proto");
+
+    let generated = p.root().join("build/dev/generated/protos");
+    let main = joined(&gcc.compilation_of("src/main.cpp"));
+    let shared = format!("-isystem {0}/shared -isystem {0}/shared/proto", generated.display());
+    assert!(main.contains(&shared), "{main}");
+    assert!(!main.contains("hidden"), "a private step stays private: {main}");
+    let own = joined(&gcc.compilation_of("src/protos.cpp"));
+    assert!(own.contains(&format!("-iquote {}/hidden", generated.display())), "{own}");
+
+    // The compiler saw the header, so the step had run before: an edit of the
+    // input recompiles the user, which a header written later would not.
+    protoc.clear_invocations();
+    gcc.clear_invocations();
+    p.write("protos/proto/m.proto", "// fakegen output: struct M { int x; };\n");
+    p.fracht("build -j4").toolchain(&gcc).generators(&[&protoc]).assert().success();
+    assert!(
+        gcc.compiled_sources().contains(&"main.cpp".to_owned()),
+        "{:?}",
+        gcc.compiled_sources()
+    );
+
+    let database = p.read("build/compile_commands.json");
+    assert!(database.contains("shared"), "{database}");
+}
+
+#[test]
+fn the_tests_of_a_package_see_the_public_headers_of_its_dependencies_too() {
+    let p = with_public_protos(PUBLIC_AND_PRIVATE);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let protoc = p.install_generator(fakecc::generator("protoc"));
+    p.fracht("test --no-run").toolchain(&gcc).generators(&[&protoc]).assert().success();
+    let test = joined(&gcc.compilation_of("tests/app_test.cpp"));
+    assert!(test.contains("generated/protos/shared"), "{test}");
+    assert!(!test.contains("hidden"), "{test}");
+}
+
+#[test]
+fn metadata_says_which_steps_are_public() {
+    let p = with_public_protos(PUBLIC_AND_PRIVATE);
+    let protoc = p.install_generator(fakecc::generator("protoc"));
+    let metadata = p
+        .fracht("metadata")
+        .dir(p.root().join("protos"))
+        .generators(&[&protoc])
+        .assert()
+        .success()
+        .stdout_json();
+    let output = metadata["generate"].to_string();
+    assert!(output.contains("\"public\":true"), "{output}");
+    assert_eq!(output.matches("\"public\"").count(), 1, "only a public step says so: {output}");
+}
+
+const DEPFILE_STEP: &str = "[[generate]]\nname = \"proto\"\ntool = \"protoc\"\n\
+    for-each = \"proto/*.proto\"\n\
+    args = [\"--cpp_out=${output-dir}\", \"--dependency_out=${depfile}\", \"${input}\"]\n\
+    outputs = [\"${stem}.pb.h\", \"${stem}.pb.cc\"]\n";
+
+fn with_depfile(proto: &str) -> Project {
+    project()
+        .file("Fracht.toml", &format!("{PACKAGE}{DEPFILE_STEP}"))
+        .file("proto/m.proto", proto)
+        .file("proto/types.inc", "int a;\n")
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("src/main.cpp", "#include \"m.pb.h\"\nint main() {}\n")
+        .file("tests/app_test.cpp", "int main() {}\n")
+        .build()
+}
+
+const READS_TYPES: &str = "// fakegen reads: proto/types.inc\n";
+
+#[test]
+fn what_a_tool_reports_reading_runs_the_step_again_when_it_changes() {
+    let p = with_depfile(READS_TYPES);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let protoc = p.install_generator(fakecc::generator("protoc"));
+    let build = || p.fracht("build").toolchain(&gcc).generators(&[&protoc]);
+    build().assert().success().stderr_has("Generating app proto proto/m.proto");
+
+    let depfile = p.root().join("build/dev/generated/app/proto/.depfiles/proto/m.proto.d");
+    let call = joined(&protoc.calls()[0]);
+    assert!(call.contains(&format!("--dependency_out={}", depfile.display())), "{call}");
+    assert!(p.read(&depfile).contains("proto/types.inc"), "{}", p.read(&depfile));
+    assert!(
+        p.read("build/dev/generated/app/proto/proto/m.pb.h").contains("// proto/types.inc: int a;")
+    );
+
+    protoc.clear_invocations();
+    gcc.clear_invocations();
+    build().assert().success().stderr_lacks("Generating").stderr_lacks("Compiling");
+    assert!(protoc.calls().is_empty() && gcc.compilations().is_empty());
+
+    p.write("proto/types.inc", "int b;\n");
+    build().assert().success().stderr_has("Generating app proto proto/m.proto");
+    assert_eq!(protoc.calls().len(), 1);
+    assert!(
+        p.read("build/dev/generated/app/proto/proto/m.pb.h").contains("// proto/types.inc: int b;")
+    );
+    let mut compiled = gcc.compiled_sources();
+    compiled.sort();
+    assert_eq!(compiled, ["m.pb.cc", "main.cpp"].map(str::to_owned));
+
+    protoc.clear_invocations();
+    build().assert().success().stderr_lacks("Generating");
+    assert!(protoc.calls().is_empty(), "the depfile of the new run was read");
+}
+
+#[test]
+fn a_listed_file_that_disappears_runs_the_step_again() {
+    let p = with_depfile(READS_TYPES);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let protoc = p.install_generator(fakecc::generator("protoc"));
+    p.fracht("build").toolchain(&gcc).generators(&[&protoc]).assert().success();
+    protoc.clear_invocations();
+    std::fs::remove_file(p.root().join("proto/types.inc")).unwrap();
+    p.fracht("build")
+        .toolchain(&gcc)
+        .generators(&[&protoc])
+        .assert()
+        .failure()
+        .stderr_has("Generating app proto proto/m.proto failed")
+        .stderr_has("cannot read proto/types.inc");
+    assert_eq!(protoc.calls().len(), 1);
+}
+
+#[test]
+fn a_tool_that_writes_no_depfile_is_an_error_that_says_what_to_do() {
+    let p = with_depfile("// fakegen no-depfile\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let protoc = p.install_generator(fakecc::generator("protoc"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .generators(&[&protoc])
+        .assert()
+        .failure()
+        .stderr_has("Generating app proto proto/m.proto failed (it wrote no dependency file)")
+        .stderr_has("its `args` name `${depfile}`, which is [..]m.proto.d; make the tool write");
+}
+
+#[test]
+fn a_depfile_that_cannot_be_read_names_the_file_and_the_line() {
+    let p = with_depfile("// fakegen depfile: out: a\\nthis is no rule\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let protoc = p.install_generator(fakecc::generator("protoc"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .generators(&[&protoc])
+        .assert()
+        .failure()
+        .stderr_has("its dependency file [..]/.depfiles/proto/m.proto.d is not valid: line 2 is \"this is no rule\"");
+}
+
+#[test]
+fn a_listed_file_that_does_not_exist_is_an_error() {
+    let p = with_depfile("// fakegen depfile: out: proto/nothing.inc\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let protoc = p.install_generator(fakecc::generator("protoc"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .generators(&[&protoc])
+        .assert()
+        .failure()
+        .stderr_has("its dependency file lists [..]/proto/nothing.inc, which does not exist");
+}
+
+#[test]
+fn the_depfile_placeholder_stands_in_args_only() {
+    let p = project()
+        .file(
+            "Fracht.toml",
+            &format!(
+                "{PACKAGE}[[generate]]\nname = \"proto\"\ntool = \"protoc\"\n\
+                 for-each = \"proto/*.proto\"\noutputs = [\"${{depfile}}.h\"]\n"
+            ),
+        )
+        .file("src/main.cpp", "int main() {}\n")
+        .build();
+    p.fracht("build")
+        .assert()
+        .failure()
+        .stderr_has("`${depfile}` in \"${depfile}.h\" cannot stand in `outputs`");
+}
+
+#[test]
+fn public_must_be_a_boolean_and_the_error_says_where() {
+    let p = project()
+        .file("Fracht.toml", &format!("{PACKAGE}[[generate]]\n{PROTOC}public = \"yes\"\n"))
+        .file("src/main.cpp", "int main() {}\n")
+        .build();
+    p.fracht("build")
+        .assert()
+        .failure()
+        .stderr_has("Fracht.toml: TOML parse error at line 10, column 10")
+        .stderr_has("10 | public = \"yes\"")
+        .stderr_has("invalid type: string \"yes\", expected a boolean");
+}
+
+#[test]
+fn a_dry_run_shows_the_real_depfile_argument() {
+    let p = with_depfile(READS_TYPES);
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let protoc = p.install_generator(fakecc::generator("protoc"));
+    let depfile = p.root().join("build/dev/generated/app/proto/.depfiles/proto/m.proto.d");
+    p.fracht("build --dry-run -v")
+        .toolchain(&gcc)
+        .generators(&[&protoc])
+        .assert()
+        .success()
+        .stdout_has(&format!("--dependency_out={}", depfile.display()));
+}

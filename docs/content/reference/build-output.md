@@ -138,13 +138,13 @@ The programs link the first form, the test programs the second. Neither overwrit
 | `src/<registry>/<name>-<version>-<checksum>/` | Unpacked packages of a registry, named with the first 32 hexadecimal digits of the archive's SHA-256. The built-in googletest is in `src/builtin/`. |
 | `src/url/<sha256>/` | Unpacked `url` dependencies. |
 | `src/upstream/` | Downloaded sources of recipes. |
-| `src/git/<key>-<commit>/` | Exported trees of git dependencies. |
+| `src/git-2/<key>-<commit>/` | Exported trees of git dependencies, with the files of their submodules. The number in the name changes when the trees change their form, so that none of an older fracht is used. |
 | `git/<key>/` | Bare clones of git repositories. |
 | `conan/<digest>.json` | The proof of each install that `[conan]` had Conan make, one per output directory, named after the SHA-256 of its path: the digests of the install record and of the scripts fracht sources. See [When Conan runs again]({{< relref "reference/manifest.md#when-conan-runs-again" >}}). Deleting it only makes Conan install once more. |
 
 Each of `registry/`, `src/` and `git/` holds a file `.fracht-cache`, written when fracht created the directory. [`fracht cache clean`]({{< relref "commands/fracht-cache.md" >}}) removes only directories that have it or that are empty.
 
-An archive is unpacked into a directory `<name>.partial-<process id>` next to its place and then renamed, one process at a time; the file `<name>.lock` next to it is the lock. A failed unpack removes its partial directory, and one that a killed process left behind is removed the next time the same archive is unpacked. A git repository is cloned the same way into `git/<key>.partial-<process id>`, under the lock `git/<key>.lock`, which a fetch into the clone holds too. A clone that is not a usable repository is removed and cloned again. Several fracht processes can therefore share one home directory.
+An archive is unpacked into a directory `<name>.partial-<process id>` next to its place and then renamed, one process at a time; the file `<name>.lock` next to it is the lock. A failed unpack removes its partial directory, and one that a killed process left behind is removed the next time the same archive is unpacked. The tree of a git dependency is written into its partial directory one repository at a time, the dependency's own files and then those of each submodule, and renamed once all of them are there. A git repository is cloned the same way into `git/<key>.partial-<process id>`, under the lock `git/<key>.lock`, which a fetch into the clone holds too. A clone that is not a usable repository is removed and cloned again. Several fracht processes can therefore share one home directory.
 
 Every unpacked directory is named after the archive, checksum or commit it came from, so a registry that serves a different archive under a version it served before gets unpacked anew, and the build uses what `Fracht.lock` records.
 

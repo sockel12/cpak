@@ -346,9 +346,16 @@ fn execute(context: &Context, parts: &[(&BuildSession, &BuildPlan)]) -> crate::R
         {
             return Err(Box::new(error));
         }
-        let unnamed = cmake::unnamed_libraries(family, &installed, libs);
+        let named = fsx::without_aliases(&prefix.join("lib"), installed.clone());
+        let unnamed = cmake::unnamed_libraries(family, &named, libs);
         if !unnamed.is_empty() {
-            shell.warn(cmake::unnamed_warning(family, package, &unnamed, libs));
+            // A name that no installed file matches is a typo; the advice does not keep it.
+            let present: Vec<String> = libs
+                .iter()
+                .filter(|lib| *shared || installed.contains(&family.static_library(lib)))
+                .cloned()
+                .collect();
+            shell.warn(cmake::unnamed_warning(family, package, &unnamed, &present));
         }
     }
     executed?;
