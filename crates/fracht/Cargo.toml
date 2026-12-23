@@ -11,6 +11,7 @@ clap.workspace = true
 fracht-core.workspace = true
 fracht-ops.workspace = true
 include_dir.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true

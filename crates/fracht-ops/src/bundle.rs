@@ -1,7 +1,7 @@
 //! Reads what programs load and writes the bundle: `bin/`, `lib/`, what
 //! `[[bundle.copy]]` names and the start scripts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::bundle::{self, BundlePath, CopySource, Files};
 use fracht_core::elf::{self, Dynamic, ElfError};
-use fracht_core::macho::{self, Edit, MachO, MachOError, WalkError};
-use fracht_core::plan::CommandSpec;
+use fracht_core::macho::{self, Change, Cpu, Edit, MachO, MachOError, Placed, WalkError};
+use fracht_core::pkg_config::Defaults;
+use fracht_core::plan::{CommandSpec, Executable};
+use fracht_core::target::{Os, Target};
 
 use crate::fsx::{self, IoError, error};
 use crate::tools;
@@ -515,6 +517,234 @@ fn set_mode(path: &Path, executable: bool) -> Result<(), BundleError> {
 #[cfg(not(unix))]
 fn set_mode(_: &Path, _: bool) -> Result<(), BundleError> {
     Ok(())
+}
+
+/// The shared libraries of a bundle, found in ELF files for Linux and the
+/// others, or in Mach-O files for macOS, from the programs and then from
+/// the copied files that load libraries.
+pub enum Libraries {
+    Elf {
+        starts: Vec<elf::Start>,
+        walk: elf::Walk,
+        defaults: Defaults,
+        dirs: Vec<PathBuf>,
+        copied: Vec<elf::Start>,
+    },
+    MachO {
+        cpu: Cpu,
+        starts: Vec<macho::Start>,
+        walk: macho::Walk,
+        executable_dir: PathBuf,
+        dirs: Vec<PathBuf>,
+        /// Each with its place in the bundle.
+        copied: Vec<(String, macho::Start)>,
+    },
+}
+
+impl Libraries {
+    /// Reads `programs`, built for `target` and linked with `run_paths`.
+    pub fn of(
+        target: &Target,
+        programs: &[Executable],
+        run_paths: &[PathBuf],
+    ) -> Result<Self, BundleError> {
+        if target.os != Some(Os::Macos) {
+            let mut starts = Vec::new();
+            for program in programs {
+                match dynamic(&program.path)? {
+                    Some(dynamic) => {
+                        starts.push(elf::Start { path: program.path.clone(), dynamic });
+                    }
+                    None if !run_paths.is_empty() => {
+                        let dirs: Vec<String> =
+                            run_paths.iter().map(|dir| dir.display().to_string()).collect();
+                        let program = program.path.clone();
+                        return Err(BundleError::UnknownFormat { program, dirs: dirs.join(", ") });
+                    }
+                    None => {}
+                }
+            }
+            let defaults = Defaults::for_host(target);
+            let (walk, dirs, copied) = (elf::Walk::default(), Vec::new(), Vec::new());
+            return Ok(Self::Elf { starts, walk, defaults, dirs, copied });
+        }
+        let cpu = target.arch.and_then(Cpu::of);
+        let mut starts = Vec::new();
+        for program in programs {
+            match (cpu, mach_o(&program.path)?) {
+                (Some(cpu), Some(file)) if file.image(cpu).is_some() => {
+                    starts.push(macho::Start { path: program.path.clone(), file });
+                }
+                _ => {
+                    let arch =
+                        target.arch.map_or("this processor".to_owned(), |arch| arch.to_string());
+                    let program = program.path.clone();
+                    return Err(BundleError::NoCode { program, arch });
+                }
+            }
+        }
+        let cpu = cpu.unwrap_or(Cpu::ARM64);
+        let executable_dir = programs
+            .first()
+            .and_then(|program| program.path.parent())
+            .map(Path::to_owned)
+            .unwrap_or_default();
+        let walk = macho::Walk::new(cpu);
+        Ok(Self::MachO { cpu, starts, walk, executable_dir, dirs: Vec::new(), copied: Vec::new() })
+    }
+
+    pub fn is_macos(&self) -> bool {
+        matches!(self, Self::MachO { .. })
+    }
+
+    /// The variable of the run environment whose directories the loader
+    /// searches for these libraries.
+    pub fn library_variable(&self) -> &'static str {
+        if self.is_macos() { bundle::MACOS_LIBRARY_PATH } else { bundle::LIBRARY_PATH }
+    }
+
+    pub fn found(&self) -> &[bundle::Found] {
+        match self {
+            Self::Elf { walk, .. } => &walk.libraries,
+            Self::MachO { walk, .. } => &walk.libraries,
+        }
+    }
+
+    pub fn system(&self) -> &BTreeSet<String> {
+        match self {
+            Self::Elf { walk, .. } => &walk.system,
+            Self::MachO { walk, .. } => &walk.system,
+        }
+    }
+
+    /// What is loaded weakly and was found nowhere.
+    pub fn absent(&self) -> &BTreeSet<String> {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        match self {
+            Self::Elf { .. } => &NONE,
+            Self::MachO { walk, .. } => &walk.absent,
+        }
+    }
+
+    /// Finds what the programs load, in `run_paths` and in `library_path`,
+    /// the value of [`Self::library_variable`] in the run environment.
+    pub fn walk_programs(
+        &mut self,
+        run_paths: &[PathBuf],
+        library_path: Option<&str>,
+    ) -> Result<(), BundleError> {
+        match self {
+            Self::Elf { starts, walk, defaults, dirs, .. } => {
+                let is_system_dir = |dir: &Path| defaults.is_lib_dir(dir);
+                *dirs = bundle::library_dirs(run_paths, library_path, &is_system_dir);
+                walk.add(starts, dirs, &is_system_dir, &mut MachineFiles);
+            }
+            Self::MachO { starts, walk, executable_dir, dirs, .. } => {
+                *dirs = bundle::library_dirs(&[], library_path, &is_macos_system_dir);
+                walk.add(starts, executable_dir, dirs, &mut MachineFiles)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The libraries to name when the programs are linked again for the
+    /// bundle, by program file name, if they are: they find their
+    /// libraries elsewhere than in the bundle as they are.
+    pub fn relinking(&self, run_paths: &[PathBuf]) -> Option<BTreeMap<String, Vec<PathBuf>>> {
+        let has_starts = match self {
+            Self::Elf { starts, .. } => !starts.is_empty(),
+            Self::MachO { starts, .. } => !starts.is_empty(),
+        };
+        if !has_starts || (run_paths.is_empty() && self.found().is_empty()) {
+            return None;
+        }
+        Some(match self {
+            Self::Elf { starts, walk, .. } => starts
+                .iter()
+                .map(|start| {
+                    let reached = walk.reached_from(&start.path);
+                    let paths = reached.iter().map(|found| found.path.clone()).collect();
+                    (file_name(&start.path), paths)
+                })
+                .collect(),
+            Self::MachO { .. } => BTreeMap::new(),
+        })
+    }
+
+    /// Notes `file`, copied to `place` in the bundle, if it is a file that
+    /// loads libraries as the programs do.
+    pub fn copied(&mut self, place: String, file: PathBuf) {
+        match self {
+            Self::Elf { starts, copied, .. } => {
+                if let Some(first) = starts.first()
+                    && let Ok(Some(dynamic)) = dynamic(&file)
+                    && dynamic.fits(&first.dynamic)
+                {
+                    copied.push(elf::Start { path: file, dynamic });
+                }
+            }
+            Self::MachO { cpu, copied, .. } => {
+                if let Ok(Some(object)) = mach_o(&file)
+                    && object.image(*cpu).is_some()
+                {
+                    copied.push((place, macho::Start { path: file, file: object }));
+                }
+            }
+        }
+    }
+
+    /// Finds what the copied files load, where [`Self::walk_programs`] looked.
+    pub fn walk_copies(&mut self) -> Result<(), BundleError> {
+        match self {
+            Self::Elf { walk, defaults, dirs, copied, .. } => {
+                let is_system_dir = |dir: &Path| defaults.is_lib_dir(dir);
+                walk.add(copied, dirs, &is_system_dir, &mut MachineFiles);
+            }
+            Self::MachO { walk, executable_dir, dirs, copied, .. } => {
+                let starts: Vec<macho::Start> =
+                    copied.iter().map(|(_, start)| start.clone()).collect();
+                walk.add(&starts, executable_dir, dirs, &mut MachineFiles)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// For macOS, what each file of the bundle by place needs changed:
+    /// `programs`, as the bundle has them, the copied files and the
+    /// libraries. Nothing for the others.
+    pub fn changes(
+        &self,
+        programs: &[Executable],
+    ) -> Result<BTreeMap<String, Change>, BundleError> {
+        let Self::MachO { starts, walk, copied, .. } = self else { return Ok(BTreeMap::new()) };
+        let mut relinked = Vec::new();
+        for program in programs {
+            let name = file_name(&program.path);
+            let start = starts.iter().find(|start| file_name(&start.path) == name);
+            if let (Some(start), Some(file)) = (start, mach_o(&program.path)?) {
+                relinked.push((format!("{}/{name}", bundle::BIN_DIR), file, start.path.clone()));
+            }
+        }
+        let mut placed: Vec<Placed<'_>> = relinked
+            .iter()
+            .map(|(place, file, walked)| Placed { place: place.clone(), file, walked })
+            .collect();
+        placed.extend(copied.iter().map(|(place, start)| Placed {
+            place: place.clone(),
+            file: &start.file,
+            walked: &start.path,
+        }));
+        Ok(walk.changes(&placed))
+    }
+}
+
+fn is_macos_system_dir(dir: &Path) -> bool {
+    macho::is_system(&format!("{}/", dir.display()))
+}
+
+/// The last part of `path`, as the bundle names the file.
+pub fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

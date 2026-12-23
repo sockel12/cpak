@@ -2,15 +2,15 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus};
 
-use fracht_core::manifest::Manifest;
 use fracht_core::plan::{BuildPlan, Executable};
+use fracht_core::programs::{self, Built, Tests};
 use fracht_core::target::TargetName;
 use fracht_core::{brand, layout};
 use fracht_ops::execute::{self, Cleaned};
-use fracht_ops::package::Package;
 use fracht_ops::workspace::{self, Found};
 
 use crate::build_session::{self, BuildOptions, BuildSession, Builds};
+use crate::error::{CliError, NotHere};
 use crate::shell::MessageFormat;
 use crate::{Context, shell};
 
@@ -84,12 +84,17 @@ pub fn build(context: &Context, args: &BuildArgs) -> crate::Result<()> {
 
 pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
     let mut builds = Builds::open(context, &args.options)?;
-    let plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(false)).collect();
+    let mut plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(false)).collect();
+    let bin = args.bin.as_deref();
     let (at, program) = match builds.sessions.as_slice() {
-        [build] => (0, one_program(build.root(), &plans[0], args.bin.as_deref())?.clone()),
-        _ => program_of_workspace(&builds, &plans, args.bin.as_deref())?,
+        [build] => (
+            0,
+            programs::program(&build.root().manifest.package.name, &plans[0].programs, bin)?
+                .clone(),
+        ),
+        _ => programs::program_of_members(&built(&builds, &plans, |plan| &plan.programs), bin)?,
     };
-    let plan = plans.into_iter().nth(at).ok_or("no plan")?;
+    let plan = plans.swap_remove(at);
     let build = builds.sessions.swap_remove(at);
     builds.sessions = vec![build];
     builds.build(context, std::slice::from_ref(&plan))?;
@@ -98,130 +103,39 @@ pub fn run(context: &Context, args: &RunArgs) -> crate::Result<ExitCode> {
     hand_over(context, build.target(), &environment, &program.path, &args.args)
 }
 
-/// The program of a package that `fracht run` runs.
-fn one_program<'a>(
-    package: &Package,
-    plan: &'a BuildPlan,
-    bin: Option<&str>,
-) -> crate::Result<&'a Executable> {
-    match (&plan.programs[..], bin) {
-        ([], _) => {
-            let missing = "src/main.cpp or src/bin/<name>.cpp";
-            Err(build_session::missing_target(package, "program to run", missing).into())
-        }
-        (programs, Some(name)) => chosen(package, programs, name, "program"),
-        ([program], None) => Ok(program),
-        (programs, None) => Err(format!(
-            "package `{}` has several programs: {}\n  choose one with `{} run --bin <name>`",
-            package.manifest.package.name,
-            names(programs),
-            brand::TOOL_NAME
-        )
-        .into()),
-    }
-}
-
-/// The one program among the selected members of a workspace, with the
-/// place of its member.
-fn program_of_workspace(
-    builds: &Builds,
-    plans: &[BuildPlan],
-    bin: Option<&str>,
-) -> crate::Result<(usize, Executable)> {
-    let candidates: Vec<(usize, &Executable)> = plans
-        .iter()
-        .enumerate()
-        .flat_map(|(at, plan)| plan.programs.iter().map(move |program| (at, program)))
-        .filter(|(_, program)| bin.is_none_or(|name| program.name == name))
-        .collect();
-    let member = |at: usize| builds.sessions[at].root().manifest.package.name.to_string();
-    let listed = |all: &[(usize, &Executable)]| {
-        let shown: Vec<String> = all
-            .iter()
-            .map(|(at, program)| format!("{} (member `{}`)", program.name, member(*at)))
-            .collect();
-        shown.join(", ")
-    };
-    match (candidates.as_slice(), bin) {
-        ([(at, program)], _) => Ok((*at, (*program).clone())),
-        ([], Some(name)) => {
-            let all: Vec<(usize, &Executable)> = plans
-                .iter()
-                .enumerate()
-                .flat_map(|(at, plan)| plan.programs.iter().map(move |program| (at, program)))
-                .collect();
-            Err(format!(
-                "no selected member of the workspace has a program `{name}`\n  their programs: {}",
-                listed(&all)
-            )
-            .into())
-        }
-        ([], None) => Err(format!(
-            "no selected member of the workspace has a program to run\n  \
-             add src/main.cpp or src/bin/<name>.cpp to a member; {} needs no change",
-            brand::MANIFEST_FILE
-        )
-        .into()),
-        (several, _) => Err(format!(
-            "the selected members of the workspace have several programs: {}\n  \
-             choose one with `{tool} run -p <member>` or `{tool} run --bin <name>`",
-            listed(several),
-            tool = brand::TOOL_NAME
-        )
-        .into()),
-    }
+/// Each build's package with the programs or the test programs of its plan.
+fn built<'a>(
+    builds: &'a Builds,
+    plans: &'a [BuildPlan],
+    executables: impl Fn(&BuildPlan) -> &[Executable],
+) -> Vec<Built<'a>> {
+    let packages = builds.sessions.iter().map(|build| &build.root().manifest.package.name);
+    packages
+        .zip(plans)
+        .map(|(package, plan)| Built { package, executables: executables(plan) })
+        .collect()
 }
 
 pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     if let Some(filter) = &args.filter {
-        check_one_filter(filter, &args.args)?;
+        programs::check_one_filter(filter, &args.args)?;
     }
     let mut builds = Builds::open(context, &args.options)?;
     for build in &builds.sessions {
         build.root().check_tests()?;
     }
     let plans: Vec<BuildPlan> = builds.sessions.iter().map(|build| build.plan(true)).collect();
-    let several = builds.sessions.len() > 1;
-    let mut selected: Vec<(usize, Executable)> = Vec::new();
-    let mut tested = Vec::new();
-    for (at, (build, plan)) in builds.sessions.iter().zip(&plans).enumerate() {
-        let package = build.root();
-        let tests: Vec<&Executable> = match &args.test {
-            _ if plan.tests.is_empty() && !several => {
-                let missing = "a source file to tests/";
-                return Err(build_session::missing_target(package, "tests", missing).into());
-            }
-            Some(name) if several => plan.tests.iter().filter(|test| test.name == *name).collect(),
-            Some(name) => vec![chosen(package, &plan.tests, name, "test program")?],
-            None => plan.tests.iter().collect(),
-        };
-        if !tests.is_empty() {
-            tested.push(at);
-        }
-        selected.extend(tests.into_iter().map(|test| (at, test.clone())));
-    }
-    if selected.is_empty() {
-        return Err(match &args.test {
-            Some(name) => format!("no selected member of the workspace has a test program `{name}`"),
-            None => format!(
-                "no selected member of the workspace has tests\n  add a source file to tests/ of a member; {} needs no change",
-                brand::MANIFEST_FILE
-            ),
-        }
-        .into());
-    }
+    let Tests { members, tests: selected } =
+        programs::tests(&built(&builds, &plans, |plan| &plan.tests), args.test.as_deref())?;
     // Members without tests are not built.
     let mut kept_plans = Vec::new();
     let mut kept = Vec::new();
     for (at, (build, plan)) in builds.sessions.drain(..).zip(plans).enumerate() {
-        if tested.contains(&at) {
+        if members.contains(&at) {
             kept.push(build);
             kept_plans.push(plan);
         }
     }
-    let renumber = |at: usize| tested.iter().position(|known| *known == at).unwrap_or(0);
-    let selected: Vec<(usize, Executable)> =
-        selected.into_iter().map(|(at, test)| (renumber(at), test)).collect();
     builds.sessions = kept;
     builds.build(context, &kept_plans)?;
     if args.no_run {
@@ -238,7 +152,7 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     let test_args = |build: &BuildSession| {
         let mut test_args = Vec::new();
         if let Some(filter) = &args.filter {
-            test_args.push(filter_arg(&build.root().manifest, filter));
+            test_args.push(programs::filter_arg(&build.root().manifest, filter));
         }
         test_args.extend(args.args.iter().cloned());
         test_args
@@ -272,67 +186,7 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
     if failed.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    Err(format!(
-        "{} of {} test programs failed\n  {}",
-        failed.len(),
-        selected.len(),
-        failed.join("\n  ")
-    )
-    .into())
-}
-
-/// The program or test program called `name`.
-fn chosen<'a>(
-    package: &Package,
-    executables: &'a [Executable],
-    name: &str,
-    what: &str,
-) -> crate::Result<&'a Executable> {
-    executables.iter().find(|executable| executable.name == name).ok_or_else(|| {
-        let plural = if executables.len() == 1 { "" } else { "s" };
-        format!(
-            "package `{}` has no {what} `{name}`\n  its {what}{plural}: {}",
-            package.manifest.package.name,
-            names(executables)
-        )
-        .into()
-    })
-}
-
-fn names(executables: &[Executable]) -> String {
-    let names: Vec<&str> = executables.iter().map(|executable| executable.name.as_str()).collect();
-    names.join(", ")
-}
-
-fn filter_arg(manifest: &Manifest, filter: &str) -> String {
-    if manifest.uses_googletest() {
-        format!("--gtest_filter={}", gtest_filter(filter))
-    } else {
-        filter.to_owned()
-    }
-}
-
-/// googletest keeps only the last `--gtest_filter`, so one after `--` would
-/// silently replace `filter`.
-fn check_one_filter(filter: &str, args: &[String]) -> crate::Result<()> {
-    let is_gtest_filter =
-        |arg: &String| arg == "--gtest_filter" || arg.starts_with("--gtest_filter=");
-    if !args.iter().any(is_gtest_filter) {
-        return Ok(());
-    }
-    Err(format!(
-        "the test filter was given twice: as `{filter}` and as --gtest_filter after `--`\n  \
-         googletest would use only the last one; give the filter either before `--` or as \
-         --gtest_filter after it"
-    )
-    .into())
-}
-
-/// A plain word selects every test containing it; anything that already uses
-/// googletest's pattern syntax is passed on unchanged.
-fn gtest_filter(filter: &str) -> String {
-    let is_pattern = filter.contains(['*', '?', ':', '-']);
-    if is_pattern { filter.to_owned() } else { format!("*{filter}*") }
+    Err(Box::new(CliError::TestsFailed { failed, total: selected.len() }))
 }
 
 fn execute(
@@ -354,7 +208,7 @@ fn execute(
         context.shell.error(format!(
             "{} could not be executed (exit status {SHELL_CANNOT_EXECUTE})\n  {}",
             executable.display(),
-            not_here(target)
+            NotHere(target)
         ));
     }
     Ok(status)
@@ -378,7 +232,7 @@ fn hand_over(
         context.shell.status("Running", context.shown(executable).display());
         let _ = std::io::stdout().flush();
         let error = Command::new(executable).args(args).envs(pairs(environment)).exec();
-        return Err(cannot_run(None, executable, &error).into());
+        return Err(Box::new(cannot_run(None, executable, &error)));
     }
     let status = execute(context, target, environment, executable, args)?;
     Ok(exit_code(context, executable, status))
@@ -388,19 +242,10 @@ fn pairs(environment: &[(OsString, OsString)]) -> impl Iterator<Item = (&OsStrin
     environment.iter().map(|(name, value)| (name, value))
 }
 
-fn cannot_run(target: Option<&TargetName>, executable: &Path, error: &std::io::Error) -> String {
+fn cannot_run(target: Option<&TargetName>, executable: &Path, error: &std::io::Error) -> CliError {
     let text = fracht_core::tools::cannot_run(executable, error);
-    match target.filter(|_| is_foreign(error, executable)) {
-        Some(target) => format!("{text}\n  {}", not_here(target)),
-        None => text,
-    }
-}
-
-fn not_here(target: &TargetName) -> String {
-    format!(
-        "it was built for {target} and cannot run on this machine; \
-         copy it to a machine of that target and run it there"
-    )
+    let foreign = target.filter(|_| is_foreign(error, executable)).cloned();
+    CliError::CannotRun { text, foreign }
 }
 
 const SHELL_CANNOT_EXECUTE: i32 = 126;
@@ -478,42 +323,4 @@ pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
     context.shell.status("Wrote", context.shown(&path).display());
     // clangd cannot read a source whose generated header is not there yet.
     builds.generate(context)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plain_word_becomes_a_substring_filter() {
-        assert_eq!(gtest_filter("Greeting"), "*Greeting*");
-        assert_eq!(gtest_filter("Greeting.*"), "Greeting.*");
-        assert_eq!(gtest_filter("A.B:C.D"), "A.B:C.D");
-    }
-
-    #[test]
-    fn filter_given_twice_is_refused() {
-        let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert!(check_one_filter("A", &args(&["--gtest_repeat=2"])).is_ok());
-        assert!(check_one_filter("A", &args(&["--gtest_filter=B.*"])).is_err());
-        let error = check_one_filter("A", &args(&["--gtest_filter", "B.*"])).unwrap_err();
-        assert!(error.to_string().starts_with("the test filter was given twice"), "{error}");
-    }
-
-    #[test]
-    fn filter_is_a_gtest_filter_only_with_googletest() {
-        let manifest = |tables: &str| {
-            let text = format!(
-                "[package]\nname = \"app\"\nversion = \"0.1.0\"\ncxx-std = \"17\"\n{tables}"
-            );
-            Manifest::parse(&text).unwrap()
-        };
-        let dev = manifest("[dev-dependencies]\ngoogletest = \"1\"\n");
-        assert_eq!(filter_arg(&dev, "Greeting"), "--gtest_filter=*Greeting*");
-        let direct = manifest("[dependencies]\ngoogletest = \"1\"\n");
-        assert_eq!(filter_arg(&direct, "A.*"), "--gtest_filter=A.*");
-        let catch2 = manifest("[dev-dependencies]\ncatch2 = \"3\"\n");
-        assert_eq!(filter_arg(&catch2, "[parse]"), "[parse]");
-        assert_eq!(filter_arg(&manifest(""), "Greeting"), "Greeting");
-    }
 }
