@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use fracht_core::checksum::Sha256;
-use fracht_core::conan::{self, ConanTable, Dialect, Proof, Record, UnsupportedVersion};
+use fracht_core::conan::{
+    self, BuildProfileUnsupported, ConanTable, Dialect, Proof, Record, UnsupportedVersion,
+};
 use fracht_core::environment::ToolEnvironment;
 use fracht_core::layout;
 use fracht_core::plan::CommandSpec;
@@ -41,6 +43,8 @@ pub enum ConanError {
     NoVersion { program: PathBuf },
     #[error(transparent)]
     Unsupported(#[from] UnsupportedVersion),
+    #[error(transparent)]
+    BuildProfile(#[from] BuildProfileUnsupported),
     #[error(
         "`conanfile` under [conan] is `{conanfile}`, which does not exist\n  \
          looked for {}; create it, or correct the path, which is relative to the package root",
@@ -160,16 +164,29 @@ impl Install {
         }
         let var = |name: &str| std::env::var(name).ok();
         let user_home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
-        let profiles =
-            conan.dialect.profile_files(table.profile.as_ref(), root, var, user_home.as_deref());
+        let profiles_of = |profile: Option<&conan::ProfileName>| {
+            conan.dialect.profile_files(profile, root, var, user_home.as_deref())
+        };
+        let mut profiles = profiles_of(table.profile.as_ref());
+        if let Some(build) = &table.build_profile {
+            let build_files = profiles_of(Some(build));
+            let new: Vec<PathBuf> =
+                build_files.into_iter().filter(|file| !profiles.contains(file)).collect();
+            profiles.extend(new);
+        }
         let files =
             std::iter::once(conanfile).chain(profiles).chain([conan::lockfile(root, table)]);
         let inputs =
             files.map(|path| Ok((digest(&path)?, path))).collect::<Result<Vec<_>, IoError>>()?;
+        let args = conan.dialect.install_args(
+            table,
+            &output_dir(root),
+            (&conan.program, &conan.version),
+        )?;
         let record = Record {
             conan: conan.version.clone(),
             program: conan.program.clone(),
-            args: conan.dialect.install_args(table, &output_dir(root)),
+            args,
             inputs: inputs.into_iter().map(|(digest, path)| (path, digest)).collect(),
         };
         Ok(Self { record, root: root.to_owned() })
