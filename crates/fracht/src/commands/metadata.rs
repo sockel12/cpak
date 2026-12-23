@@ -7,14 +7,14 @@ use fracht_core::lockfile::Lockfile;
 use fracht_core::manifest::ProfileKind;
 use fracht_core::metadata::{self, Input, WorkspaceInput, WorkspaceMetadata};
 use fracht_core::name::PackageName;
-use fracht_core::run_env::{self, Merged, VariableName};
+use fracht_core::run_env::{Merged, VariableName};
 use fracht_core::target::{Target, TargetName};
 use fracht_ops::conan::Environments;
 use fracht_ops::generate::{Asker, ToolSearch};
 use fracht_ops::graph::Graph;
 use fracht_ops::package::Package;
 use fracht_ops::workspace::{self, Found, Workspace};
-use fracht_ops::{conan, graph, pkg_config, script_env};
+use fracht_ops::{conan, graph, pkg_config, run_env, script_env};
 
 use crate::build_session::{self, FeatureOptions, PackageSelection, Scope};
 use crate::libraries::Libraries;
@@ -124,8 +124,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         Ok(Some((graph, scope))) => dependency_libraries(graph, scope),
         _ => BTreeMap::new(),
     };
-    let is_set = |name: &str| std::env::var_os(name).is_some();
-    let run_environment = run_env::program_environment(&declared, &environments.run, is_set);
+    let run_environment = run_env::of_program(&declared, &environments.run);
     let run_environment: Vec<(String, String)> =
         run_environment.iter().map(script_env::lossy).collect();
     let mut finder = pkg_config::finder(&target, &generated);
@@ -201,7 +200,7 @@ fn declared_run_env(
     let manifest = &package.manifest;
     let reason = match graph {
         Ok(None) => None,
-        Ok(Some((graph, _))) => return build_session::declared_run_env(graph, false),
+        Ok(Some((graph, _))) => return Ok(run_env::declared(graph, false)?),
         Err(reason) => Some(reason),
     };
     if let Some(reason) = reason {
@@ -212,17 +211,7 @@ fn declared_run_env(
             brand::TOOL_NAME
         ));
     }
-    let dir = package.root.to_string_lossy();
-    let package_name = manifest.package.name.to_string();
-    Ok(manifest
-        .run
-        .env
-        .iter()
-        .map(|(name, value)| {
-            let merged = Merged { value: value.expand(&dir), package: package_name.clone() };
-            (name.clone(), merged)
-        })
-        .collect())
+    Ok(run_env::declared_by(package))
 }
 
 /// The graph of the package as `fracht run --offline --locked` loads it,

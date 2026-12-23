@@ -20,7 +20,7 @@ use fracht_core::message;
 use fracht_core::name::{PackageName, package_id};
 use fracht_core::placement::{self, Key};
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
-use fracht_core::run_env::{self, BundleValue, Declared, Merged, VariableName};
+use fracht_core::run_env::{BundleValue, MergeError, Merged, VariableName};
 use fracht_core::target::{CompilerKind, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::tools::CMAKE;
@@ -33,6 +33,7 @@ use fracht_ops::generate::{self as generators, ToolSearch};
 use fracht_ops::graph::{self, Graph, GraphError, Loaded, Locking, Need, Origin};
 use fracht_ops::home::Home;
 use fracht_ops::package::{Package, PackageError, VENDOR_DIR};
+use fracht_ops::run_env;
 use fracht_ops::session::Session;
 use fracht_ops::vendor::{self, Stale};
 use fracht_ops::workspace::{self as workspaces, Found, Workspace, WorkspaceError};
@@ -1136,8 +1137,7 @@ impl BuildSession {
     pub fn run_environment(&self, tests: bool) -> crate::Result<Vec<(OsString, OsString)>> {
         let declared = self.declared_run_env(tests)?;
         let generated = &self.conan_environments()?.run;
-        let is_set = |name: &str| std::env::var_os(name).is_some();
-        Ok(run_env::program_environment(&declared, generated, is_set))
+        Ok(run_env::of_program(&declared, generated))
     }
 
     /// `[run.env]` of the packages the programs, or with `tests` the test
@@ -1145,8 +1145,8 @@ impl BuildSession {
     pub fn declared_run_env(
         &self,
         tests: bool,
-    ) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
-        declared_run_env(&self.graph, tests)
+    ) -> Result<BTreeMap<VariableName, Merged<String>>, MergeError> {
+        run_env::declared(&self.graph, tests)
     }
 
     /// What Conan generated for `[conan]` of the root manifest.
@@ -1155,9 +1155,8 @@ impl BuildSession {
     }
 
     /// `[bundle.env]` of the packages the programs are built from, merged.
-    pub fn bundle_env(&self) -> crate::Result<BTreeMap<VariableName, Merged<BundleValue>>> {
-        let declared = declared(&self.graph, false, |package| package.manifest.bundle.env.clone());
-        Ok(run_env::merge(&declared, "[bundle.env]", |value| value.as_str().to_owned())?)
+    pub fn bundle_env(&self) -> Result<BTreeMap<VariableName, Merged<BundleValue>>, MergeError> {
+        run_env::bundle(&self.graph)
     }
 
     /// The packages the programs, or with `tests` the test programs, are
@@ -1468,46 +1467,4 @@ fn note_links_leading_out(context: &Context, graphs: &[Graph]) {
 
 pub fn waiting(context: &Context) {
     context.shell.status("Blocking", "waiting for another build of this directory");
-}
-
-/// `[run.env]` of the packages of `graph` that the programs, or with `tests`
-/// the test programs, are built from, merged.
-pub fn declared_run_env(
-    graph: &Graph,
-    tests: bool,
-) -> crate::Result<BTreeMap<VariableName, Merged<String>>> {
-    let declared = declared(graph, tests, |package| {
-        let dir = package.root.to_string_lossy();
-        let env = &package.manifest.run.env;
-        env.iter().map(|(name, value)| (name.clone(), value.expand(&dir))).collect()
-    });
-    Ok(run_env::merge(&declared, "[run.env]", Clone::clone)?)
-}
-
-fn declared<T>(
-    graph: &Graph,
-    tests: bool,
-    values: impl Fn(&Package) -> BTreeMap<VariableName, T>,
-) -> Vec<Declared<'_, T>> {
-    let set = if tests { &graph.test } else { &graph.build };
-    let nodes = set.members.iter().zip(&graph.nodes);
-    nodes
-        .map(|(member, node)| {
-            let package = &node.package;
-            let Some(member) = member else {
-                let name = package.manifest.package.name.as_str();
-                return Declared {
-                    package: name,
-                    values: BTreeMap::new(),
-                    dependencies: Vec::new(),
-                };
-            };
-            let dev = if tests { member.dev_dependencies.as_slice() } else { &[] };
-            Declared {
-                package: package.manifest.package.name.as_str(),
-                values: values(package),
-                dependencies: member.dependencies.iter().chain(dev).copied().collect(),
-            }
-        })
-        .collect()
 }

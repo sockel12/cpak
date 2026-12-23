@@ -8,6 +8,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::name::PackageName;
 use crate::placeholder::{Part, parts};
 use crate::script_env::SEARCH_PATHS;
 
@@ -207,6 +208,20 @@ pub fn merge<T: Clone + PartialEq>(
     Ok(merged)
 }
 
+/// What `package` declares in `env`, its `[run.env]`, with `package_dir`
+/// for its placeholder, as if no other package declared anything.
+pub fn own(
+    package: &PackageName,
+    env: &BTreeMap<VariableName, RunValue>,
+    package_dir: &str,
+) -> BTreeMap<VariableName, Merged<String>> {
+    let merged = |value: &RunValue| Merged {
+        value: value.expand(package_dir),
+        package: package.to_string(),
+    };
+    env.iter().map(|(name, value)| (name.clone(), merged(value))).collect()
+}
+
 /// Every package that `start` depends on, directly or not.
 fn dependencies_of<T>(packages: &[Declared<'_, T>], start: usize) -> BTreeSet<usize> {
     let mut seen = BTreeSet::new();
@@ -281,6 +296,15 @@ mod tests {
             let error = VariableName::try_from(bad.to_owned()).unwrap_err();
             assert!(error.contains("is not the name of an environment variable"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_package_alone_declares_its_values_with_its_directory() {
+        let value = RunValue::try_from("${package-dir}/plugins".to_owned()).unwrap();
+        let env = BTreeMap::from([(name("QT_PLUGIN_PATH"), value)]);
+        let app: PackageName = "app".parse().unwrap();
+        let expected = Merged { value: "/p/plugins".to_owned(), package: "app".to_owned() };
+        assert_eq!(own(&app, &env, "/p"), BTreeMap::from([(name("QT_PLUGIN_PATH"), expected)]));
     }
 
     #[test]

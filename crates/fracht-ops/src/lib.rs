@@ -15,6 +15,7 @@ pub mod package;
 pub mod pkg_config;
 pub mod publish;
 pub mod registry;
+pub mod run_env;
 pub mod scaffold;
 pub mod script_env;
 pub mod selftest;
