@@ -138,7 +138,7 @@ The programs link the first form, the test programs the second. Neither overwrit
 | `src/<registry>/<name>-<version>-<checksum>/` | Unpacked packages of a registry, named with the first 32 hexadecimal digits of the archive's SHA-256. The built-in googletest is in `src/builtin/`. |
 | `src/url/<sha256>/` | Unpacked `url` dependencies. |
 | `src/upstream/` | Downloaded sources of recipes. |
-| `src/git/<key>-<commit>/` | Exported trees of git dependencies. |
+| `src/git/<key>-<commit>/` | Exported trees of git dependencies, with the files of their submodules. |
 | `git/<key>/` | Bare clones of git repositories. |
 | `conan/<digest>.json` | The proof of each install that `[conan]` had Conan make, one per output directory, named after the SHA-256 of its path: the digests of the install record and of the scripts fracht sources. See [When Conan runs again]({{< relref "reference/manifest.md#when-conan-runs-again" >}}). Deleting it only makes Conan install once more. |
 
