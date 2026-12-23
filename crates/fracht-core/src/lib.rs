@@ -21,6 +21,7 @@ pub mod environment;
 pub mod feature;
 pub mod generate;
 pub mod index;
+pub mod interrupt;
 pub mod language;
 pub mod layout;
 pub mod libraries;
