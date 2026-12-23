@@ -48,6 +48,8 @@ impl Small {
     pub const PKG_CONFIG: Small = Small { what: "a .pc file", limit: 256 << 10 };
     pub const PROFILE: Small = Small { what: "a Conan profile", limit: 1 << 20 };
     pub const RECORD: Small = Small { what: "a record of fracht", limit: 1 << 20 };
+    /// What a tool of a `[[generate]]` step wrote of the files it read: a rule of make.
+    pub const DEPFILE: Small = Small { what: "a dependency file of a tool", limit: 16 << 20 };
     pub const SCRIPT: Small = Small { what: "a script that Conan generated", limit: 4 << 20 };
     /// What fracht and the compiler leave in `build/` for the next build.
     pub const BUILD_STATE: Small = Small { what: "a file of the build's state", limit: 64 << 20 };
@@ -340,6 +342,26 @@ pub fn subdirs(dir: &Path) -> Result<Vec<String>, IoError> {
 /// Hidden entries are skipped. A missing directory has no files.
 pub fn files_below(dir: &Path) -> Result<Vec<String>, IoError> {
     files_below_except(dir, &[])
+}
+
+/// `files`, which [`files_below`] listed for `dir`, without the symbolic
+/// links that only give another listed file a second name, such as
+/// `libpng.a` next to `libpng16.a`.
+pub fn without_aliases(dir: &Path, files: Vec<String>) -> Vec<String> {
+    let Ok(root) = fs::canonicalize(dir) else { return files };
+    let is_alias = |file: &String| {
+        let path = dir.join(file);
+        let is_link = fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink());
+        let target = fs::canonicalize(&path).ok();
+        let target = target.as_deref().and_then(|target| target.strip_prefix(&root).ok());
+        is_link
+            && target.is_some_and(|target| {
+                let target = target.to_string_lossy().replace('\\', "/");
+                target != *file && files.contains(&target)
+            })
+    };
+    let aliases: Vec<bool> = files.iter().map(is_alias).collect();
+    files.into_iter().zip(aliases).filter_map(|(file, alias)| (!alias).then_some(file)).collect()
 }
 
 /// [`files_below`] without the entries directly below `dir` that `skipped` names.

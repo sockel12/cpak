@@ -119,7 +119,8 @@ Either way, the whole workspace is resolved into the one `Fracht.lock`, so it is
 ## Where things stay apart
 
 - Each member has its own `[features]`, `[tools]` and `[build]`; `--features` needs one member, chosen with `-p`.
-- A member that another member uses with other features, or with a higher `cxx-std`, is built for it apart, in `build/dev/<member>/as-<hash>/`; see [Members that use each other]({{< relref "reference/workspaces.md#members-that-use-each-other" >}}).
+- A package that several members use is built once, with every feature any member asks of it, whichever members you build; unlike Cargo, the selection does not matter. See [Features in a workspace]({{< relref "reference/workspaces.md#features-in-a-workspace" >}}).
+- A member that another member's tests need with other features, or that another member uses with a higher `cxx-std`, is built for it apart, in `build/dev/<member>/as-<hash>/`; see [Members that use each other]({{< relref "reference/workspaces.md#members-that-use-each-other" >}}).
 - `[conan]` and `[profile]` belong at the top; in a member they are ignored with a warning.
 - `fracht package -p core` packs one member, with the values it takes from the workspace written out.
 - A package below the top that should stay on its own goes into `exclude`.

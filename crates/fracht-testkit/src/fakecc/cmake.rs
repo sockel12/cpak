@@ -7,6 +7,9 @@
 //! - `# installs: <path>` makes building write that file below the install
 //!   prefix: a copy of the file with the same path in the source directory,
 //!   if there is one. A copy that is up to date is not written again.
+//! - `# links: <path> -> <target>` makes building leave a symbolic link at
+//!   `<path>` below the install prefix, pointing to `<target>`, as
+//!   `libpng.a -> libpng16.a`. Unix only.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -158,6 +161,17 @@ fn build(build_dir: &Path) -> Reply {
             write_output(&target, contents);
         }
         manifest.push_str(&format!("{}\n", target.display()));
+    }
+    #[cfg(unix)]
+    for line in directives(&lists, "links") {
+        let Some((path, target)) = line.split_once(" -> ") else { continue };
+        let link = prefix.join(path);
+        let _ = fs::remove_file(&link);
+        if let Some(parent) = link.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = std::os::unix::fs::symlink(target, &link);
+        manifest.push_str(&format!("{}\n", link.display()));
     }
     write_output(&build_dir.join("install_manifest.txt"), manifest);
     Reply::printing("[100%] Built target all\nInstall the project...\n".to_owned())

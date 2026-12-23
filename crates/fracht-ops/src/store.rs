@@ -55,6 +55,16 @@ pub fn lock_file(destination: &Path) -> PathBuf {
 /// Writes the entries to `destination` unless it exists. Nothing is left
 /// there on failure.
 pub fn place(destination: &Path, entries: &[Entry]) -> Result<(), IoError> {
+    place_with(destination, |dir| write_entries(dir, entries))
+}
+
+/// Has `write` fill a new directory, which becomes `destination` once it
+/// has succeeded, unless `destination` exists already. Nothing is left
+/// there on failure.
+pub fn place_with<E: From<IoError>>(
+    destination: &Path,
+    write: impl FnOnce(&Path) -> Result<(), E>,
+) -> Result<(), E> {
     // One process at a time writes next to the destination and renames, so
     // that an interrupted run never leaves a half-filled directory behind.
     let _lock = fsx::lock(&lock_file(destination), || {})?;
@@ -63,9 +73,13 @@ pub fn place(destination: &Path, entries: &[Entry]) -> Result<(), IoError> {
     }
     remove_partials(destination)?;
     let partial = partial(destination);
-    let written = write_entries(&partial, entries).and_then(|()| {
-        fs::rename(&partial, destination).map_err(fsx::error("create", destination))
-    });
+    let written = fsx::create_dir_all(&partial)
+        .map_err(E::from)
+        .and_then(|()| write(&partial))
+        .and_then(|()| {
+            fs::rename(&partial, destination)
+                .map_err(|error| E::from(fsx::error("create", destination)(error)))
+        });
     if written.is_err() {
         // The first error is the one worth reporting.
         let _ = fsx::remove_dir_all(&partial);
@@ -73,7 +87,8 @@ pub fn place(destination: &Path, entries: &[Entry]) -> Result<(), IoError> {
     written
 }
 
-fn write_entries(dir: &Path, entries: &[Entry]) -> Result<(), IoError> {
+/// Writes the entries below `dir`, which they must not leave.
+pub fn write_entries(dir: &Path, entries: &[Entry]) -> Result<(), IoError> {
     fsx::create_dir_all(dir)?;
     for entry in entries {
         let path = dir.join(&entry.path);
@@ -124,6 +139,18 @@ mod tests {
 
         place(&destination, &[entry("run.sh", true), entry("src/a.cpp", false)]).unwrap();
         assert_eq!(names(&root), ["pkg-1.0.0", "pkg-1.0.0-other.partial-1", "pkg-1.0.0.lock"]);
+
+        let late = root.join("late");
+        let failed: Result<(), IoError> = place_with(&late, |dir| {
+            write_entries(dir, &[entry("first.h", false)])?;
+            assert!(dir.join("first.h").is_file());
+            Err(fsx::error("write", dir)(io::Error::other("a late part failed")))
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            names(&root),
+            ["late.lock", "pkg-1.0.0", "pkg-1.0.0-other.partial-1", "pkg-1.0.0.lock"]
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

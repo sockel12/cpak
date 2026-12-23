@@ -20,6 +20,10 @@ use crate::scan::{Placeholder, Token, scan};
 /// Below the output directory of a unit: a directory per package, and in it one per step.
 pub const GENERATED_DIR: &str = "generated";
 
+/// Below a step's directory: the files that `${depfile}` stands for, which
+/// the step's outputs may not use.
+pub const DEPFILE_DIR: &str = ".depfiles";
+
 const ESCAPE: &str = "write `$$` for a `$` of its own";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +34,7 @@ enum Piece {
     /// Counted from 0.
     Output(usize),
     OutputDir,
+    Depfile,
     PackageDir,
     PkgConfig {
         module: ModuleName,
@@ -79,7 +84,7 @@ impl Field {
             }
             Self::Args => {
                 "the placeholders of `args` are `${input}`, `${stem}`, `${output}`, \
-                 `${output:<n>}`, `${output-dir}`, `${bin:<package>}` and `${package-dir}`"
+                 `${output:<n>}`, `${output-dir}`, `${depfile}`, `${bin:<package>}` and `${package-dir}`"
             }
             Self::Outputs => "the placeholder of `outputs` is `${stem}`",
         }
@@ -102,6 +107,7 @@ fn placeholder(found: Placeholder<'_>, field: Field, text: &str) -> Result<Piece
         "stem" => Some((Piece::Stem, field != Field::Tool)),
         "output" => Some((Piece::Output(0), field == Field::Args)),
         "output-dir" => Some((Piece::OutputDir, field == Field::Args)),
+        "depfile" => Some((Piece::Depfile, field == Field::Args)),
         "package-dir" => Some((Piece::PackageDir, field != Field::Outputs)),
         _ => None,
     };
@@ -257,6 +263,11 @@ pub enum TableError {
          outputs lie in the step's own directory; name them relative to it, such as `moc_${{stem}}.cpp`"
     )]
     OutputNotRelative { text: String },
+    #[error(
+        "the output `{text}` lies in `{DEPFILE_DIR}`, where fracht puts the file that `${{depfile}}` stands for\n  \
+         name the output below another directory of the step's"
+    )]
+    OutputInDepfileDir { text: String },
     #[error(
         "the output `{text}` leaves the step's own directory or has an empty part\n  \
          outputs are file names, or paths without `.` and `..`, below the step's own directory"
@@ -518,6 +529,8 @@ pub struct GenerateTable {
     pub form: Form,
     pub args: Vec<Arg>,
     pub outputs: Vec<Output>,
+    /// Whether the headers it writes are on the include path of the packages that use the package.
+    pub public: bool,
 }
 
 #[derive(Deserialize)]
@@ -531,13 +544,15 @@ struct RawTable {
     #[serde(default)]
     args: Vec<Arg>,
     outputs: Vec<Output>,
+    #[serde(default)]
+    public: bool,
 }
 
 impl TryFrom<RawTable> for GenerateTable {
     type Error = TableError;
 
     fn try_from(raw: RawTable) -> Result<Self, Self::Error> {
-        let RawTable { name, tool, for_each, containing, inputs, args, outputs } = raw;
+        let RawTable { name, tool, for_each, containing, inputs, args, outputs, public } = raw;
         let form = match (for_each, inputs) {
             (Some(_), Some(_)) => {
                 return Err(TableError::BothForms { name });
@@ -614,7 +629,15 @@ impl TryFrom<RawTable> for GenerateTable {
                 });
             }
         }
-        Ok(Self { name, tool, form, args, outputs })
+        let uses_depfile = args.iter().any(|arg| arg.0.has(|piece| *piece == Piece::Depfile));
+        if uses_depfile
+            && let Some(output) = outputs.iter().find(|output| {
+                output.as_str().split('/').next().is_some_and(|first| first == DEPFILE_DIR)
+            })
+        {
+            return Err(TableError::OutputInDepfileDir { text: output.as_str().to_owned() });
+        }
+        Ok(Self { name, tool, form, args, outputs, public })
     }
 }
 
@@ -788,6 +811,7 @@ pub struct Generator {
     /// The directory of the package's manifest, for `${package-dir}`.
     pub package_dir: PathBuf,
     pub args: Vec<Arg>,
+    pub public: bool,
     pub runs: Vec<Run>,
     /// The programs of `${bin:…}`, once they are known.
     pub bins: BTreeMap<BinRef, PathBuf>,
@@ -800,6 +824,8 @@ pub struct Invocation {
     pub inputs: Vec<PathBuf>,
     pub args: Vec<String>,
     pub outputs: Vec<PathBuf>,
+    /// Where the tool writes the files it read, if its arguments ask for it.
+    pub depfile: Option<PathBuf>,
 }
 
 /// Whether `text` has `word` as an identifier of its own, not as part of a longer one.
@@ -974,6 +1000,7 @@ impl Generator {
             program: PathBuf::new(),
             package_dir: package_dir.to_owned(),
             args: table.args.clone(),
+            public: table.public,
             runs,
             bins: BTreeMap::new(),
         }
@@ -1009,6 +1036,10 @@ impl Generator {
             .map(|run| {
                 let outputs: Vec<PathBuf> =
                     run.outputs.iter().map(|output| dir.join(output)).collect();
+                let depfile = self.uses_depfile().then(|| {
+                    let name = run.input.as_deref().unwrap_or("once");
+                    dir.join(DEPFILE_DIR).join(format!("{name}.d"))
+                });
                 let args = self
                     .args
                     .iter()
@@ -1023,6 +1054,7 @@ impl Generator {
                                     outputs.get(*at).map(|path| text(path)).unwrap_or_default()
                                 }
                                 Piece::OutputDir => text(dir),
+                                Piece::Depfile => depfile.as_deref().map(text).unwrap_or_default(),
                                 Piece::PackageDir => text(&self.package_dir),
                                 Piece::Bin(bin) => {
                                     self.bins.get(bin).map(|path| text(path)).unwrap_or_default()
@@ -1038,9 +1070,15 @@ impl Generator {
                     inputs: run.inputs.iter().map(|input| root.join(input)).collect(),
                     args,
                     outputs,
+                    depfile,
                 }
             })
             .collect()
+    }
+
+    /// Whether the arguments ask for a file of the files the tool read.
+    pub fn uses_depfile(&self) -> bool {
+        self.args.iter().any(|arg| arg.0.has(|piece| *piece == Piece::Depfile))
     }
 
     /// What the step writes that is compiled, relative to its directory.
@@ -1154,6 +1192,63 @@ mod tests {
             assert_eq!(step.reads("tools/gen.py"), file.is_some(), "{tool}");
         }
         assert!(table(&with(&[])).unwrap().reads("a/b.h"));
+    }
+
+    #[test]
+    fn public_is_a_boolean_that_defaults_to_false() {
+        let base = "name = \"g\"\ntool = \"gen\"\ninputs = [\"b\"]\noutputs = [\"a.h\"]\n";
+        assert!(!table(base).unwrap().public);
+        assert!(table(&format!("{base}public = true\n")).unwrap().public);
+        let error = table(&format!("{base}public = \"yes\"\n")).unwrap_err();
+        assert!(error.contains("invalid type: string \"yes\", expected a boolean"), "{error}");
+        assert!(error.contains("line 6") || error.contains("public"), "{error}");
+    }
+
+    #[test]
+    fn the_depfile_stands_in_args_only_and_one_of_its_own_per_run() {
+        let base = "name = \"g\"\ntool = \"gen\"\nfor-each = \"a/*\"\n";
+        for (extra, key) in [
+            ("outputs = [\"${depfile}.h\"]\n", "outputs"),
+            ("args = [\"x\"]\noutputs = [\"a.h\"]\ntool = \"${depfile}\"\n", "tool"),
+        ] {
+            let text = if key == "tool" {
+                "name = \"g\"\nfor-each = \"a/*\"\noutputs = [\"a.h\"]\ntool = \"${depfile}\"\n"
+                    .to_owned()
+            } else {
+                format!("{base}{extra}")
+            };
+            let error = table(&text).unwrap_err();
+            assert!(error.contains("`${depfile}`"), "{error}");
+            assert!(error.contains(&format!("cannot stand in `{key}`")), "{error}");
+        }
+        let mut step = table(&format!("{base}outputs = [\"${{stem}}.h\"]\n")).unwrap();
+        step.args = ["--deps=${depfile}", "${input}"]
+            .map(|arg| Arg::try_from(arg.to_owned()).unwrap())
+            .to_vec();
+        let runs = step
+            .runs(&"app".parse().unwrap(), &files(&["a/x.in", "a/y.in"]), |_| {
+                Ok::<_, GenerateError>(Vec::new())
+            })
+            .unwrap();
+        let generator = Generator::new(&step, Path::new("/p"), runs);
+        assert!(generator.uses_depfile());
+        let invocations = generator.invocations(Path::new("/p"), Path::new("/b/g"));
+        let depfiles: Vec<_> = invocations.iter().map(|run| run.depfile.clone().unwrap()).collect();
+        assert_eq!(
+            depfiles,
+            [Path::new("/b/g/.depfiles/a/x.in.d"), Path::new("/b/g/.depfiles/a/y.in.d")]
+        );
+        assert_eq!(invocations[0].args[0], "--deps=/b/g/.depfiles/a/x.in.d");
+    }
+
+    #[test]
+    fn an_output_may_not_use_the_directory_of_the_depfiles() {
+        let text = "name = \"g\"\ntool = \"gen\"\ninputs = [\"b\"]\nargs = [\"${depfile}\"]\n\
+                    outputs = [\".depfiles/x.h\"]\n";
+        let error = table(text).unwrap_err();
+        assert!(error.contains("the output `.depfiles/x.h` lies in `.depfiles`"), "{error}");
+        let without = text.replace("${depfile}", "x");
+        assert!(table(&without).is_ok(), "only a step that asks for a depfile is limited");
     }
 
     #[test]
@@ -1301,6 +1396,7 @@ mod tests {
                 outputs: vec![
                     "/p/build/dev/generated/app/moc/include/app/moc_my window.cpp".into()
                 ],
+                depfile: None,
             }]
         );
     }
