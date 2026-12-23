@@ -2,6 +2,7 @@
 //! of the user's settings.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use fracht_core::brand;
 use fracht_core::diagnostic::Place;
@@ -52,7 +53,9 @@ pub fn open_session(
     project: Option<&Path>,
     network: &NetworkOptions,
 ) -> crate::Result<Session> {
-    let session = Session::open(Home::from_env()?, project, network.offline)?;
+    let mut session = Session::open(Home::from_env()?, project, network.offline)?;
+    let shell = Arc::clone(&context.shell);
+    session.announce_downloads(Box::new(move |package| shell.status("Downloading", package)));
     for ignored in session.ignored_settings() {
         context.shell.warn(ignored);
     }
