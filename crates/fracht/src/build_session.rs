@@ -132,7 +132,7 @@ impl Builds {
             features,
             true,
         )?;
-        let Loaded { graphs, homes } = loaded;
+        let Loaded { graphs, homes, .. } = loaded;
         check_build_dir(&scope.dir.join(layout::BUILD_DIR))?;
         let env = Env::from_process().with_target(options.target.clone());
         note_unused_conan(context, &graphs, &scope);

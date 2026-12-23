@@ -43,7 +43,7 @@ pub enum WorkspaceError {
     #[error("{}: {source}", path.display())]
     Table { path: PathBuf, source: core::WorkspaceError },
     #[error(
-        "{}: {source}\n  a {manifest} with [workspace] and no [package] may only have [workspace], [conan], [libraries] and [profile]",
+        "{}: {source}\n  a {manifest} with [workspace] and no [package] may only have [workspace], [conan], [libraries], [profile], [patch] and [override]",
         path.display(),
         manifest = brand::MANIFEST_FILE
     )]
@@ -84,6 +84,13 @@ pub enum WorkspaceError {
         lock = brand::LOCK_FILE
     )]
     SameName { name: String, first: PathBuf, second: PathBuf },
+    #[error(
+        "[{table}] of member `{member}` is not read: in a workspace only the {manifest} at its top has [{table}]\n  \
+         move it to {}, where it applies to every member",
+        top.display(),
+        manifest = brand::MANIFEST_FILE
+    )]
+    MemberReplacement { table: &'static str, member: String, top: PathBuf },
     #[error(transparent)]
     Io(#[from] IoError),
 }
