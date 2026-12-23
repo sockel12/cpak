@@ -548,6 +548,32 @@ mod tests {
     }
 
     #[test]
+    fn the_edges_of_a_placeholder_in_from_keep_their_results() {
+        let variable = |name: &str, below: Option<&str>| CopySource::Variable {
+            name: VariableName::try_from(name.to_owned()).unwrap(),
+            below: below.map(|below| RelativePath::try_from(below.to_owned()).unwrap()),
+        };
+        assert_eq!(source("${env:A}/b/c").unwrap(), variable("A", Some("b/c")));
+        assert_eq!(source("${env:A}/").unwrap(), variable("A", None));
+        for (text, problem) in [
+            ("${env:}", "`` is not the name of an environment variable"),
+            ("${env:A:B}", "`A:B` is not the name of an environment variable"),
+            ("${env:A}x", "in `${env:A}x`, `${env:A}` must be followed by `/`"),
+            ("${env:A}/x$${y", "`${env:A}/x$${y` has more than one placeholder"),
+            ("$${env:A}", "`$${env:A}` has a placeholder that is not at its start"),
+            ("x${env:A}", "`x${env:A}` has a placeholder that is not at its start"),
+            ("a/${x", "`a/${x` has a placeholder that is not at its start"),
+            ("${env}", "`${env}` has a placeholder that is not at its start"),
+            ("${env:A}/${x", "`${env:A}/${x` has more than one placeholder"),
+            ("${env:A}/${env:B}/c", "has more than one placeholder"),
+            ("${env:A", "`${env:` without a closing `}` in \"${env:A\""),
+        ] {
+            let error = source(text).unwrap_err().to_string();
+            assert!(error.contains(problem), "{text}: {error}");
+        }
+    }
+
+    #[test]
     fn a_copy_comes_from_the_package_or_from_a_variable_of_the_run_environment() {
         let manifest = parse_with(
             "[[bundle.copy]]\nfrom = \"config\"\nto = \"share/app/config/\"\n\
