@@ -32,7 +32,7 @@ Share such code as a package of its own, used with `{ path = "…" }` from each 
 - `src/main.cpp` is compiled separately and linked with the library into `build/dev/bin/<name>`. Two main sources, such as `src/main.c` next to `src/main.cpp`, or `src/main.c` next to `src/main.C` on a file system that tells case apart, are an error that names both; `exclude` can leave one out.
 - A program whose sources and libraries, those of its dependencies included, are all C is linked with the C compiler, without the C++ runtime. Any C++ source, or a dependency that CMake builds, makes the C++ compiler link it.
 - A `main.cpp` in a subdirectory of `src/` other than `src/bin/` is ordinary library code.
-- Everything in `tests/` is linked with the library and the dependencies, including `[dev-dependencies]`, into `build/dev/bin/<name>-tests`.
+- Everything in `tests/` is linked with the library and the dependencies, including `[dev-dependencies]`, into `build/dev/bin/<name>-tests`. They are compiled with the macro `FRACHT_BIN_<NAME>` for each program of the package, which holds the program's path; see [Testing]({{< relref "guide/testing.md#testing-a-program-of-the-package" >}}).
 - A package with headers only has no library. A package with programs only has none either.
 
 ## Programs
