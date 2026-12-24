@@ -251,7 +251,7 @@ What fracht does, in order:
   warning: package `protobuf`: module `protobuf` requires `absl_status`, which dependency `abseil` installs but does not export: `absl_status` would be missing from the link line; add `absl_status` to `pkg-config` under [exports] of the recipe of `abseil`
   ```
 
-  A required module that no dependency installs stays as described above. This is a warning, not an error.
+  fracht cannot tell whether the program needs those libraries: a required module that the package only uses in code the program never calls, such as `absl_flags` for RE2, is warned about as well, and the program still links. A required module that no dependency installs stays as described above. This is a warning, not an error.
 - The warning that the install holds a library `libs` does not name is not made for a package with `pkg-config`: choosing modules is choosing libraries.
 
 `pkg-config` can be conditional like `libs`, in `[target.'cfg(…)'.exports]`. A native package with it is an error.
