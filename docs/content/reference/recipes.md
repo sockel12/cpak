@@ -16,9 +16,10 @@ sha256 = "<64 hex digits>"
 strip-prefix = "tiny-1.0"
 ```
 
-- The download is a gzip-compressed tar file (`.tar.gz`). No other format is supported. fracht recognizes `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.zip` and uncompressed `.tar` files by their first bytes and says which format it found; use the project's `.tar.gz` download instead, or repack the file as `.tar.gz` and point `url` to it with `file://`.
+- The download is a tar archive, uncompressed (`.tar`) or compressed with gzip (`.tar.gz`), xz (`.tar.xz`), bzip2 (`.tar.bz2`) or zstd (`.tar.zst`), or a zip archive (`.zip`). fracht reads the format from the first bytes of the file, not from the ending of `url`, so a `.tgz` that holds xz data unpacks as xz. A format that fracht recognizes but does not unpack, such as `.7z`, `.rar`, `.tar.lz`, `.tar.Z` and `.tar.lz4`, is named in the error; use another download of the same code, or repack it and point `url` to it with `file://`.
+- The formats have these limits: xz may ask for a dictionary of up to 1 GiB (256 MiB with the 32-bit binary), and zstd for a window of up to 128 MiB, which covers the presets of both tools; fracht checks the checksums of xz, bzip2, zstd and gzip, and of every zip entry. A zip archive may hold stored and deflated entries and may be zip64; an encrypted entry, another method (such as bzip2 or LZMA inside a zip) and an archive in several parts are errors that say so. In a zip archive, fracht takes the central directory as the truth and refuses an entry whose local header disagrees. A file that holds several streams one after the other, as `pbzip2`, `pzstd` and `cat a.gz b.gz` write them, is read as one; only zeros may follow the last stream, anything else is an error. A zstd file may start with skippable frames; a zstd frame that needs a dictionary is an error.
 - fracht checks `sha256` before unpacking. A mismatch is an error that shows both checksums.
-- The code may unpack to at most 4 GiB (1 GiB with the 32-bit binary) and 1000000 entries. Package archives from a registry have a limit of 512 MiB; an upstream archive is pinned by the `sha256` you wrote down, and projects such as Boost are larger. fracht unpacks the archive in memory before it writes the files, so it needs about as much free memory as the download and the unpacked code together.
+- The code may unpack to at most 4 GiB (1 GiB with the 32-bit binary) and 1000000 entries. The limit counts the decompressed bytes, and fracht stops decompressing as soon as it is passed, so a small download that expands without end is refused after the limit, not after it has filled memory. Package archives from a registry have a limit of 512 MiB; an upstream archive is pinned by the `sha256` you wrote down, and projects such as Boost are larger. fracht unpacks the archive in memory before it writes the files, so it needs about as much free memory as the download and the unpacked code together.
 - `strip-prefix` names the leading directory to remove. Without it, a single wrapping directory is removed. With it, every file must lie below that directory.
 - Links to files inside the archive become copies. Other links and special files are left out.
 - The code is unpacked once into `~/.fracht/src/upstream/` and never changed.
@@ -302,7 +303,7 @@ CMake steps run one at a time. `-j N` sets `CMAKE_BUILD_PARALLEL_LEVEL`, which C
 ## Limits
 
 - A CMake build runs the upstream project's own code with your permissions; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
-- Only `.tar.gz` archives, and no patches.
+- No patches. Archives are tar or zip, in the formats under [`[source]`](#source).
 - Only static libraries are used, unless [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) of the root package makes the package shared; then only shared ones.
 - The names in `exports.libs` must match the installed libraries. fracht does not discover them.
 - fracht does not control a CMake project's tests and options beyond the table above. Switch them off with `options`.

@@ -5,17 +5,27 @@
 use std::collections::hash_map::Entry as Entry_;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Component, Path};
 
 use flate2::Compression;
-use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 
 use crate::brand;
 use crate::manifest::{Manifest, ManifestError};
 use crate::name::{PackageName, package_id};
 use crate::version::Version;
+
+mod format;
+#[cfg(test)]
+mod format_tests;
+#[cfg(test)]
+mod robustness_tests;
+mod stream;
+mod zip;
+
+use format::{Detected, Format, detect};
+use stream::{Bounded, Decoder, is_overflow};
 
 /// The name of the archive of one version of a package: `fmt-10.2.1.fracht`.
 pub fn file_name(name: &PackageName, version: &Version) -> String {
@@ -87,6 +97,32 @@ pub enum ArchiveError {
     Damaged(#[from] std::io::Error),
     #[error("the file is {0}, not a gzip-compressed tar archive (.tar.gz)")]
     NotGzip(&'static str),
+    #[error(
+        "the file is {0}, which fracht does not unpack\n  \
+         it unpacks .tar, .tar.gz, .tar.xz, .tar.bz2, .tar.zst and .zip files"
+    )]
+    Unsupported(&'static str),
+    #[error(
+        "the file is not a tar archive, a zip archive or a tar archive compressed with gzip, xz, \
+         bzip2 or zstd\n  the format is read from the content, not from the name"
+    )]
+    UnknownFormat,
+    #[error(
+        "the archive needs more memory to decompress than fracht allows: {0}\n  \
+         pack it again with a smaller dictionary or window, or as .tar.gz"
+    )]
+    TooMuchMemory(String),
+    #[error(
+        "`{0}` in the zip archive is encrypted, which fracht cannot unpack\n  \
+         pack the archive again without a password"
+    )]
+    Encrypted(String),
+    #[error(
+        "`{path}` in the zip archive is compressed with method {method}, which fracht cannot \
+         unpack\n  it unpacks stored and deflated entries; pack the archive again with `zip` \
+         defaults"
+    )]
+    ZipMethod { path: String, method: u16 },
     #[error("the archive contains `{0}`, which would unpack outside the package directory")]
     UnsafePath(String),
     #[error("the archive contains `{0}`, which is neither a regular file nor a directory")]
@@ -134,46 +170,33 @@ pub fn pack(entries: &[Entry]) -> Result<Vec<u8>, ArchiveError> {
     Ok(tar.into_inner()?.finish()?)
 }
 
+/// Unpacks a package archive of a registry: gzip-compressed tar, nothing else.
 pub fn unpack(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
-    check_gzip(archive)?;
-    read_entries(GzDecoder::new(archive), Links::Refuse, Limit::Package)
+    match detect(archive) {
+        Detected::Known(Format::Gzip) | Detected::Unknown => {}
+        Detected::Known(other) => return Err(ArchiveError::NotGzip(other.describe())),
+        Detected::Unsupported(kind) => return Err(ArchiveError::NotGzip(kind)),
+    }
+    read_format(Format::Gzip, archive, Links::Refuse, Limit::Package.into())
 }
 
-/// Like [`unpack`] for the package archive of a `url` dependency.
+/// Like [`unpack`] for the package archive of a `url` dependency, which may
+/// be in any format that [`unpack_upstream`] reads.
 pub fn unpack_pinned(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
-    check_gzip(archive)?;
-    read_entries(GzDecoder::new(archive), Links::Refuse, Limit::Pinned)
+    read_archive(archive, Links::Refuse, Limit::Pinned.into())
 }
 
-/// Unpacks a source tarball that someone else made. A link to a file in the
-/// archive becomes a copy of that file; other links and special files are left out.
+/// Unpacks a source archive that someone else made: a tar, optionally
+/// compressed with gzip, xz, bzip2 or zstd, or a zip. The format is read from
+/// the content. A link to a file in the archive becomes a copy of that file;
+/// other links and special files are left out.
 pub fn unpack_upstream(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
-    check_gzip(archive)?;
-    read_entries(GzDecoder::new(archive), Links::Copy, Limit::Pinned)
-}
-
-/// Tells another format by its first bytes, which the gzip decoder would
-/// only call an invalid header. Anything unknown is left to the decoder.
-fn check_gzip(archive: &[u8]) -> Result<(), ArchiveError> {
-    const FORMATS: [(&[u8], &str); 5] = [
-        (b"BZh", "bzip2-compressed (.tar.bz2)"),
-        (b"\xfd7zXZ\x00", "xz-compressed (.tar.xz)"),
-        (b"\x28\xb5\x2f\xfd", "zstd-compressed (.tar.zst)"),
-        (b"PK\x03\x04", "a zip archive (.zip)"),
-        (b"PK\x05\x06", "a zip archive (.zip)"),
-    ];
-    if let Some((_, kind)) = FORMATS.iter().find(|(magic, _)| archive.starts_with(magic)) {
-        return Err(ArchiveError::NotGzip(kind));
-    }
-    if archive.get(257..262) == Some(b"ustar") {
-        return Err(ArchiveError::NotGzip("an uncompressed tar archive (.tar)"));
-    }
-    Ok(())
+    read_archive(archive, Links::Copy, Limit::Pinned.into())
 }
 
 /// Like [`unpack`] for a tar that is not compressed, as `git archive` writes it.
 pub fn unpack_tar(archive: &[u8]) -> Result<Vec<Entry>, ArchiveError> {
-    read_entries(archive, Links::Refuse, Limit::Package)
+    read_format(Format::Tar, archive, Links::Refuse, Limit::Package.into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -182,57 +205,185 @@ enum Links {
     Copy,
 }
 
-fn read_entries(tar: impl Read, links: Links, limit: Limit) -> Result<Vec<Entry>, ArchiveError> {
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut linked = Vec::new();
-    let mut unpacked_bytes = 0u64;
-    for (index, file) in tar::Archive::new(tar).entries()?.enumerate() {
-        if index == limit.entries() {
-            return Err(ArchiveError::TooManyEntries(limit));
-        }
+/// How much one archive may unpack to. It is a value so that a test can use
+/// a small one.
+#[derive(Clone, Copy)]
+struct Bounds {
+    limit: Limit,
+    bytes: u64,
+    entries: usize,
+}
+
+impl From<Limit> for Bounds {
+    fn from(limit: Limit) -> Self {
+        Self { limit, bytes: limit.bytes(), entries: limit.entries() }
+    }
+}
+
+impl Bounds {
+    /// The most a decompressor may produce for a tar: the files, and a
+    /// header and padding of up to 1 KiB for each entry, and some room for
+    /// long names and the end of the archive.
+    fn stream(self) -> u64 {
+        self.bytes
+            .saturating_add((self.entries as u64).saturating_mul(1024))
+            .saturating_add(1024 * 1024)
+    }
+}
+
+fn read_archive(archive: &[u8], links: Links, bounds: Bounds) -> Result<Vec<Entry>, ArchiveError> {
+    match detect(archive) {
+        Detected::Known(format) => read_format(format, archive, links, bounds),
+        Detected::Unsupported(kind) => Err(ArchiveError::Unsupported(kind)),
+        Detected::Unknown => Err(ArchiveError::UnknownFormat),
+    }
+}
+
+fn read_format(
+    format: Format,
+    archive: &[u8],
+    links: Links,
+    bounds: Bounds,
+) -> Result<Vec<Entry>, ArchiveError> {
+    let mut collector = Collector::new(bounds, links);
+    let result = match format {
+        Format::Zip => zip::read(archive, &mut collector),
+        _ => read_tar(format, archive, &mut collector),
+    };
+    result.map_err(|error| error.classified(bounds.limit))?;
+    collector.finish().map_err(|error| error.classified(bounds.limit))
+}
+
+fn read_tar(format: Format, archive: &[u8], collector: &mut Collector) -> Result<(), ArchiveError> {
+    let decoder = Decoder::new(format, archive)?;
+    let mut tar = tar::Archive::new(Bounded::new(decoder, collector.bounds.stream()));
+    for file in tar.entries()? {
         let mut file = file?;
         let path = file.path()?.to_string_lossy().into_owned();
-        if !is_safe(&path) {
-            return Err(ArchiveError::UnsafePath(path));
-        }
+        collector.begin(&path)?;
         match file.header().entry_type() {
             tar::EntryType::Regular => {}
             // A pax global header carries metadata about the archive, such as a git commit.
             tar::EntryType::Directory | tar::EntryType::XGlobalHeader => continue,
-            _ if links == Links::Refuse => return Err(ArchiveError::UnsupportedEntry(path)),
             kind @ (tar::EntryType::Symlink | tar::EntryType::Link) => {
                 let target = file.link_name()?.map(|target| target.to_string_lossy().into_owned());
-                // A symlink's target is relative to the link, a hard link's to the archive.
-                let base = if kind == tar::EntryType::Symlink { path.as_str() } else { "" };
-                linked
-                    .extend(target.and_then(|target| resolve(base, &target)).map(|to| (path, to)));
+                collector.link(path, target, kind == tar::EntryType::Symlink)?;
                 continue;
             }
-            _ => continue,
+            _ => {
+                collector.other(&path)?;
+                continue;
+            }
         }
-        unpacked_bytes = add(unpacked_bytes, file.size(), limit)?;
+        collector.admit(file.size())?;
         let executable = file.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
         let contents = read_all(&mut file, &path)?;
-        entries.push(Entry { path, contents, executable });
+        collector.file(path, contents, executable);
     }
-    let files: HashMap<&str, usize> =
-        entries.iter().enumerate().map(|(at, entry)| (entry.path.as_str(), at)).collect();
-    let mut copies = Vec::new();
-    for (path, target) in linked {
-        if let Some(&at) = files.get(target.as_str()) {
-            let original = &entries[at];
-            unpacked_bytes = add(unpacked_bytes, original.contents.len() as u64, limit)?;
-            let mut contents = Vec::new();
-            contents
-                .try_reserve_exact(original.contents.len())
-                .map_err(|_| ArchiveError::NoMemory(path.clone()))?;
-            contents.extend_from_slice(&original.contents);
-            copies.push(Entry { path, contents, executable: original.executable });
+    // What a tar leaves unread, such as padding, is read too, so that the
+    // checksums at the end of the compressed stream are checked, and so that
+    // a stream that goes on after the tar ends meets its bound.
+    io::copy(&mut tar.into_inner(), &mut io::sink())?;
+    Ok(())
+}
+
+/// What the entries of an archive of any format go through: the same
+/// bounds, the same names, the same handling of links.
+struct Collector {
+    bounds: Bounds,
+    links: Links,
+    entries: Vec<Entry>,
+    linked: Vec<(String, String)>,
+    seen: usize,
+    unpacked: u64,
+}
+
+impl Collector {
+    fn new(bounds: Bounds, links: Links) -> Self {
+        Self { bounds, links, entries: Vec::new(), linked: Vec::new(), seen: 0, unpacked: 0 }
+    }
+
+    /// Counts an entry of any kind and refuses a path that leaves the directory.
+    fn begin(&mut self, path: &str) -> Result<(), ArchiveError> {
+        self.count(1)?;
+        if is_safe(path) { Ok(()) } else { Err(ArchiveError::UnsafePath(path.to_owned())) }
+    }
+
+    fn count(&mut self, entries: usize) -> Result<(), ArchiveError> {
+        self.seen = self.seen.saturating_add(entries);
+        if self.seen > self.bounds.entries {
+            return Err(ArchiveError::TooManyEntries(self.bounds.limit));
+        }
+        Ok(())
+    }
+
+    /// Takes `size` bytes of the allowance, before they are read.
+    fn admit(&mut self, size: u64) -> Result<(), ArchiveError> {
+        self.unpacked = add(self.unpacked, size, self.bounds)?;
+        Ok(())
+    }
+
+    fn file(&mut self, path: String, contents: Vec<u8>, executable: bool) {
+        self.entries.push(Entry { path, contents, executable });
+    }
+
+    /// A device, a socket and the like.
+    fn other(&self, path: &str) -> Result<(), ArchiveError> {
+        match self.links {
+            Links::Refuse => Err(ArchiveError::UnsupportedEntry(path.to_owned())),
+            Links::Copy => Ok(()),
         }
     }
-    entries.extend(copies);
-    check_names(&entries)?;
-    Ok(entries)
+
+    fn link(
+        &mut self,
+        path: String,
+        target: Option<String>,
+        symbolic: bool,
+    ) -> Result<(), ArchiveError> {
+        if self.links == Links::Refuse {
+            return Err(ArchiveError::UnsupportedEntry(path));
+        }
+        // A symlink's target is relative to the link, a hard link's to the archive.
+        let base = if symbolic { path.as_str() } else { "" };
+        let resolved = target.and_then(|target| resolve(base, &target));
+        self.linked.extend(resolved.map(|to| (path, to)));
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<Entry>, ArchiveError> {
+        let files: HashMap<&str, usize> =
+            self.entries.iter().enumerate().map(|(at, entry)| (entry.path.as_str(), at)).collect();
+        let mut copies = Vec::new();
+        for (path, target) in self.linked {
+            if let Some(&at) = files.get(target.as_str()) {
+                let original = &self.entries[at];
+                self.unpacked = add(self.unpacked, original.contents.len() as u64, self.bounds)?;
+                let mut contents = Vec::new();
+                contents
+                    .try_reserve_exact(original.contents.len())
+                    .map_err(|_| ArchiveError::NoMemory(path.clone()))?;
+                contents.extend_from_slice(&original.contents);
+                copies.push(Entry { path, contents, executable: original.executable });
+            }
+        }
+        self.entries.extend(copies);
+        check_names(&self.entries)?;
+        Ok(self.entries)
+    }
+}
+
+impl ArchiveError {
+    /// Gives the errors that a decompressor reports as I/O errors their own meaning.
+    fn classified(self, limit: Limit) -> Self {
+        match self {
+            Self::Damaged(error) if is_overflow(&error) => Self::TooLarge(limit),
+            Self::Damaged(error) if error.kind() == io::ErrorKind::OutOfMemory => {
+                Self::TooMuchMemory(error.to_string())
+            }
+            other => other,
+        }
+    }
 }
 
 /// Reads a file of the archive with an allocation that fails as an error,
@@ -244,7 +395,7 @@ fn read_all(file: &mut impl Read, path: &str) -> Result<Vec<u8>, ArchiveError> {
         let read = match file.read(&mut chunk) {
             Ok(0) => return Ok(contents),
             Ok(read) => read,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error.into()),
         };
         contents.try_reserve(read).map_err(|_| ArchiveError::NoMemory(path.to_owned()))?;
@@ -252,11 +403,11 @@ fn read_all(file: &mut impl Read, path: &str) -> Result<Vec<u8>, ArchiveError> {
     }
 }
 
-fn add(total: u64, bytes: u64, limit: Limit) -> Result<u64, ArchiveError> {
+fn add(total: u64, bytes: u64, bounds: Bounds) -> Result<u64, ArchiveError> {
     total
         .checked_add(bytes)
-        .filter(|sum| *sum <= limit.bytes())
-        .ok_or(ArchiveError::TooLarge(limit))
+        .filter(|sum| *sum <= bounds.bytes)
+        .ok_or(ArchiveError::TooLarge(bounds.limit))
 }
 
 /// Refuses entries that would unpack to different files on different
@@ -350,6 +501,8 @@ fn is_safe(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use flate2::read::GzDecoder;
+
     use super::*;
 
     fn entry(path: &str, contents: &str) -> Entry {
@@ -462,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn other_formats_are_named_by_their_first_bytes() {
+    fn package_archives_of_a_registry_are_gzip_only_and_name_the_other_format() {
         let tar = {
             let mut tar = tar::Builder::new(Vec::new());
             let mut header = tar::Header::new_ustar();
@@ -470,20 +623,32 @@ mod tests {
             tar.append_data(&mut header, "a", &b"x"[..]).unwrap();
             tar.into_inner().unwrap()
         };
-        let cases: [(&[u8], &str); 5] = [
+        let cases: [(&[u8], &str); 6] = [
             (b"BZh91AY&SY", "the file is bzip2-compressed (.tar.bz2), not a gzip-compressed"),
             (b"\xfd7zXZ\x00\x00\x04", "the file is xz-compressed (.tar.xz)"),
             (b"\x28\xb5\x2f\xfd\x00", "the file is zstd-compressed (.tar.zst)"),
             (b"PK\x03\x04\x14\x00", "the file is a zip archive (.zip)"),
+            (b"7z\xbc\xaf\x27\x1c", "the file is a 7-Zip archive (.7z), not a gzip-compressed"),
             (&tar, "the file is an uncompressed tar archive (.tar)"),
         ];
         for (bytes, message) in cases {
-            for result in [unpack(bytes), unpack_upstream(bytes)] {
-                let error = result.unwrap_err().to_string();
-                assert!(error.starts_with(message), "{error}");
-            }
+            let error = unpack(bytes).unwrap_err().to_string();
+            assert!(error.starts_with(message), "{error}");
         }
         assert!(unpack_tar(&tar).is_ok(), "what git writes stays readable");
+    }
+
+    #[test]
+    fn upstream_archives_in_a_format_that_is_not_read_are_named() {
+        for result in
+            [unpack_upstream(b"7z\xbc\xaf\x27\x1c\x00"), unpack_pinned(b"Rar!\x1a\x07\x00")]
+        {
+            let error = result.unwrap_err().to_string();
+            assert!(error.starts_with("the file is a "), "{error}");
+            assert!(error.contains("which fracht does not unpack"), "{error}");
+        }
+        let error = unpack_upstream(b"not an archive").unwrap_err().to_string();
+        assert!(error.starts_with("the file is not a tar archive, a zip archive"), "{error}");
     }
 
     /// A tar whose only file claims `size` bytes and holds none of them.
@@ -575,8 +740,8 @@ mod tests {
 
     #[test]
     fn sizes_that_add_up_beyond_any_number_are_too_large() {
-        assert!(matches!(add(1, u64::MAX, Limit::Pinned), Err(ArchiveError::TooLarge(_))));
-        assert_eq!(add(1, 2, Limit::Package).unwrap(), 3);
+        assert!(matches!(add(1, u64::MAX, Limit::Pinned.into()), Err(ArchiveError::TooLarge(_))));
+        assert_eq!(add(1, 2, Limit::Package.into()).unwrap(), 3);
     }
 
     #[test]

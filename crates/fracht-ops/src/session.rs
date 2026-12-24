@@ -62,9 +62,10 @@ pub enum UrlSourceError {
     #[error("{url}: {source}")]
     Archive { url: String, source: archive::ArchiveError },
     #[error(
-        "{url} is {kind}, not a gzip-compressed tar archive (.tar.gz)\n  \
-         the file is not damaged, but {tool} unpacks only .tar.gz; point `url` to a .tar.gz of \
-         the same code and update `sha256`, or repack the file as .tar.gz and use a file:// URL",
+        "{url} is {kind}, which {tool} does not unpack\n  \
+         the file is not damaged, but {tool} unpacks .tar, .tar.gz, .tar.xz, .tar.bz2, .tar.zst \
+         and .zip files, by their content; point `url` to one of those with the same code and \
+         update `sha256`, or repack the file and use a file:// URL",
         tool = brand::TOOL_NAME
     )]
     Format { url: String, kind: &'static str },
@@ -270,7 +271,7 @@ impl Session {
             });
         }
         unpack(&bytes).map_err(|source| match source {
-            archive::ArchiveError::NotGzip(kind) => {
+            archive::ArchiveError::Unsupported(kind) => {
                 UrlSourceError::Format { url: url.to_owned(), kind }
             }
             source => UrlSourceError::Archive { url: url.to_owned(), source },
