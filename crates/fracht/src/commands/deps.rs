@@ -150,7 +150,14 @@ pub fn fetch(context: &Context, args: &NetworkArgs) -> crate::Result<()> {
     let env = Env::from_process();
     let mut toolchains = Toolchains::new(&env);
     let table = build_session::conan_table(&scope, &graphs, &mut toolchains)?;
-    build_session::install_conan(context, &scope, table.as_ref(), &env, session.http.offline())?;
+    build_session::install_conan(
+        context,
+        &scope,
+        None,
+        table.as_ref(),
+        &env,
+        session.http.offline(),
+    )?;
     let is_member =
         |node: &&Node| scope.members.iter().any(|member| member.root == node.package.root);
     let fetched = all_nodes(&scope, &graphs).into_iter().filter(|node| !is_member(node)).count();
