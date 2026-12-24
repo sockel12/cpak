@@ -432,7 +432,7 @@ const LIBS: KeyDoc = key(
 );
 const EXPORT_MODULES: KeyDoc = key(
     "pkg-config",
-    "CMake builds only: modules of the `.pc` files the build installs, such as `[\"spdlog\"]`. The libraries in link order, the defines, the include directories and the system libraries come from them and from the modules they require; `libs`, `defines` and `system-libs` beside them are added.",
+    "CMake builds only: modules of the `.pc` files the build installs, such as `[\"spdlog\"]`; `*` in an entry matches any run of characters, as `[\"absl_*\"]` does. The libraries in link order, the defines, the include directories and the system libraries come from them and from the modules they require; `libs`, `defines` and `system-libs` beside them are added.",
 );
 const EXPORTS: &[KeyDoc] = &[
     EXPORTS_DEFINES,

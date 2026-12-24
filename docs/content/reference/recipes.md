@@ -232,6 +232,22 @@ Abseil installs 212 libraries and a `.pc` file for each, with the libraries they
 pkg-config = ["absl_strings", "absl_flat_hash_map"]
 ```
 
+An entry may contain `*`, which stands for any run of characters, none included, and is matched against the names of the modules the install has. `["*"]` takes every module of the install and `["absl_*", "re2"]` a family and one more:
+
+```toml
+[exports]
+pkg-config = ["absl_*"]
+```
+
+`*` is the only wildcard, and may occur anywhere in an entry and more than once; `?` and `[` mean nothing special. A pattern that matches no module is an error, as a name that is no module is, and lists the modules the prefix has:
+
+```text
+error: `absl_*` under `pkg-config` in [exports] of package `abseil` matches no module of its install: it has re2
+  write a pattern that matches a module that the project installs, or list the libraries under `libs` instead
+```
+
+The modules of an entry that matches several take its place in the list, sorted by name, and a module that comes up twice counts once. The order of the list does not change the link order, which follows `Requires:` as described below. A pattern puts every library of the modules it matches on the link line, so for a shared install each of them is something the program loads.
+
 What fracht does, in order:
 
 - It reads the named modules **from the install prefix only**: `lib/pkgconfig`, `lib64/pkgconfig` and `share/pkgconfig` below it, in this order, the first file of a name winning. It never reads the system's `.pc` files and never runs a `pkg-config` program, so what is built does not depend on the machine. A module that is no file there is an error that lists the modules the prefix has, so that a typo shows at once:
@@ -266,7 +282,7 @@ Read the project's `CMakeLists.txt` and build once with `libs = []`; fracht then
 
 - `cmake_minimum_required(VERSION 3.15...3.31)` gives `minimum`, the number before `...`. You need not write it: without `minimum`, fracht reads it from the project's top-level `CMakeLists.txt`, see [The cmake program](#the-cmake-program).
 - The `option(…)` lines give the options to set. The project is the top-level project of the build, so options that default to on there, such as tests, examples, documentation, command-line tools and a shared library, are on unless the recipe turns them off.
-- If the project installs `.pc` files, name their modules under `pkg-config`: `ls lib/pkgconfig` in the install prefix after a first build lists them, and the `Requires:` lines of each give the order. Then no list of libraries, defines or system libraries is needed for most projects; see [above](#taking-the-exports-from-the-pc-files). Abseil, for instance, needs `pkg-config = ["absl_strings"]` where `libs` would name more than a hundred libraries.
+- If the project installs `.pc` files, name their modules under `pkg-config`: `ls lib/pkgconfig` in the install prefix after a first build lists them, and the `Requires:` lines of each give the order. Then no list of libraries, defines or system libraries is needed for most projects; see [above](#taking-the-exports-from-the-pc-files). Abseil, for instance, needs `pkg-config = ["absl_strings"]` where `libs` would name more than a hundred libraries; `pkg-config = ["absl_*"]` takes them all.
 - Without `.pc` files, the warning that names the installed libraries lists them in alphabetical order, which is not link order. A project with several libraries needs them in order: a library before the libraries it needs.
 - A project that defines macros for its users, such as spdlog with `SPDLOG_COMPILED_LIB` and `SPDLOG_FMT_EXTERNAL`, lists them as `INTERFACE_COMPILE_DEFINITIONS` in `lib/cmake/<name>/*Targets.cmake`, and its system libraries as `INTERFACE_LINK_LIBRARIES`. fracht does not read these files: without a `.pc` file, put the defines into `defines` and the libraries into `system-libs` of `[exports]`, with `[target.'cfg(…)'.exports]` for libraries that exist on one system only, such as `rt`.
 - `version` must be SemVer: `20260817.0` becomes `20260817.0.0`, `2026-12-08` becomes `2026.12.8`.
