@@ -53,6 +53,7 @@ impl Small {
     pub const SCRIPT: Small = Small { what: "a script that Conan generated", limit: 4 << 20 };
     /// What fracht and the compiler leave in `build/` for the next build.
     pub const BUILD_STATE: Small = Small { what: "a file of the build's state", limit: 64 << 20 };
+    pub const PATCH: Small = Small { what: "a patch", limit: 16 << 20 };
 
     pub fn limit(self) -> u64 {
         self.limit

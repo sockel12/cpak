@@ -4,9 +4,11 @@
 use std::path::{Path, PathBuf};
 
 use fracht_core::archive::Entry;
+use fracht_core::archive::Limit;
 use fracht_core::checksum::Sha256;
-use fracht_core::manifest::Source;
+use fracht_core::manifest::{RelativePath, Source};
 use fracht_core::name::RegistryName;
+use fracht_core::patch_file::{self, Patch, PatchError};
 use fracht_core::settings::{
     self, AuthScheme, Binding, Credential, CredentialError, Credentials, IgnoredSetting, Settings,
 };
@@ -84,7 +86,66 @@ pub enum UrlSourceError {
     #[error("{url} holds files outside `{prefix}`, which `strip-prefix` names")]
     Prefix { url: String, prefix: String },
     #[error(transparent)]
+    PatchFile(#[from] PatchFileError),
+    #[error(transparent)]
+    Patch(#[from] PatchError),
+    #[error(transparent)]
     Io(#[from] IoError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PatchFileError {
+    #[error(
+        "patch `{path}`, which `patches` under [source] lists, is not in {}\n  \
+         add the file to the recipe, or remove it from `patches`",
+        recipe.display()
+    )]
+    Missing { path: String, recipe: PathBuf },
+    #[error(
+        "patch `{path}`, which `patches` under [source] lists, leads to {}, outside the recipe in {}\n  \
+         a recipe's patches travel with it; copy the file into the recipe's directory",
+        target.display(),
+        recipe.display()
+    )]
+    Outside { path: String, target: PathBuf, recipe: PathBuf },
+    #[error(transparent)]
+    Io(#[from] IoError),
+}
+
+/// Reads the patches a recipe in `recipe` lists, in their order, with the
+/// names they are listed by. Each must be a file inside the recipe.
+pub fn read_patches(
+    recipe: &Path,
+    patches: &[RelativePath],
+) -> Result<Vec<(String, Vec<u8>)>, PatchFileError> {
+    if patches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = std::fs::canonicalize(recipe).map_err(fsx::error("read", recipe))?;
+    let mut read = Vec::with_capacity(patches.len());
+    for path in patches {
+        let name = path.as_str().to_owned();
+        let file = recipe.join(path.as_str());
+        let target = match std::fs::canonicalize(&file) {
+            Ok(target) => target,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(PatchFileError::Missing { path: name, recipe: recipe.to_owned() });
+            }
+            Err(error) => return Err(fsx::error("read", &file)(error).into()),
+        };
+        if !target.starts_with(&root) {
+            return Err(PatchFileError::Outside { path: name, target, recipe: recipe.to_owned() });
+        }
+        let bytes = fsx::read_small(&target, fsx::Small::PATCH)?;
+        read.push((name, bytes));
+    }
+    Ok(read)
+}
+
+/// Parses patches that [`read_patches`] read.
+pub fn parse_patches(read: &[(String, Vec<u8>)]) -> Result<Vec<Patch>, PatchError> {
+    patch_file::check_count(read.len())?;
+    read.iter().map(|(name, bytes)| Patch::parse(name, bytes)).collect()
 }
 
 impl Session {
@@ -223,24 +284,28 @@ impl Session {
         Ok(destination)
     }
 
-    /// Makes the code that a recipe's `[source]` names available on disk.
-    /// `remote` is the registry on the network that the recipe came from, if any.
+    /// Makes the code that a recipe's `[source]` names available on disk,
+    /// with the recipe's patches applied. `recipe` is the recipe's directory,
+    /// `remote` the registry on the network that it came from, if any.
     pub fn upstream_source(
         &self,
         source: &Source,
+        recipe: &Path,
         remote: Option<&RegistryName>,
     ) -> Result<PathBuf, UrlSourceError> {
-        let Source { url, sha256, strip_prefix } = source;
+        let Source { url, sha256, strip_prefix, patches } = source;
         if let Some(registry) = remote.filter(|_| http::local_path(url).is_some()) {
             let (url, registry) = (url.clone(), registry.to_string());
             return Err(UrlSourceError::Local { url, registry });
         }
-        let variant = strip_prefix.as_deref().map(|prefix| format!("-{}", store::key(prefix)));
-        let name = format!("{sha256}{}", variant.unwrap_or_default());
+        let patches = read_patches(recipe, patches)?;
+        let digests: Vec<Sha256> = patches.iter().map(|(_, bytes)| Sha256::of(bytes)).collect();
+        let name = patch_file::tree_name(sha256, strip_prefix.as_deref(), &digests);
         let destination = self.home.sources()?.join("upstream").join(name);
         if destination.is_dir() {
             return Ok(destination);
         }
+        let patches = parse_patches(&patches)?;
         let entries = self.download(url, sha256, archive::unpack_upstream)?;
         let entries = match strip_prefix {
             Some(prefix) => archive::strip_prefix(entries, prefix).ok_or_else(|| {
@@ -248,6 +313,9 @@ impl Session {
             })?,
             None => archive::without_wrapping_dir(entries),
         };
+        // The patches change the entries in memory, so the tree is written
+        // once, to a new directory, and no link is ever followed.
+        let entries = patch_file::apply(entries, &patches, Limit::Pinned)?;
         store::place(&destination, &entries)?;
         Ok(destination)
     }

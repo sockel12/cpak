@@ -1048,13 +1048,16 @@ impl<'a> Loader<'a> {
     ) -> Result<Package, GraphError> {
         let Some(source) = &package.manifest.source else { return Ok(package) };
         let kept = package.root.join(UPSTREAM_DIR);
+        let name = || package.manifest.package.name.clone();
         let dir = if kept.is_dir() {
+            // What `upstream/` holds has the patches applied, as `fracht vendor` wrote it.
+            crate::session::read_patches(&package.root, &source.patches)
+                .map_err(|source| GraphError::Upstream { name: name(), source: source.into() })?;
             kept
         } else {
-            let name = package.manifest.package.name.clone();
             self.session
-                .upstream_source(source, remote)
-                .map_err(|source| GraphError::Upstream { name, source })?
+                .upstream_source(source, &package.root, remote)
+                .map_err(|source| GraphError::Upstream { name: name(), source })?
         };
         Ok(package.with_source(&dir)?)
     }
