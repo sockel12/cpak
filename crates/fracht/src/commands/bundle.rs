@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::time::Instant;
 
 use fracht_core::bundle::{self, BUNDLE_DIR};
+use fracht_core::plan::CommandSpec;
 use fracht_core::programs;
 use fracht_core::run_env;
 use fracht_ops::bundle::{
@@ -71,12 +72,17 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     for library in libraries.found() {
         contents.library(&library.file_name, &library.path)?;
     }
+    let mut notes = Vec::new();
+    for framework in libraries.frameworks() {
+        notes.extend(contents.framework(framework)?);
+    }
     let found_by_programs = libraries.found().len();
+    let frameworks_by_programs = libraries.frameworks().len();
 
     let mut copied = 0;
-    for package in build.packages(false) {
+    for (package, entries) in build.bundle_copies() {
         let name = package.manifest.package.name.as_str();
-        for entry in &package.manifest.bundle.copy {
+        for entry in &entries {
             let (source, several) = source_of(name, &package.root, &entry.from, &variables)?;
             let is_own = builds.scope.members.iter().any(|member| member.root == package.root);
             let source = if is_own {
@@ -104,6 +110,9 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     for library in for_copies {
         contents.library(&library.file_name, &library.path)?;
     }
+    for framework in &libraries.frameworks()[frameworks_by_programs..] {
+        notes.extend(contents.framework(framework)?);
+    }
 
     let bundle_env = build.bundle_env()?;
     let script_env: BTreeMap<_, _> =
@@ -116,7 +125,9 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     }
     // Asked before the bundle is written, so that a missing tool leaves none half done.
     let changes = libraries.changes(&programs)?;
-    let tools = if changes.values().any(|change| !change.edits.is_empty()) {
+    let tools = if changes.values().any(|change| !change.edits.is_empty())
+        || !libraries.frameworks().is_empty()
+    {
         let found = detect::bundle_tools(&Env::from_process(), &build.toolchain);
         Some(MacTools::new(&found, &build.toolchain.cxx.program)?)
     } else {
@@ -125,16 +136,33 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     let dir = build.out_dir().join(BUNDLE_DIR);
     contents.write(&dir)?;
     let oldest = bundle::oldest_macos(&changes);
+    let framework_binaries: BTreeSet<String> =
+        libraries.frameworks().iter().map(|framework| framework.place()).collect();
+    let show = |command: &CommandSpec| context.shell.command(command);
     for (place, change) in &changes {
-        if let Some(tools) = tools.as_ref().filter(|_| !change.edits.is_empty()) {
-            tools.change(&dir.join(place), &change.edits, &|command| {
-                context.shell.command(command)
-            })?;
+        let Some(tools) = tools.as_ref().filter(|_| !change.edits.is_empty()) else { continue };
+        if framework_binaries.contains(place) {
+            tools.edit(&dir.join(place), &change.edits, &show)?;
+        } else {
+            tools.change(&dir.join(place), &change.edits, &show)?;
+        }
+    }
+    // A framework is signed as a directory, so that the seal covers its `Resources`.
+    if let Some(tools) = &tools {
+        let framework_dirs: BTreeSet<String> =
+            libraries.frameworks().iter().map(|framework| framework.place_dir()).collect();
+        for place in framework_dirs {
+            tools.sign(&dir.join(place), &show)?;
         }
     }
 
-    let held =
-        bundle::contents(programs.len(), libraries.found().len(), copied, !bundle_env.is_empty());
+    let held = bundle::contents(
+        programs.len(),
+        libraries.found().len(),
+        libraries.frameworks().len(),
+        copied,
+        !bundle_env.is_empty(),
+    );
     context.shell.status("Bundled", format!("{}: {held}", context.shown(&dir).display()));
     let macos = libraries.is_macos();
     let left =
@@ -143,6 +171,9 @@ pub fn bundle(context: &Context, args: &BundleArgs) -> crate::Result<()> {
     let copies_only = bundle::loaded_by_copies_only(&names, &script_env, macos);
     let bundled: BTreeSet<&str> = bundle_env.keys().map(|name| name.as_str()).collect();
     let missing = run_env::not_bundled(&declared, generated, &bundled);
+    for note in notes {
+        context.shell.note(note);
+    }
     for note in [left, copies_only, bundle::not_bundled(&missing)].into_iter().flatten() {
         context.shell.note(note);
     }

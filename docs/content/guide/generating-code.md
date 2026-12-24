@@ -73,6 +73,21 @@ outputs = ["${stem}.pb.cc", "${stem}.pb.h"]
 - `protobuf = "*"` links the protobuf library. Use the `protoc` of the same version, such as the one of the same Conan package (below).
 - A `.proto` file that imports another runs again only when it changes itself, unless `protoc` reports what it read: see [Files the tool read](#files-the-tool-read). Or list the files with `inputs` and run `protoc` once: `inputs = ["proto/**/*.proto"]` with the files named in `args` and in `outputs` one by one.
 
+## For one system or feature only
+
+A step that only one system needs, such as a property list on macOS, is written as `[[target.'cfg(…)'.generate]]`, with the keys of `[[generate]]`. It exists only where its condition holds, and the names of all steps, conditional ones too, are unique:
+
+```toml
+[[target.'cfg(os = "macos")'.generate]]
+name = "plist"
+tool = "tools/make-plist"
+inputs = ["Info.plist.in"]
+args = ["Info.plist.in", "-o", "${output}"]
+outputs = ["Info.plist.h"]
+```
+
+A tool package that only such a step runs is built only where the step exists. See [`[target]`]({{< relref "reference/manifest.md#target" >}}).
+
 ## Files the tool read
 
 `fracht` runs a `for-each` step again for the file of the run only. A tool that reads more, such as the `.proto` file that another imports, can say which files it read: `protoc --dependency_out` writes them as rules of make. `${depfile}` in `args` is the path of a file that fracht names for this:

@@ -384,6 +384,16 @@ impl<M: Machine> Finder<M> {
             .iter()
             .map(|node| (flags::link(&node.file.libs), flags::link(&node.file.libs_private)))
             .collect();
+        let framework_dirs_of = |(public, private): &(Vec<Link>, Vec<Link>)| -> Vec<PathBuf> {
+            public
+                .iter()
+                .chain(private)
+                .filter_map(|link| match link {
+                    Link::FrameworkDir(dir) => Some(dir.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
         let dirs_of = |(public, private): &(Vec<Link>, Vec<Link>)| -> Vec<PathBuf> {
             public
                 .iter()
@@ -427,6 +437,7 @@ impl<M: Machine> Finder<M> {
         for index in order(graph, roots, |index| needs_private[index]) {
             let link = &links[index];
             let dirs = dirs_of(link);
+            let framework_dirs = framework_dirs_of(link);
             let private = if needs_private[index] { link.1.as_slice() } else { &[] };
             for entry in link.0.iter().chain(private) {
                 match entry {
@@ -434,6 +445,9 @@ impl<M: Machine> Finder<M> {
                         if !self.defaults.is_lib_dir(dir) {
                             push_new(&mut flags.link_dirs, std::slice::from_ref(dir));
                         }
+                    }
+                    Link::FrameworkDir(dir) => {
+                        items.push(LinkItem(vec![format!("-F{}", dir.display())]));
                     }
                     Link::Library(name) => {
                         items.push(LinkItem(vec![format!("-l{name}")]));
@@ -449,6 +463,11 @@ impl<M: Machine> Finder<M> {
                         }
                     }
                     Link::Other(item) => {
+                        if let [option, name] = item.0.as_slice()
+                            && option == "-framework"
+                        {
+                            self.framework_run_path(&mut flags.run_paths, &framework_dirs, name);
+                        }
                         if let [word] = item.0.as_slice()
                             && !word.starts_with('-')
                         {
@@ -472,6 +491,16 @@ impl<M: Machine> Finder<M> {
             flags.run_paths.clear();
         }
         resolved
+    }
+
+    /// The first of `dirs` that holds `<name>.framework`, as the linker
+    /// finds it, unless it is a directory of the system's.
+    fn framework_run_path(&mut self, run_paths: &mut Vec<PathBuf>, dirs: &[PathBuf], name: &str) {
+        let binary = format!("{name}.framework/{name}");
+        let found = dirs.iter().find(|dir| self.machine.is_file(&dir.join(&binary)));
+        if let Some(dir) = found.filter(|dir| !flags::is_default_framework_dir(dir)) {
+            push_new(run_paths, std::slice::from_ref(dir));
+        }
     }
 
     fn run_path(&self, run_paths: &mut Vec<PathBuf>, library: &Path) {
@@ -706,6 +735,61 @@ mod tests {
             ["-L/d/lib", "-la", "-lb", "-lc", "-lshared", "-ld", "/d/lib/obj.o"]
         );
         assert_eq!(resolved.flags.include_dirs, [PathBuf::from("/c/include")]);
+    }
+
+    #[test]
+    fn a_framework_directory_gets_a_run_path_once_unless_it_is_the_systems() {
+        let files = Files::default()
+            .with(
+                "/pc/qt.pc",
+                "Version: 6\nLibs: -F/qt/lib -framework QtCore -framework QtGui -F /other \
+                 -framework Other -framework QtCore -framework Cocoa -lm\n",
+            )
+            .with(
+                "/pc/sys.pc",
+                "Version: 1\nLibs: -F/System/Library/Frameworks -F/qt/lib \
+                 -framework CoreFoundation -framework Gone\n",
+            )
+            .with("/qt/lib/QtCore.framework/QtCore", "")
+            .with("/qt/lib/QtGui.framework/QtGui", "")
+            .with("/other/Other.framework/Other", "")
+            .with("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", "");
+        let resolved = finder(files, &["/pc"])
+            .resolve(&package(), &wanted(&[("qt", "*", &[]), ("sys", "*", &[])]), false)
+            .unwrap();
+        assert_eq!(
+            all_args(&resolved.flags),
+            [
+                "-framework",
+                "QtGui",
+                "-F/other",
+                "-framework",
+                "Other",
+                "-framework",
+                "QtCore",
+                "-framework",
+                "Cocoa",
+                "-lm",
+                "-F/System/Library/Frameworks",
+                "-F/qt/lib",
+                "-framework",
+                "CoreFoundation",
+                "-framework",
+                "Gone",
+                "-Wl,-rpath,/qt/lib",
+                "-Wl,-rpath,/other",
+            ],
+            "each item once at its last place, one run path for a directory"
+        );
+        let linked = finder(
+            Files::default()
+                .with("/pc/qt.pc", "Version: 6\nLibs: -F/qt/lib -framework QtCore\n")
+                .with("/qt/lib/QtCore.framework/QtCore", ""),
+            &["/pc"],
+        )
+        .resolve(&package(), &wanted(&[("qt", "*", &[])]), true)
+        .unwrap();
+        assert!(linked.flags.run_paths.is_empty(), "a static link has none");
     }
 
     #[test]

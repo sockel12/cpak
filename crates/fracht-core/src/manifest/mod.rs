@@ -17,6 +17,7 @@ use crate::libraries::{LibrariesTable, LibraryKind};
 use crate::name::PackageName;
 use crate::pkg_config::{ModuleName, SystemDependency};
 use crate::run_env::RunTable;
+use crate::target::Cfg;
 use crate::version::{Version, VersionReq};
 
 mod check;
@@ -28,7 +29,8 @@ mod profile;
 mod tables;
 
 pub use self::conditional::{
-    TargetBuild, TargetBuildTest, TargetCMake, TargetExports, TargetTable, Targets,
+    TargetBuild, TargetBuildTest, TargetBundle, TargetCMake, TargetExports, TargetRun, TargetTable,
+    Targets,
 };
 pub use self::dependency::{Dependency, DependencySource, GitReference};
 pub use self::patch::{Override, Patch, PatchError, Replacements};
@@ -203,6 +205,18 @@ pub enum ManifestError {
     #[error("two [[generate]] tables are named `{name}`\n  every step needs a name of its own")]
     DuplicateGenerate { name: String },
     #[error(
+        "[[generate]] `{name}` is declared under {first} and under {second}\n  \
+         every step needs a name of its own across the package, also when the conditions \
+         exclude each other; give one of them another name"
+    )]
+    DuplicateConditionalGenerate { name: String, first: String, second: String },
+    #[error(
+        "[target.'{cfg}'.conan] has no [conan] to change\n  \
+         `conanfile` cannot be conditional: write [conan] with it, and put only `profile` \
+         and `build-profile` under the condition"
+    )]
+    ConditionalConanWithoutConan { cfg: String },
+    #[error(
         "[[generate]] `{name}` is in a package that CMake builds\n  \
          CMake's own build runs the generators of such a package; \
          have its CMakeLists.txt run the tool, or remove `system = \"cmake\"` to build the package with fracht"
@@ -301,10 +315,29 @@ impl Manifest {
     }
 
     fn check_generate(&self) -> Result<(), ManifestError> {
-        for (at, step) in self.generate.iter().enumerate() {
+        if self.conan.is_none()
+            && let Some(table) = self.target.iter().find(|table| !table.conan.is_empty())
+        {
+            return Err(ManifestError::ConditionalConanWithoutConan { cfg: table.cfg.to_string() });
+        }
+        let steps: Vec<_> = self.all_generate().collect();
+        let place = |cfg: Option<&Cfg>| match cfg {
+            Some(cfg) => format!("[[target.'{cfg}'.generate]]"),
+            None => "[[generate]]".to_owned(),
+        };
+        for (at, (cfg, step)) in steps.iter().enumerate() {
             let name = step.name.to_string();
-            if self.generate[..at].iter().any(|earlier| earlier.name == step.name) {
-                return Err(ManifestError::DuplicateGenerate { name });
+            if let Some((earlier, _)) =
+                steps[..at].iter().find(|(_, other)| other.name == step.name)
+            {
+                return Err(match (earlier, cfg) {
+                    (None, None) => ManifestError::DuplicateGenerate { name },
+                    _ => ManifestError::DuplicateConditionalGenerate {
+                        name,
+                        first: place(*earlier),
+                        second: place(*cfg),
+                    },
+                });
             }
             if self.build.system == BuildSystem::Cmake {
                 return Err(ManifestError::GenerateWithCMake { name });

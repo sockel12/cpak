@@ -73,7 +73,29 @@ note: the bundle leaves these libraries to the machine it runs on: libSystem.B.d
   they belong to macOS; the bundle starts on macOS 15.0 and later, which bin/app was built for (-mmacosx-version-min)
 ```
 
-The version is the newest that a program or library of the bundle was built for. Homebrew builds for the macOS it runs on, so a bundle of its libraries starts on that macOS and later ones. A framework, such as Homebrew's Qt, cannot be bundled. This was tried with Homebrew's libraries on Apple silicon, and with shared zlib 1.3.1 and fmt 11.0.2 that Conan 1.66.0 and Conan 2.35.0 installed: the bundle was copied to another directory, the build directory and the Conan home were not there, and the program started with `env -i` and `DYLD_PRINT_LIBRARIES=1` loaded both libraries from the bundle and everything else from `/usr/lib`.
+The version is the newest that a program or library of the bundle was built for. Homebrew builds for the macOS it runs on, so a bundle of its libraries starts on that macOS and later ones. This was tried with Homebrew's libraries on Apple silicon, and with shared zlib 1.3.1 and fmt 11.0.2 that Conan 1.66.0 and Conan 2.35.0 installed: the bundle was copied to another directory, the build directory and the Conan home were not there, and the program started with `env -i` and `DYLD_PRINT_LIBRARIES=1` loaded both libraries from the bundle and everything else from `/usr/lib`.
+
+A program that loads a framework outside macOS, such as Homebrew's Qt (`QtCore.framework`), gets the frameworks in a directory `Frameworks/` beside `bin/` and `lib/`, as an application has them in `Contents/Frameworks`:
+
+```text
+build/release/bundle
+├── Frameworks
+│   ├── QtCore.framework
+│   │   ├── QtCore -> Versions/Current/QtCore
+│   │   ├── Resources -> Versions/Current/Resources
+│   │   └── Versions
+│   │       ├── A
+│   │       │   ├── QtCore
+│   │       │   └── Resources/Info.plist
+│   │       └── Current -> A
+│   └── QtGui.framework
+│       └── …
+├── bin/app
+└── lib
+    └── libpng16.16.dylib
+```
+
+A framework that a framework loads is bundled too, as are the libraries a framework loads, and the frameworks that a copied plugin loads. Of each framework fracht copies the binary of the version that is loaded and `Resources` of that version, which holds the `Info.plist` that signing needs, and makes the links `Versions/Current`, `<Name>` and `Resources` again inside the bundle. `Headers`, debug variants and what else the directory holds stay behind. Each framework is signed anew as a directory, ad hoc, so that `codesign --verify --deep --strict` passes on it. The note says "frameworks" with the libraries: `Bundled build/release/bundle: 1 program, 1 shared library, 2 frameworks`. See [`fracht bundle`]({{< relref "commands/fracht-bundle.md#frameworks" >}}) for the rules.
 
 Copy the bundle to another Mac with `scp -r` or `rsync` and start it there. A bundle that reaches the other Mac through a browser or a mail is in quarantine, and Gatekeeper refuses to start it: sign it with a Developer ID and notarize it before you hand it out, or have the user run `xattr -dr com.apple.quarantine` on it. See [`fracht bundle`]({{< relref "commands/fracht-bundle.md#macos" >}}).
 
@@ -112,6 +134,8 @@ note: `fracht run` gives the programs variables that the bundle does not set:
   OUR_MODULE_PATH, from [run.env] of package `ourmod`
   if a program needs one, copy what it names with [[bundle.copy]] and set it under [bundle.env]
 ```
+
+A directory that only one system has goes under `[[target.'cfg(…)'.bundle.copy]]`, a variable that differs by system under `[target.'cfg(…)'.bundle.env]`, and `[target.'cfg(…)'.run.env]` does the same for `fracht run`; the tables that hold for the target of the build are added to the unconditional ones. See [`[target]`]({{< relref "reference/manifest.md#target" >}}).
 
 ## A Qt program and its plugins
 

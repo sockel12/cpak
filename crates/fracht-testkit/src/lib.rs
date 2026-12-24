@@ -18,7 +18,7 @@ mod registry;
 mod sandbox;
 
 pub use bins::fracht as fracht_program;
-pub use cmd::{Assert, Cmd, Running};
+pub use cmd::{Assert, Cmd, Running, interrupt, process_exists, waiting_program};
 pub use host::{FileHost, Flavor, HostRules, Interference, Moment};
 pub use project::{Project, ProjectBuilder, package, project};
 pub use registry::{Registry, RegistryBuilder, registry, unchecked_archive};

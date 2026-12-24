@@ -17,6 +17,8 @@ pub const BUNDLE_DIR: &str = "bundle";
 /// Below the bundle: the programs and the shared libraries.
 pub const BIN_DIR: &str = "bin";
 pub const LIB_DIR: &str = "lib";
+/// Below the bundle: the frameworks, as in `Contents/Frameworks` of an application.
+pub const FRAMEWORKS_DIR: &str = "Frameworks";
 /// The run path that a program in the bundle finds its libraries by.
 pub const RUN_PATH: &str = "$ORIGIN/../lib";
 /// The same for a program for macOS.
@@ -31,9 +33,55 @@ pub struct Found {
     pub path: PathBuf,
 }
 
+/// A framework that a walk from the programs found, by the binary that is loaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundFramework {
+    /// `QtCore` for `QtCore.framework`.
+    pub name: String,
+    /// The directory below `Versions/` that holds the binary; none for a
+    /// framework without versions.
+    pub version: Option<String>,
+    /// The directory `<name>.framework`, where it was found.
+    pub dir: PathBuf,
+    /// The binary, as it is called inside `dir`, links followed.
+    pub path: PathBuf,
+}
+
+impl FoundFramework {
+    /// The directory `<name>.framework` in the bundle.
+    pub fn place_dir(&self) -> String {
+        format!("{FRAMEWORKS_DIR}/{}.framework", self.name)
+    }
+
+    /// The path of the binary inside the framework directory.
+    pub fn binary_in_dir(&self) -> String {
+        match &self.version {
+            Some(version) => format!("Versions/{version}/{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// The binary in the bundle.
+    pub fn place(&self) -> String {
+        format!("{}/{}", self.place_dir(), self.binary_in_dir())
+    }
+
+    /// Its install name in the bundle, which names it as a run path would.
+    pub fn id(&self) -> String {
+        format!("@rpath/{}.framework/{}", self.name, self.binary_in_dir())
+    }
+}
+
 /// What reads the files a walk looks at: `None` for a file that is not there.
 pub trait Files {
     fn read(&mut self, path: &Path) -> Option<Vec<u8>>;
+
+    /// `path` with its symbolic links resolved, if the machine can say; a
+    /// framework is loaded by a link such as `Versions/Current` as often as
+    /// by the directory of its version.
+    fn canonical(&mut self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Whether a name from a file can be the name of a file in a directory of
@@ -288,13 +336,22 @@ pub fn library_dirs(
 }
 
 /// What the status line says a bundle holds.
-pub fn contents(programs: usize, libraries: usize, copied: usize, scripts: bool) -> String {
+pub fn contents(
+    programs: usize,
+    libraries: usize,
+    frameworks: usize,
+    copied: usize,
+    scripts: bool,
+) -> String {
     let count =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut parts = vec![
         count(programs, "program", "programs"),
         count(libraries, "shared library", "shared libraries"),
     ];
+    if frameworks > 0 {
+        parts.push(count(frameworks, "framework", "frameworks"));
+    }
     if copied > 0 {
         parts.push(count(copied, "copied file", "copied files"));
     }
@@ -410,6 +467,18 @@ pub fn several_dirs(package: &str, from: &CopySource, source: &Path) -> String {
     )
 }
 
+/// The note on a symbolic link of `framework`, at `link` below its
+/// directory, that is not copied: it points to `target`, which is not
+/// inside the part of the framework that the bundle holds.
+pub fn framework_link_left_out(framework: &str, link: &str, target: &str) -> String {
+    format!(
+        "the framework {framework} has a symbolic link that fracht does not copy: \
+         {link} -> {target}\n  \
+         a link is copied only if it points to something inside the copied part of the \
+         framework, its binary and its `Resources`"
+    )
+}
+
 /// `text` in single quotes, each `'` in it as `'\''`.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
@@ -438,12 +507,30 @@ mod tests {
 
     #[test]
     fn the_status_line_counts_what_the_bundle_holds() {
-        assert_eq!(contents(1, 0, 0, false), "1 program, 0 shared libraries");
+        assert_eq!(contents(1, 0, 0, 0, false), "1 program, 0 shared libraries");
         assert_eq!(
-            contents(2, 1, 3, true),
+            contents(2, 1, 0, 3, true),
             "2 programs, 1 shared library, 3 copied files, 2 start scripts"
         );
-        assert_eq!(contents(1, 2, 1, false), "1 program, 2 shared libraries, 1 copied file");
+        assert_eq!(contents(1, 2, 0, 1, false), "1 program, 2 shared libraries, 1 copied file");
+        assert_eq!(contents(1, 1, 3, 0, false), "1 program, 1 shared library, 3 frameworks");
+        assert_eq!(contents(1, 0, 1, 0, false), "1 program, 0 shared libraries, 1 framework");
+    }
+
+    #[test]
+    fn a_framework_has_its_places_in_the_bundle() {
+        let versioned = FoundFramework {
+            name: "QtCore".into(),
+            version: Some("A".into()),
+            dir: "/opt/qt/lib/QtCore.framework".into(),
+            path: "/opt/qt/lib/QtCore.framework/Versions/A/QtCore".into(),
+        };
+        assert_eq!(versioned.place_dir(), "Frameworks/QtCore.framework");
+        assert_eq!(versioned.place(), "Frameworks/QtCore.framework/Versions/A/QtCore");
+        assert_eq!(versioned.id(), "@rpath/QtCore.framework/Versions/A/QtCore");
+        let shallow = FoundFramework { version: None, ..versioned };
+        assert_eq!(shallow.place(), "Frameworks/QtCore.framework/QtCore");
+        assert_eq!(shallow.id(), "@rpath/QtCore.framework/QtCore");
     }
 
     #[test]

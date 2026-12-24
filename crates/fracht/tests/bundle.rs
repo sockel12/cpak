@@ -881,16 +881,16 @@ fn what_cannot_be_bundled_for_macos_is_refused_with_the_reason() {
         p.root().join("build/dev/bin/app").display()
     ));
 
-    let framework = macho::library(
+    let odd = macho::library(
         &format!("{sys}/png/lib/libpng16.16.dylib"),
-        &[&format!("{sys}/Qt/QtCore.framework/Versions/A/QtCore")],
+        &[&format!("{sys}/Qt/QtCore.framework/Headers/QtCore")],
         &[],
     );
-    std::fs::write(&png, framework).unwrap();
+    std::fs::write(&png, odd).unwrap();
     isolated(&p, "bundle", &clang).assert().failure().stderr_has(&format!(
-        "error: cannot bundle: {} loads the framework {sys}/Qt/QtCore.framework/Versions/A/QtCore, \
-         and fracht bundles no framework but those of macOS\n  link with a plain library of it \
-         (`.dylib`) instead, or ship the program as an application bundle made in another way",
+        "error: cannot bundle: {} loads the framework {sys}/Qt/QtCore.framework/Headers/QtCore, \
+         which is no framework that fracht can bundle\n  its binary must be \
+         `<Name>.framework/Versions/<version>/<Name>` or `<Name>.framework/<Name>`",
         png.display()
     ));
 
@@ -923,4 +923,211 @@ fn what_cannot_be_bundled_for_macos_is_refused_with_the_reason() {
         .success()
         .stderr_has("Bundled build/dev/bundle: 1 program, 0 shared libraries")
         .stderr_lacks("Linking app for the bundle");
+}
+
+/// The files and links below `dir`, sorted, a link with its target.
+#[cfg(unix)]
+fn tree(dir: &std::path::Path) -> std::io::Result<Vec<String>> {
+    fn walk(dir: &std::path::Path, prefix: &str, found: &mut Vec<String>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                found.push(format!("{name} -> {}", std::fs::read_link(entry.path())?.display()));
+            } else if kind.is_dir() {
+                walk(&entry.path(), &format!("{name}/"), found)?;
+            } else {
+                found.push(name);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(dir, "", &mut found)?;
+    found.sort();
+    Ok(found)
+}
+
+/// As Homebrew installs Qt: `QtGui` loads `QtCore` by `@rpath` and through
+/// `Versions/Current`, and each has `Headers`, a debug variant and the links
+/// that make it a framework. `QtCore` has a link in `Resources` that leads out.
+#[cfg(unix)]
+fn install_qt_frameworks(p: &Project) -> std::io::Result<()> {
+    let sys = sys(p);
+    p.write(
+        "../sys/pc/qt.pc",
+        "prefix=${pcfiledir}/../qt\nName: qt\nVersion: 6.7\nLibs: -F${prefix} -framework QtGui\n",
+    );
+    let qt = p.root().with_file_name("sys").join("qt");
+    let id = |name: &str| format!("{sys}/qt/{name}.framework/Versions/A/{name}");
+    let binaries = [
+        (
+            "QtGui",
+            macho::library(
+                &id("QtGui"),
+                &[
+                    "@rpath/QtCore.framework/Versions/Current/QtCore",
+                    "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa",
+                    "/usr/lib/libSystem.B.dylib",
+                ],
+                &[&format!("{sys}/qt")],
+            ),
+        ),
+        ("QtCore", macho::library(&id("QtCore"), &["/usr/lib/libSystem.B.dylib"], &[])),
+    ];
+    for (name, bytes) in binaries {
+        let version = qt.join(format!("{name}.framework/Versions/A"));
+        std::fs::create_dir_all(version.join("Resources"))?;
+        std::fs::create_dir_all(version.join("Headers"))?;
+        std::fs::write(version.join(name), &bytes)?;
+        std::fs::write(version.join(format!("{name}_debug")), &bytes)?;
+        std::fs::write(version.join("Resources/Info.plist"), "<plist/>\n")?;
+        std::fs::write(version.join(format!("Headers/{name}.h")), "#pragma once\n")?;
+        let top = qt.join(format!("{name}.framework"));
+        std::os::unix::fs::symlink("A", top.join("Versions/Current"))?;
+        for (link, target) in [
+            (name, format!("Versions/Current/{name}")),
+            ("Resources", "Versions/Current/Resources".to_owned()),
+            ("Headers", "Versions/Current/Headers".to_owned()),
+        ] {
+            std::os::unix::fs::symlink(target, top.join(link))?;
+        }
+    }
+    let resources = qt.join("QtCore.framework/Versions/A/Resources");
+    std::fs::write(resources.join("qt.conf"), "[Paths]\n")?;
+    std::fs::write(resources.join("QtCore.prl"), "prl\n")?;
+    std::os::unix::fs::symlink("qt.conf", resources.join("qt.link"))?;
+    std::os::unix::fs::symlink("../../../../../secret", resources.join("outside"))?;
+    std::os::unix::fs::symlink("../Headers/QtCore.h", resources.join("headers"))
+}
+
+#[cfg(unix)]
+#[test]
+fn the_frameworks_a_program_for_macos_loads_are_copied_whole_enough_to_be_signed() {
+    let p = app("[system-dependencies]\nqt = \"6\"\n");
+    install_qt_frameworks(&p).unwrap();
+    let clang = mac_clang(&p);
+    let sys = sys(&p);
+
+    isolated(&p, "bundle", &clang)
+        .assert()
+        .success()
+        .stderr_has("     Bundled build/dev/bundle: 1 program, 0 shared libraries, 2 frameworks")
+        .stderr_has(
+            "note: the framework QtCore.framework has a symbolic link that fracht does not copy: \
+             Versions/A/Resources/headers -> ../Headers/QtCore.h",
+        )
+        .stderr_has(
+            "note: the framework QtCore.framework has a symbolic link that fracht does not copy: \
+             Versions/A/Resources/outside -> ../../../../../secret",
+        )
+        .stderr_has(
+            "note: the bundle leaves these libraries to the machine it runs on: \
+             Cocoa.framework, libSystem.B.dylib\n  they belong to macOS; the bundle starts on \
+             macOS 14.0 and later, which Frameworks/QtCore.framework/Versions/A/QtCore was \
+             built for",
+        )
+        .stderr_lacks("QtGui.framework, ");
+    let link = joined(&clang.link_of("app"));
+    assert_eq!(link.matches("-Wl,-rpath,").count(), 1, "one run path for the -F directory: {link}");
+    assert!(link.contains(&format!("-F{sys}/pc/../qt ")), "{link}");
+    assert!(link.contains(&format!("-Wl,-rpath,{sys}/pc/../qt ")), "{link}");
+    let bundle = p.root().join("build/dev/bundle");
+    let mut expected = vec!["bin/app".to_owned()];
+    for name in ["QtCore", "QtGui"] {
+        let top = format!("Frameworks/{name}.framework");
+        expected.extend([
+            format!("{top}/{name} -> Versions/Current/{name}"),
+            format!("{top}/Resources -> Versions/Current/Resources"),
+            format!("{top}/Versions/A/{name}"),
+            format!("{top}/Versions/A/Resources/Info.plist"),
+            format!("{top}/Versions/Current -> A"),
+        ]);
+    }
+    expected.extend([
+        "Frameworks/QtCore.framework/Versions/A/Resources/qt.conf".to_owned(),
+        "Frameworks/QtCore.framework/Versions/A/Resources/qt.link -> qt.conf".to_owned(),
+    ]);
+    expected.sort();
+    assert_eq!(tree(&bundle).unwrap(), expected);
+
+    assert_eq!(
+        loads(&mach_o(&bundle.join("bin/app")).unwrap())[0],
+        "@loader_path/../Frameworks/QtGui.framework/Versions/A/QtGui"
+    );
+    let gui = mach_o(&bundle.join("Frameworks/QtGui.framework/Versions/A/QtGui")).unwrap();
+    assert_eq!(gui.images[0].id.as_deref(), Some("@rpath/QtGui.framework/Versions/A/QtGui"));
+    assert_eq!(
+        loads(&gui),
+        [
+            "@loader_path/../../../QtCore.framework/Versions/A/QtCore",
+            "/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa",
+            "/usr/lib/libSystem.B.dylib",
+        ]
+    );
+    assert!(gui.images[0].rpaths.is_empty());
+    let core = mach_o(&bundle.join("Frameworks/QtCore.framework/Versions/A/QtCore")).unwrap();
+    assert_eq!(core.images[0].id.as_deref(), Some("@rpath/QtCore.framework/Versions/A/QtCore"));
+    let original = mach_o(&p.root().with_file_name("sys").join("qt/QtGui.framework/QtGui"));
+    assert_eq!(original.unwrap().images[0].rpaths, [format!("{sys}/qt")], "only copies change");
+
+    let place = |name: &str| bundle.join(name).display().to_string();
+    let changed: Vec<String> =
+        clang.name_changes().iter().filter_map(|call| call.args.last().cloned()).collect();
+    assert_eq!(
+        changed,
+        [
+            place("Frameworks/QtCore.framework/Versions/A/QtCore"),
+            place("Frameworks/QtGui.framework/Versions/A/QtGui"),
+            place("bin/app"),
+        ]
+    );
+    let signed = clang.invocations().into_iter().filter(|call| call.program == "codesign");
+    let signed: Vec<String> = signed.map(|call| call.args.join(" ")).collect();
+    assert_eq!(
+        signed,
+        [
+            format!("--force --sign - {}", place("bin/app")),
+            format!("--force --sign - {}", place("Frameworks/QtCore.framework")),
+            format!("--force --sign - {}", place("Frameworks/QtGui.framework")),
+        ],
+        "a framework is signed as a directory, once, and not by file"
+    );
+}
+
+/// The plugin is opened by the program and loads `QtCore`, which nothing else loads.
+#[cfg(unix)]
+#[test]
+fn a_framework_that_only_a_copied_file_loads_is_bundled_beside_the_others() {
+    let p = app("[[bundle.copy]]\nfrom = \"plugins\"\nto = \"plugins\"\n");
+    install_qt_frameworks(&p).unwrap();
+    let sys = sys(&p);
+    let plugin = macho::write(&fracht_core::macho::MachO {
+        universal: false,
+        images: vec![macho::image(
+            fracht_core::macho::FileKind::Bundle,
+            None,
+            &["@rpath/QtCore.framework/Versions/A/QtCore", "/usr/lib/libSystem.B.dylib"],
+            &[&format!("{sys}/qt")],
+        )],
+    });
+    p.write_bytes("plugins/platforms/libqcocoa.dylib", &plugin);
+    let clang = mac_clang(&p);
+
+    p.fracht("bundle").toolchain(&clang).assert().success().stderr_has(
+        "     Bundled build/dev/bundle: 1 program, 0 shared libraries, 1 framework, 1 copied file",
+    );
+    let bundle = p.root().join("build/dev/bundle");
+    let copy = mach_o(&bundle.join("plugins/platforms/libqcocoa.dylib")).unwrap();
+    assert_eq!(
+        loads(&copy),
+        [
+            "@loader_path/../../Frameworks/QtCore.framework/Versions/A/QtCore",
+            "/usr/lib/libSystem.B.dylib"
+        ]
+    );
+    assert!(copy.images[0].rpaths.is_empty());
+    assert!(bundle.join("Frameworks/QtCore.framework/Versions/A/QtCore").is_file());
+    assert!(!bundle.join("Frameworks/QtGui.framework").exists());
 }

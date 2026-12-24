@@ -91,6 +91,20 @@ fn program(table: &str, name: &str, last: bool) -> Vec<Step> {
     vec![key_step(array_of(table)), Step::Named { name: name.to_owned(), last }]
 }
 
+/// A key of the step of `[[generate]]` or of `[[target.'cfg(…)'.generate]]` that is named `name`.
+fn in_generate(name: &str, last: bool, key: &str, spot: Spot) -> Vec<Place> {
+    let conditional = vec![
+        key_step("target"),
+        Step::Any,
+        key_step("generate"),
+        Step::Named { name: name.to_owned(), last },
+    ];
+    vec![
+        Place::below(program(GENERATE, name, last), key, spot.clone()),
+        Place::below(conditional, key, spot),
+    ]
+}
+
 fn package_header() -> Vec<Place> {
     vec![Place::new(keys(&["package"]), Spot::Header)]
 }
@@ -156,17 +170,21 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
         ManifestError::UnknownDependencyEntry { feature, entry, .. } => {
             vec![Place::new(keys(&["features", feature]), Spot::Entry(entry.clone()))]
         }
-        ManifestError::DuplicateGenerate { name } => {
-            vec![Place::below(program(GENERATE, name, true), "name", Spot::Value)]
+        ManifestError::DuplicateGenerate { name } => in_generate(name, true, "name", Spot::Value),
+        ManifestError::DuplicateConditionalGenerate { name, .. } => {
+            let mut places = in_generate(name, true, "name", Spot::Value);
+            places.reverse();
+            places
         }
-        ManifestError::GenerateWithCMake { name } => {
-            vec![Place::below(program(GENERATE, name, false), "name", Spot::Value)]
+        ManifestError::ConditionalConanWithoutConan { cfg } => {
+            vec![Place::new(keys(&["target", cfg, "conan"]), Spot::Header)]
         }
+        ManifestError::GenerateWithCMake { name } => in_generate(name, false, "name", Spot::Value),
         ManifestError::GenerateModuleNotDeclared { name, .. } => {
-            vec![Place::below(program(GENERATE, name, false), "tool", Spot::Value)]
+            in_generate(name, false, "tool", Spot::Value)
         }
         ManifestError::GenerateBinUnknown { step, field, .. } => {
-            vec![Place::below(program(GENERATE, step, false), field, Spot::Value)]
+            in_generate(step, false, field, Spot::Value)
         }
         ManifestError::ReplacesItself { table, name } => {
             vec![Place::new(keys(&[table, name.as_str()]), Spot::Key)]
@@ -180,17 +198,21 @@ const GENERATE: &str = "[[generate]]";
 fn of_generate_error(error: &GenerateError) -> Vec<Place> {
     match error {
         GenerateError::NothingToEach { step, .. } => {
-            vec![Place::below(program(GENERATE, step.as_str(), false), "for-each", Spot::Value)]
+            in_generate(step.as_str(), false, "for-each", Spot::Value)
         }
         GenerateError::UnmatchedInput { step, entry, .. } => {
-            let at = program(GENERATE, step.as_str(), false);
-            vec![Place::below(at, "inputs", Spot::Entry(entry.clone()))]
+            in_generate(step.as_str(), false, "inputs", Spot::Entry(entry.clone()))
         }
         GenerateError::SameOutput { step, .. } => {
-            vec![Place::below(program(GENERATE, step.as_str(), false), "outputs", Spot::Value)]
+            in_generate(step.as_str(), false, "outputs", Spot::Value)
         }
         GenerateError::NoSuchProgram { step, .. } | GenerateError::ToolNotBuilt { step, .. } => {
-            vec![Place::new(program(GENERATE, step.as_str(), false), Spot::Header)]
+            let mut places =
+                vec![Place::new(program(GENERATE, step.as_str(), false), Spot::Header)];
+            let any = [key_step("target"), Step::Any, key_step("generate")];
+            let named = Step::Named { name: step.as_str().to_owned(), last: false };
+            places.push(Place::new([any.to_vec(), vec![named]].concat(), Spot::Header));
+            places
         }
     }
 }

@@ -29,6 +29,7 @@ Every command accepts these options. `-V` belongs to `fracht` itself.
 | 0 | Success. |
 | 1 | An error, which fracht has printed. |
 | 2 | A usage error: an unknown command or option, or a missing or invalid argument. |
+| 130 | `fracht test` was interrupted by Ctrl-C while it ran several test programs. |
 
 `fracht run`, and `fracht test` when it runs one test program, end with the exit code of that program instead. On Linux and macOS fracht hands its process over to the program once the build is done, so the program gets Ctrl-C and other signals itself, the shell waits until it has ended, and a program ended by a signal ends the command by that signal, which the shell reports as 128 plus its number: 134 for `SIGABRT` (6), 139 for `SIGSEGV` (11). On other systems, and with `--target`, fracht runs the program as a child, gives 128 plus the signal's number for a program ended by a signal, and prints which signal it was. `fracht test` running several test programs ends with 1 if any of them failed, however it failed. `fracht lsp` ends with 1 without a message when the editor ends the session without the protocol's `shutdown`.
 
