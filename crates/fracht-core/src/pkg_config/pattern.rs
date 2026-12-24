@@ -15,10 +15,6 @@ pub enum ModulePattern {
     Wildcard(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0}\n  `*` is the only wildcard: it stands for any run of characters, such as `absl_*`")]
-pub struct ModulePatternError(#[from] ModuleNameError);
-
 impl ModulePattern {
     pub fn as_str(&self) -> &str {
         match self {
@@ -51,20 +47,20 @@ fn wildcard_matches(pattern: &str, name: &str) -> bool {
 }
 
 impl FromStr for ModulePattern {
-    type Err = ModulePatternError;
+    type Err = ModuleNameError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         if text.contains('*') {
             check_name(text)?;
             Ok(Self::Wildcard(text.to_owned()))
         } else {
-            Ok(Self::Exact(text.parse().map_err(ModulePatternError)?))
+            Ok(Self::Exact(text.parse()?))
         }
     }
 }
 
 impl TryFrom<String> for ModulePattern {
-    type Error = ModulePatternError;
+    type Error = ModuleNameError;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         text.parse()
@@ -144,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn what_a_module_name_refuses_a_pattern_refuses_and_says_which_wildcard_there_is() {
+    fn what_a_module_name_refuses_a_pattern_refuses() {
         for (text, problem) in [
             ("", "is empty"),
             ("a *", "contains whitespace"),
@@ -156,7 +152,6 @@ mod tests {
         ] {
             let error = text.parse::<ModulePattern>().unwrap_err().to_string();
             assert!(error.contains(problem), "{text}: {error}");
-            assert!(error.contains("`*` is the only wildcard"), "{text}: {error}");
         }
     }
 }

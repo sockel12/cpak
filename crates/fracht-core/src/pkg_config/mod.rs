@@ -25,7 +25,7 @@ pub use self::install::{
     DependencyInstall, ForeignRequirement, Install, InstalledExports, InstalledExportsError,
     ModuleFile, Note, read as read_installed, unexported_requirements,
 };
-pub use self::pattern::{ModulePattern, ModulePatternError};
+pub use self::pattern::ModulePattern;
 pub use self::resolve::{Finder, Found, Machine, Resolved, SystemDependencyError};
 pub use self::search::{Defaults, SEARCH_LIBDIR_VARIABLE, SEARCH_PATH_VARIABLE, search_dirs};
 

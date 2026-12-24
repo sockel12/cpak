@@ -269,7 +269,7 @@ mod tests {
             patterns.exports.pkg_config.iter().map(ModulePattern::as_str).collect();
         assert_eq!(entries, ["absl_*", "re2", "*"]);
         let error = parse_with("[exports]\npkg-config = [\"a b*\"]\n").unwrap_err().to_string();
-        assert!(error.contains("`*` is the only wildcard"), "{error}");
+        assert!(error.contains("contains whitespace"), "{error}");
         let error = parse_with("[exports]\npkg-config = [\"zlib.pc\"]\n").unwrap_err().to_string();
         assert!(error.contains("`zlib.pc` names the file"), "{error}");
         let error = parse_with("[exports]\npkg-config = [\"zlib\"]\n").unwrap_err().to_string();
