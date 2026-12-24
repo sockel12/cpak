@@ -10,7 +10,7 @@ mod toolchains;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use clap::{Parser, Subcommand};
 use fracht_core::brand;
@@ -96,7 +96,7 @@ enum Command {
 /// What every command needs.
 pub struct Context {
     pub cwd: PathBuf,
-    pub shell: Shell,
+    pub shell: Arc<Shell>,
     /// Where the package or workspace that the command acts on keeps `build/`, once known.
     pub top: OnceLock<PathBuf>,
 }
@@ -145,7 +145,7 @@ fn run(command: Command, directory: Option<PathBuf>, shell: Shell) -> Result<Exi
         enter(&directory)?;
     }
     let cwd = std::env::current_dir().map_err(CliError::NoCurrentDir)?;
-    let context = Context { cwd, shell, top: OnceLock::new() };
+    let context = Context { cwd, shell: Arc::new(shell), top: OnceLock::new() };
     match command {
         Command::New(args) => new::new(&context, &args)?,
         Command::Init(args) => new::init(&context, &args)?,

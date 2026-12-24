@@ -1085,6 +1085,7 @@ fn built_by_cmake(name: &str, libs: &[&str]) -> Unit {
             libs: libs.iter().map(|&lib| lib.to_owned()).collect(),
             include_dirs: vec!["include".to_owned()],
             inputs: vec!["CMakeLists.txt".to_owned()],
+            ..CMakeBuild::default()
         }),
         ..Unit::default()
     }
@@ -1131,6 +1132,91 @@ fn cmake_package_is_configured_built_and_linked() {
     let link = plan.actions.last().unwrap();
     assert!(joined(link).contains(&format!("libapp.a {base}/prefix/lib/libfmt.a")));
     assert!(link.needs.contains(&1));
+}
+
+fn with_modules(mut unit: Unit, modules: &[&str]) -> Unit {
+    if let Some(build) = &mut unit.cmake {
+        build.pkg_config = modules.iter().map(|module| module.parse().unwrap()).collect();
+    }
+    unit
+}
+
+#[test]
+fn a_package_whose_modules_name_its_libraries_is_installed_before_they_are_known() {
+    let app =
+        Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1], ..native("app") };
+    let fmt = with_modules(built_by_cmake("fmt", &[]), &["fmt"]);
+    assert!(has_code(&fmt));
+    let plan = planned(&[app.clone(), fmt.clone()], false);
+    let build = plan.actions.iter().find(|a| a.title() == "Building fmt").unwrap();
+    assert!(matches!(build.step, Step::CMakeBuild { pkg_config: true, .. }));
+    assert_eq!(
+        build.output,
+        Path::new("/work/app/build/dev/cmake/fmt/build/install_manifest.txt"),
+        "what the install holds is not known yet, and the same output is named after it"
+    );
+
+    let mut known = fmt;
+    if let Some(build) = &mut known.cmake {
+        build.libs = vec!["fmt".to_owned()];
+        build.resolved = true;
+    }
+    let plan = planned(&[app, known], false);
+    let build = plan.actions.iter().find(|a| a.title() == "Building fmt").unwrap();
+    assert_eq!(build.output, Path::new("/work/app/build/dev/cmake/fmt/build/install_manifest.txt"));
+    let link = plan.actions.last().unwrap();
+    assert!(joined(link).contains("/work/app/build/dev/cmake/fmt/prefix/lib/libfmt.a"));
+}
+
+#[test]
+fn what_the_modules_name_goes_before_what_is_listed_and_nothing_twice() {
+    let mut unit = with_modules(built_by_cmake("abseil", &["extra", "absl_base"]), &["absl_hash"]);
+    unit.exported.defines = vec!["LISTED".to_owned()];
+    unit.system_libs = vec!["rt".to_owned()];
+    let exports = InstalledExports {
+        libs: vec!["absl_hash".to_owned(), "absl_base".to_owned()],
+        defines: vec!["LISTED".to_owned(), "FOUND".to_owned()],
+        system_libs: vec!["pthread".to_owned(), "rt".to_owned()],
+        include_dirs: vec!["include".to_owned(), "include/abseil".to_owned()],
+        link_flags: vec!["-framework".to_owned(), "Cocoa".to_owned()],
+        ..InstalledExports::default()
+    };
+    take_installed_exports(&mut unit, &exports);
+    let build = unit.cmake.as_ref().unwrap();
+    assert_eq!(build.libs, ["absl_hash", "absl_base", "extra"]);
+    assert_eq!(build.include_dirs, ["include", "include/abseil"]);
+    assert!(build.resolved);
+    assert_eq!(unit.exported.defines, ["LISTED", "FOUND"]);
+    assert_eq!(unit.system_libs, ["rt", "pthread"]);
+    assert_eq!(unit.exported.link_flags, ["-framework", "Cocoa"]);
+}
+
+#[test]
+fn only_the_installs_that_are_asked_for_are_kept_with_what_they_wait_for() {
+    let app =
+        Unit { main: Some("src/main.cpp".to_owned()), dependencies: vec![1, 2], ..native("app") };
+    let spdlog =
+        Unit { dependencies: vec![2], ..with_modules(built_by_cmake("spdlog", &[]), &["spdlog"]) };
+    let fmt = built_by_cmake("fmt", &["fmt"]);
+    let plan = planned(&[app, spdlog, fmt], false);
+
+    let part = only_installing(&plan, &["spdlog"]);
+    let titles: Vec<String> = part.actions.iter().map(Action::title).collect();
+    assert_eq!(
+        titles,
+        ["Configuring fmt", "Building fmt", "Configuring spdlog", "Building spdlog"]
+    );
+    for (index, action) in part.actions.iter().enumerate() {
+        assert!(action.needs.iter().chain(&action.after).all(|&need| need < index), "{action:?}");
+    }
+    assert_eq!(part.actions[2].needs, [1], "the configuration of spdlog waits for fmt");
+    assert_eq!(part.actions[3].needs, [2]);
+    assert_eq!(
+        cmake_prefix(&part, "spdlog"),
+        Some(Path::new("/work/app/build/dev/cmake/spdlog/prefix"))
+    );
+    assert_eq!(cmake_prefix(&part, "other"), None);
+    assert!(only_installing(&plan, &["app"]).actions.is_empty());
 }
 
 #[test]
@@ -1419,7 +1505,8 @@ fn a_cmake_package_built_as_shared_libraries_is_linked_by_them_and_a_shared_one_
         Step::CMakeBuild {
             prefix: format!("{base}/prefix").into(),
             libs: vec!["fmt".to_owned()],
-            shared: true
+            shared: true,
+            pkg_config: false
         }
     );
     assert_eq!(build.output, Path::new(&format!("{base}/prefix/lib/libfmt.so")));
@@ -1671,4 +1758,79 @@ fn a_package_without_programs_gets_no_macros_and_the_dependencies_none_at_all() 
     let plan = planned(&[Unit { dependencies: vec![1], ..with_main }, low], true);
     let uses = |source: &str| joined(compile_of(&plan, source)).contains("FRACHT_BIN_LOW");
     assert!(!uses("tests/app_test.cpp") && !uses("low.cpp"));
+}
+
+/// The names of the packages installed in each round until none is left, as the
+/// binary does it: each round reads the installs, which resolves them.
+fn rounds_of_installs(mut units: Vec<Unit>) -> Vec<Vec<String>> {
+    let mut rounds = Vec::new();
+    loop {
+        let ready = installable_now(&units, &planned(&units, false));
+        if ready.is_empty() {
+            return rounds;
+        }
+        rounds.push(
+            ready
+                .iter()
+                .filter_map(|&index| units[index].name.clone())
+                .map(|n| n.to_string())
+                .collect(),
+        );
+        for index in ready {
+            if let Some(build) = &mut units[index].cmake {
+                build.resolved = true;
+            }
+        }
+    }
+}
+
+fn app_with(dependencies: Vec<usize>) -> Unit {
+    Unit { main: Some("src/main.cpp".to_owned()), dependencies, ..native("app") }
+}
+
+fn needing(mut unit: Unit, dependencies: Vec<usize>) -> Unit {
+    unit.dependencies = dependencies;
+    unit
+}
+
+#[test]
+fn a_chain_of_packages_with_modules_is_installed_in_one_round_each_from_the_end() {
+    let units = vec![
+        app_with(vec![1]),
+        needing(with_modules(built_by_cmake("re2", &[]), &["re2"]), vec![2]),
+        needing(with_modules(built_by_cmake("protobuf", &[]), &["protobuf"]), vec![3]),
+        with_modules(built_by_cmake("abseil", &[]), &["absl_base"]),
+    ];
+    assert_eq!(rounds_of_installs(units), [["abseil"], ["protobuf"], ["re2"]]);
+}
+
+#[test]
+fn packages_with_modules_that_do_not_wait_for_each_other_are_installed_together() {
+    let units = vec![
+        app_with(vec![1, 2]),
+        with_modules(built_by_cmake("fmt", &[]), &["fmt"]),
+        with_modules(built_by_cmake("zlib", &[]), &["zlib"]),
+    ];
+    assert_eq!(rounds_of_installs(units), [["fmt", "zlib"]]);
+}
+
+#[test]
+fn a_package_waits_for_one_with_modules_behind_a_package_without() {
+    let units = vec![
+        app_with(vec![1]),
+        needing(with_modules(built_by_cmake("top", &[]), &["top"]), vec![2]),
+        needing(built_by_cmake("middle", &["middle"]), vec![3]),
+        with_modules(built_by_cmake("bottom", &[]), &["bottom"]),
+    ];
+    assert_eq!(rounds_of_installs(units.clone()), [["bottom"], ["top"]]);
+    let plan = planned(&units, false);
+    assert_eq!(pending_exports(&units, &plan), [1, 3]);
+    assert_eq!(dependency_closure(&units, 1), [2, 3]);
+    assert_eq!(installable_now(&units, &plan), [3]);
+}
+
+#[test]
+fn what_the_plan_does_not_build_is_not_pending() {
+    let units = vec![app_with(vec![]), with_modules(built_by_cmake("unused", &[]), &["unused"])];
+    assert!(pending_exports(&units, &planned(&units, false)).is_empty());
 }

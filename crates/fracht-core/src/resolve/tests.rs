@@ -102,6 +102,8 @@ struct Project {
     dependencies: Vec<Requirement>,
     features: Features,
     locked: BTreeMap<PackageName, Version>,
+    overrides: BTreeMap<PackageName, VersionReq>,
+    patched: BTreeMap<PackageName, VersionReq>,
 }
 
 fn project(dependencies: &[(&str, &str)]) -> Project {
@@ -110,6 +112,8 @@ fn project(dependencies: &[(&str, &str)]) -> Project {
         dependencies: requirements(dependencies),
         features: Features::default(),
         locked: BTreeMap::new(),
+        overrides: BTreeMap::new(),
+        patched: BTreeMap::new(),
     }
 }
 
@@ -131,6 +135,16 @@ impl Project {
         self
     }
 
+    fn overriding(mut self, name: &str, req: &str) -> Self {
+        self.overrides.insert(name.parse().unwrap(), req.parse().unwrap());
+        self
+    }
+
+    fn patching(mut self, name: &str, req: &str) -> Self {
+        self.patched.insert(name.parse().unwrap(), req.parse().unwrap());
+        self
+    }
+
     fn resolve(&self, registry: &Registry) -> Result<Resolution, ResolveError<Unreachable>> {
         resolve(
             &Request {
@@ -140,6 +154,8 @@ impl Project {
                 dependencies: &self.dependencies,
                 features: &self.features,
                 locked: &self.locked,
+                overrides: &self.overrides,
+                patched: &self.patched,
             },
             registry,
         )
@@ -680,6 +696,8 @@ fn any_project() -> impl Strategy<Value = Project> {
             dependencies,
             features,
             locked,
+            overrides: BTreeMap::new(),
+            patched: BTreeMap::new(),
         })
 }
 
@@ -844,8 +862,50 @@ fn could_be_newer(selection: &Selection, project: &Project, registry: &Registry)
     newer
 }
 
+/// `registry` and `project` with every requirement on `name` replaced by `req`.
+fn rewritten(registry: &Registry, project: &Project, name: &str, req: &str) -> (Registry, Project) {
+    let name: PackageName = name.parse().unwrap();
+    let req: VersionReq = req.parse().unwrap();
+    let rewrite = |requirements: &mut Vec<Requirement>| {
+        for requirement in requirements.iter_mut().filter(|r| r.name == name) {
+            requirement.req = req.clone();
+        }
+    };
+    let mut registry = registry.clone();
+    for candidate in registry.packages.values_mut().flatten() {
+        rewrite(&mut candidate.dependencies);
+        rewrite(&mut candidate.build_dependencies);
+    }
+    let mut project = project.clone();
+    rewrite(&mut project.dependencies);
+    (registry, project)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1500))]
+
+    #[test]
+    fn an_override_resolves_as_if_every_requirement_were_rewritten(
+        registry in any_registry(),
+        project in any_project(),
+        name in prop::sample::select(&NAMES),
+        req in prop::sample::select(&REQUIREMENTS),
+    ) {
+        let (plain_registry, plain_project) = rewritten(&registry, &project, name, req);
+        let overridden = project.clone().overriding(name, req).resolve(&registry);
+        let plain = plain_project.resolve(&plain_registry);
+        prop_assert_eq!(overridden.as_ref().ok(), plain.as_ref().ok());
+        prop_assert_eq!(overridden.is_err(), plain.is_err());
+        if let Ok(resolution) = overridden {
+            let req: VersionReq = req.parse().unwrap();
+            for candidate in resolution.candidates.values() {
+                let edges = candidate.dependencies.iter().chain(&candidate.build_dependencies);
+                for edge in edges.filter(|edge| edge.name.as_str() == name) {
+                    prop_assert_eq!(&edge.req, &req);
+                }
+            }
+        }
+    }
 
     #[test]
     fn agrees_with_exhaustive_search(registry in any_registry(), project in any_project()) {
@@ -972,6 +1032,8 @@ fn a_search_past_its_budget_gives_up_and_says_what_to_do() {
         dependencies: &project.dependencies,
         features: &project.features,
         locked: &project.locked,
+        overrides: &project.overrides,
+        patched: &project.patched,
     };
 
     let error = resolve_within(&request, &registry, 10_000).unwrap_err();
@@ -1053,4 +1115,85 @@ fn a_build_dependency_of_a_dependency_shares_its_one_version_with_the_program() 
     assert_eq!(outcome.unwrap(), "fmt 9.1.0, gen 1.0.0, lib 1.0.0");
     let explanation = project(&[("lib", "^1"), ("fmt", "^10")]).explanation(&registry);
     assert!(explanation.contains("gen"), "{explanation}");
+}
+
+fn fmt_and_spdlog() -> Registry {
+    Registry::default()
+        .with("fmt", "9.1.0", &[])
+        .with("fmt", "10.2.1", &[])
+        .with("fmt", "11.0.2", &[])
+        .with_std("fmt", "12.0.0", CxxStd::Cxx20, &[])
+        .with("spdlog", "1.12.0", &[("fmt", ">=9, <11")])
+}
+
+#[test]
+fn an_override_settles_a_conflict_that_fails_without_it() {
+    let project = project(&[("spdlog", "^1"), ("fmt", "^11")]);
+    let explanation = project.explanation(&fmt_and_spdlog());
+    assert!(explanation.contains("spdlog 1.12.0 depends on fmt >=9, <11"), "{explanation}");
+
+    let overridden = project.clone().overriding("fmt", "11.0.2");
+    assert_eq!(overridden.outcome(&fmt_and_spdlog()).unwrap(), "fmt 11.0.2, spdlog 1.12.0");
+    let pinned = project.overriding("fmt", "=10.2.1");
+    assert_eq!(pinned.outcome(&fmt_and_spdlog()).unwrap(), "fmt 10.2.1, spdlog 1.12.0");
+}
+
+#[test]
+fn an_override_keeps_the_lockfile_and_the_standard_rule() {
+    let kept = project(&[("spdlog", "^1")]).overriding("fmt", ">=9").locked("fmt", "10.2.1");
+    assert_eq!(kept.outcome(&fmt_and_spdlog()).unwrap(), "fmt 10.2.1, spdlog 1.12.0");
+    let newest = project(&[("spdlog", "^1")]).overriding("fmt", ">=9");
+    assert_eq!(newest.outcome(&fmt_and_spdlog()).unwrap(), "fmt 11.0.2, spdlog 1.12.0");
+
+    let too_new = project(&[("spdlog", "^1")]).overriding("fmt", "^12");
+    let explanation = too_new.explanation(&fmt_and_spdlog());
+    assert_eq!(
+        explanation,
+        "Because spdlog 1.12.0 depends on fmt ^12 (overridden by [override]) and fmt 12.0.0 \
+         requires C++20, but the project is set to C++17, spdlog 1.12.0 cannot be used.\n\
+         And because myapp depends on spdlog ^1, the dependencies of myapp cannot be satisfied."
+    );
+}
+
+#[test]
+fn a_patch_must_satisfy_every_requirement_on_it() {
+    let patched = Registry::default().with("fmt", "11.0.2", &[]).with(
+        "spdlog",
+        "1.12.0",
+        &[("fmt", ">=9, <11")],
+    );
+    let asking = project(&[("spdlog", "^1"), ("fmt", "11")]).patching("fmt", "=11.0.2");
+
+    let error = asking.resolve(&patched).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the patch for `fmt` is 11.0.2, but\n  \
+         `spdlog 1.12.0` asks for fmt >=9, <11\n  \
+         add fmt = \"11.0.2\" under [override] to force it"
+    );
+
+    let forced = asking.clone().overriding("fmt", "11.0.2");
+    assert_eq!(forced.outcome(&patched).unwrap(), "fmt 11.0.2, spdlog 1.12.0");
+
+    let refused = asking.overriding("fmt", "^12");
+    assert_eq!(
+        refused.resolve(&patched).unwrap_err().to_string(),
+        "the patch for `fmt` is 11.0.2, but\n  [override] asks for fmt ^12\n  \
+         change fmt under [override] to \"11.0.2\" to use the patch"
+    );
+
+    let by_the_root = project(&[("fmt", "^10")]).patching("fmt", "=11.0.2");
+    assert_eq!(
+        by_the_root.resolve(&patched).unwrap_err().to_string(),
+        "the patch for `fmt` is 11.0.2, but\n  `myapp` asks for fmt ^10\n  \
+         add fmt = \"11.0.2\" under [override] to force it"
+    );
+}
+
+#[test]
+fn a_patch_offers_only_the_versions_it_brings() {
+    let newer = project(&[("spdlog", "^1")]).patching("fmt", "~10.2");
+    assert_eq!(newer.outcome(&fmt_and_spdlog()).unwrap(), "fmt 10.2.1, spdlog 1.12.0");
+    let older = project(&[("spdlog", "^1")]).patching("fmt", "^9").locked("fmt", "10.2.1");
+    assert_eq!(older.outcome(&fmt_and_spdlog()).unwrap(), "fmt 9.1.0, spdlog 1.12.0");
 }

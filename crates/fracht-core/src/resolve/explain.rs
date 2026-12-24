@@ -773,10 +773,21 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
                         Constraint::Nothing => Some("no version".to_owned()),
                     })
                     .collect();
-                let wanted = if specific.is_empty() {
-                    format!("any version of {dependency}{}", suffix(node))
+                let replaced = declaration.requirements.iter().any(|requirement| {
+                    matches!(requirement, Constraint::Req(_) | Constraint::Declaring(_))
+                });
+                let overridden = if replaced
+                    && package.name != *dependency
+                    && self.catalog.request.overrides.contains_key(dependency)
+                {
+                    " (overridden by [override])"
                 } else {
-                    format!("{dependency} {}{}", specific.join(", "), suffix(node))
+                    ""
+                };
+                let wanted = if specific.is_empty() {
+                    format!("any version of {dependency}{}{overridden}", suffix(node))
+                } else {
+                    format!("{dependency} {}{}{overridden}", specific.join(", "), suffix(node))
                 };
                 Clause { text: format!("{} {verb}", dependent.text), object: Some(wanted) }
             })

@@ -66,6 +66,13 @@ impl Shell {
         self.message(Severity::Note, &message.to_string(), None);
     }
 
+    /// A note that only `-v` shows.
+    pub fn detail(&self, message: impl Display) {
+        if self.verbose {
+            self.note(message);
+        }
+    }
+
     pub fn warn(&self, message: impl Display) {
         self.message(Severity::Warning, &message.to_string(), None);
     }

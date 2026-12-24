@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fracht_core::brand;
 use fracht_core::feature::FeatureSet;
 use fracht_core::generate::{StepTool, ToolKind};
+use fracht_core::layout;
 use fracht_core::libraries::Decision;
 use fracht_core::lockfile::Lockfile;
 use fracht_core::manifest::ProfileKind;
@@ -96,19 +97,21 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         Some(workspace) => workspace.root_tables.conan_on(&on.facts(&root_features)),
         None => RootTables::from(&package.manifest).conan_on(&on.facts(&root_features)),
     };
+    let conan_dir = layout::conan_dir(&top, args.target.as_ref());
     let generated = match conan {
-        Some(_) => conan::generators_dir(&top).into_iter().collect(),
+        Some(_) => conan::generators_dir(&conan_dir).into_iter().collect(),
         None => Vec::new(),
     };
     let environments = match &conan {
-        Some(_) => conan::environments(&top).unwrap_or_else(|error| {
+        Some(_) => conan::environments(&conan_dir).unwrap_or_else(|error| {
             context.shell.warn(format!("{error}\n  the output leaves out `run-environment`"));
             Environments::default()
         }),
         None => Environments::default(),
     };
-    let without_install =
-        conan.as_ref().is_some_and(|table| !conan::has_current_install(&top, table));
+    let without_install = conan
+        .as_ref()
+        .is_some_and(|table| !conan::has_current_install(&top, args.target.as_ref(), table));
     let locked = top.join(brand::LOCK_FILE).is_file();
     // A member needs its graph even without dependencies: the lockfile holds every member's.
     let graph: crate::Result<_> =

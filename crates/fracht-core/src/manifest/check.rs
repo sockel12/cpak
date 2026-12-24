@@ -82,6 +82,7 @@ impl Manifest {
             sources: bool,
             options: bool,
             libs: bool,
+            pkg_config: bool,
         }
         let build = &self.build;
         let mut sections = vec![Section {
@@ -90,6 +91,7 @@ impl Manifest {
             sources: build.sources.is_some(),
             options: !build.cmake.options.is_empty(),
             libs: !self.exports.libs.is_empty(),
+            pkg_config: !self.exports.pkg_config.is_empty(),
         }];
         sections.extend(self.target.iter().map(|table| Section {
             cfg: Some(&table.cfg),
@@ -97,6 +99,7 @@ impl Manifest {
             sources: !table.build.sources.is_empty(),
             options: !table.build.cmake.options.is_empty(),
             libs: !table.exports.libs.is_empty(),
+            pkg_config: !table.exports.pkg_config.is_empty(),
         }));
 
         let cmake = build.system == BuildSystem::Cmake;
@@ -130,6 +133,9 @@ impl Manifest {
             let advice = "it names what a CMake build installs; the library fracht makes is \
                           linked without it";
             check(section.libs, "libs", Table::Exports(cfg()), BY_FRACHT, advice);
+            let advice = "it names the modules of the `.pc` files that a CMake build installs; \
+                          the library fracht makes is linked without it";
+            check(section.pkg_config, "pkg-config", Table::Exports(cfg()), BY_FRACHT, advice);
             if !fixed {
                 let advice =
                     "what the programs of its users need belongs in `link-flags` under [exports]";

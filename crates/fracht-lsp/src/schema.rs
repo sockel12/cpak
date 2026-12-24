@@ -189,6 +189,14 @@ const MANIFEST_TOP: &[KeyDoc] = &[
         "workspace",
         "Makes this manifest the top of a workspace: members that share one `Fracht.lock` and one `build/`.",
     ),
+    key(
+        "patch",
+        "Where packages of the whole graph come from instead, by name. Top manifest only; ignored in a dependency.",
+    ),
+    key(
+        "override",
+        "A version requirement that replaces every requirement on a package in the graph. Top manifest only.",
+    ),
 ];
 const PACKAGE: &[KeyDoc] = &[
     NAME,
@@ -256,6 +264,20 @@ const DEPENDENCY: &[KeyDoc] = &[
         "workspace",
         "`true` takes the dependency from `[workspace.dependencies]` of the workspace's top; only `features` and `optional` may be added.",
     ),
+];
+const PATCH: &[KeyDoc] = &[
+    key(
+        "version",
+        "With `registry`: the versions of it to take. With `path` or `git`: checked against the package there.",
+    ),
+    key("registry", "The registry to take the package from, as named in `config.toml`."),
+    key("path", "A directory with the package, relative to this manifest."),
+    key("git", "A git repository with the package. Needs exactly one of `tag`, `rev` or `branch`."),
+    key("tag", "The tag of a `git` patch."),
+    key("rev", "The commit of a `git` patch."),
+    key("branch", "The branch of a `git` patch, which moves only on `fracht update`."),
+    key("url", "A `.tar.gz` package archive to download. Needs `sha256`."),
+    key("sha256", "The SHA-256 of the `url` archive, 64 hexadecimal digits."),
 ];
 const WORKSPACE: &[KeyDoc] = &[
     key(
@@ -430,12 +452,17 @@ const LIBS: KeyDoc = key(
     "libs",
     "CMake builds only: the static libraries the build installs, without `lib` and `.a`, in link order.",
 );
+const EXPORT_MODULES: KeyDoc = key(
+    "pkg-config",
+    "CMake builds only: modules of the `.pc` files the build installs, such as `[\"spdlog\"]`. The libraries in link order, the defines, the include directories and the system libraries come from them and from the modules they require; `libs`, `defines` and `system-libs` beside them are added.",
+);
 const EXPORTS: &[KeyDoc] = &[
     EXPORTS_DEFINES,
     SYSTEM_LIBS,
     EXPORTS_FLAGS,
     EXPORTS_LINK_FLAGS,
     LIBS,
+    EXPORT_MODULES,
     key("include-dirs", "CMake builds only: include directories below the install prefix."),
 ];
 const TARGET: &[KeyDoc] = &[
@@ -489,7 +516,7 @@ const TARGET_BUILD: &[KeyDoc] = &[
     BUILD_TEST,
 ];
 const TARGET_EXPORTS: &[KeyDoc] =
-    &[EXPORTS_DEFINES, EXPORTS_FLAGS, EXPORTS_LINK_FLAGS, SYSTEM_LIBS, LIBS];
+    &[EXPORTS_DEFINES, EXPORTS_FLAGS, EXPORTS_LINK_FLAGS, SYSTEM_LIBS, LIBS, EXPORT_MODULES];
 const SOURCE: &[KeyDoc] = &[
     key("url", "Where to download the code: a tar or zip archive, compressed or not."),
     key("sha256", "The SHA-256 of the file, 64 hexadecimal digits. Required."),
@@ -707,6 +734,24 @@ static TABLES: &[TableDoc] = &[
         &["build-dependencies", "*"],
         "A package whose programs the steps run: from a registry, a directory, git or an archive.",
         Keys::Fixed(DEPENDENCY),
+    ),
+    manifest(
+        &["patch"],
+        "patch",
+        "Where packages come from for the whole graph, whoever depends on them: a name and a table with `path`, `git`, `url`, or `version` with `registry`.",
+        Keys::Free("a package name"),
+    ),
+    manifest(
+        &["patch", "*"],
+        "patch",
+        "Where this package comes from for every package of the graph that depends on it. Its version must satisfy every requirement on it.",
+        Keys::Fixed(PATCH),
+    ),
+    manifest(
+        &["override"],
+        "override",
+        "Version requirements, such as `\"11.0.2\"` or `\"=11.0.2\"`, that replace every requirement on a package in the graph, this package's own included.",
+        Keys::Free("a package name"),
     ),
     manifest(
         &["system-dependencies"],
@@ -1085,7 +1130,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 41);
+        assert_eq!(probed, 42);
     }
 
     #[test]
@@ -1093,8 +1138,9 @@ mod tests {
         for table in TABLES {
             let Keys::Free(_) = table.keys else { continue };
             let value = match table.path {
-                ["dependencies" | "dev-dependencies" | "build-dependencies"]
+                ["dependencies" | "dev-dependencies" | "build-dependencies" | "override"]
                 | ["workspace", "dependencies"] => "\"1\"",
+                ["patch"] => "{ path = \"../x\" }",
                 ["system-dependencies"] | ["target", _, "system-dependencies"] => "\"1\"",
                 ["registries"] if table.kind == FileKind::Settings => "{ index = \"i\" }",
                 ["registries"] => "{ token = \"t\" }",

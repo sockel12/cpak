@@ -2,6 +2,7 @@
 //! of the user's settings.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use fracht_core::brand;
 use fracht_core::diagnostic::Place;
@@ -52,7 +53,9 @@ pub fn open_session(
     project: Option<&Path>,
     network: &NetworkOptions,
 ) -> crate::Result<Session> {
-    let session = Session::open(Home::from_env()?, project, network.offline)?;
+    let mut session = Session::open(Home::from_env()?, project, network.offline)?;
+    let shell = Arc::clone(&context.shell);
+    session.announce_downloads(Box::new(move |package| shell.status("Downloading", package)));
     for ignored in session.ignored_settings() {
         context.shell.warn(ignored);
     }
@@ -178,11 +181,19 @@ fn load(
             let root = scope.members.first().cloned().ok_or(CliError::NothingToLoad)?;
             let need = needs.first().map(|(_, need)| *need).ok_or(CliError::NothingToLoad)?;
             graph::load(root, &session, locking, need)
-                .map(|graph| Loaded { graphs: vec![graph], homes: Vec::new() })
         }
         Some(_) => {
             let members = scope.members.clone();
-            graph::load_workspace(&scope.dir, members, &session, locking, &needs, with_homes)
+            let replacements = &scope.root_tables.replacements;
+            graph::load_workspace(
+                &scope.dir,
+                members,
+                &session,
+                locking,
+                &needs,
+                with_homes,
+                replacements,
+            )
         }
     };
     let graphs = loaded.map_err(|error| -> crate::Error {
@@ -191,6 +202,9 @@ fn load(
             _ => Box::new(error),
         }
     })?;
+    for unused in &graphs.unused {
+        context.shell.warn(unused);
+    }
     Ok((graphs, session))
 }
 

@@ -64,25 +64,25 @@ pub enum GitReference {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DependencyTable {
-    version: Option<VersionReq>,
-    registry: Option<RegistryName>,
-    path: Option<String>,
-    git: Option<String>,
-    tag: Option<String>,
-    rev: Option<String>,
-    branch: Option<String>,
-    url: Option<String>,
-    sha256: Option<Sha256>,
+pub(super) struct DependencyTable {
+    pub(super) version: Option<VersionReq>,
+    pub(super) registry: Option<RegistryName>,
+    pub(super) path: Option<String>,
+    pub(super) git: Option<String>,
+    pub(super) tag: Option<String>,
+    pub(super) rev: Option<String>,
+    pub(super) branch: Option<String>,
+    pub(super) url: Option<String>,
+    pub(super) sha256: Option<Sha256>,
     #[serde(default)]
-    optional: bool,
+    pub(super) optional: bool,
     #[serde(default)]
-    features: Vec<FeatureName>,
+    pub(super) features: Vec<FeatureName>,
     #[serde(default = "yes", rename = "default-features")]
-    default_features: bool,
+    pub(super) default_features: bool,
     /// Replaced by what the workspace gives before a member's manifest is
     /// read, so it is left only where there is no workspace.
-    workspace: Option<bool>,
+    pub(super) workspace: Option<bool>,
 }
 
 fn yes() -> bool {

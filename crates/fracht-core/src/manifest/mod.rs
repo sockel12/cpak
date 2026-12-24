@@ -24,6 +24,7 @@ mod check;
 mod conditional;
 mod dependency;
 mod keyed;
+mod patch;
 mod profile;
 mod tables;
 
@@ -32,6 +33,7 @@ pub use self::conditional::{
     Targets,
 };
 pub use self::dependency::{Dependency, DependencySource, GitReference};
+pub use self::patch::{Override, Patch, PatchError, Replacements};
 pub use self::profile::{LinkMode, OptLevel, Profile, ProfileError, ProfileKind, Profiles};
 pub use self::tables::{Build, BuildSystem, BuildTest, CMake, Exports, Lists, ProgramTable, Table};
 pub use crate::name::SystemLib;
@@ -86,6 +88,14 @@ pub struct Manifest {
     /// What `fracht bundle` copies and sets besides the programs and their libraries.
     #[serde(default)]
     pub bundle: BundleTable,
+    /// Where packages of the graph come from instead, by name. Only the top
+    /// manifest's counts; that of a dependency is ignored.
+    #[serde(default)]
+    pub patch: BTreeMap<PackageName, Patch>,
+    /// Requirements that replace every requirement on a package in the
+    /// graph. Only the top manifest's counts.
+    #[serde(default, rename = "override")]
+    pub overrides: BTreeMap<PackageName, Override>,
     /// The `[workspace]` of a top manifest that is also a package, read by
     /// [`crate::workspace::WorkspaceTable::parse`].
     #[serde(default, rename = "workspace")]
@@ -237,6 +247,11 @@ pub enum ManifestError {
         found: String,
         advice: String,
     },
+    #[error(
+        "`{name}` under [{table}] is this package itself\n  \
+         [{table}] is about the packages it depends on; remove the entry"
+    )]
+    ReplacesItself { table: &'static str, name: PackageName },
     #[error("{0}")]
     Workspace(String),
 }
@@ -293,8 +308,22 @@ impl Manifest {
         manifest.check_optional()?;
         manifest.check_empty_entries()?;
         manifest.check_generate()?;
+        manifest.check_replacements()?;
         manifest.check_patches()?;
         Ok(manifest)
+    }
+
+    fn check_replacements(&self) -> Result<(), ManifestError> {
+        let own = &self.package.name;
+        for (table, named) in [
+            ("patch", self.patch.contains_key(own)),
+            ("override", self.overrides.contains_key(own)),
+        ] {
+            if named {
+                return Err(ManifestError::ReplacesItself { table, name: own.clone() });
+            }
+        }
+        Ok(())
     }
 
     fn check_patches(&self) -> Result<(), ManifestError> {

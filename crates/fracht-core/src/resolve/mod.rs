@@ -104,6 +104,12 @@ pub struct Request<'a> {
     /// earlier still take their newest versions, though: a locked version
     /// that only an older version of its dependent allows gives way.
     pub locked: &'a BTreeMap<PackageName, Version>,
+    /// From `[override]`: the requirement that replaces every requirement on
+    /// a package, those of the root included.
+    pub overrides: &'a BTreeMap<PackageName, VersionReq>,
+    /// From `[patch]`: the versions a patched package may have, those its
+    /// patch brings. The source offers only those.
+    pub patched: &'a BTreeMap<PackageName, VersionReq>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -135,6 +141,56 @@ pub enum ResolveError<E: std::error::Error + 'static> {
     GaveUp { steps: u64 },
     #[error("cannot look up the versions of `{package}`: {source}")]
     Source { package: PackageName, source: E },
+    #[error(transparent)]
+    Patch(#[from] PatchMismatch),
+}
+
+/// A patched package whose version does not satisfy what is asked of it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.describe())]
+pub struct PatchMismatch {
+    pub package: PackageName,
+    pub version: Version,
+    /// Sorted, the root first.
+    pub askers: Vec<Asker>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// A package of the graph, as `` `spdlog 1.12.0` ``, or the root.
+    Package {
+        by: String,
+        req: VersionReq,
+    },
+    Override(VersionReq),
+}
+
+impl PatchMismatch {
+    fn describe(&self) -> String {
+        let Self { package, version, askers } = self;
+        let mut text = format!("the patch for `{package}` is {version}, but");
+        let mut overridden = false;
+        for asker in askers {
+            let (by, req) = match asker {
+                Asker::Package { by, req } => (by.as_str(), req),
+                Asker::Override(req) => {
+                    overridden = true;
+                    ("[override]", req)
+                }
+            };
+            text.push_str(&format!("\n  {by} asks for {package} {req}"));
+        }
+        if overridden {
+            text.push_str(&format!(
+                "\n  change {package} under [override] to \"{version}\" to use the patch"
+            ));
+        } else {
+            text.push_str(&format!(
+                "\n  add {package} = \"{version}\" under [override] to force it"
+            ));
+        }
+        text
+    }
 }
 
 /// Whether a version that asks for the C++ standard `needed` may be used in a
@@ -209,6 +265,73 @@ pub fn resolve<E: std::error::Error + 'static>(
 }
 
 fn resolve_within<E: std::error::Error + 'static>(
+    request: &Request<'_>,
+    source: &dyn PackageSource<Error = E>,
+    budget: u64,
+) -> Result<Resolution, ResolveError<E>> {
+    let outcome = search(request, source, budget);
+    if let (Err(ResolveError::NoSolution { .. }), false) = (&outcome, request.patched.is_empty())
+        && let Some(mismatch) = patch_mismatch(request, source, budget)
+    {
+        return Err(mismatch.into());
+    }
+    outcome
+}
+
+/// Why no selection exists, if it is because a patched package does not
+/// have a version that is asked for: what the graph would be if every
+/// requirement on the patched packages took what their patches bring, and
+/// which of the requirements as written that version does not satisfy.
+fn patch_mismatch<E: std::error::Error + 'static>(
+    request: &Request<'_>,
+    source: &dyn PackageSource<Error = E>,
+    budget: u64,
+) -> Option<PatchMismatch> {
+    let mut overrides = request.overrides.clone();
+    overrides.extend(request.patched.iter().map(|(name, req)| (name.clone(), req.clone())));
+    let relaxed = Request { overrides: &overrides, ..*request };
+    let resolution = search(&relaxed, source, budget).ok()?;
+    let root = request.root;
+    let root_label =
+        if *root == PackageName::workspace_root() { root.to_string() } else { format!("`{root}`") };
+    for (name, version) in
+        resolution.packages.iter().filter(|(name, _)| request.patched.contains_key(*name))
+    {
+        let mut askers = Vec::new();
+        if let Some(req) = request.overrides.get(name) {
+            if !req.matches(version) {
+                askers.push(Asker::Override(req.clone()));
+            }
+        } else {
+            let unmet = |requirement: &&Requirement| {
+                requirement.name == *name && !requirement.req.matches(version)
+            };
+            for requirement in request.dependencies.iter().filter(unmet) {
+                askers
+                    .push(Asker::Package { by: root_label.clone(), req: requirement.req.clone() });
+            }
+            for (dependent, at) in resolution.packages.iter().filter(|(other, _)| *other != name) {
+                let candidates = source.candidates(dependent).ok()?;
+                let Some(candidate) = candidates.iter().find(|candidate| candidate.version == *at)
+                else {
+                    continue;
+                };
+                let all = candidate.dependencies.iter().chain(&candidate.build_dependencies);
+                for requirement in all.filter(unmet) {
+                    let by = format!("`{dependent} {at}`");
+                    askers.push(Asker::Package { by, req: requirement.req.clone() });
+                }
+            }
+        }
+        if !askers.is_empty() {
+            askers.dedup();
+            return Some(PatchMismatch { package: name.clone(), version: version.clone(), askers });
+        }
+    }
+    None
+}
+
+fn search<E: std::error::Error + 'static>(
     request: &Request<'_>,
     source: &dyn PackageSource<Error = E>,
     budget: u64,
@@ -296,6 +419,18 @@ impl<E: std::error::Error + 'static> Catalog<'_, E> {
                 .candidates(name)
                 .map_err(|source| ResolveError::Source { package: name.clone(), source })?
         };
+        if let Some(patched) = self.request.patched.get(name) {
+            candidates.retain(|candidate| patched.matches(&candidate.version));
+        }
+        for candidate in &mut candidates {
+            let requirements =
+                candidate.dependencies.iter_mut().chain(&mut candidate.build_dependencies);
+            for requirement in requirements {
+                if let Some(req) = self.request.overrides.get(&requirement.name) {
+                    requirement.req = req.clone();
+                }
+            }
+        }
         // The sort is stable, so of a version listed twice the first entry wins.
         candidates.sort_by(|a, b| b.version.cmp(&a.version));
         candidates.dedup_by(|later, earlier| later.version == earlier.version);

@@ -55,6 +55,29 @@ pub fn check_file(kind: FileKind, text: &str, path: &Path) -> Option<Problem> {
     if is_top && !workspace::has_package(text) {
         return virtual_top(text);
     }
+    check_package_file(text, path).or_else(|| member_replacements(text, path))
+}
+
+/// `[patch]` and `[override]` in a member, which only the top may have.
+fn member_replacements(text: &str, path: &Path) -> Option<Problem> {
+    let table = text.parse::<toml::Table>().ok()?;
+    let found = ["patch", "override"].into_iter().find(|key| table.contains_key(*key))?;
+    let dir = path.parent()?;
+    let standing = fracht_ops::workspace::standing(dir).ok()??;
+    if standing.membership != workspace::Membership::Member {
+        return None;
+    }
+    let name = table.get("package")?.get("name")?.as_str()?.to_owned();
+    let error = fracht_ops::workspace::WorkspaceError::MemberReplacement {
+        table: found,
+        member: name,
+        top: standing.top.join(fracht_core::brand::MANIFEST_FILE),
+    };
+    Some(placed(text, error.to_string(), &place::of_member_table(found)))
+}
+
+fn check_package_file(text: &str, path: &Path) -> Option<Problem> {
+    let kind = FileKind::Manifest;
     if workspace::inherited(text).is_empty() {
         return check(kind, text);
     }
@@ -205,6 +228,8 @@ mod tests {
         ("[build]\ninclude-dirs = [\"x\"]\n", "include-dirs"),
         ("[build]\nsystem = \"cmake\"\nflags = [\"-O3\"]\n", "flags"),
         ("[target.'cfg(unix)'.exports]\nlibs = [\"z\"]\n", "libs"),
+        ("[exports]\npkg-config = [\"z\"]\n", "pkg-config"),
+        ("[build]\nsystem = \"cmake\"\n[exports]\npkg-config = [\"z.pc\"]\n", "[\"z.pc\"]"),
         ("[build.cmake]\nminimum = \"3.5\"\n", "minimum"),
         ("[profile.dev]\nflags = [\"-g\", \"\"]\n", "\"\""),
         ("[target.'cfg(unix)'.build.test]\ndefines = [\"\"]\n", "\"\""),
@@ -504,6 +529,6 @@ mod tests {
         ] {
             count(&check(kind, text).unwrap());
         }
-        assert_eq!((placed, kinds), (66, 69), "{placed} of {kinds} kinds of error are placed");
+        assert_eq!((placed, kinds), (68, 71), "{placed} of {kinds} kinds of error are placed");
     }
 }

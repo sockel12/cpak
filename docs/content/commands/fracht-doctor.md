@@ -57,7 +57,7 @@ conan    conanfile.txt: not installed yet; `fracht build` runs conan install
 conan    conanfile.txt: out of date; `fracht build` runs conan install again
 ```
 
-An install whose proof is missing from fracht's home, such as `build/conan/` that a checkout brought along, counts as not installed yet; see [When Conan runs again]({{< relref "reference/manifest.md#when-conan-runs-again" >}}).
+An install whose proof is missing from fracht's home, such as `build/conan/` or `build/target/<triple>/conan/` that a checkout brought along, counts as not installed yet; see [When Conan runs again]({{< relref "reference/manifest.md#when-conan-runs-again" >}}).
 
 The module is named when it is not the key. A system dependency that is not usable is a problem: its message, as `fracht build` prints it without `error: `, is under Problems, and the exit code is 1.
 

@@ -23,7 +23,7 @@ patches = ["patches/0001-fix-include.patch"]
 - The code may unpack to at most 4 GiB (1 GiB with the 32-bit binary) and 1000000 entries. The limit counts the decompressed bytes, and fracht stops decompressing as soon as it is passed, so a small download that expands without end is refused after the limit, not after it has filled memory. Package archives from a registry have a limit of 512 MiB; an upstream archive is pinned by the `sha256` you wrote down, and projects such as Boost are larger. fracht unpacks the archive in memory before it writes the files, so it needs about as much free memory as the download and the unpacked code together.
 - `strip-prefix` names the leading directory to remove. Without it, a single wrapping directory is removed. With it, every file must lie below that directory.
 - Links to files inside the archive become copies. Other links and special files are left out.
-- The code is unpacked once into `~/.fracht/src/upstream/` and never changed. With `patches`, the patched code has a directory of its own, named after the archive's `sha256` and the checksums of the patches in their order; the unpatched code and each other set of patches keep theirs.
+- The code is unpacked once into `~/.fracht/src/upstream/` and never changed. With `patches`, the patched code has a directory of its own, named after the archive's `sha256` and the checksums of the patches in their order; the unpatched code and each other set of patches keep theirs. A command that downloads it first prints `Downloading <name> <version>`, once for each archive, so that a slow download is not silent; it prints nothing for code that is already unpacked, for a `file://` URL or for an `upstream/` directory. The line goes to standard error like `Compiling`, so `--message-format json` leaves standard output as it is.
 - A [mirror]({{< relref "reference/configuration.md" >}}) may rewrite the URL. `file://` URLs and paths work, but not in a recipe that comes from a registry on the network: its code comes from the network too. Such a recipe stops with an error that names the URL and the registry.
 - If a directory `upstream/` sits next to the recipe's `Fracht.toml`, fracht uses it instead of downloading. Keep the `[source]` table. Use this while writing a recipe. `upstream/` is never part of a published archive. fracht does not apply `patches` to it: it is taken as the code to build, as [`fracht vendor`]({{< relref "commands/fracht-vendor.md" >}}) writes it with the patches applied.
 
@@ -285,14 +285,66 @@ system-libs = ["ws2_32", "crypt32"]
 - `include-dirs` are directories below the install prefix. The default is `include`. Dependents get them as system include directories.
 - `defines`, `flags`, `link-flags` and `system-libs` reach the packages that depend on it as for a native package.
 
+### Taking the exports from the .pc files
+
+Almost every project installs pkg-config files, `lib/pkgconfig/*.pc`, that say which libraries it needs, in which order, with which defines. `pkg-config` under `[exports]` names the modules, and fracht reads them after the install instead of you listing everything:
+
+```toml
+# by hand
+[exports]
+libs = ["spdlog"]
+defines = ["SPDLOG_COMPILED_LIB", "SPDLOG_FMT_EXTERNAL"]
+system-libs = ["pthread"]
+
+# from the .pc files
+[exports]
+pkg-config = ["spdlog"]
+```
+
+Abseil installs 212 libraries and a `.pc` file for each, with the libraries they need in `Requires:`. Name the modules the users need, and fracht finds the libraries and their order:
+
+```toml
+[exports]
+pkg-config = ["absl_strings", "absl_flat_hash_map"]
+```
+
+What fracht does, in order:
+
+- It reads the named modules **from the install prefix only**: `lib/pkgconfig`, `lib64/pkgconfig` and `share/pkgconfig` below it, in this order, the first file of a name winning. It never reads the system's `.pc` files and never runs a `pkg-config` program, so what is built does not depend on the machine. A module that is no file there is an error that lists the modules the prefix has, so that a typo shows at once:
+
+  ```text
+  error: `spdlg` under `pkg-config` in [exports] of package `spdlog` is no module of its install: it has spdlog
+    name a module that the project installs, or list the libraries under `libs` instead
+  ```
+- It follows `Requires:`, and for a static package `Requires.private:`, among the modules of the prefix; a version in them (`fmt >= 9`) is ignored. A module that the prefix does not have is skipped: it belongs to a dependency of the recipe, such as `fmt` in the `.pc` file of spdlog or `zlib` in that of libpng, which is linked through the recipe's own `[dependencies]`. `-v` names what was skipped. Nothing checks that a dependency provides it: a library that is missing then shows as an undefined reference when a program is linked.
+- From the modules it takes the libraries (`-l` of `Libs:`, and of `Libs.private:` for a static package) in link order: each module's libraries before those of the modules it requires, and a library that two modules need comes after both. A `-l` whose library the prefix does not hold is a system library, such as `-lm` or `-lpthread`, or `-pthread`, and goes into `system-libs`; but not if a dependency of the recipe has a library of that name, as `-lz` for a dependency `zlib`, which is linked anyway. `-l:libuv.a` is the library `uv`. `-framework X` is kept as a link flag. A shared package takes the public libraries only, since a shared library carries its own.
+- From `Cflags:` it takes the defines (`-D`) and the include directories (`-I`) that lie below the prefix, which dependents get in addition to `include-dirs`. Other flags are left out, named under `-v`.
+- A `.pc` file records the prefix it was written for, which may be another than where the package is, because the build directory moved, or the file says `/usr`. fracht moves the paths below that prefix, or below `exec_prefix`, to the install that is there, as pkg-config's `--define-prefix` does, and drops every `-I` and `-L` that does not lie below it, with a note that names the module and the path. The `.pc` file comes from the dependency's build, and nothing it names leaves the install.
+- `libs`, `defines`, `system-libs` and `include-dirs` written beside `pkg-config` are added, not replaced. The libraries of the modules come first, and a library of `libs` that they do not name comes after them, where a library that the others need belongs, so that `libs` can fill in what a `.pc` file leaves out. A name in both lists keeps its place from the modules. `include-dirs` keeps its default `include` and the directories of the modules come after it.
+- A module may require one that the recipe's own prefix does not hold but that a dependency's prefix does, as `absl_status` in the `.pc` file of protobuf or `absl_absl_log` in that of RE2. fracht does not follow the requirement into the other prefix, which would change what is linked; the dependency's recipe exports what it names. If that recipe does not export the libraries of the required module, or of the modules that one requires in its own prefix, they are missing from the link line and the program fails with undefined references, so fracht warns, once for each module and required module, and names the package, the module, the dependency and what to write:
+
+  ```text
+  warning: package `protobuf`: module `protobuf` requires `absl_status`, which dependency `abseil` installs but does not export: `absl_status` would be missing from the link line; add `absl_status` to `pkg-config` under [exports] of the recipe of `abseil`
+  ```
+
+  fracht cannot tell whether the program needs those libraries: a required module that the package only uses in code the program never calls, such as `absl_flags` for RE2, is warned about as well, and the program still links. A required module that no dependency installs stays as described above. This is a warning, not an error.
+- The warning that the install holds a library `libs` does not name is not made for a package with `pkg-config`: choosing modules is choosing libraries.
+
+`pkg-config` can be conditional like `libs`, in `[target.'cfg(…)'.exports]`. A native package with it is an error.
+
+The modules are read after the install, so fracht installs a recipe with `pkg-config` before it plans the packages that use it: `fracht build`, `run`, `test`, `bundle` and `tidy` first run its CMake build, in the order of the dependencies, and then plan with what the files say. CMake does not run again when nothing changed. Only what the command needs is installed: a recipe that only the tests use is installed by `fracht test`, not by `fracht build`. `fracht build --dry-run` installs nothing and reads an install that is there; without one, it shows the recipe without its libraries. `fracht compdb` compiles and installs nothing either, so that an editor can run it in the background: it reads an install that is there, and otherwise writes the file without what the modules would add and says once, as a note, which packages' modules are not known yet; `fracht build` installs them and writes the file again. `fracht metadata` does not read the install.
+
+`.pc` files describe a static install as well as a shared one; fracht has been tried on static installs only. A package that [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) makes shared takes the libraries that exist as shared libraries from the modules, and says so as it does without `pkg-config` if the project installed only archives.
+
 ### Writing a recipe
 
 Read the project's `CMakeLists.txt` and build once with `libs = []`; fracht then names what the install produced.
 
-- `cmake_minimum_required(VERSION 3.15...3.31)` gives `minimum`, the number before `...`. Without `minimum`, an old CMake stops with its own message instead of fracht's.
+- `cmake_minimum_required(VERSION 3.15...3.31)` gives `minimum`, the number before `...`. You need not write it: without `minimum`, fracht reads it from the project's top-level `CMakeLists.txt`, see [The cmake program](#the-cmake-program).
 - The `option(…)` lines give the options to set. The project is the top-level project of the build, so options that default to on there, such as tests, examples, documentation, command-line tools and a shared library, are on unless the recipe turns them off.
-- The warning that names the installed libraries lists them in alphabetical order, which is not link order. A project with several libraries, such as Abseil, needs them in order: a library before the libraries it needs. The `Requires:` lines of its `lib/pkgconfig/*.pc` files in the install prefix give the order.
-- A project that defines macros for its users, such as spdlog with `SPDLOG_COMPILED_LIB` and `SPDLOG_FMT_EXTERNAL`, lists them as `INTERFACE_COMPILE_DEFINITIONS` in `lib/cmake/<name>/*Targets.cmake`, and its system libraries as `INTERFACE_LINK_LIBRARIES`. fracht does not read these files: put the defines into `defines` and the libraries into `system-libs` of `[exports]`, with `[target.'cfg(…)'.exports]` for libraries that exist on one system only, such as `rt`.
+- If the project installs `.pc` files, name their modules under `pkg-config`: `ls lib/pkgconfig` in the install prefix after a first build lists them, and the `Requires:` lines of each give the order. Then no list of libraries, defines or system libraries is needed for most projects; see [above](#taking-the-exports-from-the-pc-files). Abseil, for instance, needs `pkg-config = ["absl_strings"]` where `libs` would name more than a hundred libraries.
+- Without `.pc` files, the warning that names the installed libraries lists them in alphabetical order, which is not link order. A project with several libraries needs them in order: a library before the libraries it needs.
+- A project that defines macros for its users, such as spdlog with `SPDLOG_COMPILED_LIB` and `SPDLOG_FMT_EXTERNAL`, lists them as `INTERFACE_COMPILE_DEFINITIONS` in `lib/cmake/<name>/*Targets.cmake`, and its system libraries as `INTERFACE_LINK_LIBRARIES`. fracht does not read these files: without a `.pc` file, put the defines into `defines` and the libraries into `system-libs` of `[exports]`, with `[target.'cfg(…)'.exports]` for libraries that exist on one system only, such as `rt`.
 - `version` must be SemVer: `20260817.0` becomes `20260817.0.0`, `2026-12-08` becomes `2026.12.8`.
 - A library of headers only needs no CMake. Leave out `system = "cmake"` and `sources`, and name the header directory with `include-dirs` under `[build]`; under `[exports]` it is an error.
 - Check the recipe from its own directory first, as a `path` dependency of a small program, before you publish it: published versions cannot change.
@@ -366,7 +418,7 @@ fracht does not add the flags of the system dependencies to the CMake project's 
 
 ### The cmake program
 
-fracht looks for `cmake` only when a package in the build needs it. `CMAKE` names another program. `minimum` in `[build.cmake]` makes fracht check the version first:
+fracht looks for `cmake` only when a package in the build needs it. `CMAKE` names another program. `minimum` in `[build.cmake]` makes fracht check the version first. Without `minimum`, fracht takes it from the first `cmake_minimum_required(VERSION <min>[...<max>] …)` call of the top-level `CMakeLists.txt` (the one `source-dir` names): the command in any case, over several lines, comments and quoted text ignored, and `<min>` of `3.15...3.31`. An old CMake would stop with its own message there, for a range even "CMake 3.15...3.31 or higher is required", which does not say what to do. A file that fracht cannot read a plain version from, such as `VERSION ${v}`, changes nothing.
 
 ```text
 error: package `greet` is built with CMake and needs version 3.20 or newer, but /usr/bin/cmake is 3.10.2
@@ -380,7 +432,7 @@ CMake steps run one at a time. `-j N` sets `CMAKE_BUILD_PARALLEL_LEVEL`, which C
 - A CMake build runs the upstream project's own code with your permissions; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
 - Patches apply strictly, without fuzz, and cannot rename files or change binary files; see [Patches](#patches). Archives are tar or zip, in the formats under [`[source]`](#source).
 - Only static libraries are used, unless [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) of the root package makes the package shared; then only shared ones.
-- The names in `exports.libs` must match the installed libraries. fracht does not discover them.
+- Without `pkg-config`, the names in `exports.libs` must match the installed libraries. fracht does not discover them; a project that installs no `.pc` files has them listed by hand.
 - fracht does not control a CMake project's tests and options beyond the table above. Switch them off with `options`.
 
 See [Limitations]({{< relref "reference/limitations.md" >}}).

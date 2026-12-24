@@ -109,6 +109,7 @@ impl Scope {
                     members[at].check_layout()?;
                 }
                 warn_about_root_only_tables(context, &workspace, &members);
+                refuse_member_replacements(&workspace, &members)?;
                 Ok(Self {
                     dir: workspace.root.clone(),
                     root_tables: workspace.root_tables.clone(),
@@ -173,6 +174,22 @@ fn warn_about_root_only_tables(context: &Context, workspace: &Workspace, members
             ));
         }
     }
+}
+
+/// `[patch]` and `[override]` of a member would change what the whole
+/// workspace resolves to, so they are refused rather than ignored.
+fn refuse_member_replacements(workspace: &Workspace, members: &[Package]) -> crate::Result<()> {
+    for member in members.iter().filter(|member| member.root != workspace.root) {
+        let replacements = fracht_core::manifest::Replacements::of(&member.manifest);
+        if let Some(table) = replacements.tables().into_iter().next() {
+            return Err(Box::new(WorkspaceError::MemberReplacement {
+                table,
+                member: member.manifest.package.name.to_string(),
+                top: workspace.manifest_path(),
+            }));
+        }
+    }
+    Ok(())
 }
 
 /// Loads the package the command was started in, or the one member of a

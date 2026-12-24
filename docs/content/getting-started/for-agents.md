@@ -29,7 +29,7 @@ googletest = "1"
 
 A package with `.c` files also needs `c-std`, such as `c-std = "11"`. Code that a program writes, such as Qt's `moc` or `protoc`, comes from a [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) table; fracht runs it before compiling and writes its output into `build/<profile>/generated/`. The program can be one that fracht builds first from a package under [`[build-dependencies]`]({{< relref "reference/manifest.md#build-dependencies" >}}), written `${bin:<package>}`. See [Package layout]({{< relref "guide/package-layout.md" >}}) and [the manifest]({{< relref "reference/manifest.md" >}}).
 
-A `Fracht.toml` with a `[workspace]` table, in the directory or above it, makes the packages it lists one [workspace]({{< relref "reference/workspaces.md" >}}): one `Fracht.lock` and one `build/` at the top. At the top, `build`, `test`, `fmt` and `tidy` act on every member and `-p <name>` picks one; inside a member, they act on that member. A member's programs go to `build/<profile>/<member>/bin/`, and its library to `build/<profile>/<member>/lib/`, also when another member uses it, which compiles it once and with its warnings. `[conan]` and `[profile]` count only at the top, and a value written `{ workspace = true }` comes from the top's `[workspace.package]` or `[workspace.dependencies]`. `fracht new --workspace <dir>` creates a workspace, and `fracht new <path>` inside it adds the package to `members`; `fracht init --workspace` makes a workspace of a directory that holds packages.
+A `Fracht.toml` with a `[workspace]` table, in the directory or above it, makes the packages it lists one [workspace]({{< relref "reference/workspaces.md" >}}): one `Fracht.lock` and one `build/` at the top. At the top, `build`, `test`, `fmt` and `tidy` act on every member and `-p <name>` picks one; inside a member, they act on that member. A member's programs go to `build/<profile>/<member>/bin/`, and its library to `build/<profile>/<member>/lib/`, also when another member uses it, which compiles it once and with its warnings. `[conan]`, `[profile]`, `[patch]` and `[override]` count only at the top, and a value written `{ workspace = true }` comes from the top's `[workspace.package]` or `[workspace.dependencies]`. `fracht new --workspace <dir>` creates a workspace, and `fracht new <path>` inside it adds the package to `members`; `fracht init --workspace` makes a workspace of a directory that holds packages.
 
 ## A working session
 
@@ -106,7 +106,7 @@ error: /home/you/app/Fracht.toml: TOML parse error at line 4, column 1
 unknown field `cxx_std`, expected one of `name`, `version`, `cxx-std`, `c-std`, `description`, `license`, `upstream-version`, `library`
 ```
 
-Two dependencies that need different versions of a third. fracht uses one version of each package; change a requirement so that one version satisfies both, and see `fracht tree`:
+Two dependencies that need different versions of a third. fracht uses one version of each package; change a requirement so that one version satisfies both, and see `fracht tree`. If you cannot change the dependency, `fmt = "11.0.2"` under `[override]` of the top manifest replaces every requirement on `fmt`, and `[patch]` takes a package from your own copy for the whole graph; see [Patching and overriding]({{< relref "reference/specifying-dependencies.md#patching-and-overriding" >}}):
 
 ```text
 error: no combination of versions satisfies every requirement
