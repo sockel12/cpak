@@ -347,16 +347,15 @@ fn a_source_that_is_downloaded_is_announced_once_and_not_when_it_is_in_the_cache
     assert!(!json.stdout().contains("Downloading"), "{}", json.stdout());
 }
 
+/// The arguments of `src/app.cpp` in the database; none if it has no entry.
 fn app_arguments(p: &Project) -> Vec<String> {
     let database: serde_json::Value =
-        serde_json::from_str(&p.read("build/compile_commands.json")).unwrap();
-    let entry = database
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["file"].as_str().unwrap().ends_with("src/app.cpp"))
-        .unwrap();
-    entry["arguments"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect()
+        serde_json::from_str(&p.read("build/compile_commands.json")).unwrap_or_default();
+    let entries = database.as_array().into_iter().flatten();
+    let mut entries = entries
+        .filter(|entry| entry["file"].as_str().is_some_and(|file| file.ends_with("src/app.cpp")));
+    let arguments = entries.next().and_then(|entry| entry["arguments"].as_array());
+    arguments.into_iter().flatten().filter_map(|a| a.as_str()).map(str::to_owned).collect()
 }
 
 #[test]
@@ -374,6 +373,7 @@ fn compdb_installs_nothing_and_says_which_modules_are_not_known_until_a_build_ma
         .stderr_has("`fracht build` installs them and writes the file again");
     assert!(cmake.configurations().is_empty() && cmake.builds().is_empty());
     assert!(gcc.compilations().is_empty());
+    assert!(!app_arguments(&p).is_empty());
     assert!(!app_arguments(&p).iter().any(|arg| arg == "-DKIT_STATIC"));
 
     p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
