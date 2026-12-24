@@ -452,12 +452,17 @@ const LIBS: KeyDoc = key(
     "libs",
     "CMake builds only: the static libraries the build installs, without `lib` and `.a`, in link order.",
 );
+const EXPORT_MODULES: KeyDoc = key(
+    "pkg-config",
+    "CMake builds only: modules of the `.pc` files the build installs, such as `[\"spdlog\"]`. The libraries in link order, the defines, the include directories and the system libraries come from them and from the modules they require; `libs`, `defines` and `system-libs` beside them are added.",
+);
 const EXPORTS: &[KeyDoc] = &[
     EXPORTS_DEFINES,
     SYSTEM_LIBS,
     EXPORTS_FLAGS,
     EXPORTS_LINK_FLAGS,
     LIBS,
+    EXPORT_MODULES,
     key("include-dirs", "CMake builds only: include directories below the install prefix."),
 ];
 const TARGET: &[KeyDoc] = &[
@@ -511,7 +516,7 @@ const TARGET_BUILD: &[KeyDoc] = &[
     BUILD_TEST,
 ];
 const TARGET_EXPORTS: &[KeyDoc] =
-    &[EXPORTS_DEFINES, EXPORTS_FLAGS, EXPORTS_LINK_FLAGS, SYSTEM_LIBS, LIBS];
+    &[EXPORTS_DEFINES, EXPORTS_FLAGS, EXPORTS_LINK_FLAGS, SYSTEM_LIBS, LIBS, EXPORT_MODULES];
 const SOURCE: &[KeyDoc] = &[
     key("url", "Where to download the code: a `.tar.gz` file."),
     key("sha256", "The SHA-256 of the file, 64 hexadecimal digits. Required."),

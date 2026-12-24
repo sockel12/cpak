@@ -14,12 +14,13 @@ use crate::layout::{self, Program};
 use crate::libraries::{self, Soversion};
 use crate::manifest::{LinkMode, Lists, Profile};
 use crate::name::PackageName;
-use crate::pkg_config::{ModuleName, SystemDependency, SystemFlags};
+use crate::pkg_config::{InstalledExports, ModuleName, SystemDependency, SystemFlags};
 use crate::target::Os;
 use crate::toolchain::{StdFlag, Toolchain};
 
 mod cmake_build;
 mod compile;
+mod exports;
 mod generated;
 mod library;
 mod link;
@@ -27,6 +28,8 @@ mod lists;
 
 #[cfg(test)]
 use lists::{Layer, List, layers};
+
+pub use exports::{dependency_closure, installable_now, pending_exports};
 
 /// One package as the planner sees it. All directories are absolute.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +93,12 @@ pub struct CMakeBuild {
     pub libs: Vec<String>,
     /// Include directories below the install prefix.
     pub include_dirs: Vec<String>,
+    /// The modules of the `.pc` files of the install that name the rest of what
+    /// the package exports, if the manifest says so.
+    pub pkg_config: Vec<ModuleName>,
+    /// Whether what the modules name is in `libs` and the lists of the unit,
+    /// which is so once the build installed. Meaningless without modules.
+    pub resolved: bool,
     /// Files relative to the unit's root whose change calls for a rebuild.
     pub inputs: Vec<String>,
 }
@@ -161,6 +170,9 @@ pub enum Step {
         libs: Vec<String>,
         /// Whether they are shared libraries.
         shared: bool,
+        /// Whether `[exports] pkg-config` names them, so that the libraries
+        /// that the build installs without them are the choice of the modules.
+        pkg_config: bool,
     },
 }
 
@@ -252,6 +264,76 @@ const CMAKE_PREFIX_DIR: &str = "prefix";
 const CMAKE_DESCRIBED_DIR: &str = "deps";
 /// Below the plan's output directory: the programs as linked for the bundle.
 pub const BUNDLE_LINK_DIR: &str = "bundle-bin";
+
+/// Adds what the modules of a CMake build's install named to what the manifest
+/// wrote beside `pkg-config`. The modules' libraries come first, then the
+/// listed ones they do not hold, which fill in what a `.pc` file misses and
+/// so belong at the end of the link line, where a library that others need goes.
+/// A define, system library or directory that is listed already is not added again.
+pub fn take_installed_exports(unit: &mut Unit, exports: &InstalledExports) {
+    let Some(build) = &mut unit.cmake else { return };
+    let listed = std::mem::take(&mut build.libs);
+    build.libs = exports.libs.clone();
+    build.libs.extend(listed.into_iter().filter(|lib| !exports.libs.contains(lib)));
+    let add = |into: &mut Vec<String>, more: &[String]| {
+        for item in more {
+            if !into.contains(item) {
+                into.push(item.clone());
+            }
+        }
+    };
+    add(&mut build.include_dirs, &exports.include_dirs);
+    build.resolved = true;
+    add(&mut unit.exported.defines, &exports.defines);
+    add(&mut unit.system_libs, &exports.system_libs);
+    unit.exported.link_flags.extend(exports.link_flags.iter().cloned());
+}
+
+/// Where the CMake build of `package` installs to, if `plan` has one.
+pub fn cmake_prefix<'a>(plan: &'a BuildPlan, package: &str) -> Option<&'a Path> {
+    plan.actions.iter().find_map(|action| match &action.step {
+        Step::CMakeBuild { prefix, .. } if action.subject == package => Some(prefix.as_path()),
+        _ => None,
+    })
+}
+
+/// The part of `plan` that installs the CMake builds of `packages`: those
+/// builds and everything they wait for, and nothing else.
+pub fn only_installing(plan: &BuildPlan, packages: &[&str]) -> BuildPlan {
+    let mut wanted = vec![false; plan.actions.len()];
+    let mut open: Vec<usize> = plan
+        .actions
+        .iter()
+        .enumerate()
+        .filter(|(_, action)| {
+            matches!(action.step, Step::CMakeBuild { .. })
+                && packages.contains(&action.subject.as_str())
+        })
+        .map(|(index, _)| index)
+        .collect();
+    while let Some(index) = open.pop() {
+        if std::mem::replace(&mut wanted[index], true) {
+            continue;
+        }
+        let action = &plan.actions[index];
+        open.extend(action.needs.iter().chain(&action.after));
+    }
+    let mut renumbered = vec![0; plan.actions.len()];
+    let kept = (0..wanted.len()).filter(|&index| wanted[index]);
+    for (new, old) in kept.enumerate() {
+        renumbered[old] = new;
+    }
+    let renumber = |indices: &[usize]| -> Vec<usize> {
+        indices.iter().filter(|&&index| wanted[index]).map(|&index| renumbered[index]).collect()
+    };
+    let actions = plan.actions.iter().zip(&wanted).filter(|(_, wanted)| **wanted);
+    let actions = actions.map(|(action, _)| Action {
+        needs: renumber(&action.needs),
+        after: renumber(&action.after),
+        ..action.clone()
+    });
+    BuildPlan { actions: actions.collect(), ..BuildPlan::default() }
+}
 
 /// The output directory, below the plan's, of a dependency whose source
 /// cannot change. `built_from` is everything that makes two builds of that
@@ -420,7 +502,7 @@ pub fn library_nodes(units: &[Unit]) -> Vec<libraries::Node<'_>> {
 /// compiles, or libraries its CMake build installs.
 pub fn has_code(unit: &Unit) -> bool {
     match &unit.cmake {
-        Some(build) => !build.libs.is_empty(),
+        Some(build) => !build.libs.is_empty() || !build.pkg_config.is_empty(),
         None => has_library(unit),
     }
 }

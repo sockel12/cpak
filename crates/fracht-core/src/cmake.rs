@@ -497,6 +497,87 @@ impl TryFrom<String> for CMakeVersion {
     }
 }
 
+/// The version that the first `cmake_minimum_required` call of a top-level
+/// `CMakeLists.txt` asks for: `3.15` for `VERSION 3.15...3.31`. `None` if the
+/// file has no such call, or the call does not name the version as plain numbers.
+pub fn minimum_required(lists: &str) -> Option<CMakeVersion> {
+    let text = blanked(lists);
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    let arguments = loop {
+        let at = from + lower[from..].find("cmake_minimum_required")?;
+        let before = lower[..at].chars().next_back();
+        let rest = lower[at + "cmake_minimum_required".len()..].trim_start();
+        let is_call = before.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        if is_call && let Some(rest) = rest.strip_prefix('(') {
+            let start = text.len() - rest.len();
+            break &text[start..start + rest.find(')')?];
+        }
+        from = at + 1;
+    };
+    let mut words = arguments.split_whitespace();
+    words.find(|word| word.eq_ignore_ascii_case("VERSION"))?;
+    let first = words.next()?;
+    let minimum = first.split("...").next().unwrap_or(first);
+    CMakeVersion::try_from(minimum.to_owned()).ok()
+}
+
+/// `lists` with its comments, quoted arguments and bracket arguments
+/// replaced by spaces, so that what is left is commands and unquoted arguments.
+fn blanked(lists: &str) -> String {
+    let bytes = lists.as_bytes();
+    let mut out = String::with_capacity(lists.len());
+    let mut at = 0;
+    let blank = |out: &mut String, text: &str| {
+        out.extend(text.chars().map(|c| if c == '\n' { '\n' } else { ' ' }));
+    };
+    // The length of `[=*[` at `at`, if there is one.
+    let bracket = |at: usize| -> Option<usize> {
+        let rest = lists.get(at..)?.strip_prefix('[')?;
+        let equals = rest.bytes().take_while(|byte| *byte == b'=').count();
+        rest[equals..].starts_with('[').then_some(equals)
+    };
+    while at < bytes.len() {
+        let rest = &lists[at..];
+        let (skipped, end) = match bytes[at] {
+            b'#' => match bracket(at + 1) {
+                Some(equals) => {
+                    let close = format!("]{}]", "=".repeat(equals));
+                    let body = at + 1 + equals + 2;
+                    (
+                        true,
+                        lists[body..].find(&close).map_or(lists.len(), |i| body + i + close.len()),
+                    )
+                }
+                None => (true, rest.find('\n').map_or(lists.len(), |i| at + i)),
+            },
+            b'[' if bracket(at).is_some() => {
+                let equals = bracket(at).unwrap_or(0);
+                let close = format!("]{}]", "=".repeat(equals));
+                let body = at + equals + 2;
+                (true, lists[body..].find(&close).map_or(lists.len(), |i| body + i + close.len()))
+            }
+            b'"' => {
+                let mut end = at + 1;
+                while end < bytes.len() && bytes[end] != b'"' {
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                (true, (end + 1).min(lists.len()))
+            }
+            _ => (false, at),
+        };
+        if skipped {
+            blank(&mut out, &lists[at..end]);
+            at = end;
+        } else {
+            let next = rest.chars().next().map_or(1, char::len_utf8);
+            out.push_str(&rest[..next]);
+            at += next;
+        }
+    }
+    out
+}
+
 impl fmt::Display for CMakeVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.text)
@@ -509,6 +590,56 @@ mod tests {
     use crate::compiler::gnu::Gnu;
     use crate::target::Triple;
     use crate::toolchain::{CompilerId, Vendor};
+
+    #[test]
+    fn the_minimum_is_the_first_number_of_the_first_call() {
+        let minimum = |text: &str| minimum_required(text).map(|version| version.to_string());
+        for (text, expected) in [
+            (
+                "cmake_minimum_required(VERSION 3.15...3.31)
+project(x)
+",
+                Some("3.15"),
+            ),
+            ("cmake_minimum_required(VERSION 3.5)", Some("3.5")),
+            ("CMAKE_MINIMUM_REQUIRED (version 2.8.12 FATAL_ERROR)", Some("2.8.12")),
+            ("cmake_minimum_required(\n    VERSION 3.10\n    FATAL_ERROR\n)\n", Some("3.10")),
+            ("cmake_minimum_required(FATAL_ERROR VERSION 3.1)", Some("3.1")),
+            (
+                "# cmake_minimum_required(VERSION 2.0)\ncmake_minimum_required(VERSION 3.7)",
+                Some("3.7"),
+            ),
+            (
+                "#[[ cmake_minimum_required(VERSION 2.0) ]] cmake_minimum_required(VERSION 3.8)",
+                Some("3.8"),
+            ),
+            (
+                "#[==[\ncmake_minimum_required(VERSION 2.0)\n]==]\ncmake_minimum_required(VERSION 3.9)",
+                Some("3.9"),
+            ),
+            (
+                "message(\"cmake_minimum_required(VERSION 2.0)\")\ncmake_minimum_required(VERSION 3.4)",
+                Some("3.4"),
+            ),
+            ("cmake_minimum_required(VERSION 3.5) # was 2.0\n", Some("3.5")),
+            (
+                "cmake_minimum_required(VERSION 3.2 FATAL_ERROR)\ncmake_minimum_required(VERSION 4.0)",
+                Some("3.2"),
+            ),
+            (
+                "my_cmake_minimum_required(VERSION 2.0)\ncmake_minimum_required(VERSION 3.6)",
+                Some("3.6"),
+            ),
+            ("cmake_minimum_required(VERSION ${VERSION})", None),
+            ("cmake_minimum_required(VERSION 3.5.1.2)", None),
+            ("cmake_minimum_required(VERSION)", None),
+            ("cmake_minimum_required(VERSION 3.5", None),
+            ("project(x)\n# nothing\n", None),
+            ("cmake_minimum_required(VERSION 3.5)\n", Some("3.5")),
+        ] {
+            assert_eq!(minimum(text).as_deref(), expected, "{text:?}");
+        }
+    }
 
     #[test]
     fn static_libraries_that_libs_does_not_name_are_found() {

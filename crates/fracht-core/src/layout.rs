@@ -67,6 +67,16 @@ pub fn member_out_dir(
     out_dir(top, target, profile).join(member.as_str())
 }
 
+/// The directory Conan installs into for a command with this target:
+/// `build/conan`, or `build/target/<triple>/conan` for `--target`.
+pub fn conan_dir(root: &Path, target: Option<&TargetName>) -> PathBuf {
+    let build = root.join(BUILD_DIR);
+    match target {
+        None => build.join(CONAN_DIR),
+        Some(target) => build.join(TARGET_DIR).join(target.as_str()).join(CONAN_DIR),
+    }
+}
+
 pub fn compile_commands_file(root: &Path) -> PathBuf {
     root.join(BUILD_DIR).join(COMPILE_COMMANDS_FILE)
 }
@@ -742,6 +752,17 @@ mod tests {
         let bin = "[[bin]]\nname = \"pack\"\nsources = [\"tools/*.cpp\"]\n";
         let error = error_of(&["src/app.cpp"], bin);
         assert!(error.contains("match .c, .cc, .cpp, .cxx, .c++, .C and .CPP files"), "{error}");
+    }
+
+    #[test]
+    fn conan_installs_into_a_directory_per_target() {
+        let root = Path::new("/p");
+        let musl: TargetName = "x86_64-linux-musl".parse().unwrap();
+        assert_eq!(conan_dir(root, None), Path::new("/p/build/conan"));
+        assert_eq!(
+            conan_dir(root, Some(&musl)),
+            Path::new("/p/build/target/x86_64-linux-musl/conan")
+        );
     }
 
     #[test]

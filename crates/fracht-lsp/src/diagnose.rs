@@ -228,6 +228,8 @@ mod tests {
         ("[build]\ninclude-dirs = [\"x\"]\n", "include-dirs"),
         ("[build]\nsystem = \"cmake\"\nflags = [\"-O3\"]\n", "flags"),
         ("[target.'cfg(unix)'.exports]\nlibs = [\"z\"]\n", "libs"),
+        ("[exports]\npkg-config = [\"z\"]\n", "pkg-config"),
+        ("[build]\nsystem = \"cmake\"\n[exports]\npkg-config = [\"z.pc\"]\n", "[\"z.pc\"]"),
         ("[build.cmake]\nminimum = \"3.5\"\n", "minimum"),
         ("[profile.dev]\nflags = [\"-g\", \"\"]\n", "\"\""),
         ("[target.'cfg(unix)'.build.test]\ndefines = [\"\"]\n", "\"\""),
@@ -522,6 +524,6 @@ mod tests {
         ] {
             count(&check(kind, text).unwrap());
         }
-        assert_eq!((placed, kinds), (66, 69), "{placed} of {kinds} kinds of error are placed");
+        assert_eq!((placed, kinds), (68, 71), "{placed} of {kinds} kinds of error are placed");
     }
 }

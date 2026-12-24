@@ -297,7 +297,7 @@ note: [conan] of package `low` is not used: only the [conan] of the package that
   have the [conan] of `app` install what `low` needs under [system-dependencies]
 ```
 
-The profiles can differ by system: `[target.'cfg(…)'.conan]` replaces `profile` or `build-profile` where its condition holds, so that a build for another processor, such as with `--target`, installs with its own; see [`[target]`](#target) and [Cross builds with Conan]({{< relref "guide/dependencies.md#cross-builds-with-conan" >}}). The install is recorded with the profiles that held, so a build for another target installs again. Native and cross builds share `build/conan/`, so each switch between targets with different profiles installs again.
+The profiles can differ by system: `[target.'cfg(…)'.conan]` replaces `profile` or `build-profile` where its condition holds, so that a build for another processor, such as with `--target`, installs with its own; see [`[target]`](#target) and [Cross builds with Conan]({{< relref "guide/dependencies.md#cross-builds-with-conan" >}}). The install is recorded with the profiles that held. A build without `--target` installs into `build/conan/`, and a build with `--target <triple>` into `build/target/<triple>/conan/`, so each target keeps its own install and switching between them installs nothing again.
 
 `[conan]` only says where libraries come from. A package still names what it uses under [`[system-dependencies]`](#system-dependencies), and the directory of the files Conan generated is searched [first](#where-the-files-are-searched).
 
@@ -380,7 +380,7 @@ A `conanfile.py` with `layout()`, such as `basic_layout` or `cmake_layout`, work
 
 ### When Conan runs again
 
-After an install that succeeded, fracht writes `build/conan/fracht-install.json` with the Conan program, its version, the command line, and a SHA-256 digest of each file Conan reads: the conanfile, the profile and the build profile (each where Conan looks for it: relative to the package root, then in Conan's profiles directory) and every profile they include, and `conan.lock` next to the conanfile. Conan's `default` profile is read, and watched, when `profile` is not set, as the profile of the machine the program runs on; it is not watched for the build machine when `build-profile` is not written, because then Conan takes `default` for both. Adding, changing or removing `profile` or `build-profile` changes the command line, and so installs again. Each file that is not there is recorded as missing, so that one that appears counts as a change.
+After an install that succeeded, fracht writes `fracht-install.json` into the Conan directory (`build/conan/`, or `build/target/<triple>/conan/` with `--target`) with the Conan program, its version, the command line, and a SHA-256 digest of each file Conan reads: the conanfile, the profile and the build profile (each where Conan looks for it: relative to the package root, then in Conan's profiles directory) and every profile they include, and `conan.lock` next to the conanfile. Conan's `default` profile is read, and watched, when `profile` is not set, as the profile of the machine the program runs on; it is not watched for the build machine when `build-profile` is not written, because then Conan takes `default` for both. Adding, changing or removing `profile` or `build-profile` changes the command line, and so installs again. Each file that is not there is recorded as missing, so that one that appears counts as a change.
 
 A profile's `include(name)` lines, those before its first `[section]`, are followed, and the profiles they include in turn, the way Conan finds them in both versions: an absolute path as it is; a name starting with `./` or `..` relative to the directory of the including file; any other name in Conan's profiles directory, else relative to the including file's directory. fracht records every place Conan may look, so an included profile that appears, or changes, installs again; touching a file without changing it does not. A cycle, or an include that is not there, does not stop fracht: it records the files it found, and Conan reports its own error when it runs. An include that holds a Jinja expression (`{{ profile_dir }}/base`, `{% … %}`) or, in Conan 1, a variable (`$BASE`) is not followed, because fracht does not evaluate profiles; neither is a Jinja `{% include %}`. Editing a profile that only such an include names does not install again; run `fracht clean`.
 
@@ -391,7 +391,7 @@ error: Conan installed into /home/me/app/build/conan, but fracht cannot record t
   fracht sources the scripts Conan generated only once it has recorded them there; make /home/me/.fracht/conan writable, or set FRACHT_HOME to a directory that is
 ```
 
-The next command compares that record with what is there now, without starting Conan. If nothing changed, Conan does not run at all, also when a file's modification time changed but not its contents. (`fracht doctor` does start `conan --version`, as it does for every tool it reports.) If anything did, Conan runs again. A change of Conan itself, of its remotes, or of its cache is not seen; run [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}), which removes `build/conan/` with the rest of the build output.
+The next command compares that record with what is there now, without starting Conan. If nothing changed, Conan does not run at all, also when a file's modification time changed but not its contents. (`fracht doctor` does start `conan --version`, as it does for every tool it reports.) If anything did, Conan runs again. A change of Conan itself, of its remotes, or of its cache is not seen; run [`fracht clean`]({{< relref "commands/fracht-clean.md" >}}), which removes `build/conan/` and the `conan/` of every target with the rest of the build output.
 
 With `--offline`, Conan is never started, because it may download. An install that is current is used; one that is out of date is an error, and so is a build where Conan has installed nothing yet, after `fracht clean` for example:
 
@@ -756,8 +756,8 @@ Any key that cannot have an effect for the kind of package is an error that says
 
 | Package | Keys that are an error |
 |---|---|
-| Fixed layout | `[build] include-dirs`, `private-include-dirs`; `[build.cmake] options`, `minimum`; `[exports] libs`, `include-dirs` |
-| Names its `sources`, or a recipe | `[build] link-flags`; `[build.cmake] options`, `minimum`; `[exports] libs`, `include-dirs` |
+| Fixed layout | `[build] include-dirs`, `private-include-dirs`; `[build.cmake] options`, `minimum`; `[exports] libs`, `pkg-config`, `include-dirs` |
+| Names its `sources`, or a recipe | `[build] link-flags`; `[build.cmake] options`, `minimum`; `[exports] libs`, `pkg-config`, `include-dirs` |
 | Recipe without `sources` | as above, and `[build] defines`, `flags`, `private-include-dirs` |
 | `system = "cmake"` | `[build] sources`, `include-dirs`, `private-include-dirs`, `defines`, `flags`, `link-flags`, `exclude` |
 
@@ -1116,6 +1116,7 @@ What dependents get besides headers and library.
 | `link-flags` | list of strings | `[]` | Linker flags for every program and test program that contains this package. Takes placeholders. |
 | `system-libs` | list of strings | `[]` | System libraries to link, as `-l<name>`. `"pthread"` becomes `-pthread` for compiling and linking. |
 | `libs` | list of strings | `[]` | CMake builds only, an error otherwise. The libraries the build installs into `lib/`, without `lib` and `.a` (or `.so`, `.dylib` for a [shared](#libraries) package), in link order. A name that is empty, starts with `-`, or contains whitespace, `/`, `\` or `..` is an error. |
+| `pkg-config` | list of strings | `[]` | CMake builds only, an error otherwise. Modules of the `.pc` files that the build installs, such as `["spdlog"]`, read from the install prefix after the build. The libraries in link order, the defines, the include directories and the system libraries come from them and from the modules of the prefix they require; `libs`, `defines` and `system-libs` beside them are added. A module that the prefix does not have is an error. See [Recipes]({{< relref "reference/recipes.md#taking-the-exports-from-the-pc-files" >}}). |
 | `include-dirs` | list of strings | `["include"]` | CMake builds only, an error otherwise. Include directories below the install prefix. They must lie below it, as paths in `[build]` must lie inside the package. |
 
 ```toml
@@ -1328,7 +1329,7 @@ One compiler builds the package and all its dependencies, so the target tables o
 | `[target.'cfg(…)'.build]` | `defines`, `flags`, `link-flags`, `exclude`, `sources` |
 | `[target.'cfg(…)'.build.cmake]` | `options` |
 | `[target.'cfg(…)'.build.test]` | `defines`, `flags` |
-| `[target.'cfg(…)'.exports]` | `defines`, `flags`, `link-flags`, `system-libs`, `libs` |
+| `[target.'cfg(…)'.exports]` | `defines`, `flags`, `link-flags`, `system-libs`, `libs`, `pkg-config` |
 | `[target.'cfg(…)'.system-dependencies]` | The entries of [`[system-dependencies]`](#system-dependencies). |
 | `[target.'cfg(…)'.run.env]` | The variables of [`[run.env]`](#runenv). |
 | `[target.'cfg(…)'.bundle.env]` | The variables of [`[bundle.env]`](#bundleenv). |
@@ -1407,7 +1408,7 @@ Makes the package a recipe for code someone else maintains. See [Recipes]({{< re
 
 | Key | Type | Meaning |
 |---|---|---|
-| `url` | string | Where to download the code: a `.tar.gz` file. |
+| `url` | string | Where to download the code: a `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst` or `.zip` file, recognized by its content. |
 | `sha256` | string | SHA-256 of the file, 64 hexadecimal digits. Required. |
 | `strip-prefix` | string | The leading directory in the archive to drop, such as `fmt-10.2.1`. Without it, a single wrapping directory is dropped automatically. |
 
