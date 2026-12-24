@@ -15,7 +15,7 @@ use crate::conan::TargetConan;
 use crate::generate::GenerateTable;
 use crate::name::{LibName, SystemLib};
 use crate::path::RelativePath;
-use crate::pkg_config::{ModuleName, SystemDependency};
+use crate::pkg_config::{ModuleName, ModulePattern, SystemDependency};
 use crate::placeholder::Expandable;
 use crate::run_env::{BundleValue, RunValue, VariableName};
 use crate::target::{Cfg, CfgFacts};
@@ -98,7 +98,7 @@ pub struct TargetExports {
     pub lists: Lists<Expandable>,
     pub system_libs: Vec<SystemLib>,
     pub libs: Vec<LibName>,
-    pub pkg_config: Vec<ModuleName>,
+    pub pkg_config: Vec<ModulePattern>,
 }
 
 #[derive(Default)]

@@ -11,7 +11,7 @@ use super::profile::ProfileKind;
 use crate::cmake::{CMakeVersion, OptionName};
 use crate::name::{LibName, PackageName, SystemLib};
 use crate::path::RelativePath;
-use crate::pkg_config::ModuleName;
+use crate::pkg_config::ModulePattern;
 use crate::placeholder::Expandable;
 use crate::target::Cfg;
 
@@ -161,9 +161,9 @@ pub struct Exports {
     pub system_libs: Vec<SystemLib>,
     /// Names of the libraries a CMake build installs, in link order.
     pub libs: Vec<LibName>,
-    /// Modules of the `.pc` files that a CMake build installs, which name
+    /// Modules of the `.pc` files that a CMake build installs, or patterns for their names, which name
     /// the libraries, defines and system libraries instead of `libs` and the keys beside it.
-    pub pkg_config: Vec<ModuleName>,
+    pub pkg_config: Vec<ModulePattern>,
     /// Include directories below a CMake build's install prefix.
     pub include_dirs: Option<Vec<RelativePath>>,
 }
@@ -259,8 +259,17 @@ mod tests {
         )
         .unwrap();
         let modules: Vec<&str> =
-            manifest.exports.pkg_config.iter().map(ModuleName::as_str).collect();
+            manifest.exports.pkg_config.iter().map(ModulePattern::as_str).collect();
         assert_eq!(modules, ["absl_strings", "absl_hash"]);
+        let patterns = parse_with(
+            "[build]\nsystem = \"cmake\"\n[exports]\npkg-config = [\"absl_*\", \"re2\", \"*\"]\n",
+        )
+        .unwrap();
+        let entries: Vec<&str> =
+            patterns.exports.pkg_config.iter().map(ModulePattern::as_str).collect();
+        assert_eq!(entries, ["absl_*", "re2", "*"]);
+        let error = parse_with("[exports]\npkg-config = [\"a b*\"]\n").unwrap_err().to_string();
+        assert!(error.contains("`*` is the only wildcard"), "{error}");
         let error = parse_with("[exports]\npkg-config = [\"zlib.pc\"]\n").unwrap_err().to_string();
         assert!(error.contains("`zlib.pc` names the file"), "{error}");
         let error = parse_with("[exports]\npkg-config = [\"zlib\"]\n").unwrap_err().to_string();

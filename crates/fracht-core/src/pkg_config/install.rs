@@ -5,10 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use super::ModuleName;
 use super::file::{PcFile, PcFileError};
 use super::flags::{self, Link, LinkItem};
 use super::search::Defaults;
+use super::{ModuleName, ModulePattern};
 
 /// A `.pc` file of the prefix, as read from disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,37 +159,80 @@ pub enum InstalledExportsError {
          name a module that the project installs, or list the libraries under `libs` instead"
     )]
     NoSuchModule { module: String, package: String, available: String },
+    #[error(
+        "`{pattern}` under `pkg-config` in [exports] of package `{package}` matches no module \
+         of its install: {available}\n  \
+         write a pattern that matches a module that the project installs, or list the libraries \
+         under `libs` instead"
+    )]
+    NoMatch { pattern: String, package: String, available: String },
     #[error("{source}\n  the file is an installed file of package `{package}`")]
     File { source: PcFileError, package: String },
 }
 
-/// The exports of `chosen`, which must be modules of the install, with the
+fn available(files: &BTreeMap<String, ModuleFile>) -> String {
+    if files.is_empty() {
+        "the install has no .pc file in lib/pkgconfig, lib64/pkgconfig or share/pkgconfig"
+            .to_owned()
+    } else {
+        format!("it has {}", files.keys().map(String::as_str).collect::<Vec<_>>().join(", "))
+    }
+}
+
+/// The modules that `chosen` names, in the order of the entries. The modules a pattern
+/// matches take its place, sorted by name, and a module that comes up again is not repeated.
+/// Any order is right for linking: [`Graph::order`] puts each module before those it requires.
+pub fn expand(
+    package: &str,
+    files: &BTreeMap<String, ModuleFile>,
+    chosen: &[ModulePattern],
+) -> Result<Vec<ModuleName>, InstalledExportsError> {
+    let mut modules: Vec<ModuleName> = Vec::new();
+    for entry in chosen {
+        let found: Vec<ModuleName> = match entry {
+            ModulePattern::Exact(name) if files.contains_key(name.as_str()) => vec![name.clone()],
+            ModulePattern::Exact(name) => {
+                return Err(InstalledExportsError::NoSuchModule {
+                    module: name.to_string(),
+                    package: package.to_owned(),
+                    available: available(files),
+                });
+            }
+            ModulePattern::Wildcard(_) => files
+                .keys()
+                .filter_map(|name| name.parse::<ModuleName>().ok())
+                .filter(|name| entry.matches(name))
+                .collect(),
+        };
+        if found.is_empty() {
+            return Err(InstalledExportsError::NoMatch {
+                pattern: entry.to_string(),
+                package: package.to_owned(),
+                available: available(files),
+            });
+        }
+        for name in found {
+            if !modules.contains(&name) {
+                modules.push(name);
+            }
+        }
+    }
+    Ok(modules)
+}
+
+/// The exports of `chosen`, which must name modules of the install, with the
 /// modules of the install they require. A module that the install does not
 /// hold belongs to a dependency of the package, which is linked through the
 /// package's own `[dependencies]`, and is skipped.
 pub fn read(
     package: &str,
     install: &Install<'_>,
-    chosen: &[ModuleName],
+    chosen: &[ModulePattern],
 ) -> Result<InstalledExports, InstalledExportsError> {
     let mut graph = Graph::default();
     let mut notes = Vec::new();
     let mut roots = Vec::new();
-    for module in chosen {
-        if !install.files.contains_key(module.as_str()) {
-            let available: Vec<&str> = install.files.keys().map(String::as_str).collect();
-            let available = if available.is_empty() {
-                "the install has no .pc file in lib/pkgconfig, lib64/pkgconfig or share/pkgconfig"
-                    .to_owned()
-            } else {
-                format!("it has {}", available.join(", "))
-            };
-            return Err(InstalledExportsError::NoSuchModule {
-                module: module.to_string(),
-                package: package.to_owned(),
-                available,
-            });
-        }
+    for module in expand(package, install.files, chosen)? {
         roots.push(graph.visit(package, install, module.as_str(), &mut notes)?);
     }
 
@@ -420,11 +463,10 @@ impl Graph {
             return Ok(index);
         }
         let Some(source) = install.files.get(module) else {
-            let available = install.files.keys().cloned().collect::<Vec<_>>().join(", ");
             return Err(InstalledExportsError::NoSuchModule {
                 module: module.to_owned(),
                 package: package.to_owned(),
-                available: format!("it has {available}"),
+                available: available(install.files),
             });
         };
         let file = PcFile::parse(&source.path, &source.text).map_err(|source| {
@@ -514,7 +556,7 @@ mod tests {
             .collect()
     }
 
-    fn chosen(names: &[&str]) -> Vec<ModuleName> {
+    fn chosen(names: &[&str]) -> Vec<ModulePattern> {
         names.iter().map(|name| name.parse().unwrap()).collect()
     }
 
@@ -808,5 +850,71 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].text.contains("`absl_log_internal` would be missing"), "{warnings:?}");
         assert!(!warnings[0].text.contains("absl_log_sink`"), "{warnings:?}");
+    }
+
+    /// Alphabetically `a-base` comes first, but `b-top` needs it, so it must be linked after `b-top`.
+    const A_BASE: &str = "prefix=/b\nName: a-base\nVersion: 1\nLibs: -L/b/lib -la-base\n";
+    const B_TOP: &str =
+        "prefix=/b\nName: b-top\nVersion: 1\nRequires: a-base\nLibs: -L/b/lib -lb-top\n";
+    const C_PLAIN: &str = "prefix=/b\nName: c-plain\nVersion: 1\nLibs: -L/b/lib -lc-plain\n";
+
+    fn family() -> [(&'static str, &'static str); 3] {
+        [("a-base", A_BASE), ("b-top", B_TOP), ("c-plain", C_PLAIN)]
+    }
+
+    fn expanded(entries: &[&str]) -> Result<Vec<String>, InstalledExportsError> {
+        let patterns = chosen(entries);
+        let modules = expand("x", &files(&family()), &patterns)?;
+        Ok(modules.iter().map(ToString::to_string).collect())
+    }
+
+    #[test]
+    fn the_matches_of_a_pattern_take_its_place_sorted_and_a_module_comes_up_once() {
+        assert_eq!(expanded(&["*"]).unwrap(), ["a-base", "b-top", "c-plain"]);
+        assert_eq!(expanded(&["c-plain", "*-*"]).unwrap(), ["c-plain", "a-base", "b-top"]);
+        assert_eq!(expanded(&["b-top", "a-*", "b-*", "b-top"]).unwrap(), ["b-top", "a-base"]);
+        assert_eq!(expanded(&["c*", "a-base"]).unwrap(), ["c-plain", "a-base"]);
+        assert_eq!(expanded(&["*", "*"]).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_pattern_without_a_match_and_an_unknown_name_are_errors_that_list_the_modules() {
+        let error = expanded(&["a-base", "zz*"]).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "`zz*` under `pkg-config` in [exports] of package `x` matches no module of its \
+             install: it has a-base, b-top, c-plain\n  write a pattern that matches a module \
+             that the project installs, or list the libraries under `libs` instead"
+        );
+        let error = expanded(&["nope"]).unwrap_err().to_string();
+        assert!(error.contains("`nope` under `pkg-config`") && error.contains("is no module"));
+        let empty = expand("x", &BTreeMap::new(), &chosen(&["*"])).unwrap_err().to_string();
+        assert!(empty.contains("the install has no .pc file in lib/pkgconfig"), "{empty}");
+    }
+
+    #[test]
+    fn the_order_of_the_matches_cannot_break_the_link_order() {
+        let held = ["a-base", "b-top", "c-plain"];
+        let all = read_with(&family(), &["*"], &held, &[], false).unwrap();
+        assert_eq!(expanded(&["*"]).unwrap(), ["a-base", "b-top", "c-plain"]);
+        assert_eq!(all.libs, ["b-top", "a-base", "c-plain"]);
+        let reversed = read_with(&family(), &["c*", "b*", "a*"], &held, &[], false).unwrap();
+        assert_eq!(reversed.libs, ["c-plain", "b-top", "a-base"]);
+        let family_only = read_with(&family(), &["*-base", "b*"], &held, &[], false).unwrap();
+        assert_eq!(family_only.libs, ["b-top", "a-base"]);
+    }
+
+    #[test]
+    fn a_dependency_that_exports_every_module_leaves_nothing_to_warn_about() {
+        let modules =
+            [("absl_log", ABSEIL_LOG), ("absl_strings", "Name: s\nLibs: -labsl_strings\n")];
+        let held = ["absl_log_internal", "absl_log_sink", "absl_strings"];
+        let exports = read_with(&modules, &["*"], &held, &[], false).unwrap();
+        assert_eq!(exports.libs, ["absl_log_internal", "absl_log_sink", "absl_strings"]);
+        let exported: Vec<&str> = exports.libs.iter().map(String::as_str).collect();
+        assert!(dependency_warnings(&exported, &held).is_empty());
+        let family = read_with(&modules, &["absl_s*"], &held, &[], false).unwrap();
+        let exported: Vec<&str> = family.libs.iter().map(String::as_str).collect();
+        assert_eq!(dependency_warnings(&exported, &held).len(), 1);
     }
 }

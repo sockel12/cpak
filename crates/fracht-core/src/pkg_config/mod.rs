@@ -14,6 +14,7 @@ use crate::version::VersionReq;
 mod file;
 mod flags;
 mod install;
+mod pattern;
 mod resolve;
 mod search;
 mod words;
@@ -24,6 +25,7 @@ pub use self::install::{
     DependencyInstall, ForeignRequirement, Install, InstalledExports, InstalledExportsError,
     ModuleFile, Note, read as read_installed, unexported_requirements,
 };
+pub use self::pattern::{ModulePattern, ModulePatternError};
 pub use self::resolve::{Finder, Found, Machine, Resolved, SystemDependencyError};
 pub use self::search::{Defaults, SEARCH_LIBDIR_VARIABLE, SEARCH_PATH_VARIABLE, search_dirs};
 
@@ -61,26 +63,29 @@ impl FromStr for ModuleName {
     type Err = ModuleNameError;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        let problem = if name.is_empty() {
-            "is empty"
-        } else if name.chars().any(char::is_whitespace) {
-            "contains whitespace"
-        } else if name.starts_with('-') {
-            "starts with `-`"
-        } else if name.contains(['/', '\\']) {
-            "contains a path separator"
-        } else if name.contains([',', '<', '>', '=', '!']) {
-            "contains `,`, `<`, `>`, `=` or `!`, which pkg-config reads as list or comparison"
-        } else if let Some(stem) = name.strip_suffix(".pc") {
-            return Err(ModuleNameError::NamesFile {
-                name: name.to_owned(),
-                stem: stem.to_owned(),
-            });
-        } else {
-            return Ok(Self(name.to_owned()));
-        };
-        Err(ModuleNameError::Malformed { name: name.to_owned(), problem })
+        check_name(name)?;
+        Ok(Self(name.to_owned()))
     }
+}
+
+/// What a module name and a pattern for module names have in common, `*` aside.
+fn check_name(name: &str) -> Result<(), ModuleNameError> {
+    let problem = if name.is_empty() {
+        "is empty"
+    } else if name.chars().any(char::is_whitespace) {
+        "contains whitespace"
+    } else if name.starts_with('-') {
+        "starts with `-`"
+    } else if name.contains(['/', '\\']) {
+        "contains a path separator"
+    } else if name.contains([',', '<', '>', '=', '!']) {
+        "contains `,`, `<`, `>`, `=` or `!`, which pkg-config reads as list or comparison"
+    } else if let Some(stem) = name.strip_suffix(".pc") {
+        return Err(ModuleNameError::NamesFile { name: name.to_owned(), stem: stem.to_owned() });
+    } else {
+        return Ok(());
+    };
+    Err(ModuleNameError::Malformed { name: name.to_owned(), problem })
 }
 
 impl TryFrom<String> for ModuleName {

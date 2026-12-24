@@ -14,7 +14,9 @@ use crate::layout::{self, Program};
 use crate::libraries::{self, Soversion};
 use crate::manifest::{LinkMode, Lists, Profile};
 use crate::name::PackageName;
-use crate::pkg_config::{InstalledExports, ModuleName, SystemDependency, SystemFlags};
+use crate::pkg_config::{
+    InstalledExports, ModuleName, ModulePattern, SystemDependency, SystemFlags,
+};
 use crate::target::Os;
 use crate::toolchain::{StdFlag, Toolchain};
 
@@ -95,7 +97,7 @@ pub struct CMakeBuild {
     pub include_dirs: Vec<String>,
     /// The modules of the `.pc` files of the install that name the rest of what
     /// the package exports, if the manifest says so.
-    pub pkg_config: Vec<ModuleName>,
+    pub pkg_config: Vec<ModulePattern>,
     /// Whether what the modules name is in `libs` and the lists of the unit,
     /// which is so once the build installed. Meaningless without modules.
     pub resolved: bool,
