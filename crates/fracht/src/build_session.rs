@@ -867,6 +867,7 @@ impl BuildSession {
                 files: &install.files,
                 holds_library: holds.as_ref(),
                 exported: &install.exported,
+                shared: install.shared,
             })
             .collect();
         Ok(unexported_requirements(&exports.foreign, &dependencies))

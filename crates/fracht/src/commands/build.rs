@@ -356,7 +356,7 @@ pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
     let unread = builds.unread_exports(true);
     if !unread.is_empty() {
         context.shell.note(format!(
-            "the `pkg-config` modules of {} are not installed yet, so the libraries, defines and include \
+            "the `pkg-config` modules of {} are not installed yet, so the defines and include \
              directories they name are missing from {}; `{} build` installs them and writes the file again",
             unread.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", "),
             context.shown(&path).display(),

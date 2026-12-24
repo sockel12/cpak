@@ -17,7 +17,7 @@ fracht compdb [OPTIONS]
 
 `build`, `run`, `test`, `bundle` and `tidy` write the file too.
 
-The command installs no [CMake recipe]({{< relref "reference/recipes.md" >}}) either, since an editor runs it in the background. A recipe with `pkg-config` under `[exports]` is read where its install is there, from an earlier `fracht build`; where it is not, the file is written without the libraries, defines and include directories its modules would add, and a note names the packages whose modules are not known yet. `fracht build` installs them and writes the file again.
+The command installs no [CMake recipe]({{< relref "reference/recipes.md" >}}) either, since an editor runs it in the background. A recipe with `pkg-config` under `[exports]` is read where its install is there, from an earlier `fracht build`; where it is not, the file is written without the defines and include directories its modules would add, and a note names the packages whose modules are not known yet. `fracht build` installs them and writes the file again.
 
 A package with [`[[generate]]`]({{< relref "reference/manifest.md#generate" >}}) steps has their sources in the file, below `build/<profile>/generated/`. `fracht compdb` runs the steps, of the package and its dependencies, so that those files and the generated headers exist when clangd reads them; it compiles nothing. A tool that is not found is an error, and the file is not written.
 

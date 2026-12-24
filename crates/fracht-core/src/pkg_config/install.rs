@@ -78,10 +78,45 @@ pub struct DependencyInstall<'a> {
     pub holds_library: &'a dyn Fn(&str) -> bool,
     /// The libraries the dependency's recipe exports, which are linked with the package.
     pub exported: &'a [String],
+    /// Whether the dependency is built as a shared library, which carries its private requirements.
+    pub shared: bool,
+}
+
+impl DependencyInstall<'_> {
+    /// The libraries of `module` and of the modules it requires that the install
+    /// holds and the dependency does not export, in the order they are met.
+    fn missing_libraries(&self, module: &str) -> Vec<String> {
+        let mut missing = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut open = vec![module.to_owned()];
+        while let Some(next) = open.pop() {
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            let Some(source) = self.files.get(&next) else { continue };
+            let Ok(file) = PcFile::parse(&source.path, &source.text) else { continue };
+            let private: &[String] = if self.shared { &[] } else { &file.libs_private };
+            for link in flags::link(&file.libs).into_iter().chain(flags::link(private)) {
+                let Link::Library(name) = link else { continue };
+                let Some(name) = library_name(&name) else { continue };
+                if (self.holds_library)(&name)
+                    && !self.exported.contains(&name)
+                    && !missing.contains(&name)
+                {
+                    missing.push(name);
+                }
+            }
+            let hidden = if self.shared { &[][..] } else { &file.requires_private[..] };
+            let required = file.requires.iter().chain(hidden);
+            open.extend(required.map(|required| required.module.clone()).rev());
+        }
+        missing
+    }
 }
 
 /// A warning for each of `foreign` that requires a module which a
-/// dependency installs but whose libraries the dependency does not export:
+/// dependency installs, and whose libraries or those of the modules it
+/// requires the dependency does not export:
 /// they would be missing from the link line. A requirement that no
 /// dependency installs is left to the system and is not warned about.
 pub fn unexported_requirements(
@@ -93,17 +128,8 @@ pub fn unexported_requirements(
         let found = dependencies.iter().find_map(|dependency| {
             dependency.files.get(&requirement.required).map(|file| (dependency, file))
         });
-        let Some((dependency, source)) = found else { continue };
-        let Ok(file) = PcFile::parse(&source.path, &source.text) else { continue };
-        let missing: Vec<String> = flags::link(&file.libs)
-            .into_iter()
-            .filter_map(|link| match link {
-                Link::Library(name) => library_name(&name),
-                _ => None,
-            })
-            .filter(|name| (dependency.holds_library)(name))
-            .filter(|name| !dependency.exported.contains(name))
-            .collect();
+        let Some((dependency, _)) = found else { continue };
+        let missing = dependency.missing_libraries(&requirement.required);
         if missing.is_empty() {
             continue;
         }
@@ -737,6 +763,7 @@ mod tests {
             files: &files,
             holds_library: &holds,
             exported: &exported,
+            shared: false,
         };
         unexported_requirements(&foreign, &[install]).into_iter().map(|note| note.text).collect()
     }
@@ -758,5 +785,28 @@ mod tests {
         let held = ["absl_log_internal", "absl_log_sink"];
         assert!(dependency_warnings(&held, &held).is_empty());
         assert!(dependency_warnings(&[], &[]).is_empty(), "a module without libraries of its own");
+    }
+
+    #[test]
+    fn the_libraries_of_the_modules_a_required_module_requires_count_too() {
+        let wrapper = "prefix=/b\nName: absl_absl_log\nVersion: 1\nRequires: absl_log\nLibs:\n";
+        let files = files(&[("absl_absl_log", wrapper), ("absl_log", ABSEIL_LOG)]);
+        let held: BTreeSet<String> =
+            ["absl_log_internal", "absl_log_sink"].iter().map(|lib| (*lib).to_owned()).collect();
+        let holds = |name: &str| held.contains(name);
+        let foreign =
+            [ForeignRequirement { module: "re2".to_owned(), required: "absl_absl_log".to_owned() }];
+        let exported = ["absl_log_sink".to_owned()];
+        let install = |shared| DependencyInstall {
+            package: "abseil",
+            files: &files,
+            holds_library: &holds,
+            exported: &exported,
+            shared,
+        };
+        let warnings = unexported_requirements(&foreign, &[install(false)]);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].text.contains("`absl_log_internal` would be missing"), "{warnings:?}");
+        assert!(!warnings[0].text.contains("absl_log_sink`"), "{warnings:?}");
     }
 }
