@@ -23,6 +23,9 @@ pub const OFFLINE_ENV: &str = "FRACHT_OFFLINE";
 /// Settings a project shares with everyone who works on it, relative to its root.
 pub const PROJECT_SETTINGS: &str = ".fracht/config.toml";
 
+/// Told a text, such as which download starts.
+pub type Notice = Box<dyn Fn(&str)>;
+
 pub struct Session {
     pub home: Home,
     pub settings: Settings,
@@ -34,6 +37,8 @@ pub struct Session {
     credentials: Credentials,
     pub http: Http,
     vendor_checks: vendor::Checks,
+    /// Told what is being downloaded, before it is.
+    on_download: Option<Notice>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -131,7 +136,14 @@ impl Session {
             credentials,
             http,
             vendor_checks,
+            on_download: None,
         })
+    }
+
+    /// Has `notice` called with `<name> <version>` before the code of a recipe
+    /// is downloaded, so that a slow download is not silent.
+    pub fn announce_downloads(&mut self, notice: Notice) {
+        self.on_download = Some(notice);
     }
 
     /// Keys of the project's settings that only the user's settings may set.
@@ -229,6 +241,7 @@ impl Session {
         &self,
         source: &Source,
         remote: Option<&RegistryName>,
+        package: &str,
     ) -> Result<PathBuf, UrlSourceError> {
         let Source { url, sha256, strip_prefix } = source;
         if let Some(registry) = remote.filter(|_| http::local_path(url).is_some()) {
@@ -240,6 +253,10 @@ impl Session {
         let destination = self.home.sources()?.join("upstream").join(name);
         if destination.is_dir() {
             return Ok(destination);
+        }
+        if let Some(notice) = self.on_download.as_ref().filter(|_| http::local_path(url).is_none())
+        {
+            notice(package);
         }
         let entries = self.download(url, sha256, archive::unpack_upstream)?;
         let entries = match strip_prefix {

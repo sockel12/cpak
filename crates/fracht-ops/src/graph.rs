@@ -1079,8 +1079,9 @@ impl<'a> Loader<'a> {
             kept
         } else {
             let name = package.manifest.package.name.clone();
+            let label = format!("{name} {}", package.manifest.package.version);
             self.session
-                .upstream_source(source, remote)
+                .upstream_source(source, remote, &label)
                 .map_err(|source| GraphError::Upstream { name, source })?
         };
         Ok(package.with_source(&dir)?)

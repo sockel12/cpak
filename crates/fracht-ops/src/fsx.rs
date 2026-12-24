@@ -46,6 +46,7 @@ impl Small {
     pub const LOCKFILE: Small = Small { what: "a lockfile", limit: 16 << 20 };
     pub const SETTINGS: Small = Small { what: "a settings file", limit: 1 << 20 };
     pub const PKG_CONFIG: Small = Small { what: "a .pc file", limit: 256 << 10 };
+    pub const CMAKE_LISTS: Small = Small { what: "a CMakeLists.txt", limit: 4 << 20 };
     pub const PROFILE: Small = Small { what: "a Conan profile", limit: 1 << 20 };
     pub const RECORD: Small = Small { what: "a record of fracht", limit: 1 << 20 };
     /// What a tool of a `[[generate]]` step wrote of the files it read: a rule of make.
