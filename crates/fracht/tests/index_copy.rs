@@ -97,6 +97,27 @@ fn a_lockfile_that_still_answers_asks_the_registry_nothing() {
 }
 
 #[test]
+fn a_failure_that_no_index_copy_causes_asks_the_registry_nothing() {
+    let p = app("kit = \"1\"\nzed = \"1\"\n").build();
+    let reg = registry().package("zed", "1.0.0").package("kit", "1.0.0").publish(&p);
+    let host = FileHost::start(reg.dir(), HostRules::default());
+    p.write_home("config.toml", &format!("[registries.default]\nindex = \"{}/\"\n", host.url()));
+    p.fracht("fetch").assert().success();
+
+    p.write(
+        "../my-kit/Fracht.toml",
+        "[package]\nname = \"kit\"\nversion = \"2.0.0\"\ncxx-std = \"11\"\n",
+    );
+    p.write("../my-kit/include/kit/kit.hpp", "#pragma once\n");
+    p.write("../my-kit/src/kit.cpp", "int fixed;\n");
+    let patched = format!("{}\n[patch]\nkit = {{ path = \"../my-kit\" }}\n", p.read("Fracht.toml"));
+    p.write("Fracht.toml", &patched);
+    let before = host.requests().len();
+    p.fracht("tree").assert().failure().stderr_has("error: the patch for `kit` is 2.0.0, but");
+    assert_eq!(host.requests().len(), before, "{:?}", host.requests());
+}
+
+#[test]
 fn offline_a_raised_requirement_names_the_kept_copy() {
     let p = app("kit = \"1\"\n").build();
     registry().package("kit", "1.0.0").publish(&p);

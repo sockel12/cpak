@@ -121,17 +121,15 @@ pub struct Resolution {
 }
 
 /// Whether a resolution chose, for every package of it that `held` names,
-/// the version `locked` records. A failed resolution, `None`, kept nothing.
-/// A package that `locked` does not record was not kept either.
+/// the version `locked` records. A package that `locked` does not record
+/// was not kept.
 pub fn keeps_locked(
-    resolution: Option<&Resolution>,
+    resolution: &Resolution,
     locked: &BTreeMap<PackageName, Version>,
     held: impl Fn(&PackageName) -> bool,
 ) -> bool {
-    resolution.is_some_and(|resolution| {
-        let mut chosen = resolution.packages.iter().filter(|(name, _)| held(name));
-        chosen.all(|(name, version)| locked.get(name) == Some(version))
-    })
+    let mut chosen = resolution.packages.iter().filter(|(name, _)| held(name));
+    chosen.all(|(name, version)| locked.get(name) == Some(version))
 }
 
 /// What the search may cost, in the units of [`Published::work`]. Measured

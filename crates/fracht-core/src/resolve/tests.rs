@@ -1212,20 +1212,11 @@ fn the_lockfile_is_kept_while_every_held_package_keeps_its_version() {
         |packages| Resolution { packages: chosen(packages), candidates: BTreeMap::new() };
     let all = |_: &PackageName| true;
 
-    assert!(keeps_locked(Some(&resolution(&[("fmt", "10.2.1"), ("zlib", "1.3.1")])), &locked, all));
-    assert!(keeps_locked(Some(&resolution(&[("fmt", "10.2.1")])), &locked, all));
-    assert!(!keeps_locked(None, &locked, all));
-    assert!(!keeps_locked(Some(&resolution(&[("fmt", "11.0.0")])), &locked, all));
-    assert!(!keeps_locked(
-        Some(&resolution(&[("fmt", "10.2.1"), ("spdlog", "1.0.0")])),
-        &locked,
-        all
-    ));
+    assert!(keeps_locked(&resolution(&[("fmt", "10.2.1"), ("zlib", "1.3.1")]), &locked, all));
+    assert!(keeps_locked(&resolution(&[("fmt", "10.2.1")]), &locked, all));
+    assert!(!keeps_locked(&resolution(&[("fmt", "11.0.0")]), &locked, all));
+    assert!(!keeps_locked(&resolution(&[("fmt", "10.2.1"), ("spdlog", "1.0.0")]), &locked, all));
 
     let not_fmt = |name: &PackageName| name.as_str() != "fmt";
-    assert!(keeps_locked(
-        Some(&resolution(&[("fmt", "11.0.0"), ("zlib", "1.3.1")])),
-        &locked,
-        not_fmt
-    ));
+    assert!(keeps_locked(&resolution(&[("fmt", "11.0.0"), ("zlib", "1.3.1")]), &locked, not_fmt));
 }

@@ -530,12 +530,14 @@ fn load_all(
             continue;
         }
         let held = |name: &PackageName| loader.held(name);
-        if loader.trust_kept
-            && loader.listed(IndexCopy::Kept)
-            && !resolve::keeps_locked(resolution.as_ref().ok(), &locked, held)
-        {
-            // A kept copy suffices only while the lockfile answers the
-            // manifests; else it may lack the versions they now ask for.
+        // A kept copy suffices only while the lockfile answers the manifests;
+        // else it may lack the versions they now ask for. No other failure
+        // comes from a copy, so no other one asks the registry.
+        let unanswered = match &resolution {
+            Ok(resolution) => !resolve::keeps_locked(resolution, &locked, held),
+            Err(error) => matches!(error, ResolveError::NoSolution { .. }),
+        };
+        if loader.trust_kept && loader.listed(IndexCopy::Kept) && unanswered {
             loader.trust_kept = false;
             continue;
         }
