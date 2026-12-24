@@ -148,6 +148,15 @@ pub fn read(
                     }
                 }
                 Link::Library(name) => items.push((Item::Library(name), node.name.clone())),
+                Link::FrameworkDir(dir) => notes.push(Note {
+                    verbose: false,
+                    text: format!(
+                        "module `{}` names `-F{}`; a directory of frameworks is not passed on, \
+                         so its `-framework` flags find only the frameworks of the system",
+                        node.name,
+                        dir.display()
+                    ),
+                }),
                 Link::Other(item) => items.push((Item::Other(item), node.name.clone())),
             }
         }
@@ -593,6 +602,19 @@ mod tests {
             ]
         );
         assert!(exports.notes.iter().all(|note| note.verbose));
+    }
+
+    #[test]
+    fn a_directory_of_frameworks_is_not_passed_on_and_said_so() {
+        let pc = "prefix=/b\nName: m\nVersion: 1\nLibs: -F/b/lib -framework Mine\n";
+        let exports = read_with(&[("m", pc)], &["m"], &[], &[], false).unwrap();
+        assert_eq!(exports.link_flags, ["-framework", "Mine"]);
+        assert_eq!(
+            text(&exports),
+            ["module `m` names `-F/b/lib`; a directory of frameworks is not passed on, \
+              so its `-framework` flags find only the frameworks of the system"]
+        );
+        assert!(exports.notes.iter().all(|note| !note.verbose));
     }
 
     #[test]

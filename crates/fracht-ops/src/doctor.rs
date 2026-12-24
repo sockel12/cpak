@@ -15,6 +15,7 @@ use fracht_core::environment::ToolEnvironment;
 use fracht_core::generate::{StepTool, ToolKind};
 use fracht_core::target::{CfgFacts, CompilerKind, TargetName};
 use fracht_core::tools::{self as tool, Tool};
+use fracht_core::workspace::RootTables;
 
 use crate::detect::{self, DetectError, Env, Support};
 use crate::generate::{Asker, ToolSearch};
@@ -104,7 +105,7 @@ fn found(path: PathBuf) -> Lookup {
 /// The top of a workspace with the `[conan]` that its builds use.
 struct Top {
     dir: PathBuf,
-    conan: Option<ConanTable>,
+    tables: RootTables,
 }
 
 fn workspace(
@@ -125,8 +126,7 @@ fn workspace(
                 })
                 .collect();
             let facts = doctor::Workspace { manifest: workspace.manifest_path(), members };
-            let top =
-                Top { dir: workspace.root.clone(), conan: workspace.root_tables.conan.clone() };
+            let top = Top { dir: workspace.root.clone(), tables: workspace.root_tables.clone() };
             (Some(Ok(facts)), package_dir, Some(top))
         }
         Err(error) => match package::locate(start) {
@@ -146,19 +146,21 @@ fn package(
     let loaded = Package::load(&root).map_err(|error| error.to_string());
     Some(loaded.map(|package| {
         // Without a compiler, the target is unknown, and only what applies everywhere is examined.
-        let (target, manifest) = match compiler {
+        let (target, package, top_conan) = match compiler {
             Some(compiler) => {
                 let target = compiler.toolchain.target.target();
                 let features = package.manifest.features.defaults();
                 let kind = CompilerKind::from(compiler.toolchain.id.vendor);
                 let facts = CfgFacts { target: &target, compiler: kind, features: &features };
-                (target, package.manifest.for_target(&facts))
+                let top_conan = top.and_then(|top| top.tables.conan_on(&facts));
+                (target, package.for_target(&facts), top_conan)
             }
-            None => (pkg_config::host(), package.manifest),
+            None => (pkg_config::host(), package, top.and_then(|top| top.tables.conan.clone())),
         };
+        let manifest = &package.manifest;
         // In a workspace, a build uses the [conan] of the top and installs it there.
         let (conan_dir, conan_table) = match top {
-            Some(top) => (&top.dir, top.conan.as_ref()),
+            Some(top) => (&top.dir, top_conan.as_ref()),
             None => (&package.root, manifest.conan.as_ref()),
         };
         let conan = conan_table.map(|table| {
@@ -216,7 +218,7 @@ fn package(
             version: manifest.package.version.to_string(),
             cxx_std: manifest.package.cxx_std,
             c_std: manifest.package.c_std,
-            requirements: manifest.tools.into_iter().filter_map(requirement).collect(),
+            requirements: manifest.tools.clone().into_iter().filter_map(requirement).collect(),
             system_dependencies,
             conan,
             generate,

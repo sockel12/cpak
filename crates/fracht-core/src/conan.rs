@@ -40,6 +40,41 @@ pub struct ConanTable {
     pub build_profile: Option<ProfileName>,
 }
 
+impl ConanTable {
+    /// The table as it reads on a target where `over` applies: a profile
+    /// that `over` names replaces the unconditional one.
+    pub fn with(&self, over: &TargetConan) -> Self {
+        Self {
+            conanfile: self.conanfile.clone(),
+            profile: over.profile.clone().or_else(|| self.profile.clone()),
+            build_profile: over.build_profile.clone().or_else(|| self.build_profile.clone()),
+        }
+    }
+}
+
+/// The keys of `[target.'cfg(…)'.conan]`: only the profiles can differ by system.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetConan {
+    pub profile: Option<ProfileName>,
+    pub build_profile: Option<ProfileName>,
+}
+
+impl TargetConan {
+    pub fn is_empty(&self) -> bool {
+        self.profile.is_none() && self.build_profile.is_none()
+    }
+
+    /// Adds what `later` names, which replaces what this names.
+    pub fn extend(&mut self, later: &Self) {
+        if later.profile.is_some() {
+            self.profile.clone_from(&later.profile);
+        }
+        if later.build_profile.is_some() {
+            self.build_profile.clone_from(&later.build_profile);
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct RawTable {

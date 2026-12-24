@@ -12,6 +12,7 @@ pub mod git;
 pub mod graph;
 pub mod home;
 pub mod http;
+pub mod interrupt;
 pub mod package;
 pub mod pkg_config;
 pub mod publish;

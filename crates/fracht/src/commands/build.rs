@@ -2,11 +2,13 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus};
 
+use fracht_core::interrupt as interruption;
 use fracht_core::plan::{BuildPlan, Executable};
 use fracht_core::programs::{self, Built, Tests};
 use fracht_core::target::TargetName;
 use fracht_core::{brand, layout};
 use fracht_ops::execute::{self, Cleaned};
+use fracht_ops::interrupt;
 use fracht_ops::workspace::{self, Found};
 
 use crate::build_session::{self, BuildOptions, BuildSession, Builds};
@@ -165,9 +167,27 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         let environment = &environments[*at];
         return hand_over(context, build.target(), environment, &only.path, &test_args(build));
     }
+    let warn = context.shell.warner();
+    let interrupts = match interrupt::catch(move || warn(interruption::WAITING)) {
+        Ok(interrupts) => Some(interrupts),
+        Err(error) => {
+            context.shell.warn(error);
+            None
+        }
+    };
+    let interrupted = || interrupts.as_ref().is_some_and(interrupt::Interrupts::occurred);
     let mut failed = Vec::new();
+    let mut results: Vec<(String, interruption::Outcome)> = selected
+        .iter()
+        .map(|(_, test)| {
+            (context.shown(&test.path).display().to_string(), interruption::Outcome::NotRun)
+        })
+        .collect();
     let mut current = None;
-    for (at, test) in &selected {
+    for (position, (at, test)) in selected.iter().enumerate() {
+        if interrupted() {
+            break;
+        }
         let build = &builds.sessions[*at];
         if builds.sessions.len() > 1 && current != Some(*at) {
             context
@@ -177,6 +197,8 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
         }
         let environment = &environments[*at];
         let status = execute(context, build.target(), environment, &test.path, &test_args(build))?;
+        let stopped = interrupts.as_ref().is_some_and(|seen| seen.occurred_when_ended(status));
+        results[position].1 = interruption::outcome(stopped, status.success(), &status.to_string());
         if !status.success() {
             let member = if builds.sessions.len() > 1 {
                 format!("member `{}`: ", build.root().manifest.package.name)
@@ -185,6 +207,10 @@ pub fn test(context: &Context, args: &TestArgs) -> crate::Result<ExitCode> {
             };
             failed.push(format!("{member}{} ({status})", context.shown(&test.path).display()));
         }
+    }
+    if interrupted() {
+        context.shell.error(interruption::summary(&results));
+        return Ok(ExitCode::from(interruption::EXIT_CODE));
     }
     if failed.is_empty() {
         return Ok(ExitCode::SUCCESS);

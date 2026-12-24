@@ -9,11 +9,15 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visi
 use super::keyed::{Key, Unknown, conditional_table, keyed_table};
 use super::tables::{DEFINES, FLAGS, LINK_FLAGS};
 use super::{Lists, Manifest, Table};
+use crate::bundle::{BundleTable, CopyEntry};
 use crate::cmake::OptionName;
+use crate::conan::TargetConan;
+use crate::generate::GenerateTable;
 use crate::name::{LibName, SystemLib};
 use crate::path::RelativePath;
 use crate::pkg_config::{ModuleName, SystemDependency};
 use crate::placeholder::Expandable;
+use crate::run_env::{BundleValue, RunValue, VariableName};
 use crate::target::{Cfg, CfgFacts};
 
 /// The `[target.'cfg(…)']` tables, in the order in which their conditions
@@ -34,6 +38,38 @@ pub struct TargetTable {
     pub exports: TargetExports,
     /// Added to `[system-dependencies]`, replacing an entry of the same name.
     pub system_dependencies: BTreeMap<ModuleName, SystemDependency>,
+    /// Added to `[run.env]`, replacing a variable of the same name.
+    pub run: TargetRun,
+    pub bundle: TargetBundle,
+    /// Steps that exist only where the condition holds, after the unconditional ones.
+    pub generate: Vec<GenerateTable>,
+    /// The profiles that replace those of `[conan]`.
+    pub conan: TargetConan,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetRun {
+    pub env: BTreeMap<VariableName, RunValue>,
+}
+
+/// `[[bundle.copy]]` entries are added to the unconditional ones, and
+/// variables of `[bundle.env]` replace those of the same name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetBundle {
+    pub copy: Vec<CopyEntry>,
+    pub env: BTreeMap<VariableName, BundleValue>,
+}
+
+impl TargetTable {
+    /// Whether the table sets nothing but `conan`.
+    pub fn only_conan(&self) -> bool {
+        self.build == TargetBuild::default()
+            && self.exports == TargetExports::default()
+            && self.system_dependencies.is_empty()
+            && self.run == TargetRun::default()
+            && self.bundle == TargetBundle::default()
+            && self.generate.is_empty()
+    }
 }
 
 /// The keys of `[build]` that can be conditional; all of them add to it.
@@ -70,6 +106,10 @@ struct TargetSettings {
     build: TargetBuild,
     exports: TargetExports,
     system_dependencies: BTreeMap<ModuleName, SystemDependency>,
+    run: TargetRun,
+    bundle: TargetBundle,
+    generate: Vec<GenerateTable>,
+    conan: TargetConan,
 }
 
 conditional_table!(
@@ -78,7 +118,30 @@ conditional_table!(
         "package", "dependencies", "dev-dependencies", "build-dependencies", "profile", "tools",
         "source", "target", "features"
     ],
-    { "build" => build, "exports" => exports, "system-dependencies" => system_dependencies }
+    {
+        "build" => build,
+        "exports" => exports,
+        "system-dependencies" => system_dependencies,
+        "run" => run,
+        "bundle" => bundle,
+        "generate" => generate,
+        "conan" => conan,
+    }
+);
+conditional_table!(
+    TargetRun, ".run",
+    unconditional: [],
+    { "env" => env }
+);
+conditional_table!(
+    TargetBundle, ".bundle",
+    unconditional: [],
+    { "copy" => copy, "env" => env }
+);
+conditional_table!(
+    TargetConan, ".conan",
+    unconditional: ["conanfile"],
+    { "profile" => profile, "build-profile" => build_profile }
 );
 conditional_table!(
     TargetBuild, ".build",
@@ -141,9 +204,25 @@ impl<'de> Deserialize<'de> for Targets {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Targets, A::Error> {
                 let mut tables = Vec::new();
                 while let Some(cfg) = map.next_key_seed(Condition)? {
-                    let TargetSettings { build, exports, system_dependencies } =
-                        map.next_value()?;
-                    tables.push(TargetTable { cfg, build, exports, system_dependencies });
+                    let TargetSettings {
+                        build,
+                        exports,
+                        system_dependencies,
+                        run,
+                        bundle,
+                        generate,
+                        conan,
+                    } = map.next_value()?;
+                    tables.push(TargetTable {
+                        cfg,
+                        build,
+                        exports,
+                        system_dependencies,
+                        run,
+                        bundle,
+                        generate,
+                        conan,
+                    });
                 }
                 Ok(Targets(tables))
             }
@@ -183,8 +262,55 @@ impl Manifest {
             exports.libs.extend(more_exports.libs.iter().cloned());
             exports.pkg_config.extend(more_exports.pkg_config.iter().cloned());
             manifest.system_dependencies.extend(table.system_dependencies.clone());
+            manifest.run.env.extend(table.run.env.clone());
+            manifest.bundle.copy.extend(table.bundle.copy.iter().cloned());
+            manifest.bundle.env.extend(table.bundle.env.clone());
+            manifest.generate.extend(table.generate.iter().cloned());
+            if let Some(conan) = &mut manifest.conan {
+                *conan = conan.with(&table.conan);
+            }
         }
         manifest
+    }
+
+    /// `[run.env]` where `facts` hold: the variables of the target tables
+    /// that apply replace those of the same name, the later table winning.
+    pub fn run_env_on(&self, facts: &CfgFacts<'_>) -> BTreeMap<VariableName, RunValue> {
+        let mut env = self.run.env.clone();
+        for table in self.target.iter().filter(|table| table.cfg.matches(facts)) {
+            env.extend(table.run.env.clone());
+        }
+        env
+    }
+
+    /// `[bundle]` where `facts` hold, combined as [`Manifest::for_target`] does.
+    pub fn bundle_on(&self, facts: &CfgFacts<'_>) -> BundleTable {
+        let mut bundle = self.bundle.clone();
+        for table in self.target.iter().filter(|table| table.cfg.matches(facts)) {
+            bundle.copy.extend(table.bundle.copy.iter().cloned());
+            bundle.env.extend(table.bundle.env.clone());
+        }
+        bundle
+    }
+
+    /// The profiles of `[target.'cfg(…)'.conan]` that apply where `facts` hold, the later table winning.
+    pub fn conan_profiles_on(&self, facts: &CfgFacts<'_>) -> TargetConan {
+        let mut profiles = TargetConan::default();
+        for table in self.target.iter().filter(|table| table.cfg.matches(facts)) {
+            profiles.extend(&table.conan);
+        }
+        profiles
+    }
+
+    /// Every step of `[[generate]]` and of the target tables, the unconditional ones first, each
+    /// with the condition of its table.
+    pub fn all_generate(&self) -> impl Iterator<Item = (Option<&Cfg>, &GenerateTable)> {
+        let own = self.generate.iter().map(|step| (None, step));
+        let conditional = self
+            .target
+            .iter()
+            .flat_map(|table| table.generate.iter().map(move |step| (Some(&table.cfg), step)));
+        own.chain(conditional)
     }
 }
 
@@ -373,7 +499,7 @@ defines = [\"WIN\"]
             (
                 "[target.'cfg(unix)'.dependencies]\nfmt = \"10\"\n",
                 5,
-                "`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports` and `system-dependencies`\n  \
+                "`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate` and `conan`\n  \
                  dependencies are the same on every system; declare them under [dependencies]",
             ),
             ("[target.'cfg(unix)'.dev-dependencies]\n", 5, "declare them under [dev-dependencies]"),
@@ -385,7 +511,7 @@ defines = [\"WIN\"]
             (
                 "[target.'cfg(unix)'.profile.release]\nopt-level = 3\n",
                 5,
-                "`profile` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports` and `system-dependencies`",
+                "`profile` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate` and `conan`",
             ),
             (
                 "[target.'cfg(unix)'.build]\nsystem = \"cmake\"\n",
@@ -422,7 +548,7 @@ defines = [\"WIN\"]
             (
                 "[target.'cfg(unix)'.export]\n",
                 5,
-                "unknown key `export` under [target.'cfg(…)']; it takes `build`, `exports` and `system-dependencies`",
+                "unknown key `export` under [target.'cfg(…)']; it takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate` and `conan`",
             ),
             (
                 "[target.'cfg(os = \"mac\")'.build]\n",
@@ -485,6 +611,271 @@ defines = [\"WIN\"]
             let expected =
                 format!("[build.test] needs the fixed layout, but this package {reason}");
             assert!(error.starts_with(&expected), "{error}");
+        }
+    }
+
+    fn env_of(manifest: &Manifest) -> Vec<String> {
+        manifest.run.env.iter().map(|(name, value)| format!("{name}={}", value.as_str())).collect()
+    }
+
+    #[test]
+    fn conditional_run_env_adds_and_replaces_with_the_later_table_winning() {
+        let manifest = parse_with(
+            "[features]\ngui = []\n\
+             [run.env]\nA = \"base\"\nB = \"base\"\n\
+             [target.'cfg(unix)'.run.env]\nB = \"unix\"\nC = \"${package-dir}/unix\"\n\
+             [target.'cfg(os = \"macos\")'.run.env]\nC = \"mac\"\n\
+             [target.'cfg(feature = \"gui\")'.run.env]\nD = \"gui\"\n",
+        )
+        .unwrap();
+        assert_eq!(env_of(&manifest), ["A=base", "B=base"], "the unconditional table is unchanged");
+        assert_eq!(
+            env_of(&on(&manifest, LINUX_GCC)),
+            ["A=base", "B=unix", "C=${package-dir}/unix"]
+        );
+        assert_eq!(env_of(&on(&manifest, MAC_CLANG)), ["A=base", "B=unix", "C=mac"]);
+        assert_eq!(env_of(&on(&manifest, MINGW_GCC)), ["A=base", "B=base"]);
+        assert_eq!(
+            env_of(&with(&manifest, MINGW_GCC, &["gui"])),
+            ["A=base", "B=base", "D=gui"],
+            "a feature condition follows the features that are on"
+        );
+        let target = Target::from_triple(MAC_CLANG.0);
+        let features: FeatureSet = ["gui"].iter().map(|name| name.parse().unwrap()).collect();
+        let facts = CfgFacts { target: &target, compiler: MAC_CLANG.1, features: &features };
+        let alone: Vec<String> = manifest
+            .run_env_on(&facts)
+            .iter()
+            .map(|(name, value)| format!("{name}={}", value.as_str()))
+            .collect();
+        assert_eq!(alone, env_of(&manifest.for_target(&facts)));
+
+        for (toml, message) in [
+            (
+                "[target.'cfg(unix)'.run.env]\nA = \"${HOME}\"\n",
+                "the only placeholder under [run.env] is `${package-dir}`",
+            ),
+            (
+                "[target.'cfg(unix)'.run.env]\n1A = \"x\"\n",
+                "is not the name of an environment variable",
+            ),
+            (
+                "[target.'cfg(unix)'.run]\nenvs = {}\n",
+                "unknown key `envs` under [target.'cfg(…)'.run]; it takes `env`",
+            ),
+        ] {
+            let error = parse_with(toml).unwrap_err().to_string();
+            assert!(error.contains(message), "{toml}: {error}");
+        }
+    }
+
+    #[test]
+    fn conditional_bundle_adds_copies_and_replaces_variables() {
+        let manifest = parse_with(
+            "[[bundle.copy]]\nfrom = \"assets\"\nto = \"share/assets\"\n\
+             [bundle.env]\nDATA = \"${bundle-dir}/share\"\nKEEP = \"k\"\n\
+             [[target.'cfg(os = \"linux\")'.bundle.copy]]\nfrom = \"assets/linux\"\nto = \"share/linux\"\n\
+             [target.'cfg(os = \"linux\")'.bundle.env]\nDATA = \"${bundle-dir}/share/linux\"\n\
+             [[target.'cfg(unix)'.bundle.copy]]\nfrom = \"assets/unix\"\nto = \"share/unix\"\n",
+        )
+        .unwrap();
+        let copies = |manifest: &Manifest| -> Vec<String> {
+            manifest.bundle.copy.iter().map(|entry| entry.from.to_string()).collect()
+        };
+        assert_eq!(copies(&manifest), ["assets"]);
+        let linux = on(&manifest, LINUX_GCC);
+        assert_eq!(copies(&linux), ["assets", "assets/linux", "assets/unix"]);
+        let data = |manifest: &Manifest| -> Vec<String> {
+            manifest.bundle.env.values().map(|value| value.as_str().to_owned()).collect()
+        };
+        assert_eq!(data(&linux), ["${bundle-dir}/share/linux", "k"]);
+        let mac = on(&manifest, MAC_CLANG);
+        assert_eq!(copies(&mac), ["assets", "assets/unix"]);
+        assert_eq!(data(&mac), ["${bundle-dir}/share", "k"]);
+        assert_eq!(copies(&on(&manifest, MINGW_GCC)), ["assets"]);
+        let target = Target::from_triple(LINUX_GCC.0);
+        let features = FeatureSet::default();
+        let facts = CfgFacts { target: &target, compiler: LINUX_GCC.1, features: &features };
+        assert_eq!(manifest.bundle_on(&facts), linux.bundle);
+
+        for (toml, message) in [
+            (
+                "[[target.'cfg(unix)'.bundle.copy]]\nfrom = \"../x\"\nto = \"y\"\n",
+                "leaves the package through `..`",
+            ),
+            (
+                "[target.'cfg(unix)'.bundle.env]\nA = \"${HOME}\"\n",
+                "the only placeholder under [bundle.env] is `${bundle-dir}`",
+            ),
+            (
+                "[target.'cfg(unix)'.bundle]\nmode = 1\n",
+                "unknown key `mode` under [target.'cfg(…)'.bundle]; it takes `copy` and `env`",
+            ),
+        ] {
+            let error = parse_with(toml).unwrap_err().to_string();
+            assert!(error.contains(message), "{toml}: {error}");
+        }
+    }
+
+    const STEP: &str = "name = \"plist\"\ntool = \"tools/make\"\ninputs = [\"Info.plist.in\"]\n\
+                        args = [\"${output}\"]\noutputs = [\"Info.plist.h\"]\n";
+
+    fn steps(manifest: &Manifest) -> Vec<String> {
+        manifest.generate.iter().map(|step| step.name.to_string()).collect()
+    }
+
+    #[test]
+    fn conditional_generate_steps_exist_where_their_condition_holds() {
+        let manifest = parse_with(&format!(
+            "[features]\ngui = []\n\
+             [[generate]]\nname = \"base\"\ntool = \"t\"\ninputs = []\noutputs = [\"b.h\"]\n\
+             [[target.'cfg(os = \"macos\")'.generate]]\n{STEP}public = true\n\
+             [[target.'cfg(feature = \"gui\")'.generate]]\n{}",
+            STEP.replace("plist", "gui").replace("Info.plist.h", "gui.h")
+        ))
+        .unwrap();
+        assert_eq!(steps(&manifest), ["base"]);
+        assert_eq!(steps(&on(&manifest, LINUX_GCC)), ["base"]);
+        assert_eq!(steps(&on(&manifest, MAC_CLANG)), ["base", "plist"]);
+        assert!(on(&manifest, MAC_CLANG).generate[1].public);
+        assert_eq!(steps(&with(&manifest, LINUX_GCC, &["gui"])), ["base", "gui"]);
+        assert_eq!(steps(&with(&manifest, MAC_CLANG, &["gui"])), ["base", "plist", "gui"]);
+        let all: Vec<_> = manifest
+            .all_generate()
+            .map(|(cfg, step)| (cfg.map(Cfg::as_str), step.name.as_str()))
+            .collect();
+        assert_eq!(
+            all,
+            [
+                (None, "base"),
+                (Some("cfg(os = \"macos\")"), "plist"),
+                (Some("cfg(feature = \"gui\")"), "gui")
+            ]
+        );
+    }
+
+    #[test]
+    fn step_names_are_unique_across_the_package_whatever_the_conditions() {
+        let step = |name: &str| {
+            format!("name = \"{name}\"\ntool = \"t\"\ninputs = []\noutputs = [\"{name}.h\"]\n")
+        };
+        for (toml, first, second) in [
+            (
+                format!(
+                    "[[generate]]\n{}[[target.'cfg(os = \"macos\")'.generate]]\n{}",
+                    step("x"),
+                    step("x")
+                ),
+                "[[generate]]",
+                "[[target.'cfg(os = \"macos\")'.generate]]",
+            ),
+            (
+                format!(
+                    "[[target.'cfg(os = \"macos\")'.generate]]\n{}[[target.'cfg(os = \"linux\")'.generate]]\n{}",
+                    step("x"),
+                    step("x")
+                ),
+                "[[target.'cfg(os = \"macos\")'.generate]]",
+                "[[target.'cfg(os = \"linux\")'.generate]]",
+            ),
+        ] {
+            let error = parse_with(&toml).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!(
+                    "[[generate]] `x` is declared under {first} and under {second}\n  every step needs a name of its own across the package, also when the conditions exclude each other"
+                )),
+                "{error}"
+            );
+        }
+        let error = parse_with(&format!("[[generate]]\n{}[[generate]]\n{}", step("x"), step("x")))
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("two [[generate]] tables are named `x`"), "{error}");
+    }
+
+    #[test]
+    fn a_conditional_step_is_checked_like_an_unconditional_one() {
+        let error = parse_with(
+            "[[target.'cfg(unix)'.generate]]\nname = \"g\"\ntool = \"${bin:gen}\"\ninputs = []\noutputs = [\"a.h\"]\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("names `gen`, but the package has no [build-dependencies]"),
+            "{error}"
+        );
+        let error = parse_with(
+            "[build]\nsystem = \"cmake\"\n\
+             [[target.'cfg(unix)'.generate]]\nname = \"g\"\ntool = \"t\"\ninputs = []\noutputs = [\"a.h\"]\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("[[generate]] `g` is in a package that CMake builds"), "{error}");
+        let error = parse_with(
+            "[[target.'cfg(unix)'.generate]]\nname = \"g\"\ntool = \"${pkg-config:zlib:x}\"\ninputs = []\noutputs = [\"a.h\"]\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("zlib"), "{error}");
+    }
+
+    #[test]
+    fn conditional_conan_profiles_replace_those_of_conan() {
+        let manifest = parse_with(
+            "[conan]\nconanfile = \"conanfile.txt\"\nprofile = \"base\"\nbuild-profile = \"native\"\n\
+             [target.'cfg(arch = \"aarch64\")'.conan]\nprofile = \"profiles/aarch64\"\n\
+             [target.'cfg(unix)'.conan]\nprofile = \"profiles/unix\"\nbuild-profile = \"profiles/x86_64\"\n",
+        )
+        .unwrap();
+        let shown = |manifest: &Manifest| manifest.conan.as_ref().unwrap().to_string();
+        assert_eq!(shown(&manifest), "conanfile.txt with profile base and build profile native");
+        assert_eq!(
+            shown(&on(&manifest, LINUX_GCC)),
+            "conanfile.txt with profile profiles/unix and build profile profiles/x86_64"
+        );
+        let arm = ("aarch64-linux-gnu", CompilerKind::Gcc);
+        assert_eq!(
+            shown(&on(&manifest, arm)),
+            "conanfile.txt with profile profiles/unix and build profile profiles/x86_64",
+            "of two tables that hold and set one key, the later wins"
+        );
+        assert_eq!(shown(&on(&manifest, MINGW_GCC)), shown(&manifest));
+        let target = Target::from_triple(arm.0);
+        let features = FeatureSet::default();
+        let facts = CfgFacts { target: &target, compiler: arm.1, features: &features };
+        let profiles = manifest.conan_profiles_on(&facts);
+        assert_eq!(profiles.profile.unwrap().as_str(), "profiles/unix");
+
+        let aarch64_only = parse_with(
+            "[conan]\nconanfile = \"c.txt\"\n[target.'cfg(arch = \"aarch64\")'.conan]\nprofile = \"p\"\n",
+        )
+        .unwrap();
+        assert_eq!(shown(&on(&aarch64_only, arm)), "c.txt with profile p");
+        assert_eq!(shown(&on(&aarch64_only, LINUX_GCC)), "c.txt");
+    }
+
+    #[test]
+    fn only_the_profiles_of_conan_can_be_conditional_and_conan_must_exist() {
+        for (toml, message) in [
+            (
+                "[conan]\nconanfile = \"a.txt\"\n[target.'cfg(unix)'.conan]\nconanfile = \"b.txt\"\n",
+                "`conanfile` cannot be made conditional; [target.'cfg(…)'.conan] takes `profile` and `build-profile`",
+            ),
+            (
+                "[conan]\nconanfile = \"a.txt\"\n[target.'cfg(unix)'.conan]\nprofiles = \"b\"\n",
+                "unknown key `profiles` under [target.'cfg(…)'.conan]; it takes `profile` and `build-profile`",
+            ),
+            (
+                "[target.'cfg(unix)'.conan]\nprofile = \"p\"\n",
+                "[target.'cfg(unix)'.conan] has no [conan] to change\n  `conanfile` cannot be conditional: write [conan] with it",
+            ),
+            (
+                "[conan]\nconanfile = \"a.txt\"\n[target.'cfg(unix)'.conan]\nprofile = \"\"\n",
+                "profile",
+            ),
+        ] {
+            let error = parse_with(toml).unwrap_err().to_string();
+            assert!(error.contains(message), "{toml}: {error}");
         }
     }
 
