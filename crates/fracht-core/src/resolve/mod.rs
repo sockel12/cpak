@@ -120,6 +120,20 @@ pub struct Resolution {
     pub candidates: BTreeMap<PackageName, Candidate>,
 }
 
+/// Whether a resolution chose, for every package of it that `held` names,
+/// the version `locked` records. A failed resolution, `None`, kept nothing.
+/// A package that `locked` does not record was not kept either.
+pub fn keeps_locked(
+    resolution: Option<&Resolution>,
+    locked: &BTreeMap<PackageName, Version>,
+    held: impl Fn(&PackageName) -> bool,
+) -> bool {
+    resolution.is_some_and(|resolution| {
+        let mut chosen = resolution.packages.iter().filter(|(name, _)| held(name));
+        chosen.all(|(name, version)| locked.get(name) == Some(version))
+    })
+}
+
 /// What the search may cost, in the units of [`Published::work`]. Measured
 /// with release builds: synthetic registries of up to 1000 packages with 100
 /// versions each that need backtracking took at most 0.5 million units, and

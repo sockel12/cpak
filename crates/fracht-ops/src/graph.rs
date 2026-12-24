@@ -30,7 +30,7 @@ use crate::builtin::{self, Builtin, BuiltinError};
 use crate::fsx::{self, IoError};
 use crate::git::{self, GitError};
 use crate::package::{Package, PackageError, UPSTREAM_DIR, VENDOR_DIR};
-use crate::registry::{RegistryClient, RegistryError};
+use crate::registry::{IndexCopy, RegistryClient, RegistryError};
 use crate::session::{Session, UrlSourceError};
 use crate::vendor::Status;
 
@@ -193,6 +193,11 @@ pub enum GraphError {
     Tools(#[from] ToolError),
     #[error(transparent)]
     Resolve(#[from] ResolveError<Box<GraphError>>),
+    #[error(
+        "{0}\n  `--offline` forbids asking the registry, so only the versions of the index copies kept \
+         from earlier lookups were considered\n  run without `--offline` to see the versions published since"
+    )]
+    OfflineNoSolution(ResolveError<Box<GraphError>>),
     #[error(
         "{} is out of date and `--locked` forbids changing it\n  run without `--locked` to update it",
         brand::LOCK_FILE
@@ -426,6 +431,8 @@ fn load_all(
         moved: BTreeMap::new(),
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
+        copies: RefCell::new(BTreeMap::new()),
+        trust_kept: true,
         members: BTreeSet::new(),
         patched: BTreeSet::new(),
     };
@@ -522,7 +529,22 @@ fn load_all(
             }
             continue;
         }
-        let resolution = resolution?;
+        let held = |name: &PackageName| loader.held(name);
+        if loader.trust_kept
+            && loader.listed(IndexCopy::Kept)
+            && !resolve::keeps_locked(resolution.as_ref().ok(), &locked, held)
+        {
+            // A kept copy suffices only while the lockfile answers the
+            // manifests; else it may lack the versions they now ask for.
+            loader.trust_kept = false;
+            continue;
+        }
+        let resolution = match resolution {
+            Err(error @ ResolveError::NoSolution { .. }) if loader.listed(IndexCopy::Offline) => {
+                return Err(GraphError::OfflineNoSolution(error));
+            }
+            resolution => resolution?,
+        };
         let moved = loader.settle(&members, &resolution)?;
         if moved.is_empty() {
             break resolution;
@@ -979,6 +1001,8 @@ pub fn offered(
         moved: BTreeMap::new(),
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
+        copies: RefCell::new(BTreeMap::new()),
+        trust_kept: true,
         members: BTreeSet::new(),
         patched: BTreeSet::new(),
     };
@@ -1053,6 +1077,11 @@ struct Loader<'a> {
     moved: BTreeMap<PackageName, Want>,
     clients: RefCell<BTreeMap<RegistryName, Option<Rc<RegistryClient<'a>>>>>,
     listings: RefCell<BTreeMap<PackageName, Vec<(Version, Listed)>>>,
+    /// Where the index lines of each package listed from a registry came from.
+    copies: RefCell<BTreeMap<PackageName, IndexCopy>>,
+    /// Whether a kept index copy that has the locked version may answer
+    /// instead of the registry. Otherwise only a copy read in this run may.
+    trust_kept: bool,
     /// The members of a workspace, which are compiled with their own C++
     /// standard and so ask for none in the resolution.
     members: BTreeSet<PackageName>,
@@ -1411,12 +1440,19 @@ impl<'a> Loader<'a> {
         match self.client(&registry)? {
             Some(client) => {
                 let locked = self.recorded.get(name).filter(|_| !self.locking.refreshes(name));
+                let read_now =
+                    !self.trust_kept && self.copies.borrow().get(name) == Some(&IndexCopy::Read);
                 let cache_suffices = |entries: &[IndexEntry]| {
-                    locked.is_some_and(|locked| {
-                        entries.iter().any(|entry| entry.vers == locked.version)
-                    })
+                    read_now
+                        || self.trust_kept
+                            && locked.is_some_and(|locked| {
+                                entries.iter().any(|entry| entry.vers == locked.version)
+                            })
                 };
-                let entries = client.entries(name, cache_suffices)?;
+                let (entries, copy) = client.entries(name, cache_suffices)?;
+                if !read_now {
+                    self.copies.borrow_mut().insert(name.clone(), copy);
+                }
                 for entry in entries {
                     for dependency in entry.deps.iter().chain(&entry.build_deps) {
                         // Without a registry of its own, a dependency comes from where its dependent does.
@@ -1538,6 +1574,22 @@ impl<'a> Loader<'a> {
 }
 
 impl Loader<'_> {
+    /// Whether the lockfile is to decide the version of a package: it was
+    /// listed from a registry and is not being updated.
+    fn held(&self, name: &PackageName) -> bool {
+        let listed = self.listings.borrow();
+        let from_registry = listed
+            .get(name)
+            .into_iter()
+            .flatten()
+            .any(|(_, listed)| matches!(listed, Listed::Registry { .. }));
+        from_registry && !self.locking.refreshes(name)
+    }
+
+    fn listed(&self, copy: IndexCopy) -> bool {
+        self.copies.borrow().values().any(|known| *known == copy)
+    }
+
     fn check_checksum(
         &self,
         name: &PackageName,
