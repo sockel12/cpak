@@ -494,7 +494,7 @@ pub fn manifest(entries: &[Entry]) -> Result<Manifest, ArchiveError> {
     Ok(Manifest::parse(&String::from_utf8_lossy(&file.contents))?)
 }
 
-fn is_safe(path: &str) -> bool {
+pub(crate) fn is_safe(path: &str) -> bool {
     !path.is_empty()
         && Path::new(path).components().all(|part| matches!(part, Component::Normal(_)))
 }
