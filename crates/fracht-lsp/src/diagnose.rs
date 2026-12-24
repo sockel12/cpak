@@ -276,6 +276,11 @@ mod tests {
         let problem = check(FileKind::Manifest, &sources).unwrap();
         assert!(problem.message.starts_with("`defines` under [build] has no effect"));
         assert_eq!(&sources[problem.span], "defines");
+        let twice = format!("{MINIMAL}{RECIPE}patches = [\"a.patch\", \"a.patch\"]\n");
+        let problem = check(FileKind::Manifest, &twice).unwrap();
+        assert!(problem.message.starts_with("`patches` under [source] lists `a.patch` twice"));
+        assert!(problem.placed, "{problem:?}");
+        assert_eq!(&twice[problem.span], "\"a.patch\"");
     }
 
     #[test]

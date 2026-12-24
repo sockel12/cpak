@@ -491,11 +491,15 @@ const TARGET_BUILD: &[KeyDoc] = &[
 const TARGET_EXPORTS: &[KeyDoc] =
     &[EXPORTS_DEFINES, EXPORTS_FLAGS, EXPORTS_LINK_FLAGS, SYSTEM_LIBS, LIBS];
 const SOURCE: &[KeyDoc] = &[
-    key("url", "Where to download the code: a `.tar.gz` file."),
+    key("url", "Where to download the code: a tar or zip archive, compressed or not."),
     key("sha256", "The SHA-256 of the file, 64 hexadecimal digits. Required."),
     key(
         "strip-prefix",
         "The leading directory in the archive to drop, such as `fmt-10.2.1`. Without it, a single wrapping directory is dropped.",
+    ),
+    key(
+        "patches",
+        "Patch files in the form of `git diff` or `diff -u`, relative to the recipe, applied in order to the code below `strip-prefix`. A hunk applies only at the line it names.",
     ),
 ];
 const PROGRAM: &[KeyDoc] = &[
