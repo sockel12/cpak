@@ -20,6 +20,7 @@ use crate::toolchain::{StdFlag, Toolchain};
 
 mod cmake_build;
 mod compile;
+mod exports;
 mod generated;
 mod library;
 mod link;
@@ -27,6 +28,8 @@ mod lists;
 
 #[cfg(test)]
 use lists::{Layer, List, layers};
+
+pub use exports::{dependency_closure, installable_now, pending_exports};
 
 /// One package as the planner sees it. All directories are absolute.
 #[derive(Clone, Debug, Default)]

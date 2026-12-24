@@ -1759,3 +1759,78 @@ fn a_package_without_programs_gets_no_macros_and_the_dependencies_none_at_all() 
     let uses = |source: &str| joined(compile_of(&plan, source)).contains("FRACHT_BIN_LOW");
     assert!(!uses("tests/app_test.cpp") && !uses("low.cpp"));
 }
+
+/// The names of the packages installed in each round until none is left, as the
+/// binary does it: each round reads the installs, which resolves them.
+fn rounds_of_installs(mut units: Vec<Unit>) -> Vec<Vec<String>> {
+    let mut rounds = Vec::new();
+    loop {
+        let ready = installable_now(&units, &planned(&units, false));
+        if ready.is_empty() {
+            return rounds;
+        }
+        rounds.push(
+            ready
+                .iter()
+                .filter_map(|&index| units[index].name.clone())
+                .map(|n| n.to_string())
+                .collect(),
+        );
+        for index in ready {
+            if let Some(build) = &mut units[index].cmake {
+                build.resolved = true;
+            }
+        }
+    }
+}
+
+fn app_with(dependencies: Vec<usize>) -> Unit {
+    Unit { main: Some("src/main.cpp".to_owned()), dependencies, ..native("app") }
+}
+
+fn needing(mut unit: Unit, dependencies: Vec<usize>) -> Unit {
+    unit.dependencies = dependencies;
+    unit
+}
+
+#[test]
+fn a_chain_of_packages_with_modules_is_installed_in_one_round_each_from_the_end() {
+    let units = vec![
+        app_with(vec![1]),
+        needing(with_modules(built_by_cmake("re2", &[]), &["re2"]), vec![2]),
+        needing(with_modules(built_by_cmake("protobuf", &[]), &["protobuf"]), vec![3]),
+        with_modules(built_by_cmake("abseil", &[]), &["absl_base"]),
+    ];
+    assert_eq!(rounds_of_installs(units), [["abseil"], ["protobuf"], ["re2"]]);
+}
+
+#[test]
+fn packages_with_modules_that_do_not_wait_for_each_other_are_installed_together() {
+    let units = vec![
+        app_with(vec![1, 2]),
+        with_modules(built_by_cmake("fmt", &[]), &["fmt"]),
+        with_modules(built_by_cmake("zlib", &[]), &["zlib"]),
+    ];
+    assert_eq!(rounds_of_installs(units), [["fmt", "zlib"]]);
+}
+
+#[test]
+fn a_package_waits_for_one_with_modules_behind_a_package_without() {
+    let units = vec![
+        app_with(vec![1]),
+        needing(with_modules(built_by_cmake("top", &[]), &["top"]), vec![2]),
+        needing(built_by_cmake("middle", &["middle"]), vec![3]),
+        with_modules(built_by_cmake("bottom", &[]), &["bottom"]),
+    ];
+    assert_eq!(rounds_of_installs(units.clone()), [["bottom"], ["top"]]);
+    let plan = planned(&units, false);
+    assert_eq!(pending_exports(&units, &plan), [1, 3]);
+    assert_eq!(dependency_closure(&units, 1), [2, 3]);
+    assert_eq!(installable_now(&units, &plan), [3]);
+}
+
+#[test]
+fn what_the_plan_does_not_build_is_not_pending() {
+    let units = vec![app_with(vec![]), with_modules(built_by_cmake("unused", &[]), &["unused"])];
+    assert!(pending_exports(&units, &planned(&units, false)).is_empty());
+}

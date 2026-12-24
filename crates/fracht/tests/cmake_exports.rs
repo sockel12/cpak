@@ -346,3 +346,111 @@ fn a_source_that_is_downloaded_is_announced_once_and_not_when_it_is_in_the_cache
     assert!(json.stderr().contains(" Downloading tiny 1.0.0\n"), "as `Compiling`, on stderr");
     assert!(!json.stdout().contains("Downloading"), "{}", json.stdout());
 }
+
+fn app_arguments(p: &Project) -> Vec<String> {
+    let database: serde_json::Value =
+        serde_json::from_str(&p.read("build/compile_commands.json")).unwrap();
+    let entry = database
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["file"].as_str().unwrap().ends_with("src/app.cpp"))
+        .unwrap();
+    entry["arguments"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn compdb_installs_nothing_and_says_which_modules_are_not_known_until_a_build_made_them_so() {
+    let p = app_using_kit();
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("compdb")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .success()
+        .stderr_has("Wrote [..]build/compile_commands.json")
+        .stderr_has("note: the `pkg-config` modules of `kit` are not installed yet")
+        .stderr_has("`fracht build` installs them and writes the file again");
+    assert!(cmake.configurations().is_empty() && cmake.builds().is_empty());
+    assert!(gcc.compilations().is_empty());
+    assert!(!app_arguments(&p).iter().any(|arg| arg == "-DKIT_STATIC"));
+
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success();
+    assert!(app_arguments(&p).iter().any(|arg| arg == "-DKIT_STATIC"));
+    cmake.clear_invocations();
+    p.fracht("compdb")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .success()
+        .stderr_lacks("note")
+        .stderr_lacks("not installed yet");
+    assert!(cmake.configurations().is_empty() && cmake.builds().is_empty());
+    let arguments = app_arguments(&p);
+    assert!(arguments.iter().any(|arg| arg == "-DKIT_STATIC"), "{arguments:?}");
+    assert!(arguments.iter().any(|arg| arg == "-DKIT_LEVEL=2"), "{arguments:?}");
+}
+
+/// `kit` with a dependency `zl` that installs a module `zl-extra`, which a module of `kit` requires.
+fn kit_requiring_a_module_of_zl(zl_exports: &str) -> Project {
+    let p = app_using_kit();
+    p.write(
+        "../kit/Fracht.toml",
+        &KIT_MANIFEST.replace("[dependencies]\n", "[dependencies]\nzl = { path = \"../zl\" }\n"),
+    );
+    p.write(
+        "../kit/lib/pkgconfig/kit-core.pc",
+        &pc(
+            "kit-core",
+            "Requires: zl-extra\nLibs: -L${libdir} -lkit-core\nCflags: -I${includedir}\n",
+        ),
+    );
+    p.write(
+        "../zl/Fracht.toml",
+        &format!(
+            "[package]\nname = \"zl\"\nversion = \"1.0.0\"\ncxx-std = \"11\"\n\n\
+             [build]\nsystem = \"cmake\"\n\n[exports]\n{zl_exports}\n"
+        ),
+    );
+    p.write(
+        "../zl/CMakeLists.txt",
+        "# installs: lib/libzl.a\n# installs: lib/libzl-extra.a\n# installs: include/zl.h\n\
+         # installs: lib/pkgconfig/zl-extra.pc\n",
+    );
+    p.write(
+        "../zl/lib/pkgconfig/zl-extra.pc",
+        &pc("zl-extra", "Libs: -L${libdir} -lzl-extra\nCflags: -I${includedir}\n"),
+    );
+    p
+}
+
+#[test]
+fn a_required_module_that_a_dependency_installs_without_exporting_it_is_warned_about() {
+    let p = kit_requiring_a_module_of_zl("libs = [\"zl\"]");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_has(
+        "warning: package `kit`: module `kit-core` requires `zl-extra`, which dependency `zl` \
+             installs but does not export: `zl-extra` would be missing from the link line; add \
+             `zl-extra` to `pkg-config` under [exports] of the recipe of `zl`",
+    );
+    let link = gcc.link_of("bin/app");
+    assert!(!link.args.iter().any(|arg| arg.ends_with("libzl-extra.a")), "{:?}", link.args);
+}
+
+#[test]
+fn nothing_is_said_when_the_dependency_exports_the_module_that_is_required() {
+    let p = kit_requiring_a_module_of_zl("pkg-config = [\"zl-extra\"]\nlibs = [\"zl\"]");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .success()
+        .stderr_lacks("does not export")
+        .stderr_lacks("note");
+    let link = gcc.link_of("bin/app");
+    assert!(link.args.iter().any(|arg| arg.ends_with("libzl-extra.a")), "{:?}", link.args);
+}

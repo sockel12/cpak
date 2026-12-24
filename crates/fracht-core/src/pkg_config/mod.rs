@@ -21,7 +21,8 @@ mod words;
 pub use self::file::{Comparison, Constraint, PcFile, PcFileError, Required, lenient_version};
 pub use self::flags::{LinkItem, SystemFlags};
 pub use self::install::{
-    Install, InstalledExports, InstalledExportsError, ModuleFile, Note, read as read_installed,
+    DependencyInstall, ForeignRequirement, Install, InstalledExports, InstalledExportsError,
+    ModuleFile, Note, read as read_installed, unexported_requirements,
 };
 pub use self::resolve::{Finder, Found, Machine, Resolved, SystemDependencyError};
 pub use self::search::{Defaults, SEARCH_LIBDIR_VARIABLE, SEARCH_PATH_VARIABLE, search_dirs};

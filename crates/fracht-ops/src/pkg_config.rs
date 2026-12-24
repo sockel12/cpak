@@ -86,22 +86,12 @@ pub enum InstalledExportsReadError {
     Io(#[from] fsx::IoError),
 }
 
-/// What the modules `chosen` of the `.pc` files in `prefix`, where the CMake
-/// build of `package` installed, say: nothing else is read, and no `pkg-config`
-/// program runs. `file_name` is the file of a library of that name as the
-/// package is built, and `provided` the libraries of its dependencies.
-pub fn installed_exports(
-    package: &str,
-    prefix: &Path,
-    chosen: &[ModuleName],
-    file_name: &dyn Fn(&str) -> String,
-    provided: &BTreeSet<String>,
-    shared: bool,
-) -> Result<InstalledExports, InstalledExportsReadError> {
+/// The `.pc` files of the install in `prefix`, by module name. Links that lead out
+/// of the install are not followed: the files are the build's own.
+pub fn installed_modules(prefix: &Path) -> Result<BTreeMap<String, ModuleFile>, fsx::IoError> {
     let mut files = BTreeMap::new();
     for dir in INSTALLED_PC_DIRS {
         let dir = prefix.join(dir);
-        // Links that lead out of the install are not followed: the files are the build's own.
         for name in fsx::files_within(&dir, prefix, &[])? {
             let Some(module) = name.strip_suffix(".pc").filter(|module| !module.contains('/'))
             else {
@@ -115,6 +105,22 @@ pub fn installed_exports(
             files.insert(module.to_owned(), ModuleFile { path, text });
         }
     }
+    Ok(files)
+}
+
+/// What the modules `chosen` of the `.pc` files in `prefix`, where the CMake
+/// build of `package` installed, say: nothing else is read, and no `pkg-config`
+/// program runs. `file_name` is the file of a library of that name as the
+/// package is built, and `provided` the libraries of its dependencies.
+pub fn installed_exports(
+    package: &str,
+    prefix: &Path,
+    chosen: &[ModuleName],
+    file_name: &dyn Fn(&str) -> String,
+    provided: &BTreeSet<String>,
+    shared: bool,
+) -> Result<InstalledExports, InstalledExportsReadError> {
+    let files = installed_modules(prefix)?;
     let installed = fsx::files_below(&prefix.join("lib"))?;
     let holds = |name: &str| installed.contains(&file_name(name));
     let install = Install { prefix, files: &files, holds_library: &holds, provided, shared };

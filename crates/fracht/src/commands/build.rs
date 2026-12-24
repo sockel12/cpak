@@ -347,10 +347,22 @@ pub fn clean(context: &Context) -> crate::Result<()> {
 
 pub fn compdb(context: &Context, args: &CompdbArgs) -> crate::Result<()> {
     let mut builds = Builds::open(context, &args.options)?;
-    builds.resolve_exports(context, true, true)?;
+    // Editors run this in the background, and it compiles nothing: what a
+    // module says is read only where an install is there already.
+    builds.resolve_exports(context, true, false)?;
     let _lock = builds.lock(context)?;
     let path = builds.write_compile_commands()?;
     context.shell.status("Wrote", context.shown(&path).display());
+    let unread = builds.unread_exports(true);
+    if !unread.is_empty() {
+        context.shell.note(format!(
+            "the `pkg-config` modules of {} are not installed yet, so the libraries, defines and include \
+             directories they name are missing from {}; `{} build` installs them and writes the file again",
+            unread.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", "),
+            context.shown(&path).display(),
+            brand::TOOL_NAME
+        ));
+    }
     // clangd cannot read a source whose generated header is not there yet.
     builds.generate(context)
 }

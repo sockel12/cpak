@@ -59,6 +59,70 @@ pub struct InstalledExports {
     /// Arguments of the link line that are no library, such as `-framework Cocoa`.
     pub link_flags: Vec<String>,
     pub notes: Vec<Note>,
+    /// The requirements of the modules that the install does not hold.
+    pub foreign: Vec<ForeignRequirement>,
+}
+
+/// A module that requires one the install of its own package does not hold.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ForeignRequirement {
+    pub module: String,
+    pub required: String,
+}
+
+/// The install of a dependency, to find out what a requirement of the package refers to.
+pub struct DependencyInstall<'a> {
+    pub package: &'a str,
+    pub files: &'a BTreeMap<String, ModuleFile>,
+    /// Whether the dependency's prefix holds the library `name`.
+    pub holds_library: &'a dyn Fn(&str) -> bool,
+    /// The libraries the dependency's recipe exports, which are linked with the package.
+    pub exported: &'a [String],
+}
+
+/// A warning for each of `foreign` that requires a module which a
+/// dependency installs but whose libraries the dependency does not export:
+/// they would be missing from the link line. A requirement that no
+/// dependency installs is left to the system and is not warned about.
+pub fn unexported_requirements(
+    foreign: &[ForeignRequirement],
+    dependencies: &[DependencyInstall<'_>],
+) -> Vec<Note> {
+    let mut notes = Vec::new();
+    for requirement in foreign {
+        let found = dependencies.iter().find_map(|dependency| {
+            dependency.files.get(&requirement.required).map(|file| (dependency, file))
+        });
+        let Some((dependency, source)) = found else { continue };
+        let Ok(file) = PcFile::parse(&source.path, &source.text) else { continue };
+        let missing: Vec<String> = flags::link(&file.libs)
+            .into_iter()
+            .filter_map(|link| match link {
+                Link::Library(name) => library_name(&name),
+                _ => None,
+            })
+            .filter(|name| (dependency.holds_library)(name))
+            .filter(|name| !dependency.exported.contains(name))
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        notes.push(Note {
+            verbose: false,
+            text: format!(
+                "module `{}` requires `{}`, which dependency `{}` installs but does not export: \
+                 {} would be missing from the link line; add `{}` to `pkg-config` under \
+                 [exports] of the recipe of `{}`",
+                requirement.module,
+                requirement.required,
+                dependency.package,
+                missing.iter().map(|lib| format!("`{lib}`")).collect::<Vec<_>>().join(", "),
+                requirement.required,
+                dependency.package,
+            ),
+        });
+    }
+    notes
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -213,6 +277,9 @@ pub fn read(
         }
     }
     exports.notes = notes;
+    exports.foreign = graph.foreign;
+    exports.foreign.sort();
+    exports.foreign.dedup();
     Ok(exports)
 }
 
@@ -310,6 +377,7 @@ struct Node {
 
 #[derive(Default)]
 struct Graph {
+    foreign: Vec<ForeignRequirement>,
     nodes: Vec<Node>,
     index: BTreeMap<String, usize>,
 }
@@ -351,6 +419,10 @@ impl Graph {
             .chain(requires_private.iter().map(|required| (true, required)))
         {
             if !install.files.contains_key(&required.module) {
+                self.foreign.push(ForeignRequirement {
+                    module: module.to_owned(),
+                    required: required.module.clone(),
+                });
                 notes.push(Note {
                     verbose: true,
                     text: format!(
@@ -636,5 +708,55 @@ mod tests {
         let exports = read_with(&[("zlib", ZLIB)], &["zlib"], &["z"], &[], false).unwrap();
         assert_eq!(exports.libs, ["z"]);
         assert_eq!(exports.include_dirs, ["include"]);
+    }
+
+    const ABSEIL_LOG: &str = "prefix=/b\nName: absl_log\nVersion: 1\nRequires: absl_strings\n\
+        Libs: -L/b/lib -labsl_log_internal -labsl_log_sink\n";
+
+    #[test]
+    fn a_requirement_that_the_install_does_not_hold_is_remembered_once() {
+        let re2 = "prefix=/b\nName: re2\nVersion: 1\nRequires: absl_log, absl_strings\n\
+                   Requires.private: absl_log\nLibs: -lre2\n";
+        let exports = read_with(&[("re2", re2)], &["re2"], &["re2"], &[], false).unwrap();
+        let foreign: Vec<(&str, &str)> =
+            exports.foreign.iter().map(|f| (f.module.as_str(), f.required.as_str())).collect();
+        assert_eq!(foreign, [("re2", "absl_log"), ("re2", "absl_strings")]);
+    }
+
+    fn dependency_warnings(exported: &[&str], dependency_holds: &[&str]) -> Vec<String> {
+        let foreign = [
+            ForeignRequirement { module: "re2".to_owned(), required: "absl_log".to_owned() },
+            ForeignRequirement { module: "re2".to_owned(), required: "unknown".to_owned() },
+        ];
+        let files = files(&[("absl_log", ABSEIL_LOG)]);
+        let held: BTreeSet<String> = dependency_holds.iter().map(|lib| (*lib).to_owned()).collect();
+        let holds = |name: &str| held.contains(name);
+        let exported: Vec<String> = exported.iter().map(|lib| (*lib).to_owned()).collect();
+        let install = DependencyInstall {
+            package: "abseil",
+            files: &files,
+            holds_library: &holds,
+            exported: &exported,
+        };
+        unexported_requirements(&foreign, &[install]).into_iter().map(|note| note.text).collect()
+    }
+
+    #[test]
+    fn a_module_of_a_dependency_whose_libraries_it_does_not_export_is_warned_about() {
+        let held = ["absl_log_internal", "absl_log_sink"];
+        let warnings = dependency_warnings(&["absl_log_internal"], &held);
+        assert_eq!(
+            warnings,
+            ["module `re2` requires `absl_log`, which dependency `abseil` installs but does not \
+              export: `absl_log_sink` would be missing from the link line; add `absl_log` to \
+              `pkg-config` under [exports] of the recipe of `abseil`"]
+        );
+    }
+
+    #[test]
+    fn nothing_is_said_when_the_libraries_are_exported_or_no_dependency_installs_the_module() {
+        let held = ["absl_log_internal", "absl_log_sink"];
+        assert!(dependency_warnings(&held, &held).is_empty());
+        assert!(dependency_warnings(&[], &[]).is_empty(), "a module without libraries of its own");
     }
 }
