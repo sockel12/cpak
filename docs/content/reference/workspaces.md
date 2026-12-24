@@ -139,7 +139,7 @@ A dependency taken from the workspace is the same as if the member had written i
 | `compile_commands.json` | One, `build/compile_commands.json`, for the sources of every member. A build of some members keeps the entries of the others. |
 | `vendor/` | One, at the top, made by [`fracht vendor`]({{< relref "commands/fracht-vendor.md" >}}). |
 | `.fracht/config.toml` | Read from the top, next to its `Fracht.toml`. A member's own is not read. |
-| `[conan]` | Read from the top manifest only. `conan install` runs at the top, into `build/conan/`, and what it installs reaches every member. |
+| `[conan]` | Read from the top manifest only. `conan install` runs at the top, into `build/conan/` (`build/target/<triple>/conan/` with `--target`), and what it installs reaches every member. |
 | `[profile.dev]`, `[profile.release]` | Read from the top manifest only. |
 | [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) | Read from the top manifest only; it decides which packages are shared libraries in the build of every member. A member's own `library = "shared"` under `[package]` still counts. |
 | `[tools]`, `[features]`, `[build]` and the rest | Each member's own. |
