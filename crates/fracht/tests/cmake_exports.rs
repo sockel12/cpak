@@ -454,3 +454,103 @@ fn nothing_is_said_when_the_dependency_exports_the_module_that_is_required() {
     let link = gcc.link_of("bin/app");
     assert!(link.args.iter().any(|arg| arg.ends_with("libzl-extra.a")), "{:?}", link.args);
 }
+
+/// `kit` with a fourth module, `other`, which is not in the family `kit-*`.
+fn app_using_kit_and_other() -> Project {
+    let p = app_using_kit();
+    p.write("../kit/CMakeLists.txt", &format!("{KIT_LISTS}# installs: lib/pkgconfig/other.pc\n"));
+    p.write(
+        "../kit/lib/pkgconfig/other.pc",
+        &pc("other", "Libs: -L${libdir} -lunused\nCflags: -I${includedir}\n"),
+    );
+    p
+}
+
+fn kit_with_exports(p: &Project, exports: &str) {
+    let manifest =
+        KIT_MANIFEST.replace("[exports]\npkg-config = [\"kit-ui\", \"kit-net\"]\n", exports);
+    p.write("../kit/Fracht.toml", &manifest);
+}
+
+fn linked_libraries(gcc: &fakecc::Toolchain) -> Vec<String> {
+    let link = gcc.link_of("bin/app");
+    link.args
+        .iter()
+        .filter(|arg| arg.contains("/prefix/lib/"))
+        .map(|path| path.rsplit('/').next().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_star_takes_every_module_of_the_install_and_links_each_before_what_it_requires() {
+    let p = app_using_kit_and_other();
+    kit_with_exports(&p, "[exports]\npkg-config = [\"*\"]\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+    assert_eq!(
+        linked_libraries(&gcc),
+        ["libkit-net.a", "libkit-ui.a", "libkit-core.a", "libunused.a"],
+        "kit-core, which the sorted modules reach first, is linked after both that require it"
+    );
+    let compile = gcc.compilation_of("src/app.cpp");
+    assert!(compile.args.iter().any(|arg| arg == "-DKIT_STATIC"), "{:?}", compile.args);
+}
+
+#[test]
+fn a_family_pattern_takes_only_the_family_and_an_exact_name_beside_it_is_added() {
+    let p = app_using_kit_and_other();
+    kit_with_exports(&p, "[exports]\npkg-config = [\"kit-*\"]\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+    assert_eq!(linked_libraries(&gcc), ["libkit-net.a", "libkit-ui.a", "libkit-core.a"]);
+
+    kit_with_exports(&p, "[exports]\npkg-config = [\"kit-*\", \"other\"]\n");
+    gcc.clear_invocations();
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+    assert_eq!(
+        linked_libraries(&gcc),
+        ["libkit-net.a", "libkit-ui.a", "libkit-core.a", "libunused.a"],
+        "changing the list links again with what it now names"
+    );
+}
+
+#[test]
+fn a_pattern_that_matches_no_module_is_an_error_that_lists_the_modules_there_are() {
+    let p = app_using_kit();
+    kit_with_exports(&p, "[exports]\npkg-config = [\"kit-ui\", \"nothing_*\"]\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().failure().stderr_has(
+        "error: `nothing_*` under `pkg-config` in [exports] of package `kit` matches no module \
+         of its install: it has kit-core, kit-net, kit-ui",
+    );
+    assert!(gcc.compiled_sources().is_empty(), "nothing is compiled before the exports are known");
+}
+
+#[test]
+fn a_pattern_may_stand_in_the_exports_of_a_target_table() {
+    let p = app_using_kit_and_other();
+    kit_with_exports(&p, "[target.'cfg(unix)'.exports]\npkg-config = [\"kit-*\"]\n");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build").toolchain(&gcc).cmake(&cmake).assert().success().stderr_lacks("warning");
+    assert_eq!(linked_libraries(&gcc), ["libkit-net.a", "libkit-ui.a", "libkit-core.a"]);
+}
+
+#[test]
+fn a_dependency_that_exports_every_module_is_not_warned_about() {
+    let p = kit_requiring_a_module_of_zl("pkg-config = [\"*\"]\nlibs = [\"zl\"]");
+    let gcc = p.install(fakecc::gcc("13.2.0"));
+    let cmake = p.install_cmake(fakecc::cmake("3.28.1"));
+    p.fracht("build")
+        .toolchain(&gcc)
+        .cmake(&cmake)
+        .assert()
+        .success()
+        .stderr_lacks("does not export")
+        .stderr_lacks("note");
+    let link = gcc.link_of("bin/app");
+    assert!(link.args.iter().any(|arg| arg.ends_with("libzl-extra.a")), "{:?}", link.args);
+}
