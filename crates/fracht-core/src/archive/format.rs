@@ -49,6 +49,10 @@ pub fn detect(bytes: &[u8]) -> Detected {
     if let Some((_, detected)) = MAGIC.iter().find(|(magic, _)| bytes.starts_with(magic)) {
         return *detected;
     }
+    // A zstd skippable frame, which some tools put before the data.
+    if matches!(bytes, [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..]) {
+        return Detected::Known(Format::Zstd);
+    }
     // Every bzip2 stream starts with "BZh", the block size 1 to 9 and the
     // first block's magic number.
     if bytes.starts_with(b"BZh") && bytes.get(3).is_some_and(|size| (b'1'..=b'9').contains(size)) {

@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-bzip2-rs.workspace = true
+bzip2.workspace = true
 flate2.workspace = true
 lzma-rust2.workspace = true
 pubgrub.workspace = true

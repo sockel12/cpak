@@ -313,7 +313,7 @@ fn a_checksum_that_does_not_match_is_found_in_every_format() {
     // bzip2: the CRC of the first block follows the magic number of its header.
     let mut bz2 = GOOD_BZ2.to_vec();
     bz2[10] ^= 1;
-    assert!(damaged_message(&bz2).to_lowercase().contains("crc"), "{}", damaged_message(&bz2));
+    assert_eq!(damaged_message(&bz2), "bzip2: invalid data");
 
     // zstd: the content checksum is the last 4 bytes of the frame.
     let mut zst = GOOD_ZST.to_vec();
@@ -480,4 +480,110 @@ fn a_zip_that_pretends_to_end_in_its_comment_is_read_by_its_real_end() {
     bytes[len - 2..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
     bytes.extend_from_slice(comment);
     assert_eq!(upstream(&bytes).unwrap()[0].contents, b"x");
+}
+
+mod several_streams {
+    use super::*;
+
+    // `split-<where>.tar.<format>` is `good.tar` cut at byte 1024 (the
+    // boundary of two entries) or 600 (inside the first file), each part
+    // compressed on its own with the tool of the format, and the compressed
+    // parts concatenated, as `pbzip2` and `pzstd` write them.
+    // `skippable-first.tar.zst` is `good.tar.zst` behind a zstd skippable frame.
+    const SPLITS: [(&str, &[u8], &[u8]); 4] = [
+        (
+            "gzip",
+            include_bytes!("../../tests/archives/split-boundary.tar.gz"),
+            include_bytes!("../../tests/archives/split-inside.tar.gz"),
+        ),
+        (
+            "xz",
+            include_bytes!("../../tests/archives/split-boundary.tar.xz"),
+            include_bytes!("../../tests/archives/split-inside.tar.xz"),
+        ),
+        (
+            "bzip2",
+            include_bytes!("../../tests/archives/split-boundary.tar.bz2"),
+            include_bytes!("../../tests/archives/split-inside.tar.bz2"),
+        ),
+        (
+            "zstd",
+            include_bytes!("../../tests/archives/split-boundary.tar.zst"),
+            include_bytes!("../../tests/archives/split-inside.tar.zst"),
+        ),
+    ];
+    const SKIPPABLE_FIRST: &[u8] = include_bytes!("../../tests/archives/skippable-first.tar.zst");
+
+    fn whole(format: &str) -> Vec<Entry> {
+        let good = match format {
+            "gzip" => gzip(GOOD_TAR),
+            "xz" => GOOD_XZ.to_vec(),
+            "bzip2" => GOOD_BZ2.to_vec(),
+            _ => GOOD_ZST.to_vec(),
+        };
+        sorted(upstream(&good).unwrap())
+    }
+
+    #[test]
+    fn streams_cut_between_two_entries_or_inside_one_unpack_everything() {
+        for (format, boundary, inside) in SPLITS {
+            for (cut, bytes) in [("between entries", boundary), ("inside an entry", inside)] {
+                let entries =
+                    upstream(bytes).unwrap_or_else(|error| panic!("{format} cut {cut}: {error}"));
+                assert_eq!(sorted(entries), whole(format), "{format} cut {cut}");
+            }
+        }
+    }
+
+    #[test]
+    fn zeros_after_the_last_stream_are_padding_and_anything_else_is_an_error() {
+        for (format, boundary, _) in SPLITS {
+            let mut padded = boundary.to_vec();
+            padded.extend_from_slice(&[0; 64]);
+            assert_eq!(sorted(upstream(&padded).unwrap()), whole(format), "{format}");
+
+            let mut trailing = boundary.to_vec();
+            trailing.extend_from_slice(b"not another stream");
+            let error = upstream(&trailing).map(|_| ()).unwrap_err().to_string();
+            assert!(
+                error.contains("not another") || error.contains("damaged"),
+                "{format}: {error}"
+            );
+        }
+        for kind in ["gzip", "bzip2", "zstd"] {
+            let (_, boundary, _) = SPLITS.iter().find(|(name, _, _)| *name == kind).unwrap();
+            let mut trailing = boundary.to_vec();
+            trailing.extend_from_slice(b"not another stream");
+            let error = upstream(&trailing).map(|_| ()).unwrap_err().to_string();
+            assert!(error.contains(&format!("after the {kind} stream")), "{kind}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_stream_cut_off_inside_the_second_part_is_an_error_not_a_short_tree() {
+        for (format, boundary, _) in SPLITS {
+            for cut in [boundary.len() - 1, boundary.len() - 12] {
+                let result = upstream(&boundary[..cut]);
+                assert!(
+                    matches!(result, Err(ArchiveError::Damaged(_))),
+                    "{format} {cut}: {result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zstd_file_that_starts_with_a_skippable_frame_unpacks() {
+        assert_eq!(sorted(upstream(SKIPPABLE_FIRST).unwrap()), whole("zstd"));
+    }
+
+    #[test]
+    fn a_zstd_frame_that_needs_a_dictionary_is_a_clear_error() {
+        // Magic, a frame header with a one byte dictionary id 5, an empty last raw block.
+        let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x00, 0x05, 0x01, 0x00, 0x00];
+        let result = upstream(&frame);
+        assert!(matches!(result, Err(ArchiveError::Damaged(_))), "{result:?}");
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("dictionary id"), "{message}");
+    }
 }

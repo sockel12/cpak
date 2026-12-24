@@ -19,6 +19,8 @@ use crate::version::Version;
 mod format;
 #[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod robustness_tests;
 mod stream;
 mod zip;
 
@@ -281,9 +283,7 @@ fn read_tar(format: Format, archive: &[u8], collector: &mut Collector) -> Result
     // What a tar leaves unread, such as padding, is read too, so that the
     // checksums at the end of the compressed stream are checked, and so that
     // a stream that goes on after the tar ends meets its bound.
-    let mut rest = tar.into_inner();
-    io::copy(&mut rest, &mut io::sink())?;
-    rest.into_inner().finish()?;
+    io::copy(&mut tar.into_inner(), &mut io::sink())?;
     Ok(())
 }
 

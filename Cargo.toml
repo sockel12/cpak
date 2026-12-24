@@ -16,7 +16,7 @@ fracht-ops = { path = "crates/fracht-ops" }
 fracht-registry = { path = "crates/fracht-registry" }
 fracht-testkit = { path = "crates/fracht-testkit" }
 
-bzip2-rs = "0.1"
+bzip2 = "0.6"
 clap = { version = "4.6", features = ["derive"] }
 flate2 = "1.1"
 include_dir = "0.7"
