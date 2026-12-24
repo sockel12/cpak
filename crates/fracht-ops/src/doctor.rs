@@ -13,6 +13,7 @@ use fracht_core::doctor::{
 use fracht_core::environment;
 use fracht_core::environment::ToolEnvironment;
 use fracht_core::generate::{StepTool, ToolKind};
+use fracht_core::layout;
 use fracht_core::target::{CfgFacts, CompilerKind, TargetName};
 use fracht_core::tools::{self as tool, Tool};
 use fracht_core::workspace::RootTables;
@@ -36,7 +37,7 @@ pub struct Inputs<'a> {
 }
 
 pub fn examine(inputs: Inputs<'_>) -> Report {
-    let env = Env::from_process().with_target(inputs.target);
+    let env = Env::from_process().with_target(inputs.target.clone());
     let compiler = compiler(&env).map_err(|error| error.to_string());
     let kernel_release = selftest::kernel_release();
     let hints = doctor::hints(&Facts {
@@ -46,8 +47,9 @@ pub fn examine(inputs: Inputs<'_>) -> Report {
         compiler: compiler.as_ref().ok(),
     });
     let (workspace, package_dir, top) = workspace(inputs.start);
-    let package =
-        package_dir.and_then(|dir| package(&dir, top.as_ref(), &env, compiler.as_ref().ok()));
+    let package = package_dir.and_then(|dir| {
+        package(&dir, top.as_ref(), &env, inputs.target.as_ref(), compiler.as_ref().ok())
+    });
     Report {
         tool_version: inputs.tool_version.to_owned(),
         platform: inputs.platform,
@@ -140,6 +142,7 @@ fn package(
     start: &Path,
     top: Option<&Top>,
     env: &Env,
+    requested: Option<&TargetName>,
     compiler: Option<&Compiler>,
 ) -> Option<Result<doctor::Package, String>> {
     let root = package::locate(start).ok()?;
@@ -163,14 +166,15 @@ fn package(
             Some(top) => (&top.dir, top_conan.as_ref()),
             None => (&package.root, manifest.conan.as_ref()),
         };
+        let output = layout::conan_dir(conan_dir, requested);
         let conan = conan_table.map(|table| {
             let owner = match top {
                 Some(top) => conan::Owner::Workspace(top.dir.clone()),
                 None => conan::Owner::Package(manifest.package.name.to_string()),
             };
-            (table.to_string(), installed(conan_dir, &owner, table, env))
+            (table.to_string(), installed(conan_dir, requested, &owner, table, env))
         });
-        let generated: Vec<PathBuf> = conan::generators_dir(conan_dir).into_iter().collect();
+        let generated: Vec<PathBuf> = conan::generators_dir(&output).into_iter().collect();
         let mut finder = pkg_config::finder(&target, &generated);
         let name = manifest.package.name.clone();
         let system_dependencies = manifest
@@ -183,12 +187,12 @@ fn package(
             .collect();
         // Where a build looks for the tools: in Conan's environments first.
         let tools = match conan_table {
-            Some(_) => conan::environments(conan_dir).unwrap_or_default().tools,
+            Some(_) => conan::environments(&output).unwrap_or_default().tools,
             None => ToolEnvironment::default(),
         };
         let path = tools.path(env.path.clone());
-        let without_install =
-            conan_table.is_some_and(|table| !conan::has_current_install(conan_dir, table));
+        let without_install = conan_table
+            .is_some_and(|table| !conan::has_current_install(conan_dir, requested, table));
         let mut search = ToolSearch { finder: &mut finder, path: path.as_deref(), without_install };
         let generate = package
             .generators
@@ -229,16 +233,18 @@ fn package(
 /// Judged without starting Conan, as a build does.
 fn installed(
     root: &Path,
+    target: Option<&TargetName>,
     owner: &conan::Owner,
     table: &ConanTable,
     env: &Env,
 ) -> Result<Installed, String> {
     let program = conan::locate(owner, env).map_err(|error| error.to_string())?;
-    if conan::recorded(root).is_none() {
+    let output = layout::conan_dir(root, target);
+    if conan::recorded(&output).is_none() {
         return Ok(Installed::Nothing);
     }
-    match conan::is_current(root, table, &program) {
-        Ok(true) => Ok(Installed::Current(conan::output_dir(root))),
+    match conan::is_current(root, target, table, &program) {
+        Ok(true) => Ok(Installed::Current(output)),
         Ok(false) => Ok(Installed::OutOfDate),
         Err(error) => Err(error.to_string()),
     }

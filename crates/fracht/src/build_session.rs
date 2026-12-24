@@ -99,8 +99,8 @@ pub struct ConanEnvironments {
 }
 
 impl ConanEnvironments {
-    pub fn new(scope: &Scope) -> Self {
-        let dir = scope.root_tables.conan.as_ref().map(|_| scope.dir.clone());
+    pub fn new(scope: &Scope, target: Option<&TargetName>) -> Self {
+        let dir = scope.root_tables.conan.as_ref().map(|_| layout::conan_dir(&scope.dir, target));
         Self { dir, read: OnceCell::new() }
     }
 
@@ -146,8 +146,14 @@ impl Builds {
         crate::libraries::warn(context, &graphs, &scope);
         let mut toolchains = Toolchains::new(&env);
         let conan_table = conan_table(&scope, &graphs, &mut toolchains)?;
-        let generated =
-            install_conan(context, &scope, conan_table.as_ref(), &env, session.http.offline())?;
+        let generated = install_conan(
+            context,
+            &scope,
+            options.target.as_ref(),
+            conan_table.as_ref(),
+            &env,
+            session.http.offline(),
+        )?;
         let profile_kind = if options.release { ProfileKind::Release } else { ProfileKind::Dev };
         let profile = scope.root_tables.profile.profile(profile_kind);
         let no_homes = BTreeMap::new();
@@ -161,7 +167,7 @@ impl Builds {
         };
         let homes = home_keys(&homes, &placing, &mut toolchains);
         let placing = Placing { homes: &homes, ..placing };
-        let conan = Rc::new(ConanEnvironments::new(&scope));
+        let conan = Rc::new(ConanEnvironments::new(&scope, options.target.as_ref()));
         // Tools run on the machine that builds: its compiler, which CXX, CC
         // and AR do not name in a cross build, since there they name the target's.
         let host_env = match &options.target {
@@ -1045,10 +1051,12 @@ pub fn check_build_dir(dir: &Path) -> crate::Result<()> {
 
 /// Has Conan install what `[conan]` of the root manifest names, unless it
 /// already did from what is there now, and returns the directory of the
-/// files it generated, none without `[conan]`.
+/// files it generated, none without `[conan]`. The install is the one of
+/// `target`, or the native one.
 pub fn install_conan(
     context: &Context,
     scope: &Scope,
+    target: Option<&TargetName>,
     table: Option<&ConanTable>,
     env: &Env,
     offline: bool,
@@ -1067,16 +1075,16 @@ pub fn install_conan(
         }
     };
     let program = conan::locate(&owner, env)?;
-    if !conan::is_current(root, table, &program)? {
+    if !conan::is_current(root, target, table, &program)? {
         if offline {
-            let dir = conan::output_dir(root);
-            return Err(Box::new(match conan::recorded(root) {
+            let dir = layout::conan_dir(root, target);
+            return Err(Box::new(match conan::recorded(&dir) {
                 Some(_) => ConanError::OfflineOutOfDate { dir },
                 None => ConanError::OfflineNothingInstalled { dir },
             }));
         }
         let conan = conan::require(&owner, env, tools)?;
-        let install = conan::Install::new(&conan, root, table)?;
+        let install = conan::Install::new(&conan, root, target, table)?;
         let build_dir = root.join(layout::BUILD_DIR);
         fsx::create_dir_all(&build_dir)?;
         let _lock = execute::lock_build_dir(&build_dir, || waiting(context))?;
@@ -1085,7 +1093,7 @@ pub fn install_conan(
         context.shell.command(&command);
         install.run(&shell::display(&command))?;
     }
-    Ok(conan::generators_dir(root).into_iter().collect())
+    Ok(conan::generators_dir(&layout::conan_dir(root, target)).into_iter().collect())
 }
 
 /// `[conan]` of the root manifest as it reads for the target of the command:

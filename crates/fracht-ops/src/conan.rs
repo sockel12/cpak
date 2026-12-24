@@ -16,6 +16,7 @@ use fracht_core::conan::{
 use fracht_core::environment::ToolEnvironment;
 use fracht_core::layout;
 use fracht_core::plan::CommandSpec;
+use fracht_core::target::TargetName;
 use fracht_core::tools::CONAN;
 use fracht_core::version::{Version, VersionReq};
 
@@ -97,11 +98,6 @@ pub struct Conan {
     pub dialect: &'static Dialect,
 }
 
-/// The directory below `build/` that Conan installs into.
-pub fn output_dir(root: &Path) -> PathBuf {
-    root.join(layout::BUILD_DIR).join(layout::CONAN_DIR)
-}
-
 /// Whose `[conan]` an error is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Owner {
@@ -150,11 +146,17 @@ pub fn identify(program: &Path) -> Result<Conan, ConanError> {
 pub struct Install {
     record: Record,
     root: PathBuf,
+    output: PathBuf,
 }
 
 impl Install {
     /// What `conan install` would be for `table` with this Conan.
-    pub fn new(conan: &Conan, root: &Path, table: &ConanTable) -> Result<Self, ConanError> {
+    pub fn new(
+        conan: &Conan,
+        root: &Path,
+        target: Option<&TargetName>,
+        table: &ConanTable,
+    ) -> Result<Self, ConanError> {
         let conanfile = root.join(table.conanfile.as_str());
         if !conanfile.is_file() {
             return Err(ConanError::NoConanfile {
@@ -182,14 +184,11 @@ impl Install {
         }));
         let lockfile = conan::lockfile(root, table);
         inputs.push((lockfile.clone(), digest(&lockfile)?));
-        let args = conan.dialect.install_args(
-            table,
-            &output_dir(root),
-            (&conan.program, &conan.version),
-        )?;
+        let output = layout::conan_dir(root, target);
+        let args = conan.dialect.install_args(table, &output, (&conan.program, &conan.version))?;
         let record =
             Record { conan: conan.version.clone(), program: conan.program.clone(), args, inputs };
-        Ok(Self { record, root: root.to_owned() })
+        Ok(Self { record, root: root.to_owned(), output })
     }
 
     pub fn command(&self) -> CommandSpec {
@@ -206,14 +205,14 @@ impl Install {
 
     /// Whether the last install that succeeded was made from what this one would be.
     pub fn is_current(&self) -> bool {
-        recorded(&self.root).as_ref() == Some(&self.record)
+        recorded(&self.output).as_ref() == Some(&self.record)
     }
 
     /// Runs Conan with fracht's whole environment, as the user's own tool
     /// with its own settings, and shows what it prints on stderr while it
     /// runs. `display` is the command as it is shown in an error.
     pub fn run(&self, display: &str) -> Result<(), ConanError> {
-        let dir = output_dir(&self.root);
+        let dir = self.output.clone();
         let record = dir.join(conan::RECORD_FILE);
         if record.exists() {
             fsx::remove_file(&record)?;
@@ -294,8 +293,8 @@ fn script_digest(path: &Path) -> Option<Sha256> {
 /// The record and the directory of the generated files of the install in
 /// `root`, if fracht's home holds the proof that fracht ran it and its
 /// scripts are those Conan wrote then; else there is no install.
-fn proven(root: &Path) -> Option<(Record, Proof)> {
-    let output = fs::canonicalize(output_dir(root)).ok()?;
+fn proven(output: &Path) -> Option<(Record, Proof)> {
+    let output = fs::canonicalize(output).ok()?;
     let text = fsx::read_small_text(&output.join(conan::RECORD_FILE), fsx::Small::RECORD).ok()?;
     let proofs = proofs_dir()?;
     let proof =
@@ -325,26 +324,33 @@ fn digest(path: &Path) -> Result<Option<Sha256>, IoError> {
     }
 }
 
-/// What the last install that succeeded in `root` left, if it left
-/// anything readable and fracht's home proves that fracht ran it.
-pub fn recorded(root: &Path) -> Option<Record> {
-    proven(root).map(|(record, _)| record)
+/// What the last install that succeeded in the Conan directory `output`
+/// left, if it left anything readable and fracht's home proves that fracht
+/// ran it.
+pub fn recorded(output: &Path) -> Option<Record> {
+    proven(output).map(|(record, _)| record)
 }
 
 /// Whether the install recorded in `root` would be made again from what is
 /// there now, judged without starting Conan: with the program `program`
 /// and the version the record names.
-pub fn is_current(root: &Path, table: &ConanTable, program: &Path) -> Result<bool, ConanError> {
-    let Some(record) = recorded(root) else { return Ok(false) };
+pub fn is_current(
+    root: &Path,
+    target: Option<&TargetName>,
+    table: &ConanTable,
+    program: &Path,
+) -> Result<bool, ConanError> {
+    let Some(record) = recorded(&layout::conan_dir(root, target)) else { return Ok(false) };
     let Ok(dialect) = Dialect::of(&record.program, &record.conan) else { return Ok(false) };
     let conan = Conan { program: program.to_owned(), version: record.conan.clone(), dialect };
-    let install = Install::new(&conan, root, table)?;
+    let install = Install::new(&conan, root, target, table)?;
     Ok(install.record == record)
 }
 
-/// The directory of the files Conan generated in `root`, if fracht had it install there.
-pub fn generators_dir(root: &Path) -> Option<PathBuf> {
-    proven(root).map(|(_, proof)| proof.generators_dir)
+/// The directory of the files Conan generated in the Conan directory
+/// `output`, if fracht had it install there.
+pub fn generators_dir(output: &Path) -> Option<PathBuf> {
+    proven(output).map(|(_, proof)| proof.generators_dir)
 }
 
 /// Where the files are that Conan has just generated in `output`.
@@ -383,11 +389,11 @@ pub struct Environments {
     pub tools: ToolEnvironment,
 }
 
-/// The environments that Conan generated in `root`, learnt with one start
+/// The environments that Conan generated in the Conan directory `output`, learnt with one start
 /// of the shell; none if fracht has not had Conan install there, or if a
 /// script is no longer the one Conan wrote.
-pub fn environments(root: &Path) -> Result<Environments, ConanError> {
-    let Some((record, proof)) = proven(root) else {
+pub fn environments(output: &Path) -> Result<Environments, ConanError> {
+    let Some((record, proof)) = proven(output) else {
         return Ok(Environments::default());
     };
     let Ok(dialect) = Dialect::of(&record.program, &record.conan) else {
@@ -408,11 +414,11 @@ pub fn environments(root: &Path) -> Result<Environments, ConanError> {
     })
 }
 
-/// Whether what Conan installed in `root` is there and would be made
+/// Whether what Conan installed for `target` in `root` is there and would be made
 /// again from what is there now, judged with the program it was made with.
-pub fn has_current_install(root: &Path, table: &ConanTable) -> bool {
-    let Some(record) = recorded(root) else { return false };
-    is_current(root, table, &record.program).unwrap_or(false)
+pub fn has_current_install(root: &Path, target: Option<&TargetName>, table: &ConanTable) -> bool {
+    let Some(record) = recorded(&layout::conan_dir(root, target)) else { return false };
+    is_current(root, target, table, &record.program).unwrap_or(false)
 }
 
 #[cfg(test)]

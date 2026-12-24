@@ -504,6 +504,40 @@ fn conan_of_the_top_reaches_the_members() {
 }
 
 #[test]
+fn a_target_build_of_a_workspace_installs_conan_at_the_top_below_the_target() {
+    let top = format!("{TOP}\n[conan]\nconanfile = \"conanfile.txt\"\n");
+    let (p, _registry) = shop();
+    p.write("Fracht.toml", &top);
+    p.write("conanfile.txt", "[requires]\nzlib/1.3.1\n");
+    p.write("libs/text/Fracht.toml", &format!("{TEXT}\n[system-dependencies]\nzlib = \">=1.3\"\n"));
+    let gcc = gcc(&p);
+    let triple = "aarch64-fake-linux-gnu";
+    let cross = p.install(fakecc::gcc("13.2.0").cross(triple).target("aarch64-unknown-linux-gnu"));
+    let conan = p.install_conan(fakecc::conan("2.35.0"));
+    let run = |command: &str, on: &Toolchain| {
+        let cmd = p.fracht(command).dir(p.root().join("libs/text"));
+        let cmd = if command.contains("--target") { cmd.on_path(&[on]) } else { cmd.toolchain(on) };
+        cmd.conan(&conan).env("PKG_CONFIG_PATH", "").env("PKG_CONFIG_LIBDIR", "")
+    };
+    run("build -p text", &gcc).assert().success();
+    run(&format!("build -p text --target {triple}"), &cross).assert().success();
+    let installs = conan.installs();
+    assert_eq!(installs.len(), 2);
+    let top_dir = p.root().canonicalize().unwrap();
+    assert_eq!(installs[1].cwd, top_dir);
+    assert!(top_dir.join("build/conan").is_dir());
+    let target_dir = top_dir.join("build/target").join(triple).join("conan");
+    assert!(target_dir.is_dir());
+    assert!(!p.root().join("libs/text/build").exists());
+    assert!(installs[1].args.join(" ").contains(&format!("-of {}", target_dir.display())));
+
+    conan.clear_invocations();
+    run("build -p text", &gcc).assert().success();
+    run(&format!("build -p text --target {triple}"), &cross).assert().success();
+    assert!(conan.installs().is_empty(), "switching installs nothing");
+}
+
+#[test]
 fn the_build_profile_of_the_top_reaches_conan_and_is_watched() {
     let top = format!(
         "{TOP}\n[conan]\nconanfile = \"conanfile.txt\"\nprofile = \"arm\"\nbuild-profile = \"x86\"\n"
