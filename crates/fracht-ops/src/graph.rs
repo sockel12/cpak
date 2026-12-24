@@ -17,7 +17,7 @@ use fracht_core::language;
 use fracht_core::lockfile::{
     self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
 };
-use fracht_core::manifest::{Dependency, DependencySource, GitReference};
+use fracht_core::manifest::{Dependency, DependencySource, GitReference, Replacements};
 use fracht_core::name::{PackageName, RegistryName, package_id};
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, Requirement, ResolveError};
@@ -229,6 +229,17 @@ pub enum GraphError {
     Git { name: PackageName, source: GitError },
     #[error("the source of `{name}`: {source}")]
     Upstream { name: PackageName, source: UrlSourceError },
+    #[error(
+        "`{name}` under [{table}] is a member of the workspace\n  \
+         a member is always the package in its own directory; remove the entry"
+    )]
+    ReplacesMember { table: &'static str, name: PackageName },
+    #[error(
+        "the patch for `{name}` asks for version {req}, but {} holds {name} {found}\n  \
+         change `version` of the patch, or remove it to take whatever version is there",
+        dir.display()
+    )]
+    PatchVersion { name: PackageName, req: version::VersionReq, found: Version, dir: PathBuf },
     #[error(transparent)]
     Builtin(#[from] BuiltinError),
     #[error(transparent)]
@@ -332,15 +343,16 @@ enum Roots {
     },
 }
 
+/// The graph of one package, with `[patch]` and `[override]` of its manifest.
 pub fn load(
     root: Package,
     session: &Session,
     locking: &Locking,
     need: Need<'_>,
-) -> Result<Graph, GraphError> {
-    let loaded = load_all(Roots::Package(Box::new(root)), session, locking, &[(0, need)], false)?;
-    // One need gives one graph.
-    loaded.graphs.into_iter().next().ok_or(GraphError::LockOutOfDate)
+) -> Result<Loaded, GraphError> {
+    let replacements = Replacements::of(&root.manifest);
+    let roots = Roots::Package(Box::new(root));
+    load_all(roots, session, locking, &[(0, need)], false, &replacements)
 }
 
 /// The graphs of a workspace's members.
@@ -353,11 +365,15 @@ pub struct Loaded {
     /// built on its own: with the features the workspace asks for without
     /// the command line's.
     pub homes: Vec<Graph>,
+    /// A warning for each entry of `[patch]` and `[override]` that names a
+    /// package the graph does not have.
+    pub unused: Vec<String>,
 }
 
 /// The graphs of the members of a workspace that `needs` names by their
 /// place in `members`, each with that member as its root, from one
-/// resolution of all members into the one lockfile in `dir`.
+/// resolution of all members into the one lockfile in `dir`, with
+/// `[patch]` and `[override]` of the top manifest.
 pub fn load_workspace(
     dir: &Path,
     members: Vec<Package>,
@@ -365,9 +381,10 @@ pub fn load_workspace(
     locking: &Locking,
     needs: &[(usize, Need<'_>)],
     with_homes: bool,
+    replacements: &Replacements,
 ) -> Result<Loaded, GraphError> {
     let roots = Roots::Workspace { dir: dir.to_owned(), members };
-    load_all(roots, session, locking, needs, with_homes)
+    load_all(roots, session, locking, needs, with_homes, replacements)
 }
 
 fn load_all(
@@ -376,6 +393,7 @@ fn load_all(
     locking: &Locking,
     needs: &[(usize, Need<'_>)],
     with_homes: bool,
+    replacements: &Replacements,
 ) -> Result<Loaded, GraphError> {
     let (dir, members, is_workspace) = match roots {
         Roots::Package(root) => (root.root.clone(), vec![*root], false),
@@ -409,6 +427,7 @@ fn load_all(
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
         members: BTreeSet::new(),
+        patched: BTreeSet::new(),
     };
     let members: Vec<Package> =
         members.into_iter().map(|member| loader.sourced(member, None)).collect::<Result<_, _>>()?;
@@ -427,6 +446,7 @@ fn load_all(
             loader.members.insert(name.clone());
         }
     }
+    let patched = loader.place_patches(&dir, &members, replacements)?;
     for member in &members {
         loader.collect_placed(member, true)?;
     }
@@ -489,6 +509,8 @@ fn load_all(
         dependencies: &direct,
         features,
         locked: &locked,
+        overrides: &replacements.overrides,
+        patched: &patched,
     };
     let resolution = loop {
         let resolution = resolve::resolve(&request, &loader);
@@ -651,6 +673,7 @@ fn load_all(
         graphs.push(Graph { nodes, build: build_set, test: test_set, tools: tool_graphs });
     }
 
+    let unused = replacements.unused(|name| resolution.packages.contains_key(name));
     let lockfile = Lockfile::new(lock_entries);
     if recorded.as_ref() != Some(&lockfile) {
         if *locking == Locking::Frozen {
@@ -659,7 +682,7 @@ fn load_all(
         fsx::replace(&lock_path, lockfile.render())?;
     }
     let homes = graphs.split_off(selected.min(graphs.len()));
-    Ok(Loaded { graphs, homes })
+    Ok(Loaded { graphs, homes, unused })
 }
 
 fn in_tools(tools: &[ToolBuild], name: &PackageName) -> bool {
@@ -957,6 +980,7 @@ pub fn offered(
         clients: RefCell::new(BTreeMap::new()),
         listings: RefCell::new(BTreeMap::new()),
         members: BTreeSet::new(),
+        patched: BTreeSet::new(),
     };
     loader.list(name)
 }
@@ -1032,6 +1056,9 @@ struct Loader<'a> {
     /// The members of a workspace, which are compiled with their own C++
     /// standard and so ask for none in the resolution.
     members: BTreeSet<PackageName>,
+    /// The packages `[patch]` names. What other manifests say of where
+    /// they come from does not count.
+    patched: BTreeSet<PackageName>,
 }
 
 impl<'a> Loader<'a> {
@@ -1069,11 +1096,73 @@ impl<'a> Loader<'a> {
         usable.then_some((dir, locked))
     }
 
+    /// Places what `[patch]` names, before any other manifest is read, and
+    /// pins the registry of a patch that names one. Returns the versions
+    /// each patched package may have.
+    fn place_patches(
+        &mut self,
+        top: &Path,
+        members: &[Package],
+        replacements: &Replacements,
+    ) -> Result<BTreeMap<PackageName, version::VersionReq>, GraphError> {
+        let tables = [
+            ("patch", replacements.patches.keys().collect::<Vec<_>>()),
+            ("override", replacements.overrides.keys().collect()),
+        ];
+        for (table, names) in tables {
+            let member = names
+                .into_iter()
+                .find(|name| members.iter().any(|member| member.manifest.package.name == **name));
+            if let Some(name) = member {
+                return Err(GraphError::ReplacesMember { table, name: name.clone() });
+            }
+        }
+        let dependent = match members {
+            [only] => only.manifest.package.name.clone(),
+            _ => PackageName::workspace_root(),
+        };
+        self.patched = replacements.patches.keys().cloned().collect();
+        let mut patched = BTreeMap::new();
+        for (name, patch) in &replacements.patches {
+            if let Some((registry, req)) = patch.registry() {
+                let want = Want {
+                    registry: registry.clone(),
+                    by: "[patch]".to_owned(),
+                    root: true,
+                    named: true,
+                    in_index: false,
+                };
+                self.pinned.insert(name.clone(), want);
+                patched.insert(name.clone(), req.clone());
+                continue;
+            }
+            self.place_at(&dependent, top, name, &patch.dependency())?;
+            let Some(placed) = self.placed.get(name) else { continue };
+            let found = &placed.package.manifest.package.version;
+            if let DependencySource::Path { req: Some(req), .. }
+            | DependencySource::Git { req: Some(req), .. } = patch.source()
+                && !req.matches(found)
+            {
+                return Err(GraphError::PatchVersion {
+                    name: name.clone(),
+                    req: req.clone(),
+                    found: found.clone(),
+                    dir: placed.package.root.clone(),
+                });
+            }
+            patched.insert(name.clone(), version::exactly(found));
+        }
+        Ok(patched)
+    }
+
     fn collect_placed(&mut self, dependent: &Package, is_root: bool) -> Result<(), GraphError> {
         let manifest = &dependent.manifest;
         let dev = is_root.then_some(&manifest.dev_dependencies);
         let own = manifest.dependencies.iter().chain(dev.into_iter().flatten());
         for (name, dependency) in own.chain(&manifest.build_dependencies) {
+            if self.patched.contains(name) {
+                continue;
+            }
             if let Some(want) = Want::of(dependency, dependent, is_root) {
                 if want.root && want.named {
                     self.pinned.entry(name.clone()).or_insert(want);
@@ -1107,8 +1196,22 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
-    /// Makes a `path`, `url` or `git` dependency available, and with it those of its own.
+    /// Makes a `path`, `url` or `git` dependency available, and with it
+    /// those of its own, unless `[patch]` says where the package comes from.
     fn place(
+        &mut self,
+        dependent: &PackageName,
+        dependent_root: &Path,
+        name: &PackageName,
+        dependency: &Dependency,
+    ) -> Result<(), GraphError> {
+        if self.patched.contains(name) {
+            return Ok(());
+        }
+        self.place_at(dependent, dependent_root, name, dependency)
+    }
+
+    fn place_at(
         &mut self,
         dependent: &PackageName,
         dependent_root: &Path,
@@ -1256,7 +1359,8 @@ impl<'a> Loader<'a> {
 
         let mut moved = Vec::new();
         for (name, wants) in wants {
-            if !resolution.packages.contains_key(&name) || self.placed.contains_key(&name) {
+            let decided = self.placed.contains_key(&name) || self.patched.contains(&name);
+            if !resolution.packages.contains_key(&name) || decided {
                 continue;
             }
             let first = match chosen_registry(wants) {

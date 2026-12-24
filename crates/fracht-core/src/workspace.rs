@@ -13,7 +13,7 @@ use crate::c_std::CStd;
 use crate::conan::{ConanTable, TargetConan};
 use crate::cxx_std::CxxStandard;
 use crate::libraries::LibrariesTable;
-use crate::manifest::{Dependency, Manifest, Profiles, Targets};
+use crate::manifest::{Dependency, Manifest, Override, Patch, Profiles, Replacements, Targets};
 use crate::name::PackageName;
 use crate::path::RelativePath;
 use crate::pattern;
@@ -432,6 +432,8 @@ pub struct RootTables {
     pub conan: Option<ConanTable>,
     pub libraries: Option<LibrariesTable>,
     pub profile: Profiles,
+    /// `[patch]` and `[override]`, which a member may not have.
+    pub replacements: Replacements,
     /// `[target.'cfg(…)'.conan]` of the root manifest, in file order.
     pub conan_targets: Vec<(Cfg, TargetConan)>,
 }
@@ -469,6 +471,7 @@ impl From<&Manifest> for RootTables {
             conan: manifest.conan.clone(),
             libraries: manifest.libraries.clone(),
             profile: manifest.profile.clone(),
+            replacements: Replacements::of(manifest),
             conan_targets,
         }
     }
@@ -496,13 +499,19 @@ struct VirtualManifest {
     #[serde(default)]
     profile: Profiles,
     #[serde(default)]
+    patch: BTreeMap<PackageName, Patch>,
+    #[serde(default, rename = "override")]
+    overrides: BTreeMap<PackageName, Override>,
+    #[serde(default)]
     target: Targets,
 }
 
 /// Reads the tables a top manifest without `[package]` may have.
 pub fn virtual_root_tables(text: &str) -> Result<RootTables, toml::de::Error> {
     use serde::de::Error;
-    let VirtualManifest { conan, libraries, profile, target, .. } = toml::from_str(text)?;
+    let VirtualManifest { conan, libraries, profile, patch, overrides, target, .. } =
+        toml::from_str(text)?;
+    let replacements = Replacements::new(&patch, &overrides);
     let mut conan_targets = Vec::new();
     for table in target.iter() {
         if !table.only_conan() {
@@ -531,7 +540,7 @@ pub fn virtual_root_tables(text: &str) -> Result<RootTables, toml::de::Error> {
             conan_targets.push((table.cfg.clone(), table.conan.clone()));
         }
     }
-    Ok(RootTables { conan, libraries, profile, conan_targets })
+    Ok(RootTables { conan, libraries, profile, replacements, conan_targets })
 }
 
 /// The manifest without its `[workspace]` table, if it has one.
@@ -738,9 +747,12 @@ mod tests {
 
     #[test]
     fn a_virtual_top_has_only_its_own_tables() {
-        let tables =
-            virtual_root_tables("[workspace]\nmembers = []\n[profile.dev]\nopt-level = 1\n")
-                .unwrap();
+        let tables = virtual_root_tables(
+            "[workspace]\nmembers = []\n[profile.dev]\nopt-level = 1\n\
+             [patch]\nfmt = { path = \"../fmt\" }\n[override]\nzlib = \"1.3\"\n",
+        )
+        .unwrap();
+        assert_eq!(tables.replacements.tables(), ["patch", "override"]);
         assert_eq!(tables.conan, None);
         assert_ne!(tables.profile, Profiles::default());
         let error = virtual_root_tables("[workspace]\n[dependencies]\nfmt = \"1\"\n").unwrap_err();

@@ -186,6 +186,9 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
         ManifestError::GenerateBinUnknown { step, field, .. } => {
             in_generate(step, false, field, Spot::Value)
         }
+        ManifestError::ReplacesItself { table, name } => {
+            vec![Place::new(keys(&[table, name.as_str()]), Spot::Key)]
+        }
         ManifestError::Workspace(_) => vec![Place::new(keys(&["workspace"]), Spot::Header)],
     }
 }
@@ -282,6 +285,11 @@ pub fn of_layout_error(error: &LayoutError) -> Vec<Place> {
             at_origins([target, target], "sources", &Spot::Entry(file.clone()))
         }
     }
+}
+
+/// The table of a member that only the workspace's top may have.
+pub fn of_member_table(table: &str) -> Vec<Place> {
+    vec![Place::new(keys(&[table]), Spot::Header)]
 }
 
 /// The `path` of a dependency, with the dependency's name if it has none.

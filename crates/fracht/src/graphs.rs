@@ -178,11 +178,19 @@ fn load(
             let root = scope.members.first().cloned().ok_or(CliError::NothingToLoad)?;
             let need = needs.first().map(|(_, need)| *need).ok_or(CliError::NothingToLoad)?;
             graph::load(root, &session, locking, need)
-                .map(|graph| Loaded { graphs: vec![graph], homes: Vec::new() })
         }
         Some(_) => {
             let members = scope.members.clone();
-            graph::load_workspace(&scope.dir, members, &session, locking, &needs, with_homes)
+            let replacements = &scope.root_tables.replacements;
+            graph::load_workspace(
+                &scope.dir,
+                members,
+                &session,
+                locking,
+                &needs,
+                with_homes,
+                replacements,
+            )
         }
     };
     let graphs = loaded.map_err(|error| -> crate::Error {
@@ -191,6 +199,9 @@ fn load(
             _ => Box::new(error),
         }
     })?;
+    for unused in &graphs.unused {
+        context.shell.warn(unused);
+    }
     Ok((graphs, session))
 }
 

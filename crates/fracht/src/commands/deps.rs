@@ -5,6 +5,7 @@ use fracht_core::build_libraries::Libraries;
 use fracht_core::feature::{self, FeatureEntry, FeatureName, FeatureSet, Selection};
 use fracht_core::lock_changes::{self, Locked};
 use fracht_core::lockfile::{GitSource, LockedSource, Lockfile};
+use fracht_core::manifest::Replacements;
 use fracht_core::manifest_edit::{
     self, BUILD_DEPENDENCIES, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
 };
@@ -113,8 +114,11 @@ pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
     let locking = Locking::Keep;
     let (graphs, _) =
         graphs::load_graphs(context, &scope, &args.network, &locking, Some(&args.features))?;
-    let trees: Vec<String> =
-        graphs.iter().map(|graph| render(graph, &crate::libraries::of(graph, &scope))).collect();
+    let replacements = &scope.root_tables.replacements;
+    let trees: Vec<String> = graphs
+        .iter()
+        .map(|graph| render(graph, &crate::libraries::of(graph, &scope), replacements))
+        .collect();
     let _ = shell::stdout(&trees.join("\n"));
     Ok(())
 }
@@ -459,8 +463,9 @@ fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> boo
 /// is first shown. A package shown again has `(*)` instead. A package's features are those
 /// of `fracht build`, followed by those of `fracht test` where they differ;
 /// a dependency that only the tests switch on is marked `[tests]`, a
-/// build-dependency `[build]`.
-fn render(graph: &Graph, libraries: &Libraries) -> String {
+/// build-dependency `[build]`, a package that `[patch]` or `[override]`
+/// names `[patched]` or `[overridden]`.
+fn render(graph: &Graph, libraries: &Libraries, replacements: &Replacements) -> String {
     fn names(features: &FeatureSet) -> String {
         if features.is_empty() {
             return "none".to_owned();
@@ -472,15 +477,20 @@ fn render(graph: &Graph, libraries: &Libraries) -> String {
         seen: Vec<bool>,
         repeated: bool,
     }
+    struct Tree<'a> {
+        graph: &'a Graph,
+        libraries: &'a Libraries,
+        replacements: &'a Replacements,
+    }
     fn line(
-        graph: &Graph,
-        libraries: &Libraries,
+        tree: &Tree<'_>,
         index: usize,
         note: &str,
         prefix: &str,
         branch: &str,
         out: &mut Printed,
     ) {
+        let Tree { graph, libraries, replacements } = *tree;
         let node = &graph.nodes[index];
         let package = &node.package.manifest.package;
         let origin = match &node.origin {
@@ -513,8 +523,9 @@ fn render(graph: &Graph, libraries: &Libraries) -> String {
             .filter(|decision| decision.is_shared() && node.package.may_have_code())
             .map(|decision| format!(" shared library: {decision}"))
             .unwrap_or_default();
+        let replaced = if index == 0 { String::new() } else { replacements.marks(&package.name) };
         let mut text = format!(
-            "{prefix}{branch}{} {}{origin}{note}{on}{shared}",
+            "{prefix}{branch}{} {}{origin}{replaced}{note}{on}{shared}",
             package.name, package.version
         );
 
@@ -544,12 +555,13 @@ fn render(graph: &Graph, libraries: &Libraries) -> String {
         };
         for (position, (child, note)) in children.iter().enumerate() {
             let branch = if position + 1 == children.len() { "└── " } else { "├── " };
-            line(graph, libraries, *child, note, &below, branch, out);
+            line(tree, *child, note, &below, branch, out);
         }
     }
     let mut out =
         Printed { text: String::new(), seen: vec![false; graph.nodes.len()], repeated: false };
-    line(graph, libraries, 0, "", "", "", &mut out);
+    let tree = Tree { graph, libraries, replacements };
+    line(&tree, 0, "", "", "", &mut out);
     if out.repeated {
         out.text.push_str("\n(*) the dependencies of this package are listed above\n");
     }
