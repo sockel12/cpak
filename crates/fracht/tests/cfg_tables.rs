@@ -1,8 +1,8 @@
 //! `[target.'cfg(…)']` tables for `[run.env]`, `[bundle]`, `[[generate]]`
 //! and the profiles of `[conan]`: each is read for the target of the build.
 
-use fracht_testkit::fakecc::{self, Generator, SHOWN_VARIABLES};
-use fracht_testkit::{Project, project};
+use fracht_testkit::fakecc::{self, Conan, Generator, SHOWN_VARIABLES, Toolchain};
+use fracht_testkit::{Cmd, Project, project};
 
 const MAC: &str = "arm64-apple-darwin25.1.0";
 const ARM_LINUX: &str = "aarch64-fake-linux-gnu";
@@ -315,8 +315,36 @@ fn a_tool_package_of_a_conditional_step_is_built_only_where_the_step_exists() {
 const CONAN: &str = "[conan]\nconanfile = \"conanfile.txt\"\nprofile = \"profiles/default\"\n\n\
     [target.'cfg(arch = \"aarch64\")'.conan]\nprofile = \"profiles/aarch64\"\nbuild-profile = \"profiles/x86_64\"\n";
 
+const ARM32_LINUX: &str = "arm-fake-linux-gnueabihf";
+
+const CONAN_PER_TARGET: &str = "[conan]\nconanfile = \"conanfile.txt\"\nprofile = \"profiles/default\"\n\n\
+    [target.'cfg(arch = \"aarch64\")'.conan]\nprofile = \"profiles/aarch64\"\n\n\
+    [target.'cfg(arch = \"arm\")'.conan]\nprofile = \"profiles/arm\"\n";
+
+fn conan_app(tables: &str) -> Project {
+    project()
+        .file("Fracht.toml", &format!("{HEAD}{tables}\n[system-dependencies]\nzlib = \">=1.3\"\n"))
+        .file("conanfile.txt", "[requires]\nzlib/1.3.1\n")
+        .file("include/app/app.hpp", "#pragma once\n")
+        .file("tests/.keep", "")
+        .file("src/main.cpp", "int main() {}\n")
+        .build()
+}
+
+fn conan_command(
+    p: &Project,
+    command: &str,
+    native: &Toolchain,
+    cross: &[&Toolchain],
+    conan: &Conan,
+) -> Cmd {
+    let cmd = p.fracht(command);
+    let cmd = if command.contains("--target") { cmd.on_path(cross) } else { cmd.toolchain(native) };
+    cmd.conan(conan).env("PKG_CONFIG_PATH", "").env("PKG_CONFIG_LIBDIR", "")
+}
+
 #[test]
-fn conan_gets_the_profiles_of_the_target_and_installs_again_when_it_changes() {
+fn conan_gets_the_profiles_of_the_target_and_each_target_keeps_its_install() {
     let p = project()
         .file("Fracht.toml", &format!("{HEAD}{CONAN}"))
         .file("conanfile.txt", "[requires]\n")
@@ -327,15 +355,7 @@ fn conan_gets_the_profiles_of_the_target_and_installs_again_when_it_changes() {
     let native = p.install(fakecc::gcc("13.2.0").target("x86_64-pc-linux-gnu"));
     let arm = p.install(fakecc::gcc("13.2.0").cross(ARM_LINUX).target("aarch64-unknown-linux-gnu"));
     let conan = p.install_conan(fakecc::conan("2.35.0"));
-    let isolated = |command: &str| {
-        let cmd = p.fracht(command);
-        let cmd = if command.contains("--target") {
-            cmd.on_path(&[&arm])
-        } else {
-            cmd.toolchain(&native)
-        };
-        cmd.conan(&conan).env("PKG_CONFIG_PATH", "").env("PKG_CONFIG_LIBDIR", "")
-    };
+    let isolated = |command: &str| conan_command(&p, command, &native, &[&arm], &conan);
 
     isolated("build")
         .assert()
@@ -357,6 +377,7 @@ fn conan_gets_the_profiles_of_the_target_and_installs_again_when_it_changes() {
         "Installing conanfile.txt with profile profiles/aarch64 and build profile \
              profiles/x86_64 (Conan 2.35.0)",
     );
+    let out = p.root().join("build/target").join(ARM_LINUX).join("conan").display().to_string();
     let installs = conan.installs();
     assert_eq!(installs.len(), 1);
     assert_eq!(
@@ -369,12 +390,82 @@ fn conan_gets_the_profiles_of_the_target_and_installs_again_when_it_changes() {
 
     conan.clear_invocations();
     isolated(&format!("build --target {ARM_LINUX}")).assert().success();
-    assert_eq!(conan.calls(), 0, "the same target again is current");
-    isolated("build")
-        .assert()
-        .success()
-        .stderr_has("Installing conanfile.txt with profile profiles/default");
-    assert_eq!(conan.installs().len(), 1, "back to the native build installs again");
+    isolated("build").assert().success();
+    assert_eq!(conan.calls(), 0, "each of the two keeps its install: nothing installs again");
+}
+
+#[test]
+fn two_targets_install_into_their_own_directories() {
+    let p = conan_app(CONAN_PER_TARGET);
+    let native = p.install(fakecc::gcc("13.2.0").target("x86_64-pc-linux-gnu"));
+    let arm = p.install(fakecc::gcc("13.2.0").cross(ARM_LINUX).target("aarch64-unknown-linux-gnu"));
+    let arm32 =
+        p.install(fakecc::gcc("13.2.0").cross(ARM32_LINUX).target("arm-unknown-linux-gnueabihf"));
+    let conan = p.install_conan(fakecc::conan("2.35.0"));
+    let run = |command: &str| conan_command(&p, command, &native, &[&arm, &arm32], &conan);
+    let target_command = |triple: &str, command: &str| format!("{command} --target {triple}");
+    let conan_dir = |triple: &str| {
+        p.root().canonicalize().unwrap().join("build/target").join(triple).join("conan")
+    };
+
+    run("build").assert().success();
+    run(&target_command(ARM_LINUX, "build")).assert().success();
+    run(&target_command(ARM32_LINUX, "build")).assert().success();
+    let profiles: Vec<String> = conan
+        .installs()
+        .iter()
+        .map(|call| {
+            call.args.iter().skip_while(|arg| *arg != "-pr:h").nth(1).cloned().unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(profiles, ["profiles/default", "profiles/aarch64", "profiles/arm"]);
+    for triple in [ARM_LINUX, ARM32_LINUX] {
+        let dir = conan_dir(triple);
+        assert!(dir.join("fracht-install.json").is_file(), "{}", dir.display());
+    }
+    assert!(p.root().join("build/conan/fracht-install.json").is_file());
+
+    conan.clear_invocations();
+    for triple in [ARM32_LINUX, ARM_LINUX] {
+        run(&target_command(triple, "build")).assert().success();
+        let doctor = run(&target_command(triple, "doctor"));
+        doctor.assert().success().stdout_has(&format!(
+            "  conan    conanfile.txt with profile profiles/{}: installed and current in {}",
+            if triple == ARM_LINUX { "aarch64" } else { "arm" },
+            conan_dir(triple).display()
+        ));
+    }
+    run("build").assert().success();
+    assert!(conan.installs().is_empty(), "switching between the targets installs nothing");
+
+    run("clean").assert().success();
+    assert!(!p.root().join("build/conan").exists());
+    assert!(!p.root().join("build/target").exists());
+    for triple in [ARM_LINUX, ARM32_LINUX] {
+        run(&target_command(triple, "build")).assert().success();
+    }
+    assert_eq!(conan.installs().len(), 2, "fracht clean removed both installs");
+}
+
+#[test]
+fn metadata_with_a_target_names_the_directory_of_that_target() {
+    let p = conan_app(CONAN_PER_TARGET);
+    let native = p.install(fakecc::gcc("13.2.0").target("x86_64-pc-linux-gnu"));
+    let arm = p.install(fakecc::gcc("13.2.0").cross(ARM_LINUX).target("aarch64-unknown-linux-gnu"));
+    let conan = p.install_conan(fakecc::conan("2.35.0"));
+    let run = |command: &str| conan_command(&p, command, &native, &[&arm], &conan);
+    let root = p.root().canonicalize().unwrap();
+    let found = |json: &serde_json::Value| json["system-dependencies"][0]["found"]["file"].clone();
+
+    run("build").assert().success();
+    let before = run("metadata").assert().success().stdout_json();
+    assert_eq!(found(&before), format!("{}/build/conan/zlib.pc", root.display()));
+    let without = run(&format!("metadata --target {ARM_LINUX}")).assert().success().stdout_json();
+    assert!(found(&without).is_null(), "nothing is installed for the target yet: {without}");
+
+    run(&format!("build --target {ARM_LINUX}")).assert().success();
+    let with = run(&format!("metadata --target {ARM_LINUX}")).assert().success().stdout_json();
+    assert_eq!(found(&with), format!("{}/build/target/{ARM_LINUX}/conan/zlib.pc", root.display()));
 }
 
 #[test]
