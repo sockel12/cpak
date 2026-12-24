@@ -15,6 +15,8 @@ fracht vendor [OPTIONS]
 
 `fracht vendor` copies the sources of every dependency that comes from a registry, a URL or git into `vendor/<name>-<version>/`. Path dependencies and the built-in googletest are not copied. It takes everything in `Fracht.lock`, also the [optional dependencies]({{< relref "reference/manifest.md#optional-dependencies" >}}) that only some features switch on.
 
+For a [recipe]({{< relref "reference/recipes.md" >}}), the copy also holds the code that `[source]` names in `upstream/`, with the recipe's patches applied, so a build with `--offline` needs neither the download nor the patches again; fracht does not apply the patches to `upstream/` a second time.
+
 Builds use `vendor/` for a package when `Fracht.lock` records its version. Commit `vendor/` together with `Fracht.lock`.
 
 `fracht vendor` also writes a file `.fracht-vendored` into each copy. It records the source and checksum that `Fracht.lock` names for the package, and a checksum of the files it copied: their paths, executable bits and contents. The checksum of the downloaded archive cannot be checked again from the copy, because packing the files again does not give the same bytes for an archive that another tool made, and a git dependency has no archive. A build uses a copy only while `Fracht.lock` still names that source and checksum and the files are unchanged.
