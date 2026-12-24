@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::bundle::{self, Files, Found, is_file_name};
+use crate::bundle::{self, Files, Found, FoundFramework, is_file_name};
 use crate::compiler::Invocation;
 use crate::target::Arch;
 
@@ -309,7 +309,42 @@ pub fn is_system(path: &str) -> bool {
 /// Whether the install name is a framework's, such as
 /// `/opt/qt/lib/QtCore.framework/Versions/A/QtCore`.
 pub fn is_framework(name: &str) -> bool {
-    name.split('/').any(|part| part.len() > ".framework".len() && part.ends_with(".framework"))
+    name.split('/').any(is_framework_dir)
+}
+
+/// A framework's binary, split from the path or the name that loads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameworkBinary {
+    /// The path up to and including `<name>.framework`.
+    pub dir: String,
+    /// `QtCore` for `QtCore.framework`.
+    pub name: String,
+    /// `A` for `…/Versions/A/QtCore`; none for `…/QtCore.framework/QtCore`.
+    pub version: Option<String>,
+}
+
+/// `path`, an install name or a path with `@rpath/`, `@loader_path/` or
+/// `@executable_path/` in front, as the binary of a framework: the last
+/// `<name>.framework` in it, followed by `<name>` or by `Versions/<version>/<name>`.
+pub fn framework_binary(path: &str) -> Option<FrameworkBinary> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let at = parts.iter().rposition(|part| is_framework_dir(part))?;
+    let name = parts[at].strip_suffix(".framework")?;
+    if !is_file_name(name) {
+        return None;
+    }
+    let version = match &parts[at + 1..] {
+        [leaf] if *leaf == name => None,
+        ["Versions", version, leaf] if *leaf == name && is_file_name(version) => {
+            Some((*version).to_owned())
+        }
+        _ => return None,
+    };
+    Some(FrameworkBinary { dir: parts[..=at].join("/"), name: name.to_owned(), version })
+}
+
+fn is_framework_dir(part: &str) -> bool {
+    part.len() > ".framework".len() && part.ends_with(".framework")
 }
 
 /// How a note names a library: by its file, or a framework by its directory.
@@ -355,9 +390,9 @@ pub enum WalkError {
     )]
     NotFound { by: PathBuf, name: String, looked: Vec<PathBuf> },
     #[error(
-        "{} loads the framework {name}, and fracht bundles no framework but those of macOS\n  \
-         link with a plain library of it (`.dylib`) instead, or ship the program as an \
-         application bundle made in another way",
+        "{} loads the framework {name}, which is no framework that fracht can bundle\n  \
+         its binary must be `<Name>.framework/Versions/<version>/<Name>` or \
+         `<Name>.framework/<Name>`, not outside the directory it is loaded through",
         by.display()
     )]
     Framework { by: PathBuf, name: String },
@@ -373,6 +408,19 @@ fn looked_for(looked: &[PathBuf]) -> String {
     }
     let paths: Vec<String> = looked.iter().map(|path| path.display().to_string()).collect();
     format!("fracht looked for {}", paths.join(", "))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Loaded {
+    Library(usize),
+    Framework(usize),
+}
+
+/// What a file of the bundle loads.
+#[derive(Clone, Copy, Debug)]
+pub enum Target<'a> {
+    Library(&'a Found),
+    Framework(&'a FoundFramework),
 }
 
 enum Resolution {
@@ -392,9 +440,13 @@ pub struct Walk {
     pub libraries: Vec<Found>,
     /// The file of each of `libraries`.
     pub files: Vec<MachO>,
-    /// For each start and found library by path: the names it loads that
-    /// are among `libraries`, with the index there.
-    loads: BTreeMap<PathBuf, Vec<(String, usize)>>,
+    /// The frameworks, in the order they were found.
+    pub frameworks: Vec<FoundFramework>,
+    /// The file of each of `frameworks`.
+    pub framework_files: Vec<MachO>,
+    /// For each start and found library or framework binary by path: the
+    /// names it loads that are among those found, with the index there.
+    loads: BTreeMap<PathBuf, Vec<(String, Loaded)>>,
     /// How the notes name what is left to the system, sorted.
     pub system: BTreeSet<String>,
     /// The same for what is loaded weakly and found nowhere.
@@ -407,6 +459,8 @@ impl Walk {
             cpu,
             libraries: Vec::new(),
             files: Vec::new(),
+            frameworks: Vec::new(),
+            framework_files: Vec::new(),
             loads: BTreeMap::new(),
             system: BTreeSet::new(),
             absent: BTreeSet::new(),
@@ -451,7 +505,8 @@ impl Walk {
                     self.system.insert(shown(name));
                     continue;
                 }
-                if is_framework(name) {
+                let framework = is_framework(name);
+                if framework && framework_binary(name).is_none() {
                     return Err(WalkError::Framework { by: path, name: name.clone() });
                 }
                 let resolution =
@@ -469,9 +524,32 @@ impl Walk {
                     Resolution::Missing(looked) => {
                         return Err(WalkError::NotFound { by: path, name: name.clone(), looked });
                     }
+                    Resolution::Found { path: found, file, image: library } if framework => {
+                        let real = files.canonical(&found).unwrap_or_else(|| found.clone());
+                        let wanted = framework_binary(name).map(|binary| binary.name);
+                        let binary = real.to_str().and_then(framework_binary);
+                        let Some(binary) =
+                            binary.filter(|binary| Some(&binary.name) == wanted.as_ref())
+                        else {
+                            return Err(WalkError::Framework { by: path, name: name.clone() });
+                        };
+                        let known = self.frameworks.iter().position(|known| known.path == real);
+                        let index = known.unwrap_or(self.frameworks.len());
+                        if known.is_none() {
+                            self.frameworks.push(FoundFramework {
+                                name: binary.name,
+                                version: binary.version,
+                                dir: PathBuf::from(binary.dir),
+                                path: real.clone(),
+                            });
+                            self.framework_files.push(file);
+                            queue.push_back((real, library, chain.clone()));
+                        }
+                        loads.push((name.clone(), Loaded::Framework(index)));
+                    }
                     Resolution::Found { path: found, file, image: library } => {
                         if let Some(index) = self.libraries.iter().position(|l| l.path == found) {
-                            loads.push((name.clone(), index));
+                            loads.push((name.clone(), Loaded::Library(index)));
                             continue;
                         }
                         let own = library.id.as_deref().map(shown).filter(|id| is_file_name(id));
@@ -480,7 +558,7 @@ impl Walk {
                         let Some(file_name) = own.or(leaf) else { continue };
                         self.libraries.push(Found { file_name, path: found.clone() });
                         self.files.push(file);
-                        loads.push((name.clone(), self.libraries.len() - 1));
+                        loads.push((name.clone(), Loaded::Library(self.libraries.len() - 1)));
                         queue.push_back((found, library, chain.clone()));
                     }
                 }
@@ -504,7 +582,9 @@ impl Walk {
         files: &mut dyn Files,
     ) -> Resolution {
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(leaf) = name.rsplit('/').next().filter(|leaf| is_file_name(leaf)) {
+        let leaf = name.rsplit('/').next().filter(|leaf| is_file_name(leaf));
+        // dyld searches DYLD_FRAMEWORK_PATH for a framework, which fracht does not read.
+        if let Some(leaf) = leaf.filter(|_| !is_framework(name)) {
             candidates.extend(library_path.iter().map(|dir| dir.join(leaf)));
         }
         if let Some(rest) = name.strip_prefix("@rpath/") {
@@ -529,11 +609,18 @@ impl Walk {
         Resolution::Missing(candidates)
     }
 
-    /// What the file at `path`, a start or a library found, loads of
-    /// `libraries`: the name it has for each, and which one it is.
-    pub fn loads_of(&self, path: &Path) -> impl Iterator<Item = (&str, &Found)> {
+    /// What the file at `path`, a start or a library or framework found,
+    /// loads of `libraries` and `frameworks`: the name it has for each, and
+    /// which one it is.
+    pub fn loads_of(&self, path: &Path) -> impl Iterator<Item = (&str, Target<'_>)> {
         let loads = self.loads.get(path).into_iter().flatten();
-        loads.filter_map(|(name, index)| Some((name.as_str(), self.libraries.get(*index)?)))
+        loads.filter_map(|(name, loaded)| {
+            let target = match loaded {
+                Loaded::Library(index) => Target::Library(self.libraries.get(*index)?),
+                Loaded::Framework(index) => Target::Framework(self.frameworks.get(*index)?),
+            };
+            Some((name.as_str(), target))
+        })
     }
 }
 
@@ -556,9 +643,11 @@ pub struct Change {
 
 impl Walk {
     /// For each file of the bundle by place, `files` first and then the
-    /// libraries of `lib/`: what makes it load the libraries of `lib/` and
-    /// look nowhere outside the bundle. A library's install name becomes
-    /// `@rpath/<its file name>`, as fracht names the libraries it builds.
+    /// libraries of `lib/` and the binaries of `Frameworks/`: what makes it
+    /// load them from there and look nowhere outside the bundle. A
+    /// library's install name becomes `@rpath/<its file name>`, as fracht
+    /// names the libraries it builds, and a framework's
+    /// `@rpath/<Name>.framework/Versions/<version>/<Name>`.
     pub fn changes(&self, files: &[Placed<'_>]) -> BTreeMap<String, Change> {
         let mut changes = BTreeMap::new();
         let libraries = self.libraries.iter().zip(&self.files).map(|(library, file)| {
@@ -566,17 +655,28 @@ impl Walk {
             let place = format!("{}/{}", bundle::LIB_DIR, library.file_name);
             (Placed { place, file, walked: &library.path }, Some(id))
         });
+        let frameworks =
+            self.frameworks.iter().zip(&self.framework_files).map(|(framework, file)| {
+                let placed = Placed { place: framework.place(), file, walked: &framework.path };
+                (placed, Some(framework.id()))
+            });
         let all = files.iter().map(|placed| {
             (Placed { place: placed.place.clone(), file: placed.file, walked: placed.walked }, None)
         });
-        for (placed, id) in all.chain(libraries) {
+        for (placed, id) in all.chain(libraries).chain(frameworks) {
             if changes.contains_key(&placed.place) {
                 continue;
             }
             let renamed: Vec<(String, String)> = self
                 .loads_of(placed.walked)
-                .map(|(name, library)| {
-                    (name.to_owned(), load_name(&placed.place, &library.file_name))
+                .map(|(name, target)| {
+                    let renamed = match target {
+                        Target::Library(library) => load_name(&placed.place, &library.file_name),
+                        Target::Framework(framework) => {
+                            framework_load_name(&placed.place, framework)
+                        }
+                    };
+                    (name.to_owned(), renamed)
                 })
                 .collect();
             let change = Change {
@@ -599,6 +699,18 @@ pub fn load_name(place: &str, file_name: &str) -> String {
     }
     let up = "../".repeat(dir.len());
     format!("@loader_path/{up}{}/{file_name}", bundle::LIB_DIR)
+}
+
+/// The name by which the file at `place` in the bundle loads `framework`:
+/// relative to the file, so that it holds whatever loads the file.
+pub fn framework_load_name(place: &str, framework: &FoundFramework) -> String {
+    let target = framework.place();
+    let from: Vec<&str> = place.split('/').collect();
+    let from = &from[..from.len().saturating_sub(1)];
+    let to: Vec<&str> = target.split('/').collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let up = "../".repeat(from.len() - shared);
+    format!("@loader_path/{up}{}", to[shared..].join("/"))
 }
 
 /// A change to a copy in the bundle.
@@ -1021,7 +1133,10 @@ mod tests {
         assert_eq!(walk.absent.iter().collect::<Vec<_>>(), ["libmaybe.dylib"], "loaded weakly");
         let loads: Vec<(&str, &str)> = walk
             .loads_of(Path::new("/opt/homebrew/opt/png/lib/libpng16.16.dylib"))
-            .map(|(name, library)| (name, library.file_name.as_str()))
+            .filter_map(|(name, target)| match target {
+                Target::Library(library) => Some((name, library.file_name.as_str())),
+                Target::Framework(_) => None,
+            })
             .collect();
         assert_eq!(
             loads,
@@ -1095,18 +1210,18 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("fracht follows absolute install names and those"));
 
-        let qt = build(&program(&[normal("/opt/qt/lib/QtCore.framework/Versions/A/QtCore")], &[]));
+        let odd = build(&program(&[normal("/opt/qt/lib/QtCore.framework/Headers/QtCore")], &[]));
         let error = walk
-            .add(&[start("/build/bin/qt", &qt)], Path::new("/build/bin"), &[], &mut machine)
+            .add(&[start("/build/bin/odd", &odd)], Path::new("/build/bin"), &[], &mut machine)
             .unwrap_err();
         assert_eq!(
             error,
             WalkError::Framework {
-                by: "/build/bin/qt".into(),
-                name: "/opt/qt/lib/QtCore.framework/Versions/A/QtCore".into()
+                by: "/build/bin/odd".into(),
+                name: "/opt/qt/lib/QtCore.framework/Headers/QtCore".into()
             }
         );
-        assert!(error.to_string().contains("fracht bundles no framework but those of macOS"));
+        assert!(error.to_string().contains("which is no framework that fracht can bundle"));
     }
 
     #[test]
@@ -1145,6 +1260,261 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "/b/app loads /broken/libz.1.dylib, but it is a Mach-O file that cannot be read: it ends early"
+        );
+    }
+
+    #[test]
+    fn a_framework_binary_is_split_from_the_path_that_loads_it() {
+        let split = |path: &str| {
+            framework_binary(path).map(|binary| (binary.dir, binary.name, binary.version))
+        };
+        let versioned =
+            |dir: &str| Some((dir.to_owned(), "QtCore".to_owned(), Some("A".to_owned())));
+        assert_eq!(
+            split("/opt/qt/lib/QtCore.framework/Versions/A/QtCore"),
+            versioned("/opt/qt/lib/QtCore.framework")
+        );
+        assert_eq!(
+            split("@rpath/QtCore.framework/Versions/A/QtCore"),
+            versioned("@rpath/QtCore.framework")
+        );
+        assert_eq!(
+            split("@loader_path/../Frameworks/QtCore.framework/Versions/A/QtCore"),
+            versioned("@loader_path/../Frameworks/QtCore.framework")
+        );
+        assert_eq!(
+            split("@executable_path/../Frameworks/QtCore.framework/QtCore"),
+            Some((
+                "@executable_path/../Frameworks/QtCore.framework".to_owned(),
+                "QtCore".to_owned(),
+                None
+            ))
+        );
+        assert_eq!(
+            split("/x/Outer.framework/Frameworks/QtCore.framework/Versions/B/QtCore"),
+            versioned("/x/Outer.framework/Frameworks/QtCore.framework").map(|(dir, name, _)| (
+                dir,
+                name,
+                Some("B".to_owned())
+            )),
+            "the innermost framework is the one that is loaded"
+        );
+        for refused in [
+            "/opt/lib/libz.dylib",
+            "/x/QtCore.framework/Headers/QtCore",
+            "/x/QtCore.framework/Versions/A/Other",
+            "/x/QtCore.framework/Versions/A/Resources/QtCore",
+            "/x/QtCore.framework/Versions/../QtCore",
+            "/x/QtCore.framework/Versions//QtCore",
+            "/x/QtCore.framework",
+            "/x/.framework/Versions/A/",
+            "/x/...framework/Versions/A/..",
+        ] {
+            assert_eq!(split(refused), None, "{refused}");
+        }
+    }
+
+    /// `/opt/qt/lib/QtGui.framework` loads `QtCore` by `@rpath` and a plain
+    /// library of its own; `QtCore` is also reached by its top-level link
+    /// and by `Versions/Current`.
+    struct Linked {
+        files: Machine,
+        links: BTreeMap<PathBuf, PathBuf>,
+    }
+
+    impl Files for Linked {
+        fn read(&mut self, path: &Path) -> Option<Vec<u8>> {
+            self.files.read(path)
+        }
+
+        fn canonical(&mut self, path: &Path) -> Option<PathBuf> {
+            Some(self.links.get(path).cloned().unwrap_or_else(|| path.to_owned()))
+        }
+    }
+
+    fn qt_machine() -> Linked {
+        let core = "/opt/qt/lib/QtCore.framework";
+        let gui = "/opt/qt/lib/QtGui.framework";
+        let id = |dir: &str, name: &str| format!("{dir}/Versions/A/{name}");
+        let files = machine(&[
+            (
+                &id(core, "QtCore"),
+                build(&library(&id(core, "QtCore"), &[normal("/usr/lib/libc++.1.dylib")])),
+            ),
+            (
+                &id(gui, "QtGui"),
+                build(&Spec {
+                    rpaths: &["/opt/qt/lib"],
+                    ..library(
+                        &id(gui, "QtGui"),
+                        &[
+                            normal("@rpath/QtCore.framework/Versions/Current/QtCore"),
+                            normal("/opt/png/lib/libpng.dylib"),
+                        ],
+                    )
+                }),
+            ),
+            ("/opt/png/lib/libpng.dylib", build(&library("/opt/png/lib/libpng.dylib", &[]))),
+        ]);
+        let mut links = BTreeMap::new();
+        for (link, real) in [
+            (format!("{core}/Versions/Current/QtCore"), id(core, "QtCore")),
+            (format!("{core}/QtCore"), id(core, "QtCore")),
+            (format!("{gui}/QtGui"), id(gui, "QtGui")),
+        ] {
+            links.insert(PathBuf::from(link), PathBuf::from(real));
+        }
+        let mut machine = Linked { files, links };
+        for (link, real) in machine.links.clone() {
+            let bytes = machine.files.0.get(&real).cloned().unwrap_or_default();
+            machine.files.0.insert(link, bytes);
+        }
+        machine
+    }
+
+    #[test]
+    fn frameworks_are_found_through_their_links_once_and_their_dependencies_with_them() {
+        let mut machine = qt_machine();
+        let app = build(&program(
+            &[
+                normal("/opt/qt/lib/QtGui.framework/QtGui"),
+                normal("/opt/qt/lib/QtCore.framework/QtCore"),
+                normal("/System/Library/Frameworks/Cocoa.framework/Versions/A/Cocoa"),
+                weak("@rpath/QtMaybe.framework/Versions/A/QtMaybe"),
+            ],
+            &[],
+        ));
+        let mut walk = Walk::new(Cpu::ARM64);
+        walk.add(&[start("/b/bin/app", &app)], Path::new("/b/bin"), &[], &mut machine).unwrap();
+        let frameworks: Vec<(&str, Option<&str>, &str)> = walk
+            .frameworks
+            .iter()
+            .map(|framework| {
+                (
+                    framework.name.as_str(),
+                    framework.version.as_deref(),
+                    framework.dir.to_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            frameworks,
+            [
+                ("QtGui", Some("A"), "/opt/qt/lib/QtGui.framework"),
+                ("QtCore", Some("A"), "/opt/qt/lib/QtCore.framework"),
+            ],
+            "QtCore is one framework however it is loaded"
+        );
+        assert_eq!(found(&walk), [("libpng.dylib", "/opt/png/lib/libpng.dylib")]);
+        assert_eq!(walk.framework_files.len(), 2);
+        assert!(walk.system.contains("Cocoa.framework"));
+        assert!(walk.absent.contains("QtMaybe.framework"), "a weak framework found nowhere");
+
+        let relinked = read(&app).unwrap();
+        let gui = &walk.framework_files[0];
+        let changes = walk.changes(&[Placed {
+            place: "bin/app".into(),
+            file: &relinked,
+            walked: Path::new("/b/bin/app"),
+        }]);
+        let edits: Vec<(&str, &[Edit])> =
+            changes.iter().map(|(place, change)| (place.as_str(), &change.edits[..])).collect();
+        assert_eq!(
+            edits,
+            [
+                (
+                    "Frameworks/QtCore.framework/Versions/A/QtCore",
+                    &[Edit::Id("@rpath/QtCore.framework/Versions/A/QtCore".into())][..]
+                ),
+                (
+                    "Frameworks/QtGui.framework/Versions/A/QtGui",
+                    &[
+                        Edit::Id("@rpath/QtGui.framework/Versions/A/QtGui".into()),
+                        Edit::Change {
+                            from: "@rpath/QtCore.framework/Versions/Current/QtCore".into(),
+                            to: "@loader_path/../../../QtCore.framework/Versions/A/QtCore".into()
+                        },
+                        Edit::Change {
+                            from: "/opt/png/lib/libpng.dylib".into(),
+                            to: "@loader_path/../../../../lib/libpng.dylib".into()
+                        },
+                        Edit::DeleteRunPath("/opt/qt/lib".into()),
+                    ][..]
+                ),
+                (
+                    "bin/app",
+                    &[
+                        Edit::Change {
+                            from: "/opt/qt/lib/QtGui.framework/QtGui".into(),
+                            to: "@loader_path/../Frameworks/QtGui.framework/Versions/A/QtGui"
+                                .into()
+                        },
+                        Edit::Change {
+                            from: "/opt/qt/lib/QtCore.framework/QtCore".into(),
+                            to: "@loader_path/../Frameworks/QtCore.framework/Versions/A/QtCore"
+                                .into()
+                        },
+                    ][..]
+                ),
+                ("lib/libpng.dylib", &[Edit::Id("@rpath/libpng.dylib".into())][..]),
+            ]
+        );
+        assert!(gui.image(Cpu::ARM64).is_some());
+    }
+
+    #[test]
+    fn a_framework_whose_link_leads_elsewhere_than_its_name_is_refused() {
+        let mut machine = qt_machine();
+        machine.links.insert(
+            "/opt/qt/lib/QtCore.framework/QtCore".into(),
+            "/opt/other/Other.framework/Versions/A/Other".into(),
+        );
+        let app = build(&program(&[normal("/opt/qt/lib/QtCore.framework/QtCore")], &[]));
+        let error = Walk::new(Cpu::ARM64)
+            .add(&[start("/b/bin/app", &app)], Path::new("/b/bin"), &[], &mut machine)
+            .unwrap_err();
+        assert!(matches!(error, WalkError::Framework { .. }), "{error}");
+
+        let missing =
+            build(&program(&[normal("/opt/qt/lib/QtNone.framework/Versions/A/QtNone")], &[]));
+        let error = Walk::new(Cpu::ARM64)
+            .add(&[start("/b/bin/app", &missing)], Path::new("/b/bin"), &[], &mut machine)
+            .unwrap_err();
+        assert!(matches!(error, WalkError::NotFound { .. }), "{error}");
+    }
+
+    #[test]
+    fn a_framework_loads_its_neighbours_relative_to_where_it_is_in_the_bundle() {
+        let framework = |name: &str, version: Option<&str>| FoundFramework {
+            name: name.into(),
+            version: version.map(Into::into),
+            dir: PathBuf::new(),
+            path: PathBuf::new(),
+        };
+        let core = framework("QtCore", Some("A"));
+        assert_eq!(
+            framework_load_name("bin/app", &core),
+            "@loader_path/../Frameworks/QtCore.framework/Versions/A/QtCore"
+        );
+        assert_eq!(
+            framework_load_name("lib/libx.dylib", &core),
+            "@loader_path/../Frameworks/QtCore.framework/Versions/A/QtCore"
+        );
+        assert_eq!(
+            framework_load_name("plugins/platforms/libqcocoa.dylib", &core),
+            "@loader_path/../../Frameworks/QtCore.framework/Versions/A/QtCore"
+        );
+        assert_eq!(
+            framework_load_name("Frameworks/QtGui.framework/Versions/A/QtGui", &core),
+            "@loader_path/../../../QtCore.framework/Versions/A/QtCore"
+        );
+        assert_eq!(
+            framework_load_name("Frameworks/QtGui.framework/QtGui", &framework("QtCore", None)),
+            "@loader_path/../QtCore.framework/QtCore"
+        );
+        assert_eq!(
+            framework_load_name("start", &core),
+            "@loader_path/Frameworks/QtCore.framework/Versions/A/QtCore"
         );
     }
 

@@ -51,6 +51,7 @@ pub const CHECKS: &[Check] = &[
     Check { name: "hashing", run: hashing },
     Check { name: "archives", run: archives },
     Check { name: "time", run: time },
+    Check { name: "signal", run: signal },
     Check { name: "https", run: https::round_trip },
 ];
 
@@ -154,6 +155,27 @@ fn process(config: &Config) -> Result<(), Failure> {
 
     ensure(output.status.success(), "child process exited with an error")?;
     ensure(output.stdout == MESSAGE, "child process did not echo its input")
+}
+
+/// A signal sent to the process itself reaches the handler that `fracht test`
+/// installs, and the process goes on.
+#[cfg(unix)]
+fn signal(_: &Config) -> Result<(), Failure> {
+    let interrupts =
+        crate::interrupt::catch(|| {}).map_err(|error| Failure::Unexpected(error.to_string()))?;
+    ensure(!interrupts.occurred(), "an interruption was seen before any was sent")?;
+    crate::interrupt::raise().during("raise SIGINT")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !interrupts.occurred() {
+        ensure(Instant::now() < deadline, "SIGINT did not reach the handler within 10 seconds")?;
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn signal(_: &Config) -> Result<(), Failure> {
+    Ok(())
 }
 
 fn filesystem(config: &Config) -> Result<(), Failure> {

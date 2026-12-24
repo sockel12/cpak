@@ -1,5 +1,5 @@
 //! Reads what programs load and writes the bundle: `bin/`, `lib/`, what
-//! `[[bundle.copy]]` names and the start scripts.
+//! `Frameworks/`, what `[[bundle.copy]]` names and the start scripts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use fracht_core::bundle::{self, BundlePath, CopySource, Files};
+use fracht_core::bundle::{self, BundlePath, CopySource, Files, FoundFramework};
 use fracht_core::elf::{self, Dynamic, ElfError};
 use fracht_core::macho::{self, Change, Cpu, Edit, MachO, MachOError, Placed, WalkError};
 use fracht_core::pkg_config::Defaults;
@@ -121,6 +121,7 @@ pub enum BundleError {
 pub enum Owner {
     Program(String),
     Library(PathBuf),
+    Framework(PathBuf),
     Copy { package: String, from: CopySource, path: PathBuf },
     Script(String),
 }
@@ -130,6 +131,7 @@ impl fmt::Display for Owner {
         match self {
             Self::Program(name) => write!(f, "the program `{name}`"),
             Self::Library(path) => write!(f, "the library {}", path.display()),
+            Self::Framework(path) => write!(f, "the framework {}", path.display()),
             Self::Copy { package, from, path } => {
                 write!(f, "{} from `{from}` of package `{package}`", path.display())
             }
@@ -192,33 +194,54 @@ impl MacTools {
         edits: &[Edit],
         show: &dyn Fn(&CommandSpec),
     ) -> Result<(), BundleError> {
+        self.edit(file, edits, show)?;
+        self.sign(file, show)
+    }
+
+    /// Changes `file` as `edits` say.
+    pub fn edit(
+        &self,
+        file: &Path,
+        edits: &[Edit],
+        show: &dyn Fn(&CommandSpec),
+    ) -> Result<(), BundleError> {
+        let invocation = macho::install_name_tool(&self.install_name_tool, file, edits);
+        self.run(file, invocation, show)
+    }
+
+    /// Signs `path` anew: a file, or a framework directory with what it seals.
+    pub fn sign(&self, path: &Path, show: &dyn Fn(&CommandSpec)) -> Result<(), BundleError> {
+        self.run(path, macho::codesign(&self.codesign, path), show)
+    }
+
+    fn run(
+        &self,
+        file: &Path,
+        invocation: fracht_core::compiler::Invocation,
+        show: &dyn Fn(&CommandSpec),
+    ) -> Result<(), BundleError> {
         let cwd = file.parent().map(Path::to_owned).unwrap_or_default();
-        for invocation in [
-            macho::install_name_tool(&self.install_name_tool, file, edits),
-            macho::codesign(&self.codesign, file),
-        ] {
-            let command = CommandSpec {
-                program: invocation.program,
-                args: invocation.args,
-                cwd: cwd.clone(),
+        let command =
+            CommandSpec { program: invocation.program, args: invocation.args, cwd: cwd.clone() };
+        show(&command);
+        let outcome = tools::run(&command)?;
+        if !outcome.success {
+            let advice = if outcome.stderr.contains("do not fit") {
+                "\n  the file has no room for the names that load its libraries from the \
+                 bundle; link it with -Wl,-headerpad_max_install_names"
+            } else if outcome.stderr.contains("bundle format") {
+                "\n  a framework needs `Resources/Info.plist` of the version that is loaded, \
+                 with the key CFBundleExecutable"
+            } else {
+                ""
             };
-            show(&command);
-            let outcome = tools::run(&command)?;
-            if !outcome.success {
-                let advice = if outcome.stderr.contains("do not fit") {
-                    "\n  the file has no room for the names that load its libraries from the \
-                     bundle; link it with -Wl,-headerpad_max_install_names"
-                } else {
-                    ""
-                };
-                return Err(BundleError::ChangeFailed {
-                    file: file.to_owned(),
-                    program: command.program,
-                    status: outcome.status,
-                    stderr: outcome.stderr,
-                    advice: advice.to_owned(),
-                });
-            }
+            return Err(BundleError::ChangeFailed {
+                file: file.to_owned(),
+                program: command.program,
+                status: outcome.status,
+                stderr: outcome.stderr,
+                advice: advice.to_owned(),
+            });
         }
         Ok(())
     }
@@ -230,6 +253,10 @@ pub struct MachineFiles;
 impl Files for MachineFiles {
     fn read(&mut self, path: &Path) -> Option<Vec<u8>> {
         fs::read(path).ok()
+    }
+
+    fn canonical(&mut self, path: &Path) -> Option<PathBuf> {
+        fs::canonicalize(path).ok()
     }
 }
 
@@ -304,8 +331,18 @@ pub struct Contents {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Content {
-    File { path: PathBuf, executable: bool },
-    Text { text: String, executable: bool },
+    File {
+        path: PathBuf,
+        executable: bool,
+    },
+    Text {
+        text: String,
+        executable: bool,
+    },
+    /// A symbolic link, with the target as it is written.
+    Link {
+        target: String,
+    },
 }
 
 impl Contents {
@@ -319,6 +356,65 @@ impl Contents {
         let place = format!("{}/{file_name}", bundle::LIB_DIR);
         let content = Content::File { path: path.to_owned(), executable: false };
         self.add(place, content, Owner::Library(path.to_owned()))
+    }
+
+    /// Adds what makes the directory of `framework` a framework: its
+    /// binary, `Resources` of the version that is loaded and the links
+    /// `Versions/Current`, `<Name>` and `Resources`, as links inside the
+    /// bundle. `Headers`, debug variants and anything else stay behind.
+    /// Returns the notes on links that are not copied.
+    pub fn framework(&mut self, framework: &FoundFramework) -> Result<Vec<String>, BundleError> {
+        let owner = || Owner::Framework(framework.dir.clone());
+        let place_dir = framework.place_dir();
+        let shown = format!("{}.framework", framework.name);
+        let mut notes = Vec::new();
+        let binary = Content::File { path: framework.path.clone(), executable: true };
+        self.add(framework.place(), binary, owner())?;
+
+        let (resources, resources_place) = match &framework.version {
+            Some(version) => (
+                framework.dir.join("Versions").join(version).join("Resources"),
+                format!("{place_dir}/Versions/{version}/Resources"),
+            ),
+            None => (framework.dir.join("Resources"), format!("{place_dir}/Resources")),
+        };
+        let has_resources = fs::metadata(&resources).is_ok_and(|metadata| metadata.is_dir());
+        if has_resources {
+            let mut list = FrameworkList { framework, shown: &shown, notes: &mut notes };
+            let found = list.below(&resources, &resources, &resources_place)?;
+            for (place, content) in found {
+                self.add(place, content, owner())?;
+            }
+        }
+        let Some(version) = &framework.version else {
+            let plist = framework.dir.join("Info.plist");
+            if plist.is_file() {
+                let content = Content::File { path: plist, executable: false };
+                self.add(format!("{place_dir}/Info.plist"), content, owner())?;
+            }
+            return Ok(notes);
+        };
+        let name = &framework.name;
+        let mut links = vec![
+            ("Versions/Current".to_owned(), version.clone()),
+            (name.clone(), format!("Versions/Current/{name}")),
+        ];
+        if has_resources {
+            links.push(("Resources".to_owned(), "Versions/Current/Resources".to_owned()));
+        }
+        for (link, target) in links {
+            let at = framework.dir.join(&link);
+            let leads_out = fs::symlink_metadata(&at).is_ok_and(|metadata| metadata.is_symlink())
+                && fs::read_link(&at)
+                    .is_ok_and(|to| bundle::link_inside(&framework.dir, &at, &to).is_none());
+            if leads_out {
+                let to = fs::read_link(&at).unwrap_or_default();
+                notes.push(bundle::framework_link_left_out(&shown, &link, &to.to_string_lossy()));
+                continue;
+            }
+            self.add(format!("{place_dir}/{link}"), Content::Link { target }, owner())?;
+        }
+        Ok(notes)
     }
 
     pub fn script(&mut self, program: &str, text: String) -> Result<(), BundleError> {
@@ -422,6 +518,10 @@ impl Contents {
                     fsx::write(&target, text)?;
                     *executable
                 }
+                Content::Link { target: to } => {
+                    link(to, &target)?;
+                    continue;
+                }
             };
             set_mode(&target, executable)?;
         }
@@ -437,9 +537,69 @@ fn same(a: &Content, b: &Content) -> Result<bool, BundleError> {
         Ok(match content {
             Content::File { path, .. } => fsx::read(path)?,
             Content::Text { text, .. } => text.clone().into_bytes(),
+            Content::Link { target } => target.clone().into_bytes(),
         })
     };
     Ok(bytes(a)? == bytes(b)?)
+}
+
+/// The files and links of the `Resources` of a framework, with what a
+/// framework does not carry left out.
+struct FrameworkList<'a> {
+    framework: &'a FoundFramework,
+    shown: &'a str,
+    notes: &'a mut Vec<String>,
+}
+
+impl FrameworkList<'_> {
+    /// What is below `dir`, in `place`, in sorted order. A link stays a
+    /// link if it points, relative to itself, to something below `root`.
+    fn below(
+        &mut self,
+        root: &Path,
+        dir: &Path,
+        place: &str,
+    ) -> Result<Vec<(String, Content)>, BundleError> {
+        let entries = fs::read_dir(dir).map_err(error("read", dir))?;
+        let mut names: Vec<_> = entries
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<_, io::Error>>()
+            .map_err(error("read", dir))?;
+        names.sort();
+        let mut found = Vec::new();
+        for name in names {
+            let path = dir.join(&name);
+            let name = name.to_string_lossy();
+            if name.ends_with(".dSYM") || name.ends_with(".prl") {
+                continue;
+            }
+            let place = format!("{place}/{name}");
+            let metadata = fs::symlink_metadata(&path).map_err(error("inspect", &path))?;
+            if metadata.is_symlink() {
+                let target = fs::read_link(&path).map_err(error("read", &path))?;
+                let inside =
+                    !target.is_absolute() && bundle::link_inside(root, &path, &target).is_some();
+                if inside {
+                    let target = target.to_string_lossy().into_owned();
+                    found.push((place, Content::Link { target }));
+                } else {
+                    let at = path.strip_prefix(&self.framework.dir).unwrap_or(&path);
+                    let note = bundle::framework_link_left_out(
+                        self.shown,
+                        &at.to_string_lossy(),
+                        &target.to_string_lossy(),
+                    );
+                    self.notes.push(note);
+                }
+            } else if metadata.is_dir() {
+                found.extend(self.below(root, &path, &place)?);
+            } else {
+                let executable = is_executable(&path);
+                found.push((place, Content::File { path, executable }));
+            }
+        }
+        Ok(found)
+    }
 }
 
 /// The files below `dir`, which is `relative` below the copied tree, in
@@ -493,6 +653,17 @@ fn resolve(request: &CopyRequest, path: &Path) -> Result<PathBuf, BundleError> {
         current = inside;
     }
     Err(error("follow", path)(io::Error::other("too many levels of symbolic links")).into())
+}
+
+#[cfg(unix)]
+fn link(target: &str, at: &Path) -> Result<(), BundleError> {
+    std::os::unix::fs::symlink(target, at).map_err(error("link", at))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn link(_: &str, _: &Path) -> Result<(), BundleError> {
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -603,6 +774,14 @@ impl Libraries {
         if self.is_macos() { bundle::MACOS_LIBRARY_PATH } else { bundle::LIBRARY_PATH }
     }
 
+    /// The frameworks the walk found, for macOS.
+    pub fn frameworks(&self) -> &[FoundFramework] {
+        match self {
+            Self::Elf { .. } => &[],
+            Self::MachO { walk, .. } => &walk.frameworks,
+        }
+    }
+
     pub fn found(&self) -> &[bundle::Found] {
         match self {
             Self::Elf { walk, .. } => &walk.libraries,
@@ -655,7 +834,8 @@ impl Libraries {
             Self::Elf { starts, .. } => !starts.is_empty(),
             Self::MachO { starts, .. } => !starts.is_empty(),
         };
-        if !has_starts || (run_paths.is_empty() && self.found().is_empty()) {
+        let loads_none = self.found().is_empty() && self.frameworks().is_empty();
+        if !has_starts || (run_paths.is_empty() && loads_none) {
             return None;
         }
         Some(match self {

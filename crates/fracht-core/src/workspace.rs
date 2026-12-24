@@ -10,13 +10,14 @@ use toml_edit::{DocumentMut, InlineTable, Item, TableLike, Value};
 
 use crate::brand;
 use crate::c_std::CStd;
-use crate::conan::ConanTable;
+use crate::conan::{ConanTable, TargetConan};
 use crate::cxx_std::CxxStandard;
 use crate::libraries::LibrariesTable;
-use crate::manifest::{Dependency, Manifest, Profiles};
+use crate::manifest::{Dependency, Manifest, Profiles, Targets};
 use crate::name::PackageName;
 use crate::path::RelativePath;
 use crate::pattern;
+use crate::target::{Cfg, CfgFacts};
 use crate::version::Version;
 
 /// The key that makes a value come from the workspace.
@@ -431,14 +432,44 @@ pub struct RootTables {
     pub conan: Option<ConanTable>,
     pub libraries: Option<LibrariesTable>,
     pub profile: Profiles,
+    /// `[target.'cfg(…)'.conan]` of the root manifest, in file order.
+    pub conan_targets: Vec<(Cfg, TargetConan)>,
+}
+
+impl RootTables {
+    /// `[conan]` as it reads where `facts` hold: the profiles of the
+    /// conditional tables that apply replace those of `[conan]`, the later table winning.
+    pub fn conan_on(&self, facts: &CfgFacts<'_>) -> Option<ConanTable> {
+        let table = self.conan.as_ref()?;
+        let mut profiles = TargetConan::default();
+        for (cfg, conan) in &self.conan_targets {
+            if cfg.matches(facts) {
+                profiles.extend(conan);
+            }
+        }
+        Some(table.with(&profiles))
+    }
+
+    /// Whether the profiles of `[conan]` depend on the target, so that a
+    /// build has to know it before Conan installs.
+    pub fn conan_depends_on_target(&self) -> bool {
+        !self.conan_targets.is_empty()
+    }
 }
 
 impl From<&Manifest> for RootTables {
     fn from(manifest: &Manifest) -> Self {
+        let conan_targets = manifest
+            .target
+            .iter()
+            .filter(|table| !table.conan.is_empty())
+            .map(|table| (table.cfg.clone(), table.conan.clone()))
+            .collect();
         Self {
             conan: manifest.conan.clone(),
             libraries: manifest.libraries.clone(),
             profile: manifest.profile.clone(),
+            conan_targets,
         }
     }
 }
@@ -464,12 +495,43 @@ struct VirtualManifest {
     libraries: Option<LibrariesTable>,
     #[serde(default)]
     profile: Profiles,
+    #[serde(default)]
+    target: Targets,
 }
 
 /// Reads the tables a top manifest without `[package]` may have.
 pub fn virtual_root_tables(text: &str) -> Result<RootTables, toml::de::Error> {
-    let VirtualManifest { conan, libraries, profile, .. } = toml::from_str(text)?;
-    Ok(RootTables { conan, libraries, profile })
+    use serde::de::Error;
+    let VirtualManifest { conan, libraries, profile, target, .. } = toml::from_str(text)?;
+    let mut conan_targets = Vec::new();
+    for table in target.iter() {
+        if !table.only_conan() {
+            return Err(Error::custom(format!(
+                "[target.'{}'] in a manifest without [package] may hold only `conan`\n  \
+                 the other tables describe a package; put them in the manifest of a member",
+                table.cfg
+            )));
+        }
+        if !table.cfg.features().is_empty() {
+            return Err(Error::custom(format!(
+                "`{}` names a feature, but a manifest without [package] has none\n  \
+                 use a condition on the system, such as cfg(os = \"linux\")",
+                table.cfg
+            )));
+        }
+        if conan.is_none() && !table.conan.is_empty() {
+            return Err(Error::custom(format!(
+                "[target.'{}'.conan] has no [conan] to change\n  \
+                 `conanfile` cannot be conditional: write [conan] with it, and put only \
+                 `profile` and `build-profile` under the condition",
+                table.cfg
+            )));
+        }
+        if !table.conan.is_empty() {
+            conan_targets.push((table.cfg.clone(), table.conan.clone()));
+        }
+    }
+    Ok(RootTables { conan, libraries, profile, conan_targets })
 }
 
 /// The manifest without its `[workspace]` table, if it has one.
@@ -696,5 +758,58 @@ mod tests {
         );
         assert_eq!(without_workspace("[package]\n"), "[package]\n");
         assert!(has_package("[package]\nname = \"a\"\n[workspace]\n"));
+    }
+
+    #[test]
+    fn the_conan_of_the_root_reads_per_target_also_without_a_package() {
+        use crate::feature::FeatureSet;
+        use crate::target::{CompilerKind, Target};
+
+        let top = "[workspace]\nmembers = []\n[conan]\nconanfile = \"conanfile.txt\"\nprofile = \"base\"\n\
+                   [target.'cfg(arch = \"aarch64\")'.conan]\nprofile = \"profiles/aarch64\"\n\
+                   build-profile = \"profiles/x86_64\"\n";
+        let tables = virtual_root_tables(top).unwrap();
+        assert!(tables.conan_depends_on_target());
+        let features = FeatureSet::default();
+        let shown = |triple: &str| {
+            let target = Target::from_triple(triple);
+            let facts =
+                CfgFacts { target: &target, compiler: CompilerKind::Gcc, features: &features };
+            tables.conan_on(&facts).unwrap().to_string()
+        };
+        assert_eq!(shown("x86_64-linux-gnu"), "conanfile.txt with profile base");
+        assert_eq!(
+            shown("aarch64-linux-gnu"),
+            "conanfile.txt with profile profiles/aarch64 and build profile profiles/x86_64"
+        );
+
+        for (text, message) in [
+            (
+                "[workspace]\n[target.'cfg(unix)'.build]\ndefines = [\"X\"]\n",
+                "may hold only `conan`",
+            ),
+            (
+                "[workspace]\n[conan]\nconanfile = \"c\"\n[features]\nx = []\n",
+                "unknown field `features`",
+            ),
+            (
+                "[workspace]\n[conan]\nconanfile = \"c\"\n[target.'cfg(feature = \"x\")'.conan]\nprofile = \"p\"\n",
+                "names a feature, but a manifest without [package] has none",
+            ),
+            (
+                "[workspace]\n[target.'cfg(unix)'.conan]\nprofile = \"p\"\n",
+                "has no [conan] to change",
+            ),
+        ] {
+            let error = virtual_root_tables(text).unwrap_err();
+            assert!(error.to_string().contains(message), "{text}: {error}");
+        }
+
+        let package = Manifest::parse(
+            "[package]\nname = \"a\"\nversion = \"1.0.0\"\ncxx-std = \"17\"\n[conan]\nconanfile = \"c\"\n\
+             [target.'cfg(unix)'.conan]\nprofile = \"p\"\n[target.'cfg(windows)'.build]\ndefines = [\"X\"]\n",
+        )
+        .unwrap();
+        assert_eq!(RootTables::from(&package).conan_targets.len(), 1);
     }
 }

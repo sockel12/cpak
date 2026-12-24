@@ -21,6 +21,7 @@ The bundle holds:
 |---|---|
 | `bin/<program>` | Every program of the package: those of `src/main.*`, `src/bin/` and `[[bin]]`. |
 | `lib/<soname>` | The shared libraries the programs load that are not the system's, copied as files, links followed, under the name in their `DT_SONAME`, or under the name the program needs when the `DT_SONAME` is not a plain file name, such as one with `/` or `..`. On macOS under the last part of their install name, such as `libz.1.dylib`; see [macOS](#macos). |
+| `Frameworks/<Name>.framework/…` | On macOS, the frameworks outside macOS that the programs and the files copied by `[[bundle.copy]]` load: the binary and `Resources` of the version that is loaded, with the links that make the directory a framework; see [Frameworks](#frameworks). |
 | | What the [`[[bundle.copy]]`]({{< relref "reference/manifest.md#bundlecopy" >}}) entries of the packages of the build copy. |
 | `<program>` | A start script per program, only if some package of the build has [`[bundle.env]`]({{< relref "reference/manifest.md#bundleenv" >}}). |
 
@@ -62,7 +63,7 @@ A program linked with `link = "static"` loads no library: the bundle has no `lib
 For a target of macOS, fracht reads the Mach-O files of the programs itself: 64-bit files and universal ones, of which it reads the code for the processor of the target. A library that a file loads, normally, weakly, lazily or re-exported, is looked for as dyld looks for it when `fracht run` starts the program:
 
 1. by the last part of its name in a directory of `DYLD_LIBRARY_PATH` of the run environment, as for `LD_LIBRARY_PATH` above;
-2. then by the name itself: an absolute install name as it is, `@rpath/…` in the run paths (`LC_RPATH`) of the file and of the files that loaded it, `@loader_path/…` beside the file and `@executable_path/…` beside the program.
+2. then by the name itself: an absolute install name as it is, `@rpath/…` in the run paths (`LC_RPATH`) of the file and of the files that loaded it, which is how a framework with an `@rpath/` install name is found too, since the program has a run path to the directory of its frameworks, `@loader_path/…` beside the file and `@executable_path/…` beside the program.
 
 A file of another processor is passed over. A library of macOS, any name below `/usr/lib/`, `/System/` or `/Library/Apple/`, is never bundled; macOS keeps them in its shared cache, not as files. A weak library found nowhere is left to the machine and named in the note. Any other library found nowhere is an error, since the program starts on no Mac without it:
 
@@ -71,18 +72,13 @@ error: cannot bundle: /Users/me/app/build/dev/bin/app loads @rpath/libgone.dylib
   fracht looked for /opt/homebrew/lib/libgone.dylib; it is no library of macOS, so the program starts neither here nor on another Mac without it: install it, or link with it where it is
 ```
 
-A library is bundled as `lib/<name>`, the last part of its install name: Homebrew's `/opt/homebrew/opt/zlib/lib/libz.1.dylib` is `lib/libz.1.dylib`, whichever link to it the program was linked with, and the file is copied, not the link. A framework outside macOS, such as `QtCore.framework`, is refused, since a framework is a directory with more than the library:
-
-```text
-error: cannot bundle: /Users/me/app/build/dev/bin/app loads the framework /opt/homebrew/opt/qt/lib/QtCore.framework/Versions/A/QtCore, and fracht bundles no framework but those of macOS
-  link with a plain library of it (`.dylib`) instead, or ship the program as an application bundle made in another way
-```
+A library is bundled as `lib/<name>`, the last part of its install name: Homebrew's `/opt/homebrew/opt/zlib/lib/libz.1.dylib` is `lib/libz.1.dylib`, whichever link to it the program was linked with, and the file is copied, not the link. A framework outside macOS, such as `QtCore.framework`, is bundled as a directory of its own; see [Frameworks](#frameworks).
 
 The program is linked a second time as on Linux, with `-Wl,-rpath,@executable_path/../lib -Wl,-headerpad_max_install_names` in place of its absolute run paths. A library of a package manager loads others by absolute names, which a run path does not change, so fracht then changes the copies in the bundle, never the originals, with `install_name_tool`:
 
 - every name by which a file loads a library of `lib/` becomes one relative to that file: `@loader_path/../lib/libz.1.dylib` in `bin/app`, `@loader_path/libz.1.dylib` in `lib/libpng16.16.dylib`, `@loader_path/../../lib/libz.1.dylib` in a file copied to `plugins/platforms/`. It holds whoever loads the file, a plugin opened with `dlopen` too;
-- every absolute run path is removed, so that no library is looked for outside the bundle, also not in a Homebrew of the other Mac or where it was built;
-- a library's install name becomes `@rpath/<name>`.
+- every absolute run path is removed, also the one that `fracht run` needs for the frameworks of a system dependency, so that no library is looked for outside the bundle, also not in a Homebrew of the other Mac or where it was built;
+- a library's install name becomes `@rpath/<name>`, and a framework's `@rpath/<Name>.framework/Versions/<version>/<Name>`.
 
 A changed file loses its signature, and Apple silicon runs no code without one, so fracht signs each changed file anew, ad hoc, with `codesign --force --sign -`. Both tools come with the Xcode command line tools, as the compiler does; fracht looks for them next to the compiler and then in `PATH`, and [`fracht doctor`]({{< relref "commands/fracht-doctor.md" >}}) shows where. A bundle that needs no change, such as that of a program that loads only the system's libraries, needs neither. Without them:
 
@@ -91,7 +87,31 @@ error: cannot bundle for macOS: install_name_tool is neither next to the compile
   fracht changes the libraries in the bundle with install_name_tool and signs them with codesign; both come with the Xcode command line tools: xcode-select --install
 ```
 
+Both are also needed for a bundle with a framework, since each framework is signed.
+
 The files that `[[bundle.copy]]` copies are changed the same way if they are Mach-O files for the target, so a plugin finds the libraries that only it loads without `DYLD_LIBRARY_PATH`. The start script never sets `DYLD_LIBRARY_PATH`: macOS removes the variable before it starts a program of the system such as `/bin/sh` or `/usr/bin/env`, a program with the hardened runtime ignores it, and it would change where every program started from the bundle finds its libraries.
+
+#### Frameworks
+
+A framework is a directory `<Name>.framework` with the binary at `Versions/<version>/<Name>`, the link `Versions/Current` to the version, links `<Name>` and `Resources` through it, and `Resources` with the `Info.plist`, `Headers` and more. A file names it as `…/QtCore.framework/Versions/A/QtCore` or `…/QtCore.framework/QtCore`, by an absolute path, `@rpath/`, `@loader_path/` or `@executable_path/`, and fracht finds it as it finds a library. A name through `Versions/Current` or through the link `<Name>` leads to the same framework as the name of the version, and the framework is bundled once, under the version its link leads to. A framework without `Versions`, as iOS has them, is bundled with its binary and its `Info.plist` and `Resources` at the top.
+
+A framework of macOS, any below `/System/` or `/Library/Apple/`, is never bundled and is listed in the note with the libraries of macOS. A framework found nowhere is an error as a library is, and a weak one is left to the machine. A name that is no framework binary, such as `QtCore.framework/Headers/QtCore`, or a link `QtCore.framework/QtCore` that leads to another framework, is an error.
+
+The frameworks are in `Frameworks/` beside `bin/` and `lib/`, not in `lib/`: `lib/` holds files and has one flat layout, and a framework is a directory that macOS expects under that name, as an application has `Contents/Frameworks`. Every file that loads a framework gets a name relative to itself, as for a library: `@loader_path/../Frameworks/QtCore.framework/Versions/A/QtCore` in `bin/app`, `@loader_path/../../Frameworks/…` in a plugin in `plugins/platforms/`, `@loader_path/../../../QtCore.framework/Versions/A/QtCore` in `QtGui`. No run path is involved, so a copied file finds it however it is loaded.
+
+Of each framework fracht copies
+
+- the binary of the version that is loaded, and everything below `Resources` of that version except `*.prl` and `*.dSYM`: `Info.plist` is what code signing of a framework needs, and the framework may read the rest at run time;
+- the links `Versions/Current` to the version, `<Name>` to `Versions/Current/<Name>` and `Resources` to `Versions/Current/Resources`, made again as links inside the bundle, and the links inside `Resources` that point to something inside `Resources`.
+
+`Headers`, `Helpers`, `PlugIns`, `XPCServices`, `Libraries`, other versions, debug variants such as `QtCore_debug` and `.dSYM` directories are left out. A link that leads out of the copied part is not followed and not copied, and a note says which:
+
+```text
+note: the framework QtCore.framework has a symbolic link that fracht does not copy: Versions/A/Resources/outside.txt -> ../../../../../secret.txt
+  a link is copied only if it points to something inside the copied part of the framework, its binary and its `Resources`
+```
+
+The binary is changed as a library is, and then each framework is signed as a directory with `codesign --force --sign - <bundle>/Frameworks/<Name>.framework`, which signs the version that `Versions/Current` names and seals `Resources` with it. `codesign --verify --deep --strict` passes on the result. A framework without `Resources/Info.plist` fails there, and the error says so. The frameworks that the libraries a framework loads, and those of copied plugins, need are found in the same walk. fracht does not read `qt.conf` or any other file of the application: a Qt program that looks for its plugins and frameworks by `qt.conf` or `QT_PLUGIN_PATH` still needs [`[[bundle.copy]]`]({{< relref "reference/manifest.md#bundlecopy" >}}) and [`[bundle.env]`]({{< relref "reference/manifest.md#bundleenv" >}}) for them.
 
 The note lists the libraries of macOS that the bundle leaves to the machine, and the oldest macOS it starts on: the newest of what the programs and libraries were built for.
 

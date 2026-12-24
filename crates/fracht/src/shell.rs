@@ -79,21 +79,17 @@ impl Shell {
         self.message(Severity::Error, &message.to_string(), place);
     }
 
+    /// A printer of warnings for another thread, which cannot borrow the shell.
+    pub fn warner(&self) -> impl Fn(&str) + Send + 'static {
+        let (color, format) = (self.color, self.format);
+        move |message| say(color, format, Severity::Warning, message, None)
+    }
+
     fn message(&self, severity: Severity, message: &str, place: Option<&Place>) {
         if severity != Severity::Error && self.said_before(severity, message) {
             return;
         }
-        if self.is_json() {
-            let message = message.trim_end();
-            emit(&Message::FrachtMessage(FrachtMessage { severity, message, place }));
-            return;
-        }
-        let (color, word) = match severity {
-            Severity::Error => (RED, "error"),
-            Severity::Warning => (YELLOW, "warning"),
-            Severity::Note => (CYAN, "note"),
-        };
-        stderr(&format!("{}: {message}\n", self.paint(color, word)));
+        say(self.color, self.format, severity, message, place);
     }
 
     /// Notes that the output of the step is shown, and whether it was already.
@@ -145,8 +141,32 @@ impl Shell {
     }
 
     fn paint(&self, color: &str, text: &str) -> String {
-        if self.color { format!("{color}{text}{RESET}") } else { text.to_owned() }
+        paint(self.color, color, text)
     }
+}
+
+fn paint(colored: bool, color: &str, text: &str) -> String {
+    if colored { format!("{color}{text}{RESET}") } else { text.to_owned() }
+}
+
+fn say(
+    colored: bool,
+    format: MessageFormat,
+    severity: Severity,
+    message: &str,
+    place: Option<&Place>,
+) {
+    if format == MessageFormat::Json {
+        let message = message.trim_end();
+        emit(&Message::FrachtMessage(FrachtMessage { severity, message, place }));
+        return;
+    }
+    let (color, word) = match severity {
+        Severity::Error => (RED, "error"),
+        Severity::Warning => (YELLOW, "warning"),
+        Severity::Note => (CYAN, "note"),
+    };
+    stderr(&format!("{}: {message}\n", paint(colored, color, word)));
 }
 
 impl Shell {

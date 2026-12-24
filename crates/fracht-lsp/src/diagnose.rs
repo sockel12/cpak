@@ -242,6 +242,21 @@ mod tests {
         ("[dependencies.ssl]\nversion = \"3\"\noptional = true\n", "optional"),
         ("[features]\ntls = [\"dep:ssl\"]\n[dependencies]\nssl = \"3\"\n", "\"dep:ssl\""),
         ("[features]\ntls = [\"zip/x\"]\n", "\"zip/x\""),
+        ("[target.'cfg(unix)'.conan]\nprofile = \"p\"\n", "[target.'cfg(unix)'.conan]"),
+        (
+            "[conan]\nconanfile = \"c\"\n[target.'cfg(unix)'.conan]\nconanfile = \"d\"\n",
+            "conanfile",
+        ),
+        (
+            "[[generate]]\nname = \"x\"\ntool = \"t\"\ninputs = []\noutputs = [\"x.h\"]\n\
+             [[target.'cfg(unix)'.generate]]\nname = \"x\"\ntool = \"t\"\ninputs = []\noutputs = [\"y.h\"]\n",
+            "\"x\"",
+        ),
+        (
+            "[[target.'cfg(unix)'.generate]]\nname = \"x\"\ntool = \"${bin:g}\"\ninputs = []\noutputs = [\"y.h\"]\n",
+            "\"${bin:g}\"",
+        ),
+        ("[target.'cfg(unix)'.run.env]\nA = \"${HOME}\"\n", "\"${HOME}\""),
     ];
 
     #[test]
@@ -484,6 +499,6 @@ mod tests {
         ] {
             count(&check(kind, text).unwrap());
         }
-        assert_eq!((placed, kinds), (61, 64), "{placed} of {kinds} kinds of error are placed");
+        assert_eq!((placed, kinds), (66, 69), "{placed} of {kinds} kinds of error are placed");
     }
 }
