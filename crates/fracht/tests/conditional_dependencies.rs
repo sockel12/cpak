@@ -142,6 +142,17 @@ fn a_conditional_build_dependency_is_built_for_this_machine_where_it_holds_for_t
         .success()
         .stderr_has("  Generating app schema");
     assert!(native.compilation_of("schemac/src/main.cpp").program.ends_with("g++"));
+
+    // No tool is built for a target its condition does not hold for, so
+    // the build asks for no compiler of this machine.
+    let manifest = fs::read_to_string(app.join("Fracht.toml")).unwrap();
+    fs::write(app.join("Fracht.toml"), manifest.replace("aarch64", "x86")).unwrap();
+    p.fracht(&format!("build --target {ARM_LINUX}"))
+        .dir(&app)
+        .on_path_only(&[&arm])
+        .assert()
+        .success()
+        .stderr_lacks("schemac");
 }
 
 #[test]
@@ -151,7 +162,8 @@ fn a_published_package_passes_its_conditions_on_in_the_index_line() {
         .package("net", "1.0.0")
         .manifest_tables(
             "[target.'cfg(unix)'.dependencies]\nepoll = \"1\"\n\
-             [target.'cfg(windows)'.dependencies]\nwinsock = \"2\"\n",
+             [target.'cfg(windows)'.dependencies]\nwinsock = \"2\"\n\
+             [target.'cfg(windows)'.dev-dependencies]\nmock = \"1\"\n",
         )
         .publish(&p);
     let index = fs::read_to_string(registry.dir().join("3/n/net")).unwrap();
@@ -164,8 +176,14 @@ fn a_published_package_passes_its_conditions_on_in_the_index_line() {
         .success()
         .stderr_has("Compiling epoll src/epoll.cpp")
         .stderr_lacks("winsock");
-    assert!(p.read("Fracht.lock").contains("name = \"winsock\""));
+    let lock = p.read("Fracht.lock");
+    assert!(lock.contains("name = \"winsock\"") && !lock.contains("mock"), "{lock}");
     assert!(!fetched(&p, "winsock"));
+    p.fracht(&format!("tree --target {LINUX}"))
+        .assert()
+        .success()
+        .stdout_has("    └── winsock 2.0.0 [cfg(windows), not for this target]")
+        .stdout_lacks("mock");
 }
 
 #[test]
@@ -281,7 +299,9 @@ fn add_and_remove_take_the_condition_of_the_target_table() {
         .assert()
         .success()
         .stderr_has("Removed epoll from the tables of [target.'cfg(os = \"linux\")']");
-    assert!(!p.read("Fracht.toml").contains("epoll = "));
+    let manifest = p.read("Fracht.toml");
+    assert!(!manifest.contains("epoll") && !manifest.contains("linux"), "{manifest}");
+    assert!(manifest.contains("[target.'cfg(unix)'.dev-dependencies]\nmock = "), "{manifest}");
     assert!(!p.read("Fracht.lock").contains("epoll"));
 }
 
