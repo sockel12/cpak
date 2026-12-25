@@ -622,14 +622,8 @@ fn load_all(
         .any(|requirement| requirement.condition.is_some());
     let machines = needs.iter().find_map(|(_, need)| need.machines).filter(|_| conditional);
     let target = machines.map(|machines| machines.target()).transpose()?;
-    // Only tools are built for the machine that builds.
-    let tools = candidates
-        .iter()
-        .copied()
-        .chain(resolution.candidates.values())
-        .any(|candidate| !candidate.build_dependencies.is_empty());
-    let host = machines.filter(|_| tools).map(|machines| machines.host()).transpose()?;
-    let platforms = Platforms { target: target.as_ref(), host: host.as_ref() };
+    let target = target.as_ref();
+    let mut host = None;
     // Without the command line's features: as each member is built on its own.
     let plain: Vec<FeatureSet> = members.iter().map(|m| m.manifest.features.defaults()).collect();
     let mut chosen = plain.clone();
@@ -651,7 +645,7 @@ fn load_all(
     };
     let (command_roots, plain_roots) = (roots(&chosen), roots(&plain));
     let unified = |roots: &[activate::Root<'_>], index: usize, tests: bool| {
-        activate::unified(roots, index, tests, platforms.target, |name| lookup(name))
+        activate::unified(roots, index, tests, target, |name| lookup(name))
     };
     let mut activations = Vec::new();
     for (index, need) in needs {
@@ -661,6 +655,12 @@ fn load_all(
         refuse_cycles(&full)?;
         let build = unified(&command_roots, *index, false)?;
         let test = unified(&command_roots, *index, true)?;
+        // Only tools are built for the machine that builds: a cross build
+        // without any needs no compiler for it.
+        if host.is_none() && tool_packages::runs_tools(test.packages.keys(), target, lookup) {
+            host = machines.map(|machines| machines.host()).transpose()?;
+        }
+        let platforms = Platforms { target, host: host.as_ref() };
         let tools = tool_packages::tool_builds(test.packages.keys(), platforms, lookup)?;
         activations.push((*index, need.everything, build, test, tools));
     }
@@ -737,13 +737,12 @@ fn load_all(
             node.dependencies = member.dependencies;
             node.dev_dependencies = member.dev_dependencies;
         }
-        link_build_dependencies(&mut nodes, platforms.target, lookup);
-        let for_build =
-            tool_packages::needed_by(build.packages.keys(), tools, platforms.target, lookup);
+        link_build_dependencies(&mut nodes, target, lookup);
+        let for_build = tool_packages::needed_by(build.packages.keys(), tools, target, lookup);
         let tool_graphs = tools
             .iter()
             .filter_map(|tool| {
-                let graph = tool_graph(tool, &fetched, platforms.host, lookup)?;
+                let graph = tool_graph(tool, &fetched, host.as_ref(), lookup)?;
                 Some(ToolGraph { graph, for_build: for_build.contains(&tool.tool) })
             })
             .collect();

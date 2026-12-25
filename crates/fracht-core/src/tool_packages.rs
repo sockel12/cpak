@@ -52,6 +52,17 @@ fn holding<'a>(
     candidate.build_dependencies.iter().filter(move |r| r.holds_on(platform))
 }
 
+/// Whether a package in `reached`, built for `target`, has a
+/// build-dependency that counts there, so that a tool is built at all.
+pub fn runs_tools<'a, 'r>(
+    reached: impl IntoIterator<Item = &'r PackageName>,
+    target: Option<&Platform>,
+    lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
+) -> bool {
+    let mut reached = reached.into_iter().filter_map(lookup);
+    reached.any(|candidate| holding(candidate, target).next().is_some())
+}
+
 /// The builds of the tools that the packages in `reached`, which are built
 /// for the target, need, directly or through other tools, those needed
 /// first. A build-dependency counts where the condition of its entry holds
@@ -325,6 +336,9 @@ mod tests {
         assert_eq!(summary(&everywhere), ["gen: epoll gen json", "macgen: macgen"]);
         let needed = needed_by(&[name("app")], &builds, Some(&linux), |p| world.0.get(p));
         assert_eq!(needed, BTreeSet::from([name("gen")]));
+        let windows = platform("x86_64-w64-mingw32");
+        let runs = |target| runs_tools(&[name("app"), name("json")], target, |p| world.0.get(p));
+        assert_eq!((runs(Some(&linux)), runs(Some(&windows)), runs(None)), (true, false, true));
     }
 
     #[test]
