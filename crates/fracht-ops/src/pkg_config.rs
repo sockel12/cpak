@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use fracht_core::pkg_config::{
     Defaults, Finder, Install, InstalledExports, InstalledExportsError, Machine, ModuleFile,
-    ModuleName, SEARCH_LIBDIR_VARIABLE, SEARCH_PATH_VARIABLE, SystemDependencyError,
+    ModulePattern, SEARCH_LIBDIR_VARIABLE, SEARCH_PATH_VARIABLE, SystemDependencyError,
     read_installed, search_dirs,
 };
 use fracht_core::plan::Unit;
@@ -115,7 +115,7 @@ pub fn installed_modules(prefix: &Path) -> Result<BTreeMap<String, ModuleFile>, 
 pub fn installed_exports(
     package: &str,
     prefix: &Path,
-    chosen: &[ModuleName],
+    chosen: &[ModulePattern],
     file_name: &dyn Fn(&str) -> String,
     provided: &BTreeSet<String>,
     shared: bool,
@@ -159,7 +159,7 @@ mod tests {
 
         let file_name = |lib: &str| format!("lib{lib}.a");
         let read = |modules: &[&str]| {
-            let chosen: Vec<ModuleName> = modules.iter().map(|m| m.parse().unwrap()).collect();
+            let chosen: Vec<ModulePattern> = modules.iter().map(|m| m.parse().unwrap()).collect();
             installed_exports("p", &prefix, &chosen, &file_name, &BTreeSet::new(), false)
         };
         let exports = read(&["one", "header-only"]).unwrap();
