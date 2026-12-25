@@ -1,8 +1,9 @@
 //! Changes to the text of a manifest that keep its comments and layout.
 
-use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, Table, TableLike, value};
+use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, Key, Table, TableLike, value};
 
 use crate::name::PackageName;
+use crate::target::DependencyCfg;
 
 fn table_like<'a>(
     item: &'a mut Item,
@@ -97,6 +98,19 @@ pub enum EditError {
     Unexpected { key: String, expected: &'static str, found: &'static str, example: String },
     #[error("`{0}` is not among the dependencies")]
     NotADependency(PackageName),
+    #[error(
+        "`{name}` is not under {looked}\n  it is under {found}; to remove it from there, run `{}`",
+        remove_command(name, condition.as_deref())
+    )]
+    Elsewhere { name: PackageName, looked: String, found: String, condition: Option<String> },
+}
+
+fn remove_command(name: &PackageName, condition: Option<&str>) -> String {
+    let tool = crate::brand::TOOL_NAME;
+    match condition {
+        Some(condition) => format!("{tool} remove {name} --target '{condition}'"),
+        None => format!("{tool} remove {name}"),
+    }
 }
 
 /// The manifest after `add`, and whether the dependency was already there.
@@ -109,20 +123,64 @@ pub struct Addition {
 /// The keys that say where a dependency comes from.
 const SOURCE_KEYS: [&str; 7] = ["path", "git", "tag", "rev", "branch", "url", "sha256"];
 
-/// Adds a dependency to the named table. If it is there, only the keys that
-/// `dependency` names change; a new source replaces the old one.
+pub const TARGET: &str = "target";
+
+/// The table `[table]`, or `[target.'<condition>'.table]` with `target`,
+/// made if it is missing.
+fn dependency_table<'a>(
+    document: &'a mut DocumentMut,
+    table: &'static str,
+    target: Option<&DependencyCfg>,
+) -> Result<&'a mut Item, EditError> {
+    let Some(condition) = target else {
+        return Ok(document.entry(table).or_insert(Item::Table(Table::new())));
+    };
+    let implicit = || {
+        let mut table = Table::new();
+        table.set_implicit(true);
+        Item::Table(table)
+    };
+    let targets = table_like(document.entry(TARGET).or_insert(implicit()), TARGET)?;
+    // Written as a literal string, so that the quotes inside need no escapes.
+    let key = Key::parse(&format!("'{condition}'"))
+        .ok()
+        .and_then(|keys| keys.into_iter().next())
+        .unwrap_or_else(|| Key::new(condition.as_str()));
+    let per_target = targets.entry_format(&key).or_insert(implicit());
+    let tables = table_like(per_target, TARGET)?;
+    Ok(tables.entry(table).or_insert(Item::Table(Table::new())))
+}
+
+fn key_of(table: &'static str, target: Option<&DependencyCfg>) -> String {
+    match target {
+        Some(condition) => format!("{TARGET}.'{condition}'.{table}"),
+        None => table.to_owned(),
+    }
+}
+
+/// Adds a dependency to the named table, or to that table of the target
+/// table of `target`. If it is there, only the keys that `dependency`
+/// names change; a new source replaces the old one.
 pub fn add(
     manifest: &str,
     table: &'static str,
+    target: Option<&DependencyCfg>,
     name: &PackageName,
     dependency: &NewDependency,
 ) -> Result<Addition, EditError> {
     let mut document: DocumentMut = manifest.parse()?;
-    let item = document.entry(table).or_insert(Item::Table(Table::new()));
-    let entries = table_like(item, table)?;
+    let item = dependency_table(&mut document, table, target)?;
+    let key = key_of(table, target);
+    let found = item.type_name();
+    let entries = item.as_table_like_mut().ok_or_else(|| EditError::Unexpected {
+        key: key.clone(),
+        expected: "a table",
+        found,
+        example: format!("`[{key}]` with one `name = value` line below it"),
+    })?;
     let existed = entries.contains_key(name.as_str());
     match entries.get_mut(name.as_str()) {
-        Some(existing) => update(existing, dependency, &format!("{table}.{name}"))?,
+        Some(existing) => update(existing, dependency, &format!("{key}.{name}"))?,
         None => {
             entries.insert(name.as_str(), fresh(dependency));
         }
@@ -291,21 +349,79 @@ pub struct Removal {
     pub features: Vec<String>,
 }
 
-/// Removes a dependency from whichever table holds it, and the entries of
-/// `[features]` that name it. A feature left empty stays.
-pub fn remove(manifest: &str, name: &PackageName) -> Result<Removal, EditError> {
+/// Removes a dependency from whichever of the three tables holds it, or
+/// with `target` from those of the target table of `target`, and the
+/// entries of `[features]` that name it, unless it stays a dependency in
+/// another target table. A feature left empty stays.
+pub fn remove(
+    manifest: &str,
+    target: Option<&DependencyCfg>,
+    name: &PackageName,
+) -> Result<Removal, EditError> {
+    const TABLES: [&str; 3] = [DEPENDENCIES, DEV_DEPENDENCIES, BUILD_DEPENDENCIES];
     let mut document: DocumentMut = manifest.parse()?;
     let mut removed = false;
-    for table in [DEPENDENCIES, DEV_DEPENDENCIES, BUILD_DEPENDENCIES] {
-        if let Some(item) = document.get_mut(table) {
-            removed |= table_like(item, table)?.remove(name.as_str()).is_some();
+    match target {
+        None => {
+            for table in TABLES {
+                if let Some(item) = document.get_mut(table) {
+                    removed |= table_like(item, table)?.remove(name.as_str()).is_some();
+                }
+            }
+        }
+        Some(condition) => {
+            let mut tables = document
+                .get_mut(TARGET)
+                .and_then(Item::as_table_like_mut)
+                .and_then(|targets| targets.get_mut(condition.as_str()))
+                .and_then(Item::as_table_like_mut);
+            for table in TABLES {
+                if let Some(item) = tables.as_deref_mut().and_then(|tables| tables.get_mut(table)) {
+                    removed |= table_like(item, table)?.remove(name.as_str()).is_some();
+                }
+            }
         }
     }
+    let placed = |condition: Option<&str>, table: &str| {
+        let tables = match condition {
+            None => document.as_table().get(table),
+            Some(condition) => document
+                .get(TARGET)
+                .and_then(Item::as_table_like)
+                .and_then(|targets| targets.get(condition))
+                .and_then(Item::as_table_like)
+                .and_then(|tables| tables.get(table)),
+        };
+        tables.and_then(Item::as_table_like).is_some_and(|t| t.contains_key(name.as_str()))
+    };
+    let conditions: Vec<String> = document
+        .get(TARGET)
+        .and_then(Item::as_table_like)
+        .map(|targets| targets.iter().map(|(key, _)| key.to_owned()).collect())
+        .unwrap_or_default();
     if !removed {
-        return Err(EditError::NotADependency(name.clone()));
+        let looked = match target {
+            None => "[dependencies], [dev-dependencies] or [build-dependencies]".to_owned(),
+            Some(condition) => format!("the tables of [target.'{condition}']"),
+        };
+        let mut places = std::iter::once(None)
+            .chain(conditions.iter().map(|condition| Some(condition.as_str())))
+            .flat_map(|condition| TABLES.into_iter().map(move |table| (condition, table)));
+        let Some((condition, table)) = places.find(|(condition, table)| placed(*condition, table))
+        else {
+            return Err(EditError::NotADependency(name.clone()));
+        };
+        let found = match condition {
+            None => format!("[{table}]"),
+            Some(condition) => format!("[target.'{condition}'.{table}]"),
+        };
+        let condition = condition.map(str::to_owned);
+        return Err(EditError::Elsewhere { name: name.clone(), looked, found, condition });
     }
+    let stays = placed(None, DEPENDENCIES)
+        || conditions.iter().any(|condition| placed(Some(condition), DEPENDENCIES));
     let mut features = Vec::new();
-    if let Some(item) = document.get_mut(FEATURES) {
+    if let Some(item) = document.get_mut(FEATURES).filter(|_| !stays) {
         let prefix = format!("{name}/");
         let switch = format!("dep:{name}");
         for (feature, item) in table_like(item, FEATURES)?.iter_mut() {
@@ -341,6 +457,7 @@ mod tests {
         let with_fmt = add(
             MANIFEST,
             DEPENDENCIES,
+            None,
             &name("fmt"),
             &NewDependency::Requirement("10.2.1".to_owned()),
         )
@@ -352,7 +469,8 @@ mod tests {
             ("path", "../mock".to_owned().into()),
             ("version", "^1".to_owned().into()),
         ]);
-        let with_dev = add(&with_fmt, DEV_DEPENDENCIES, &name("mock"), &dependency).unwrap().text;
+        let with_dev =
+            add(&with_fmt, DEV_DEPENDENCIES, None, &name("mock"), &dependency).unwrap().text;
         assert!(
             with_dev.ends_with(
                 "\n[dev-dependencies]\nmock = { path = \"../mock\", version = \"^1\" }\n"
@@ -369,7 +487,7 @@ mod tests {
             optional: true,
         };
         let dependency = NewDependency::Requirement("3".to_owned()).with(&choices);
-        let added = add(MANIFEST, DEPENDENCIES, &name("ssl"), &dependency).unwrap().text;
+        let added = add(MANIFEST, DEPENDENCIES, None, &name("ssl"), &dependency).unwrap().text;
         assert!(
             added.ends_with(
                 "ssl = { version = \"3\", optional = true, features = [\"tls\", \"zip\"], default-features = false }\n"
@@ -396,6 +514,7 @@ mod tests {
         let updated = add(
             MANIFEST,
             DEPENDENCIES,
+            None,
             &name("spdlog"),
             &NewDependency::Requirement("2".to_owned()),
         )
@@ -405,7 +524,7 @@ mod tests {
     }
 
     fn readd(manifest: &str, dependency: &NewDependency) -> Addition {
-        add(manifest, DEPENDENCIES, &name("zip"), dependency).unwrap()
+        add(manifest, DEPENDENCIES, None, &name("zip"), dependency).unwrap()
     }
 
     #[test]
@@ -455,9 +574,9 @@ mod tests {
     fn crlf_files_stay_crlf() {
         let manifest = MANIFEST.replace('\n', "\r\n");
         let dependency = NewDependency::Requirement("10.2.1".to_owned());
-        let added = add(&manifest, DEPENDENCIES, &name("fmt"), &dependency).unwrap().text;
+        let added = add(&manifest, DEPENDENCIES, None, &name("fmt"), &dependency).unwrap().text;
         assert_eq!(added, format!("{manifest}fmt = \"10.2.1\"\r\n"));
-        let removed = remove(&added, &name("fmt")).unwrap().text;
+        let removed = remove(&added, None, &name("fmt")).unwrap().text;
         assert_eq!(removed, manifest);
         let switched = add_feature_entry(&manifest, "fmt", "dep:fmt").unwrap();
         assert!(switched.ends_with("\r\n[features]\r\nfmt = [\"dep:fmt\"]\r\n"), "{switched:?}");
@@ -470,6 +589,7 @@ mod tests {
         let error = add(
             "[dependencies]\nzip = 3\n",
             DEPENDENCIES,
+            None,
             &name("zip"),
             &NewDependency::Requirement("1".to_owned()),
         )
@@ -496,15 +616,15 @@ mod tests {
 
     #[test]
     fn removing_deletes_the_entry_or_says_it_is_absent() {
-        let removed = remove(MANIFEST, &name("spdlog")).unwrap().text;
+        let removed = remove(MANIFEST, None, &name("spdlog")).unwrap().text;
         assert!(!removed.contains("spdlog") && removed.contains("[dependencies]"), "{removed}");
-        assert!(matches!(remove(MANIFEST, &name("fmt")), Err(EditError::NotADependency(_))));
+        assert!(matches!(remove(MANIFEST, None, &name("fmt")), Err(EditError::NotADependency(_))));
     }
 
     #[test]
     fn removing_also_drops_the_entries_of_the_features() {
         let manifest = "[features]\ntls = [\"dep:ssl\", \"zip/fast\", \"zipper/x\"]\nssl = [\"dep:ssl\"]\nother = [\"tls\"]\n\n[dependencies]\nssl = \"1\"\nzip = \"1\"\n[dev-dependencies]\nzipper = \"1\"\n";
-        let without_ssl = remove(manifest, &name("ssl")).unwrap();
+        let without_ssl = remove(manifest, None, &name("ssl")).unwrap();
         assert_eq!(without_ssl.features, ["ssl", "tls"]);
         assert!(
             without_ssl.text.contains("tls = [\"zip/fast\", \"zipper/x\"]"),
@@ -512,23 +632,100 @@ mod tests {
             without_ssl.text
         );
         assert!(without_ssl.text.contains("ssl = []"), "{}", without_ssl.text);
-        let without_zip = remove(&without_ssl.text, &name("zip")).unwrap();
+        let without_zip = remove(&without_ssl.text, None, &name("zip")).unwrap();
         assert_eq!(without_zip.features, ["tls"]);
         assert!(without_zip.text.contains("tls = [\"zipper/x\"]"), "{}", without_zip.text);
+    }
+
+    #[test]
+    fn a_target_table_is_made_with_its_condition_quoted_as_written() {
+        let unix: DependencyCfg = "cfg(os = \"linux\")".parse().unwrap();
+        let dependency = NewDependency::Requirement("1".to_owned());
+        let added = add(MANIFEST, DEPENDENCIES, Some(&unix), &name("epoll"), &dependency).unwrap();
+        assert_eq!(
+            added.text,
+            format!("{MANIFEST}\n[target.'cfg(os = \"linux\")'.dependencies]\nepoll = \"1\"\n")
+        );
+        let again = add(&added.text, DEV_DEPENDENCIES, Some(&unix), &name("mock"), &dependency)
+            .unwrap()
+            .text;
+        assert!(
+            again.ends_with(
+                "epoll = \"1\"\n\n[target.'cfg(os = \"linux\")'.dev-dependencies]\nmock = \"1\"\n"
+            ),
+            "{again}"
+        );
+        crate::manifest::Manifest::parse(&format!(
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\n{}",
+            &again[again.find("[dependencies]").unwrap()..]
+        ))
+        .unwrap();
+        let existing = "[target.\"cfg(unix)\".dependencies]\nepoll = \"1\" # here\n";
+        let unix: DependencyCfg = "cfg(unix)".parse().unwrap();
+        let updated = add(
+            existing,
+            DEPENDENCIES,
+            Some(&unix),
+            &name("epoll"),
+            &NewDependency::Requirement("2".to_owned()),
+        )
+        .unwrap();
+        assert!(updated.existed);
+        assert_eq!(updated.text, "[target.\"cfg(unix)\".dependencies]\nepoll = \"2\" # here\n");
+    }
+
+    #[test]
+    fn removing_from_a_target_table_needs_its_condition() {
+        let manifest = "[features]\nfast = [\"dep:ssl\"]\nzip = [\"zlib/simd\"]\n\
+            [dependencies]\nssl = { version = \"3\", optional = true }\n\
+            [target.'cfg(unix)'.dependencies]\nssl = { version = \"3\", optional = true }\nzlib = \"1\"\n";
+        let unix: DependencyCfg = "cfg(unix)".parse().unwrap();
+        let error = remove(manifest, None, &name("zlib")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "`zlib` is not under [dependencies], [dev-dependencies] or [build-dependencies]\n  \
+             it is under [target.'cfg(unix)'.dependencies]; to remove it from there, run \
+             `fracht remove zlib --target 'cfg(unix)'`"
+        );
+        let removed = remove(manifest, Some(&unix), &name("zlib")).unwrap();
+        assert_eq!(removed.features, ["zip"]);
+        assert!(
+            removed.text.ends_with(
+                "[target.'cfg(unix)'.dependencies]\nssl = { version = \"3\", optional = true }\n"
+            ),
+            "{}",
+            removed.text
+        );
+        let kept = remove(manifest, Some(&unix), &name("ssl")).unwrap();
+        assert!(kept.features.is_empty(), "still under [dependencies]");
+        let gone = remove(&kept.text, None, &name("ssl")).unwrap();
+        assert_eq!(gone.features, ["fast"]);
+        let windows: DependencyCfg = "cfg(windows)".parse().unwrap();
+        let error = remove(manifest, Some(&windows), &name("ssl")).unwrap_err().to_string();
+        assert!(error.starts_with("`ssl` is not under the tables of [target.'cfg(windows)']\n  it is under [dependencies]; to remove it from there, run `fracht remove ssl`"), "{error}");
+        assert!(matches!(
+            remove(manifest, Some(&unix), &name("fmt")),
+            Err(EditError::NotADependency(_))
+        ));
     }
 
     #[test]
     fn inline_tables_are_edited_like_tables() {
         let manifest =
             "dependencies = { zip = \"1\" }\nfeatures = { tls = [\"dep:zip\", \"ssl/x\"] }\n";
-        let added =
-            add(manifest, DEPENDENCIES, &name("fmt"), &NewDependency::Requirement("2".to_owned()))
-                .unwrap();
+        let added = add(
+            manifest,
+            DEPENDENCIES,
+            None,
+            &name("fmt"),
+            &NewDependency::Requirement("2".to_owned()),
+        )
+        .unwrap();
         assert_eq!(
             added.text,
             "dependencies = { zip = \"1\", fmt = \"2\" }\nfeatures = { tls = [\"dep:zip\", \"ssl/x\"] }\n"
         );
-        let removed = remove(&added.text, &name("zip")).unwrap();
+        let removed = remove(&added.text, None, &name("zip")).unwrap();
         assert_eq!(removed.features, ["tls"]);
         assert!(removed.text.starts_with("dependencies = { fmt = \"2\" }\n"), "{}", removed.text);
         assert!(removed.text.contains("features = { tls = [\"ssl/x\"] }"), "{}", removed.text);
@@ -539,7 +736,7 @@ mod tests {
     #[test]
     fn unexpected_forms_say_what_was_found_and_what_to_write() {
         let dependency = NewDependency::Requirement("1".to_owned());
-        let error = add("dependencies = \"zip\"\n", DEPENDENCIES, &name("fmt"), &dependency);
+        let error = add("dependencies = \"zip\"\n", DEPENDENCIES, None, &name("fmt"), &dependency);
         assert_eq!(
             error.unwrap_err().to_string(),
             "`dependencies` must be a table, found string\n  write `[dependencies]` with one `name = value` line below it"
@@ -549,7 +746,8 @@ mod tests {
             error.unwrap_err().to_string(),
             "`features.tls` must be a list of strings, found string\n  write `tls = [\"dep:name\", \"other-feature\"]`"
         );
-        let error = remove("[features]\ntls = 3\n[dependencies]\nssl = \"1\"\n", &name("ssl"));
+        let error =
+            remove("[features]\ntls = 3\n[dependencies]\nssl = \"1\"\n", None, &name("ssl"));
         assert!(error.unwrap_err().to_string().starts_with("`features.tls` must be a list"));
         let error = set_package_value("package = 3\n", "c-std", "11", "cxx-std");
         assert!(

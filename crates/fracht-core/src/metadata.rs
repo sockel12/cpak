@@ -15,9 +15,12 @@ use crate::generate::{GENERATED_DIR, Generator, StepTool};
 use crate::layout::{self, Linked, Sources};
 use crate::libraries::{self, Decision, LibrariesTable, LibraryKind, Reason, Soversion};
 use crate::lockfile::Lockfile;
-use crate::manifest::{BuildSystem, Dependency, DependencySource, Manifest, ProfileKind};
+use crate::manifest::{
+    BuildSystem, DependencyEntry, DependencyKind, DependencySource, Manifest, ProfileKind,
+};
+use crate::name::PackageName;
 use crate::pkg_config::{self, Found, ModuleName};
-use crate::target::{Os, TargetName};
+use crate::target::{Os, Platform, TargetName};
 
 /// Raised when a key changes its meaning or disappears; new keys leave it alone.
 pub const FORMAT: u32 = 1;
@@ -275,6 +278,13 @@ pub struct LockedDependency {
     /// How it is built, where the graph could be loaded and it has code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library: Option<Library>,
+    /// The conditions of the package's own entries for it, if only
+    /// `[target.'cfg(…)']` tables declare it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<String>>,
+    /// With `targets`: whether one of them holds for the target described.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_target: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -308,6 +318,8 @@ pub struct Input<'a> {
     /// How each dependency with code of its own is built, by name, where
     /// the graph could be loaded.
     pub libraries: &'a BTreeMap<String, Decision>,
+    /// What the conditions of dependencies are evaluated against.
+    pub platform: &'a Platform,
 }
 
 pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
@@ -325,6 +337,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         workspace,
         os,
         libraries,
+        platform,
     } = *input;
     let declared = (!manifest.features.is_empty()).then_some(&manifest.features);
     let name = manifest.package.name.as_str();
@@ -399,7 +412,7 @@ pub fn describe(input: &Input<'_>) -> Result<Metadata, NotUtf8> {
         },
         programs,
         tests,
-        dependencies: dependencies(manifest, lockfile, libraries),
+        dependencies: dependencies(manifest, lockfile, libraries, platform),
         system_dependencies: system_dependencies.to_vec(),
         run_environment: run_environment.iter().cloned().collect(),
         generate: generate
@@ -438,16 +451,19 @@ fn dependencies(
     manifest: &Manifest,
     lockfile: Option<&Lockfile>,
     libraries: &BTreeMap<String, Decision>,
+    platform: &Platform,
 ) -> Option<Vec<LockedDependency>> {
-    let direct = manifest.dependencies.iter().chain(&manifest.dev_dependencies);
-    let mut direct = direct.chain(&manifest.build_dependencies).peekable();
+    let mut direct = DependencyKind::ALL
+        .into_iter()
+        .flat_map(|kind| manifest.dependency_entries(kind))
+        .peekable();
     let Some(lockfile) = lockfile else {
         return direct.peek().is_none().then(Vec::new);
     };
     let versions = lockfile.versions();
-    let recorded = |(name, dependency): (_, &Dependency)| {
-        let version = versions.get(name);
-        match &dependency.source {
+    let recorded = |entry: DependencyEntry<'_>| {
+        let version = versions.get(entry.name);
+        match &entry.dependency.source {
             DependencySource::Registry { req, .. } => {
                 version.is_some_and(|version| req.matches(version))
             }
@@ -457,11 +473,37 @@ fn dependencies(
     if !direct.all(recorded) {
         return None;
     }
-    let locked = lockfile.packages.iter().map(|package| LockedDependency {
-        name: package.name.to_string(),
-        version: package.version.to_string(),
-        source: package.source.as_ref().map(ToString::to_string),
-        library: libraries.get(package.name.as_str()).map(|decision| Library::of(*decision, None)),
+    let mut conditional: BTreeMap<&PackageName, (Vec<String>, bool)> = BTreeMap::new();
+    for kind in DependencyKind::ALL {
+        for found in manifest.conditional_dependencies(kind, platform) {
+            let (targets, holds) = conditional.entry(found.name).or_default();
+            for condition in found.conditions {
+                let condition = condition.to_string();
+                if !targets.contains(&condition) {
+                    targets.push(condition);
+                }
+            }
+            *holds |= found.holds;
+        }
+    }
+    // A package declared unconditionally in another table is a dependency everywhere.
+    for kind in DependencyKind::ALL {
+        for entry in manifest.dependency_entries(kind).filter(|entry| entry.condition.is_none()) {
+            conditional.remove(entry.name);
+        }
+    }
+    let locked = lockfile.packages.iter().map(|package| {
+        let condition = conditional.get(&package.name);
+        LockedDependency {
+            name: package.name.to_string(),
+            version: package.version.to_string(),
+            source: package.source.as_ref().map(ToString::to_string),
+            library: libraries
+                .get(package.name.as_str())
+                .map(|decision| Library::of(*decision, None)),
+            targets: condition.map(|(targets, _)| targets.clone()),
+            on_target: condition.map(|(_, holds)| *holds),
+        }
     });
     Some(locked.collect())
 }
@@ -526,10 +568,18 @@ mod tests {
             workspace: None,
             os: Some(Os::Linux),
             libraries: &NO_LIBRARIES,
+            platform: &LINUX,
         }
     }
 
     static NO_LIBRARIES: BTreeMap<String, Decision> = BTreeMap::new();
+    const LINUX: Platform = Platform {
+        target: crate::target::Target {
+            os: Some(Os::Linux),
+            arch: Some(crate::target::Arch::X86_64),
+        },
+        compiler: crate::target::CompilerKind::Gcc,
+    };
 
     #[test]
     fn a_member_of_a_workspace_builds_below_the_top_and_names_it() {
@@ -880,14 +930,46 @@ mod tests {
         };
         let with_deps = manifest("[dependencies]\nfmt = \"10\"\nlocal = { path = \"../local\" }\n");
         let current = lockfile("10.2.1");
-        let listed = dependencies(&with_deps, Some(&current), &NO_LIBRARIES).unwrap();
+        let listed = dependencies(&with_deps, Some(&current), &NO_LIBRARIES, &LINUX).unwrap();
         assert_eq!(listed[0].source.as_deref(), Some("default"));
         assert_eq!(listed[1].source, None, "a path dependency has no source");
-        assert_eq!(dependencies(&with_deps, Some(&lockfile("9.1.0")), &NO_LIBRARIES), None);
-        assert_eq!(dependencies(&with_deps, None, &NO_LIBRARIES), None);
+        assert_eq!(dependencies(&with_deps, Some(&lockfile("9.1.0")), &NO_LIBRARIES, &LINUX), None);
+        assert_eq!(dependencies(&with_deps, None, &NO_LIBRARIES, &LINUX), None);
         let more = manifest("[dependencies]\nfmt = \"10\"\nzlib = \"1\"\n");
-        assert_eq!(dependencies(&more, Some(&current), &NO_LIBRARIES), None);
-        assert_eq!(dependencies(&manifest(""), None, &NO_LIBRARIES), Some(Vec::new()));
+        assert_eq!(dependencies(&more, Some(&current), &NO_LIBRARIES, &LINUX), None);
+        assert_eq!(dependencies(&manifest(""), None, &NO_LIBRARIES, &LINUX), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_dependency_only_target_tables_declare_names_its_conditions() {
+        let lockfile = Lockfile::parse(
+            "version = 1\n\n[[package]]\nname = \"epoll\"\nversion = \"1.0.0\"\nsource = \"default\"\n\n\
+             [[package]]\nname = \"fmt\"\nversion = \"10.2.1\"\nsource = \"default\"\n\n\
+             [[package]]\nname = \"winsock\"\nversion = \"2.0.0\"\nsource = \"default\"\n",
+        )
+        .unwrap();
+        let manifest = manifest(
+            "[dependencies]\nfmt = \"10\"\n\
+             [target.'cfg(windows)'.dependencies]\nwinsock = \"2\"\nepoll = \"1\"\n\
+             [target.'cfg(os = \"linux\")'.dev-dependencies]\nepoll = \"1\"\n\
+             [target.'cfg(unix)'.build-dependencies]\nfmt = \"10\"\n",
+        );
+        let listed = dependencies(&manifest, Some(&lockfile), &NO_LIBRARIES, &LINUX).unwrap();
+        let shown: Vec<String> = listed
+            .iter()
+            .map(|dependency| {
+                let json = serde_json::to_value(dependency).unwrap();
+                format!("{} {} {}", json["name"], json["targets"], json["on-target"])
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                r#""epoll" ["cfg(windows)","cfg(os = \"linux\")"] true"#,
+                r#""fmt" null null"#,
+                r#""winsock" ["cfg(windows)"] false"#,
+            ]
+        );
     }
 
     #[cfg(unix)]

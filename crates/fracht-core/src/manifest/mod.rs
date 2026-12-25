@@ -29,10 +29,10 @@ mod profile;
 mod tables;
 
 pub use self::conditional::{
-    TargetBuild, TargetBuildTest, TargetBundle, TargetCMake, TargetExports, TargetRun, TargetTable,
-    Targets,
+    ConditionalDependency, DependencyEntry, TargetBuild, TargetBuildTest, TargetBundle,
+    TargetCMake, TargetDependencies, TargetExports, TargetRun, TargetTable, Targets,
 };
-pub use self::dependency::{Dependency, DependencySource, GitReference};
+pub use self::dependency::{Dependency, DependencyKind, DependencySource, GitReference};
 pub use self::patch::{Override, Patch, PatchError, Replacements};
 pub use self::profile::{LinkMode, OptLevel, Profile, ProfileError, ProfileKind, Profiles};
 pub use self::tables::{Build, BuildSystem, BuildTest, CMake, Exports, Lists, ProgramTable, Table};
@@ -241,6 +241,21 @@ pub enum ManifestError {
          [{table}] is about the packages it depends on; remove the entry"
     )]
     ReplacesItself { table: &'static str, name: PackageName },
+    #[error(
+        "`{name}` is under {first} and under {second} with another {what}\n  \
+         every entry of one dependency names the same source and version requirement and agrees \
+         on `optional`; only `features` and `default-features` may differ, and where several \
+         entries apply their features add up"
+    )]
+    DifferingEntries {
+        name: PackageName,
+        what: &'static str,
+        first: String,
+        second: String,
+        /// The table of the second entry and its condition, for its place.
+        kind: DependencyKind,
+        condition: Option<String>,
+    },
     #[error("{0}")]
     Workspace(String),
 }
@@ -294,6 +309,7 @@ impl Manifest {
         }
         manifest.check_targets()?;
         manifest.check_cfg_features()?;
+        manifest.check_same_names()?;
         manifest.check_optional()?;
         manifest.check_empty_entries()?;
         manifest.check_generate()?;
@@ -370,7 +386,8 @@ impl Manifest {
         bin: &BinRef,
     ) -> Result<(), ManifestError> {
         let name = &bin.package;
-        if self.build_dependencies.contains_key(name) {
+        let build_dependencies = self.dependency_names(DependencyKind::Build);
+        if build_dependencies.contains(name) {
             return Ok(());
         }
         let own = &self.package.name;
@@ -384,12 +401,12 @@ impl Manifest {
                  move the tool into a package of its own and add that under [build-dependencies]"
                     .to_owned(),
             )
-        } else if self.dependencies.contains_key(name) || self.dev_dependencies.contains_key(name) {
-            let table = if self.dependencies.contains_key(name) {
-                "dependencies"
-            } else {
-                "dev-dependencies"
-            };
+        } else if let Some(kind) = [DependencyKind::Normal, DependencyKind::Dev]
+            .into_iter()
+            .find(|kind| self.dependency_named(*kind, name).is_some())
+        {
+            let table =
+                if kind == DependencyKind::Normal { "dependencies" } else { "dev-dependencies" };
             (
                 in_table(table),
                 format!(
@@ -397,7 +414,7 @@ impl Manifest {
                      add `{name}` under [build-dependencies] too, with the same entry"
                 ),
             )
-        } else if self.build_dependencies.is_empty() {
+        } else if build_dependencies.is_empty() {
             (
                 format!("`{name}`, but the package has no [build-dependencies]"),
                 format!(
@@ -406,7 +423,7 @@ impl Manifest {
                 ),
             )
         } else {
-            let known = listed(self.build_dependencies.keys().map(PackageName::as_str));
+            let known = listed(build_dependencies.iter().map(|name| name.as_str()));
             (
                 format!("`{name}`, which is not under [build-dependencies]"),
                 format!(
@@ -447,37 +464,70 @@ impl Manifest {
         Ok(())
     }
 
+    /// The entries of one name in the tables of one kind agree on where
+    /// it comes from, which versions and whether it is optional.
+    fn check_same_names(&self) -> Result<(), ManifestError> {
+        for kind in DependencyKind::ALL {
+            let entries: Vec<DependencyEntry<'_>> = self.dependency_entries(kind).collect();
+            for (at, entry) in entries.iter().enumerate() {
+                let Some(first) = entries[..at].iter().find(|first| first.name == entry.name)
+                else {
+                    continue;
+                };
+                let (one, other) = (&first.dependency.source, &entry.dependency.source);
+                let what = if one != other {
+                    if one.same_place(other) { "version requirement" } else { "source" }
+                } else if first.dependency.optional != entry.dependency.optional {
+                    "`optional`"
+                } else {
+                    continue;
+                };
+                return Err(ManifestError::DifferingEntries {
+                    name: entry.name.clone(),
+                    what,
+                    first: first.table(kind),
+                    second: entry.table(kind),
+                    kind,
+                    condition: entry.condition.map(ToString::to_string),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn check_optional(&self) -> Result<(), ManifestError> {
-        if let Some((name, _)) = self.dev_dependencies.iter().find(|(_, dev)| dev.optional) {
-            return Err(ManifestError::OptionalDevDependency { name: name.clone() });
+        let optional = |kind| self.dependency_entries(kind).find(|entry| entry.dependency.optional);
+        if let Some(entry) = optional(DependencyKind::Dev) {
+            return Err(ManifestError::OptionalDevDependency { name: entry.name.clone() });
         }
-        if let Some((name, _)) = self.build_dependencies.iter().find(|(_, build)| build.optional) {
-            return Err(ManifestError::OptionalBuildDependency { name: name.clone() });
+        if let Some(entry) = optional(DependencyKind::Build) {
+            return Err(ManifestError::OptionalBuildDependency { name: entry.name.clone() });
         }
-        if let Some(name) = self.build_dependencies.keys().find(|name| **name == self.package.name)
-        {
-            return Err(ManifestError::BuildDependsOnItself { name: name.clone() });
+        if self.dependency_names(DependencyKind::Build).contains(&self.package.name) {
+            let name = self.package.name.clone();
+            return Err(ManifestError::BuildDependsOnItself { name });
         }
+        let dependencies = self.dependency_names(DependencyKind::Normal);
         for (feature, entry) in self.features.entries() {
             let Some(name) = entry.dependency() else { continue };
-            match self.dependencies.get(name) {
+            match self.dependency_named(DependencyKind::Normal, name) {
                 None => {
-                    let declared = if self.dev_dependencies.contains_key(name) {
+                    let declared = if self.dependency_named(DependencyKind::Dev, name).is_some() {
                         format!(
                             "a feature cannot switch on anything of a dev-dependency; \
                              move `{name}` to [dependencies], or remove `{entry}`"
                         )
-                    } else if self.build_dependencies.contains_key(name) {
+                    } else if self.dependency_named(DependencyKind::Build, name).is_some() {
                         format!(
                             "a feature cannot switch on anything of a build-dependency; \
                              ask for its features under [build-dependencies], or remove `{entry}`"
                         )
-                    } else if self.dependencies.is_empty() {
+                    } else if dependencies.is_empty() {
                         format!(
                             "this package has no dependencies; add `{name}` under [dependencies]"
                         )
                     } else {
-                        let names = listed(self.dependencies.keys().map(PackageName::as_str));
+                        let names = listed(dependencies.iter().map(|name| name.as_str()));
                         format!(
                             "its dependencies are {names}; correct the name or add the dependency"
                         )
@@ -503,11 +553,10 @@ impl Manifest {
         let switched: Vec<&PackageName> =
             self.features.entries().filter_map(|(_, entry)| entry.dependency()).collect();
         let unreachable = self
-            .dependencies
-            .iter()
-            .find(|(name, dependency)| dependency.optional && !switched.contains(name));
-        if let Some((name, _)) = unreachable {
-            return Err(ManifestError::UnreachableOptional { name: name.clone() });
+            .dependency_entries(DependencyKind::Normal)
+            .find(|entry| entry.dependency.optional && !switched.contains(&entry.name));
+        if let Some(entry) = unreachable {
+            return Err(ManifestError::UnreachableOptional { name: entry.name.clone() });
         }
         Ok(())
     }
@@ -524,8 +573,9 @@ impl Manifest {
     /// such as Catch2 and doctest, take a test spec as a positional argument
     /// and refuse `--gtest_filter`.
     pub fn uses_googletest(&self) -> bool {
-        let mut dependencies = self.dependencies.keys().chain(self.dev_dependencies.keys());
-        dependencies.any(|name| name.as_str() == GOOGLETEST)
+        [DependencyKind::Normal, DependencyKind::Dev].into_iter().any(|kind| {
+            self.dependency_entries(kind).any(|entry| entry.name.as_str() == GOOGLETEST)
+        })
     }
 
     /// What arranges the files of a package in the fixed layout.
@@ -712,6 +762,112 @@ mod tests {
             let error = parse_with(extra).unwrap_err().to_string();
             assert!(error.contains(expected), "{extra}: {error}");
         }
+    }
+
+    #[test]
+    fn target_tables_hold_dependencies_of_every_kind_with_their_condition() {
+        let manifest = parse_with(
+            "[dependencies]\nfmt = \"10\"\n\
+             [target.'cfg(os = \"linux\")'.dependencies]\nepoll = \"1\"\n\
+             [target.'cfg(windows)'.dev-dependencies]\nwinmock = \"2\"\n\
+             [target.'cfg(unix)'.build-dependencies]\nschemac = \"1\"\n",
+        )
+        .unwrap();
+        let entries = |kind| -> Vec<String> {
+            manifest
+                .dependency_entries(kind)
+                .map(|entry| format!("{} {}", entry.name, entry.table(kind)))
+                .collect()
+        };
+        assert_eq!(
+            entries(DependencyKind::Normal),
+            ["fmt [dependencies]", "epoll [target.'cfg(os = \"linux\")'.dependencies]"]
+        );
+        assert_eq!(
+            entries(DependencyKind::Dev),
+            ["winmock [target.'cfg(windows)'.dev-dependencies]"]
+        );
+        assert_eq!(
+            entries(DependencyKind::Build),
+            ["schemac [target.'cfg(unix)'.build-dependencies]"]
+        );
+        let condition = |kind, name: &str| {
+            let requirements = manifest.requirements(kind);
+            let found = requirements.iter().find(|r| r.name.as_str() == name).unwrap();
+            found.condition.as_ref().map(ToString::to_string)
+        };
+        assert_eq!(condition(DependencyKind::Normal, "fmt"), None);
+        assert_eq!(
+            condition(DependencyKind::Normal, "epoll").as_deref(),
+            Some("cfg(os = \"linux\")")
+        );
+    }
+
+    #[test]
+    fn a_dependency_in_several_tables_names_one_source_and_requirement() {
+        let manifest = parse_with(
+            "[dependencies]\nssl = { version = \"3\", features = [\"a\"] }\n\
+             [target.'cfg(unix)'.dependencies]\nssl = { version = \"3\", features = [\"b\"], default-features = false }\n\
+             [target.'cfg(windows)'.dependencies]\nssl = \"3\"\n",
+        )
+        .unwrap();
+        assert_eq!(manifest.dependency_entries(DependencyKind::Normal).count(), 3);
+        for (extra, expected) in [
+            (
+                "[dependencies]\nssl = \"3\"\n[target.'cfg(unix)'.dependencies]\nssl = \"2\"\n",
+                "`ssl` is under [dependencies] and under [target.'cfg(unix)'.dependencies] with \
+                 another version requirement",
+            ),
+            (
+                "[target.'cfg(unix)'.dependencies]\nssl = \"3\"\n\
+                 [target.'cfg(windows)'.dependencies]\nssl = { version = \"3\", path = \"../ssl\" }\n",
+                "`ssl` is under [target.'cfg(unix)'.dependencies] and under \
+                 [target.'cfg(windows)'.dependencies] with another source",
+            ),
+            (
+                "[features]\ntls = [\"dep:ssl\"]\n[dependencies]\nssl = { version = \"3\", optional = true }\n\
+                 [target.'cfg(unix)'.dependencies]\nssl = \"3\"\n",
+                "with another `optional`",
+            ),
+            (
+                "[target.'cfg(feature = \"tls\")'.dependencies]\nssl = \"3\"\n",
+                "names the feature `tls`, but a dependency cannot depend on a feature",
+            ),
+        ] {
+            let error = parse_with(extra).unwrap_err().to_string();
+            assert!(error.contains(expected), "{extra}: {error}");
+        }
+        let error = parse_with(
+            "[dependencies]\nssl = \"3\"\n[target.'cfg(unix)'.dependencies]\nssl = \"2\"\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("only `features` and `default-features` may differ"), "{error}");
+    }
+
+    #[test]
+    fn a_dependency_only_target_tables_declare_is_conditional() {
+        use crate::target::{CompilerKind, Platform, Target};
+        let manifest = parse_with(
+            "[dependencies]\nfmt = \"10\"\n\
+             [target.'cfg(unix)'.dependencies]\nfmt = \"10\"\nepoll = \"1\"\n\
+             [target.'cfg(windows)'.dependencies]\nepoll = \"1\"\nwinsock = \"1\"\n",
+        )
+        .unwrap();
+        let linux = Platform {
+            target: Target::from_triple("x86_64-pc-linux-gnu"),
+            compiler: CompilerKind::Gcc,
+        };
+        let shown: Vec<String> = manifest
+            .conditional_dependencies(DependencyKind::Normal, &linux)
+            .iter()
+            .map(|dependency| {
+                let conditions: Vec<String> =
+                    dependency.conditions.iter().map(ToString::to_string).collect();
+                format!("{} {} {}", dependency.name, conditions.join(" or "), dependency.holds)
+            })
+            .collect();
+        assert_eq!(shown, ["epoll cfg(unix) or cfg(windows) true", "winsock cfg(windows) false"]);
     }
 
     #[test]

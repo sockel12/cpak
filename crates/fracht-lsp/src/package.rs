@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use fracht_core::language;
-use fracht_core::manifest::{DependencySource, Manifest};
+use fracht_core::manifest::{DependencyKind, DependencySource, Manifest};
 use fracht_ops::fsx;
 use fracht_ops::graph::{self, GraphError};
 use fracht_ops::package::{Package, PackageError};
@@ -39,18 +39,18 @@ pub fn check_path_dependencies(manifest: &Path) -> Vec<Located> {
         return Vec::new();
     };
     let Ok(parsed) = Manifest::parse(&text) else { return Vec::new() };
-    let sections = [
-        ("dependencies", &parsed.dependencies),
-        ("dev-dependencies", &parsed.dev_dependencies),
-        ("build-dependencies", &parsed.build_dependencies),
-    ];
     let mut found = Vec::new();
-    for (section, dependencies) in sections {
-        for (name, dependency) in dependencies {
-            let DependencySource::Path { path, .. } = &dependency.source else { continue };
+    for kind in DependencyKind::ALL {
+        for entry in parsed.dependency_entries(kind) {
+            let DependencySource::Path { path, .. } = &entry.dependency.source else { continue };
             let dir = graph::path_dependency_dir(root, path);
-            if let Err(error) = graph::package_in(&parsed.package.name, name, dir) {
-                let places = place::of_path_dependency(section, name.as_str());
+            if let Err(error) = graph::package_in(&parsed.package.name, entry.name, dir) {
+                let condition = entry.condition.map(ToString::to_string);
+                let places = place::of_path_dependency(
+                    condition.as_deref(),
+                    kind.table(),
+                    entry.name.as_str(),
+                );
                 found.push(Located { message: message_of(&error), places });
             }
         }

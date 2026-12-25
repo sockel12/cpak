@@ -4,12 +4,13 @@ use fracht_core::brand;
 use fracht_core::build_libraries::Libraries;
 use fracht_core::feature::{self, FeatureEntry, FeatureName, FeatureSet, Selection};
 use fracht_core::lock_changes::{self, Locked};
-use fracht_core::lockfile::{GitSource, LockedSource, Lockfile};
-use fracht_core::manifest::Replacements;
+use fracht_core::lockfile::{GitSource, LockedPackage, LockedSource, Lockfile};
+use fracht_core::manifest::{DependencyKind, Replacements};
 use fracht_core::manifest_edit::{
     self, BUILD_DEPENDENCIES, DEPENDENCIES, DEV_DEPENDENCIES, FeatureChoices, NewDependency,
 };
 use fracht_core::name::{PackageName, RegistryName, package_id};
+use fracht_core::target::{DependencyCfg, TargetName};
 use fracht_core::version::Version;
 use fracht_ops::detect::Env;
 use fracht_ops::fsx;
@@ -32,6 +33,10 @@ pub struct NetworkArgs {
 
 #[derive(clap::Args)]
 pub struct TreeArgs {
+    /// Show the dependencies of a build for this target: those whose
+    /// condition does not hold for it are marked
+    #[arg(long, value_name = "TRIPLE")]
+    target: Option<TargetName>,
     #[command(flatten)]
     features: FeatureOptions,
     #[command(flatten)]
@@ -91,6 +96,10 @@ pub struct AddArgs {
     /// Switch the package on only through a feature, which is added with its name
     #[arg(long, conflicts_with_all = ["dev", "build"])]
     optional: bool,
+    /// Add to the target table of this condition, such as 'cfg(unix)': the
+    /// package is built only where it holds
+    #[arg(long, value_name = "CFG")]
+    target: Option<DependencyCfg>,
     /// The member of the workspace to add the dependency to
     #[arg(short = 'p', long = "package", value_name = "MEMBER")]
     member: Option<PackageName>,
@@ -102,6 +111,9 @@ pub struct AddArgs {
 pub struct RemoveArgs {
     /// Name of the dependency to remove
     package: PackageName,
+    /// Remove it from the target table of this condition, such as 'cfg(unix)'
+    #[arg(long, value_name = "CFG")]
+    target: Option<DependencyCfg>,
     /// The member of the workspace to remove the dependency from
     #[arg(short = 'p', long = "package", value_name = "MEMBER")]
     member: Option<PackageName>,
@@ -112,12 +124,26 @@ pub struct RemoveArgs {
 pub fn tree(context: &Context, args: &TreeArgs) -> crate::Result<()> {
     let scope = Scope::find(context, &args.selection)?;
     let locking = Locking::Keep;
-    let (graphs, _) =
-        graphs::load_graphs(context, &scope, &args.network, &locking, Some(&args.features))?;
+    let machines = graphs::known_machines(args.target.as_ref());
+    let (graphs, _) = graphs::load_graphs(
+        context,
+        &scope,
+        &args.network,
+        &locking,
+        Some(&args.features),
+        Some(&machines),
+    )?;
     let replacements = &scope.root_tables.replacements;
+    let lockfile = graph::read_lockfile(&scope.dir.join(brand::LOCK_FILE))?;
+    let locked = lockfile.as_ref().map_or(&[][..], |lockfile| &lockfile.packages[..]);
     let trees: Vec<String> = graphs
         .iter()
-        .map(|graph| render(graph, &crate::libraries::of(graph, &scope), replacements))
+        .map(|graph| {
+            let libraries = crate::libraries::of(graph, &scope);
+            let tree =
+                Tree { graph, libraries: &libraries, replacements, machines: &machines, locked };
+            render(&tree)
+        })
         .collect();
     let _ = shell::stdout(&trees.join("\n"));
     Ok(())
@@ -133,9 +159,9 @@ fn load_everything(
 ) -> crate::Result<(Scope, Vec<Graph>, fracht_ops::session::Session)> {
     let scope = Scope::find(context, &PackageSelection { workspace: true, ..Default::default() })?;
     let (graphs, session) = if vendor_state {
-        graphs::load_graphs(context, &scope, network, locking, None)?
+        graphs::load_graphs(context, &scope, network, locking, None, None)?
     } else {
-        graphs::load_graphs_ignoring_vendor_state(context, &scope, network, locking, None)?
+        graphs::load_graphs_ignoring_vendor_state(context, &scope, network, locking, None, None)?
     };
     Ok((scope, graphs, session))
 }
@@ -349,7 +375,7 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
     };
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_small_text(&manifest_path, fsx::Small::MANIFEST)?;
-    let addition = manifest_edit::add(&original, table, &name, &dependency)?;
+    let addition = manifest_edit::add(&original, table, args.target.as_ref(), &name, &dependency)?;
     let mut edited = addition.text;
     let switched_on = args.optional
         && !root
@@ -371,10 +397,14 @@ pub fn add(context: &Context, args: &AddArgs) -> crate::Result<()> {
                 .unwrap_or_default()
         ));
     }
+    let table = match &args.target {
+        Some(condition) => format!("[target.'{condition}'.{table}]"),
+        None => format!("[{table}]"),
+    };
     if addition.existed {
-        context.shell.status("Updated", format!("{name} in [{table}]"));
+        context.shell.status("Updated", format!("{name} in {table}"));
     } else {
-        context.shell.status("Added", format!("{name} to [{table}]"));
+        context.shell.status("Added", format!("{name} to {table}"));
     }
     if switched_on {
         context.shell.note(format!(
@@ -404,9 +434,13 @@ pub fn remove(context: &Context, args: &RemoveArgs) -> crate::Result<()> {
     let (_, root) = edited_package(context, args.member.as_ref(), "remove")?;
     let manifest_path = root.root.join(brand::MANIFEST_FILE);
     let original = fsx::read_small_text(&manifest_path, fsx::Small::MANIFEST)?;
-    let removal = manifest_edit::remove(&original, &args.package)?;
+    let removal = manifest_edit::remove(&original, args.target.as_ref(), &args.package)?;
     rewrite_manifest(context, &args.network, &manifest_path, &original, &removal.text)?;
-    context.shell.status("Removed", format!("{} from the dependencies", args.package));
+    let tables = match &args.target {
+        Some(condition) => format!("the tables of [target.'{condition}']"),
+        None => "the dependencies".to_owned(),
+    };
+    context.shell.status("Removed", format!("{} from {tables}", args.package));
     if !removal.features.is_empty() {
         let (noun, listed) = match removal.features.as_slice() {
             [one] => ("feature", format!("`{one}`")),
@@ -471,108 +505,173 @@ fn report_changes(context: &Context, before: &[Locked], after: &[Locked]) -> boo
 /// of `fracht build`, followed by those of `fracht test` where they differ;
 /// a dependency that only the tests switch on is marked `[tests]`, a
 /// build-dependency `[build]`, a package that `[patch]` or `[override]`
-/// names `[patched]` or `[overridden]`.
-fn render(graph: &Graph, libraries: &Libraries, replacements: &Replacements) -> String {
-    fn names(features: &FeatureSet) -> String {
-        if features.is_empty() {
-            return "none".to_owned();
-        }
-        features.iter().map(FeatureName::as_str).collect::<Vec<_>>().join(", ")
-    }
-    struct Printed {
-        text: String,
-        seen: Vec<bool>,
-        repeated: bool,
-    }
-    struct Tree<'a> {
-        graph: &'a Graph,
-        libraries: &'a Libraries,
-        replacements: &'a Replacements,
-    }
-    fn line(
-        tree: &Tree<'_>,
-        index: usize,
-        note: &str,
-        prefix: &str,
-        branch: &str,
-        out: &mut Printed,
-    ) {
-        let Tree { graph, libraries, replacements } = *tree;
-        let node = &graph.nodes[index];
-        let package = &node.package.manifest.package;
-        let origin = match &node.origin {
-            Origin::Root => String::new(),
-            Origin::Path => format!(" ({})", node.package.root.display()),
-            Origin::Builtin => format!(" ({})", LockedSource::Builtin),
-            Origin::Registry(registry) => format!(" ({registry})"),
-            Origin::Url(url) => format!(" ({url})"),
-            Origin::Git(GitSource { url, commit, .. }) => {
-                format!(" ({url}#{})", commit.abbreviated(10))
-            }
-            Origin::Vendored(_) => format!(" ({VENDOR_DIR})"),
-        };
-        let build = graph.build.members.get(index).and_then(Option::as_ref);
-        let test = graph.test.members.get(index).and_then(Option::as_ref);
-        let on = match (build, test) {
-            (Some(build), Some(test)) if build.features != test.features => Some(format!(
-                " features: {}; with tests: {}",
-                names(&build.features),
-                names(&test.features)
-            )),
-            (Some(member), _) | (None, Some(member)) => Some(member)
-                .filter(|member| !member.features.is_empty())
-                .map(|member| format!(" features: {}", names(&member.features))),
-            (None, None) => None,
-        };
-        let on = on.unwrap_or_default();
-        let shared = libraries
-            .decision(&package.name)
-            .filter(|decision| decision.is_shared() && node.package.may_have_code())
-            .map(|decision| format!(" shared library: {decision}"))
-            .unwrap_or_default();
-        let replaced = if index == 0 { String::new() } else { replacements.marks(&package.name) };
-        let mut text = format!(
-            "{prefix}{branch}{} {}{origin}{replaced}{note}{on}{shared}",
-            package.name, package.version
-        );
+/// names `[patched]` or `[overridden]`. A dependency that only target tables
+/// declare is marked with its condition; one whose condition does not hold
+/// is listed with its locked version, but not built and not expanded.
+struct Tree<'a> {
+    graph: &'a Graph,
+    libraries: &'a Libraries,
+    replacements: &'a Replacements,
+    machines: &'a graph::Known,
+    locked: &'a [LockedPackage],
+}
 
-        let in_build =
-            |dependency: &usize| build.is_none_or(|b| b.dependencies.contains(dependency));
-        let dependencies = node
-            .dependencies
-            .iter()
-            .map(|&dependency| (dependency, if in_build(&dependency) { "" } else { " [tests]" }));
-        let dev = node.dev_dependencies.iter().map(|&dependency| (dependency, " [dev]"));
-        let tools = node.build_dependencies.iter().map(|&dependency| (dependency, " [build]"));
-        let children: Vec<(usize, &str)> = dependencies.chain(dev).chain(tools).collect();
-        let shown = std::mem::replace(&mut out.seen[index], true);
-        if shown && !children.is_empty() {
-            out.repeated = true;
-            text.push_str(" (*)");
-        }
-        out.text.push_str(&text);
-        out.text.push('\n');
-        if shown {
-            return;
-        }
-        let below = match branch {
-            "" => String::new(),
-            "└── " => format!("{prefix}    "),
-            _ => format!("{prefix}│   "),
-        };
-        for (position, (child, note)) in children.iter().enumerate() {
-            let branch = if position + 1 == children.len() { "└── " } else { "├── " };
-            line(tree, *child, note, &below, branch, out);
-        }
-    }
+fn render(tree: &Tree<'_>) -> String {
     let mut out =
-        Printed { text: String::new(), seen: vec![false; graph.nodes.len()], repeated: false };
-    let tree = Tree { graph, libraries, replacements };
-    line(&tree, 0, "", "", "", &mut out);
+        Printed { text: String::new(), seen: vec![false; tree.graph.nodes.len()], repeated: false };
+    line(tree, 0, "", "", "", &mut out);
     if out.repeated {
         out.text.push_str("\n(*) the dependencies of this package are listed above\n");
     }
     out.text
+}
+
+struct Printed {
+    text: String,
+    seen: Vec<bool>,
+    repeated: bool,
+}
+
+fn names(features: &FeatureSet) -> String {
+    if features.is_empty() {
+        return "none".to_owned();
+    }
+    features.iter().map(FeatureName::as_str).collect::<Vec<_>>().join(", ")
+}
+
+fn conditions(conditions: &[&DependencyCfg]) -> String {
+    conditions.iter().map(ToString::to_string).collect::<Vec<_>>().join(" or ")
+}
+
+/// A child line: a node of the graph, or a dependency whose condition does
+/// not hold, as its text.
+enum Child {
+    Node(usize),
+    Elsewhere(String),
+}
+
+fn line(tree: &Tree<'_>, index: usize, note: &str, prefix: &str, branch: &str, out: &mut Printed) {
+    let Tree { graph, libraries, replacements, machines, locked } = *tree;
+    let node = &graph.nodes[index];
+    let manifest = &node.package.manifest;
+    let package = &manifest.package;
+    let origin = match &node.origin {
+        Origin::Root => String::new(),
+        Origin::Path => format!(" ({})", node.package.root.display()),
+        Origin::Builtin => format!(" ({})", LockedSource::Builtin),
+        Origin::Registry(registry) => format!(" ({registry})"),
+        Origin::Url(url) => format!(" ({url})"),
+        Origin::Git(GitSource { url, commit, .. }) => {
+            format!(" ({url}#{})", commit.abbreviated(10))
+        }
+        Origin::Vendored(_) => format!(" ({VENDOR_DIR})"),
+    };
+    let build = graph.build.members.get(index).and_then(Option::as_ref);
+    let test = graph.test.members.get(index).and_then(Option::as_ref);
+    let on = match (build, test) {
+        (Some(build), Some(test)) if build.features != test.features => Some(format!(
+            " features: {}; with tests: {}",
+            names(&build.features),
+            names(&test.features)
+        )),
+        (Some(member), _) | (None, Some(member)) => Some(member)
+            .filter(|member| !member.features.is_empty())
+            .map(|member| format!(" features: {}", names(&member.features))),
+        (None, None) => None,
+    };
+    let on = on.unwrap_or_default();
+    let shared = libraries
+        .decision(&package.name)
+        .filter(|decision| decision.is_shared() && node.package.may_have_code())
+        .map(|decision| format!(" shared library: {decision}"))
+        .unwrap_or_default();
+    let replaced = if index == 0 { String::new() } else { replacements.marks(&package.name) };
+    let mut text = format!(
+        "{prefix}{branch}{} {}{origin}{replaced}{note}{on}{shared}",
+        package.name, package.version
+    );
+
+    // A package that only tools need is built for the host.
+    let platform =
+        if build.is_none() && test.is_none() { &machines.host } else { &machines.target };
+    let features = test.or(build).map(|member| &member.features);
+    let switched_on = |name: &PackageName| {
+        features.is_some_and(|features| {
+            features.iter().any(|feature| {
+                manifest.features.get(feature.as_str()).is_some_and(|entries| {
+                    entries.iter().any(|entry| entry.dependency() == Some(name))
+                })
+            })
+        })
+    };
+    let in_build = |dependency: &usize| build.is_none_or(|b| b.dependencies.contains(dependency));
+    let kinds = [
+        (DependencyKind::Normal, &node.dependencies),
+        (DependencyKind::Dev, &node.dev_dependencies),
+        (DependencyKind::Build, &node.build_dependencies),
+    ];
+    let mut children: Vec<(Child, String)> = Vec::new();
+    for (kind, indices) in kinds {
+        let conditional = manifest.conditional_dependencies(kind, platform);
+        let mark = match kind {
+            DependencyKind::Normal => "",
+            DependencyKind::Dev => " [dev]",
+            DependencyKind::Build => " [build]",
+        };
+        for &child in indices {
+            let name = &graph.nodes[child].package.manifest.package.name;
+            let tests =
+                if kind == DependencyKind::Normal && !in_build(&child) { " [tests]" } else { "" };
+            let condition = conditional
+                .iter()
+                .find(|dependency| dependency.name == name)
+                .map(|dependency| format!(" [{}]", conditions(&dependency.conditions)))
+                .unwrap_or_default();
+            children.push((Child::Node(child), format!("{tests}{mark}{condition}")));
+        }
+        for dependency in conditional.iter().filter(|dependency| !dependency.holds) {
+            let optional = manifest
+                .dependency_entries(kind)
+                .filter(|entry| entry.name == dependency.name)
+                .all(|entry| entry.dependency.optional);
+            if optional && !switched_on(dependency.name) {
+                continue;
+            }
+            let version = locked
+                .iter()
+                .find(|entry| entry.name == *dependency.name)
+                .map(|entry| format!(" {}", entry.version))
+                .unwrap_or_default();
+            let text = format!("{}{version}", dependency.name);
+            let note =
+                format!("{mark} [{}, not for this target]", conditions(&dependency.conditions));
+            children.push((Child::Elsewhere(text), note));
+        }
+    }
+    let shown = std::mem::replace(&mut out.seen[index], true);
+    if shown && !children.is_empty() {
+        out.repeated = true;
+        text.push_str(" (*)");
+    }
+    out.text.push_str(&text);
+    out.text.push('\n');
+    if shown {
+        return;
+    }
+    let below = match branch {
+        "" => String::new(),
+        "└── " => format!("{prefix}    "),
+        _ => format!("{prefix}│   "),
+    };
+    for (position, (child, note)) in children.iter().enumerate() {
+        let branch = if position + 1 == children.len() { "└── " } else { "├── " };
+        match child {
+            Child::Node(child) => line(tree, *child, note, &below, branch, out),
+            Child::Elsewhere(text) => {
+                out.text.push_str(&format!("{below}{branch}{text}{note}\n"));
+            }
+        }
+    }
 }
 
 fn counted(packages: usize) -> String {

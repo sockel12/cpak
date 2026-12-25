@@ -89,6 +89,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         .map_or_else(pkg_config::host, |name| Target::from_triple(name.as_str()));
     // This command asks for no compiler: a condition on `compiler` reads as for the usual one.
     let on = run_env::On { target: &target, compiler: target.usual_compiler() };
+    let machines = graphs::known_machines(args.target.as_ref());
     let root_features = match &workspace {
         Some(workspace) if workspace.root != package.root => Default::default(),
         _ => features.clone(),
@@ -113,14 +114,15 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         .as_ref()
         .is_some_and(|table| !conan::has_current_install(&top, args.target.as_ref(), table));
     let locked = top.join(brand::LOCK_FILE).is_file();
+    let no_dependencies =
+        manifest.dependency_entries(fracht_core::manifest::DependencyKind::Normal).next().is_none();
     // A member needs its graph even without dependencies: the lockfile holds every member's.
-    let graph: crate::Result<_> =
-        match (manifest.dependencies.is_empty() && workspace.is_none(), locked) {
-            (true, _) => Ok(None),
-            (false, false) if manifest.dependencies.is_empty() => Ok(None),
-            (false, false) => Err(Box::new(CliError::NoLockfile)),
-            (false, true) => load_graph(context, &package, &args.features).map(Some),
-        };
+    let graph: crate::Result<_> = match (no_dependencies && workspace.is_none(), locked) {
+        (true, _) => Ok(None),
+        (false, false) if no_dependencies => Ok(None),
+        (false, false) => Err(Box::new(CliError::NoLockfile)),
+        (false, true) => load_graph(context, &package, &args.features, &machines).map(Some),
+    };
     let lockfile = match (lockfile, &workspace, &graph) {
         (Some(lockfile), Some(_), Ok(Some((graph, _)))) => Some(reached(lockfile, graph)),
         (Some(_), Some(_), Err(error)) => {
@@ -188,6 +190,7 @@ pub fn metadata(context: &Context, args: &MetadataArgs) -> crate::Result<()> {
         workspace: workspace_input.as_ref(),
         os: target.os,
         libraries: &libraries,
+        platform: &machines.target,
     })?;
     shell::stdout(&metadata.render());
     Ok(())
@@ -239,11 +242,12 @@ fn load_graph(
     context: &Context,
     package: &Package,
     features: &FeatureOptions,
+    machines: &graph::Known,
 ) -> crate::Result<(Graph, Scope)> {
     let name = package.manifest.package.name.clone();
     let selection = PackageSelection { packages: vec![name], workspace: false };
     let scope = Scope::find(context, &selection)?;
-    let graphs = graphs::load_graphs_offline(context, &scope, features)?;
+    let graphs = graphs::load_graphs_offline(context, &scope, features, machines)?;
     let graph = graphs.into_iter().next().ok_or(CliError::NoGraph)?;
     Ok((graph, scope))
 }

@@ -42,6 +42,21 @@ impl Dependency {
 }
 
 impl DependencySource {
+    /// Whether two sources name the same place, whatever versions they accept.
+    pub fn same_place(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Registry { registry: one, .. }, Self::Registry { registry: other, .. }) => {
+                one == other
+            }
+            (Self::Path { path: one, .. }, Self::Path { path: other, .. }) => one == other,
+            (
+                Self::Git { url: one, reference: at, .. },
+                Self::Git { url: other, reference: other_at, .. },
+            ) => one == other && at == other_at,
+            _ => false,
+        }
+    }
+
     /// The versions the dependent accepts. A dependency pinned to a place
     /// without naming versions accepts whatever is there.
     pub fn requirement(&self) -> VersionReq {
@@ -51,6 +66,27 @@ impl DependencySource {
                 req.clone().unwrap_or(VersionReq::STAR)
             }
             Self::Url { .. } => VersionReq::STAR,
+        }
+    }
+}
+
+/// Which of the three tables a dependency is under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DependencyKind {
+    Normal,
+    Dev,
+    Build,
+}
+
+impl DependencyKind {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Dev, Self::Build];
+
+    /// The name of its table, such as `dev-dependencies`.
+    pub fn table(self) -> &'static str {
+        match self {
+            Self::Normal => "dependencies",
+            Self::Dev => "dev-dependencies",
+            Self::Build => "build-dependencies",
         }
     }
 }

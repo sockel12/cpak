@@ -217,7 +217,8 @@ mod tests {
         ("[dependencies.fmt]\ngit = \"https://example.com/fmt.git\"\n", "[dependencies.fmt]"),
         ("[target.'cfg(unix)'.build]\ndefine = [\"X\"]\n", "define"),
         ("[target.'cfg(os = \"mac\")'.build]\n", "'cfg(os = \"mac\")'"),
-        ("[target.'cfg(unix)'.dependencies]\n", "dependencies"),
+        ("[dependencies]\nz = \"1\"\n[target.'cfg(unix)'.dependencies]\nz = \"2\"\n", "z"),
+        ("[features]\nx = []\n[target.'cfg(feature = \"x\")'.dependencies]\nz = \"1\"\n", "target"),
         ("[[bin]]\nname = \"tool\"\n", "[[bin]]"),
         ("[[bin]]\nname = \"Tool\"\nsources = [\"a\"]\n", "\"Tool\""),
         ("[exports]\nsystem-libs = [\"m\", \"-ldl\"]\n", "[\"m\", \"-ldl\"]"),
@@ -524,6 +525,6 @@ mod tests {
         ] {
             count(&check(kind, text).unwrap());
         }
-        assert_eq!((placed, kinds), (68, 71), "{placed} of {kinds} kinds of error are placed");
+        assert_eq!((placed, kinds), (69, 72), "{placed} of {kinds} kinds of error are placed");
     }
 }

@@ -127,16 +127,13 @@ fn mistakes_in_target_tables_are_errors_on_every_target() {
 
     p.write(
         "Fracht.toml",
-        &(APP.to_owned() + "\n[target.'cfg(unix)'.dependencies]\nfmt = \"10\"\n"),
+        &(APP.to_owned() + "\n[target.'cfg(unix)'.profile.dev]\nopt-level = 1\n"),
     );
     p.fracht("build")
         .toolchain(&gcc)
         .assert()
         .failure()
-        .stderr_has("`dependencies` cannot be made conditional; [..]")
-        .stderr_has(
-            "  dependencies are the same on every system; declare them under [dependencies]",
-        );
+        .stderr_has("`profile` cannot be made conditional; [..]");
 
     // On Linux, the Windows table does not apply, but its typo still shows.
     p.write("Fracht.toml", &APP.replace("src/os_posix.cpp", "src/os_posx.cpp"));

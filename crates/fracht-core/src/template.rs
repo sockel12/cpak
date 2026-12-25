@@ -153,9 +153,9 @@ pub fn check_name(name: &PackageName, files: &[TemplateFile]) -> Result<(), Name
     let text = manifest.and_then(|file| std::str::from_utf8(&file.contents).ok());
     let manifest = text.and_then(|text| Manifest::parse(text).ok());
     if let Some(manifest) = manifest
-        && (manifest.dependencies.contains_key(name)
-            || manifest.dev_dependencies.contains_key(name)
-            || manifest.build_dependencies.contains_key(name))
+        && crate::manifest::DependencyKind::ALL
+            .into_iter()
+            .any(|kind| manifest.dependency_named(kind, name).is_some())
     {
         reason = Some(format!(
             "the package name `{name}` cannot be used: the template makes `{name}` a dependency, \

@@ -1,5 +1,5 @@
 use fracht_core::layout;
-use fracht_core::manifest::DependencySource;
+use fracht_core::manifest::{DependencyKind, DependencySource};
 use fracht_core::name::{PackageName, RegistryName};
 use fracht_core::settings::DEFAULT_REGISTRY;
 use fracht_core::version::Version;
@@ -106,21 +106,20 @@ pub fn publish(context: &Context, args: &PublishArgs) -> crate::Result<()> {
         })?;
 
     // A registry with a publish API writes the index line from the manifest in the archive.
-    let unnamed: Vec<&str> = root
+    let unnamed: std::collections::BTreeSet<&str> = root
         .manifest
-        .dependencies
-        .iter()
-        .filter(|(_, dependency)| {
-            matches!(dependency.source, DependencySource::Registry { registry: None, .. })
+        .dependency_entries(DependencyKind::Normal)
+        .filter(|entry| {
+            matches!(entry.dependency.source, DependencySource::Registry { registry: None, .. })
         })
-        .map(|(name, _)| name.as_str())
+        .map(|entry| entry.name.as_str())
         .collect();
     if args.registry != DEFAULT_REGISTRY && !unnamed.is_empty() {
         context.shell.note(format!(
             "the index line names registry `{DEFAULT_REGISTRY}` for {}; if registry `{}` writes \
              its index lines itself, as fracht-registry does, its users look for them in `{}` \
              instead: write registry = \"{DEFAULT_REGISTRY}\" for them in {} to prevent that",
-            unnamed.join(", "),
+            unnamed.into_iter().collect::<Vec<_>>().join(", "),
             args.registry,
             args.registry,
             brand::MANIFEST_FILE

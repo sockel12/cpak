@@ -485,6 +485,18 @@ const TARGET: &[KeyDoc] = &[
         "conan",
         "Replaces `profile` or `build-profile` of `[conan]` where the condition holds. `conanfile` cannot be conditional.",
     ),
+    key(
+        "dependencies",
+        "Dependencies that are built and linked only where the condition holds; resolved and locked on every system.",
+    ),
+    key(
+        "dev-dependencies",
+        "Dependencies of the tests that count only where the condition holds; resolved and locked on every system.",
+    ),
+    key(
+        "build-dependencies",
+        "Packages whose programs the steps run, built only where the condition holds for the target; resolved and locked on every system.",
+    ),
 ];
 const TARGET_CONAN: &[KeyDoc] = &[
     key(
@@ -966,6 +978,39 @@ static TABLES: &[TableDoc] = &[
         Keys::Fixed(TARGET_CONAN),
     ),
     manifest(
+        &["target", "*", "dependencies"],
+        "what-can-be-conditional",
+        "Packages built and linked only where the condition holds, which names no feature. Every system resolves and locks them.",
+        Keys::Free("a package name"),
+    ),
+    manifest(
+        &["target", "*", "dev-dependencies"],
+        "what-can-be-conditional",
+        "Packages only the tests need, where the condition holds. Every system resolves and locks them.",
+        Keys::Free("a package name"),
+    ),
+    manifest(
+        &["target", "*", "build-dependencies"],
+        "what-can-be-conditional",
+        "Packages whose programs the steps run, built where the condition holds for the target. Every system resolves and locks them.",
+        Keys::Free("a package name"),
+    ),
+    dependencies(
+        &["target", "*", "dependencies", "*"],
+        "A conditional dependency: the same source and requirement as its other entries.",
+        Keys::Fixed(DEPENDENCY),
+    ),
+    dependencies(
+        &["target", "*", "dev-dependencies", "*"],
+        "A conditional dependency of the tests: the same source and requirement as its other entries.",
+        Keys::Fixed(DEPENDENCY),
+    ),
+    dependencies(
+        &["target", "*", "build-dependencies", "*"],
+        "A conditional build-dependency: the same source and requirement as its other entries.",
+        Keys::Fixed(DEPENDENCY),
+    ),
+    manifest(
         &["source"],
         "source",
         "Makes the package a recipe for code someone else maintains.",
@@ -1087,7 +1132,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(at, key)| match (*key, table.path.first()) {
-                ("*", Some(&"target")) => "'cfg(unix)'",
+                ("*", Some(&"target")) if at == 1 => "'cfg(unix)'",
                 ("*", Some(&"profile")) => "release",
                 ("*", _) if at > 0 => "x",
                 (key, _) => key,
@@ -1126,7 +1171,7 @@ mod tests {
             assert_eq!(listed(&error), described, "{} in {:?}: {error}", table.name(), table.kind);
             probed += 1;
         }
-        assert_eq!(probed, 42);
+        assert_eq!(probed, 45);
     }
 
     #[test]
@@ -1135,6 +1180,7 @@ mod tests {
             let Keys::Free(_) = table.keys else { continue };
             let value = match table.path {
                 ["dependencies" | "dev-dependencies" | "build-dependencies" | "override"]
+                | ["target", _, "dependencies" | "dev-dependencies" | "build-dependencies"]
                 | ["workspace", "dependencies"] => "\"1\"",
                 ["patch"] => "{ path = \"../x\" }",
                 ["system-dependencies"] | ["target", _, "system-dependencies"] => "\"1\"",
@@ -1163,8 +1209,11 @@ mod tests {
                 let (before, index) = match table.path {
                     ["registries", "*"] => ("", "index = \"i\"\n"),
                     // An optional dependency needs a feature that switches it on.
-                    ["dependencies", "*"] => ("[features]\nf = [\"x/y\"]\n", "version = \"1\"\n"),
+                    ["dependencies", "*"] | ["target", _, "dependencies", "*"] => {
+                        ("[features]\nf = [\"x/y\"]\n", "version = \"1\"\n")
+                    }
                     ["dev-dependencies" | "build-dependencies", "*"]
+                    | ["target", _, "dev-dependencies" | "build-dependencies", "*"]
                     | ["workspace", "dependencies", "*"] => ("", "version = \"1\"\n"),
                     ["generate"] | ["target", _, "generate"] => {
                         ("", "name = \"g\"\ntool = \"t\"\ninputs = []\noutputs = [\"a.h\"]\n")
@@ -1175,8 +1224,12 @@ mod tests {
                     format!("{before}{}{index}{} = {value}\n", header(table), key.name)
                 };
                 for value in key.values.literals() {
-                    if ["dev-dependencies", "build-dependencies", "workspace"]
-                        .contains(&table.path[0])
+                    let kind = match table.path {
+                        ["target", _, kind, ..] => kind,
+                        [first, ..] => first,
+                        [] => &"",
+                    };
+                    if ["dev-dependencies", "build-dependencies", "workspace"].contains(kind)
                         && key.name == "optional"
                         && value == "true"
                     {

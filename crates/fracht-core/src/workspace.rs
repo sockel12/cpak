@@ -201,7 +201,7 @@ pub enum InheritError {
         "`{name}` under [{table}] is taken from the workspace, but [workspace.dependencies] of {top} has no `{name}`\n  \
          add `{name}` under [workspace.dependencies] there, such as {name} = \"1.0\", or write the requirement here"
     )]
-    UndefinedDependency { name: String, table: &'static str, top: String },
+    UndefinedDependency { name: String, table: String, top: String },
     #[error(
         "`{key}` under [package] cannot be taken from the workspace\n  \
          only {} can; write the value itself",
@@ -218,7 +218,7 @@ pub enum InheritError {
          only `features` and `optional` can be added to an inherited dependency; \
          set `{key}` for `{name}` under [workspace.dependencies] of {top}"
     )]
-    DependencyWithKey { name: String, table: &'static str, key: String, top: String },
+    DependencyWithKey { name: String, table: String, key: String, top: String },
     #[error(
         "{place} is taken from the workspace, but this package is in no workspace\n  \
          no {manifest} with [workspace] that lists it as a member is above it; write the value itself",
@@ -232,8 +232,45 @@ pub enum InheritError {
 pub struct Inherited {
     /// `version under [package]` or `fmt under [dependencies]`, as messages name it.
     pub place: String,
-    /// The table and the key, to find the line.
-    pub path: [String; 2],
+    /// The keys of the tables and the key itself, to find the line.
+    pub path: Vec<String>,
+}
+
+/// The tables whose entries may take from the workspace, by their keys,
+/// with their names as messages write them: `[package]`, the dependency
+/// tables, and those of the `[target.'cfg(…)']` tables.
+fn inheriting_tables(document: &toml_edit::Table) -> Vec<(Vec<String>, String)> {
+    let mut tables = vec![(vec!["package".to_owned()], "package".to_owned())];
+    tables.extend(DEPENDENCY_TABLES.map(|table| (vec![table.to_owned()], table.to_owned())));
+    let targets = document.get("target").and_then(Item::as_table_like);
+    for (cfg, _) in targets.into_iter().flat_map(|targets| targets.iter()) {
+        for table in DEPENDENCY_TABLES {
+            let keys = vec!["target".to_owned(), cfg.to_owned(), table.to_owned()];
+            tables.push((keys, format!("target.'{cfg}'.{table}")));
+        }
+    }
+    tables
+}
+
+fn table_at<'a>(document: &'a toml_edit::Table, keys: &[String]) -> Option<&'a dyn TableLike> {
+    let (first, rest) = keys.split_first()?;
+    let mut table = document.get(first)?.as_table_like()?;
+    for key in rest {
+        table = table.get(key)?.as_table_like()?;
+    }
+    Some(table)
+}
+
+fn table_at_mut<'a>(
+    document: &'a mut toml_edit::Table,
+    keys: &[String],
+) -> Option<&'a mut dyn TableLike> {
+    let (first, rest) = keys.split_first()?;
+    let mut table = document.get_mut(first)?.as_table_like_mut()?;
+    for key in rest {
+        table = table.get_mut(key)?.as_table_like_mut()?;
+    }
+    Some(table)
 }
 
 /// Every place in a manifest that takes something from the workspace, in
@@ -241,15 +278,13 @@ pub struct Inherited {
 pub fn inherited(text: &str) -> Vec<Inherited> {
     let Ok(document) = text.parse::<DocumentMut>() else { return Vec::new() };
     let mut found = Vec::new();
-    let sections = std::iter::once("package").chain(DEPENDENCY_TABLES);
-    for section in sections {
-        let Some(table) = document.get(section).and_then(Item::as_table_like) else { continue };
+    for (keys, section) in inheriting_tables(document.as_table()) {
+        let Some(table) = table_at(document.as_table(), &keys) else { continue };
         for (key, item) in table.iter() {
             if item.as_table_like().is_some_and(|entry| entry.contains_key(KEY)) {
-                found.push(Inherited {
-                    place: format!("`{key}` under [{section}]"),
-                    path: [section.to_owned(), key.to_owned()],
-                });
+                let mut path = keys.clone();
+                path.push(key.to_owned());
+                found.push(Inherited { place: format!("`{key}` under [{section}]"), path });
             }
         }
     }
@@ -257,10 +292,11 @@ pub fn inherited(text: &str) -> Vec<Inherited> {
 }
 
 /// Where in a manifest's text the key at `path` begins, for messages.
-pub fn offset_of(text: &str, path: &[String; 2]) -> Option<usize> {
+pub fn offset_of(text: &str, path: &[String]) -> Option<usize> {
     let document = toml_edit::Document::parse(text).ok()?;
-    let table = document.as_table().get(&path[0])?.as_table_like()?;
-    let (key, _) = table.get_key_value(&path[1])?;
+    let (last, tables) = path.split_last()?;
+    let table = table_at(document.as_table(), tables)?;
+    let (key, _) = table.get_key_value(last)?;
     key.span().map(|span| span.start)
 }
 
@@ -274,9 +310,9 @@ pub fn inherit(
     workspace: &WorkspaceTable,
     to_top: &str,
     top: &str,
-) -> Result<String, (InheritError, [String; 2])> {
+) -> Result<String, (InheritError, Vec<String>)> {
     let Ok(mut document) = text.parse::<DocumentMut>() else { return Ok(text.to_owned()) };
-    let at = |section: &str, key: &str| [section.to_owned(), key.to_owned()];
+    let at = |section: &str, key: &str| vec![section.to_owned(), key.to_owned()];
     if let Some(package) = document.get_mut("package").and_then(Item::as_table_like_mut) {
         let keys: Vec<String> = package.iter().map(|(key, _)| key.to_owned()).collect();
         for key in keys {
@@ -300,8 +336,9 @@ pub fn inherit(
             package.insert(&key, Item::Value(value.clone()));
         }
     }
-    for table in DEPENDENCY_TABLES {
-        let Some(dependencies) = document.get_mut(table).and_then(Item::as_table_like_mut) else {
+    let tables = inheriting_tables(document.as_table());
+    for (keys, table) in tables.into_iter().skip(1) {
+        let Some(dependencies) = table_at_mut(document.as_table_mut(), &keys) else {
             continue;
         };
         let names: Vec<String> = dependencies.iter().map(|(name, _)| name.to_owned()).collect();
@@ -312,7 +349,11 @@ pub fn inherit(
             if !entry.contains_key(KEY) {
                 continue;
             }
-            let error = |error| (error, at(table, &name));
+            let error = |error| {
+                let mut path = keys.clone();
+                path.push(name.clone());
+                (error, path)
+            };
             let place = format!("`{name}` under [{table}]");
             switch(entry, &place, "dependencies", top).map_err(error)?;
             let extra = entry
@@ -321,12 +362,14 @@ pub fn inherit(
                 .find(|key| *key != KEY && !DEPENDENCY_ADDITIONS.contains(key));
             if let Some(key) = extra {
                 let (name, key, top) = (name.clone(), key.to_owned(), top.to_owned());
+                let table = table.clone();
                 return Err(error(InheritError::DependencyWithKey { name, table, key, top }));
             }
             let given =
                 name.parse::<PackageName>().ok().and_then(|name| workspace.dependencies.get(&name));
             let Some(given) = given else {
                 let (name, top) = (name.clone(), top.to_owned());
+                let table = table.clone();
                 return Err(error(InheritError::UndefinedDependency { name, table, top }));
             };
             let merged = merged_dependency(given, entry, to_top);
@@ -672,6 +715,40 @@ mod tests {
     }
 
     #[test]
+    fn a_target_table_takes_dependencies_from_the_workspace_too() {
+        let member = "[package]\nname = \"core\"\nversion = \"1.0.0\"\n\
+            [target.'cfg(unix)'.dependencies]\nfmt = { workspace = true, features = [\"posix\"] }\n\
+            [target.'cfg(windows)'.build-dependencies]\nfmt.workspace = true\n";
+        let text = inherit_into(member, "..").unwrap();
+        assert!(text.contains("fmt = { version = \"10.2\", features = [\"posix\"] }"), "{text}");
+        assert!(
+            text.contains(
+                "[target.'cfg(windows)'.build-dependencies]\nfmt = { version = \"10.2\" }"
+            ),
+            "{text}"
+        );
+        Manifest::parse(&text).unwrap();
+        let places: Vec<String> =
+            inherited(member).into_iter().map(|inherited| inherited.place).collect();
+        assert_eq!(
+            places,
+            [
+                "`fmt` under [target.'cfg(unix)'.dependencies]",
+                "`fmt` under [target.'cfg(windows)'.build-dependencies]"
+            ]
+        );
+        let missing = "[target.'cfg(unix)'.dependencies]\nzlib = { workspace = true }\n";
+        let (error, at) = inherit(missing, &table(), "..", "/w/Fracht.toml").unwrap_err();
+        assert!(
+            error.to_string().contains("`zlib` under [target.'cfg(unix)'.dependencies]"),
+            "{error}"
+        );
+        assert_eq!(at, ["target", "cfg(unix)", "dependencies", "zlib"]);
+        let at = offset_of(missing, &at).unwrap();
+        assert_eq!(&missing[at..at + 4], "zlib");
+    }
+
+    #[test]
     fn what_cannot_be_inherited_is_named() {
         let package = |line: &str| format!("[package]\nname = \"core\"\n{line}\n");
         for (member, expected) in [
@@ -757,6 +834,10 @@ mod tests {
         assert_ne!(tables.profile, Profiles::default());
         let error = virtual_root_tables("[workspace]\n[dependencies]\nfmt = \"1\"\n").unwrap_err();
         assert!(error.to_string().contains("unknown field `dependencies`"), "{error}");
+        let error =
+            virtual_root_tables("[workspace]\n[target.'cfg(unix)'.dependencies]\nfmt = \"1\"\n")
+                .unwrap_err();
+        assert!(error.to_string().contains("may hold only `conan`"), "{error}");
         assert!(!has_package("[workspace]\n"));
         let new = "[package]\nname = \"a\"\nversion = \"0.1.0\"\ncxx-std = \"17\" # oldest\nlicense = \"MIT\"\n";
         assert_eq!(

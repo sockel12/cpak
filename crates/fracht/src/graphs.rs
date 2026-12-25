@@ -9,8 +9,9 @@ use fracht_core::diagnostic::Place;
 use fracht_core::feature::Selection;
 use fracht_core::manifest::ManifestError;
 use fracht_core::message;
+use fracht_core::target::{Platform, Target, TargetName};
 use fracht_ops::fsx;
-use fracht_ops::graph::{self, Graph, GraphError, Loaded, Locking, Need};
+use fracht_ops::graph::{self, Graph, GraphError, Known, Loaded, Locking, Machines, Need};
 use fracht_ops::home::Home;
 use fracht_ops::package::{PackageError, VENDOR_DIR};
 use fracht_ops::session::Session;
@@ -47,6 +48,16 @@ pub struct NetworkOptions {
     offline: bool,
 }
 
+/// The machines of a command that asks for no compiler: `target`, or the
+/// one fracht runs on, each with its usual compiler, as `fracht metadata`
+/// reads a condition on `compiler`.
+pub fn known_machines(target: Option<&TargetName>) -> Known {
+    let usual = |target: Target| Platform { target, compiler: target.usual_compiler() };
+    let host = fracht_ops::pkg_config::host();
+    let target = target.map_or(host, |name| Target::from_triple(name.as_str()));
+    Known { target: usual(target), host: usual(host) }
+}
+
 /// `project` is the root of the package whose settings apply, if the command runs in one.
 pub fn open_session(
     context: &Context,
@@ -79,9 +90,10 @@ pub fn load_graphs(
     network: &NetworkOptions,
     locking: &Locking,
     features: Option<&FeatureOptions>,
+    machines: Option<&dyn Machines>,
 ) -> crate::Result<(Vec<Graph>, Session)> {
     let (loaded, session) =
-        load_checking_vendor(context, scope, network, locking, features, false)?;
+        load_checking_vendor(context, scope, network, locking, features, machines, false)?;
     Ok((loaded.graphs, session))
 }
 
@@ -93,9 +105,10 @@ pub fn load_checking_vendor(
     network: &NetworkOptions,
     locking: &Locking,
     features: Option<&FeatureOptions>,
+    machines: Option<&dyn Machines>,
     with_homes: bool,
 ) -> crate::Result<(Loaded, Session)> {
-    let (graphs, session) = load(context, scope, network, locking, features, with_homes)?;
+    let (graphs, session) = load(context, scope, network, locking, features, machines, with_homes)?;
     let stale = vendor::stale(&scope.dir, session.vendor_checks())?;
     if !stale.is_empty() {
         context.shell.warn(format!(
@@ -115,6 +128,7 @@ pub fn load_graphs_offline(
     context: &Context,
     scope: &Scope,
     features: &FeatureOptions,
+    machines: &dyn Machines,
 ) -> crate::Result<Vec<Graph>> {
     let network = NetworkOptions { offline: true };
     let (graphs, _) = load_graphs_ignoring_vendor_state(
@@ -123,6 +137,7 @@ pub fn load_graphs_offline(
         &network,
         &Locking::Frozen,
         Some(features),
+        Some(machines),
     )?;
     Ok(graphs)
 }
@@ -135,8 +150,9 @@ pub fn load_graphs_ignoring_vendor_state(
     network: &NetworkOptions,
     locking: &Locking,
     features: Option<&FeatureOptions>,
+    machines: Option<&dyn Machines>,
 ) -> crate::Result<(Vec<Graph>, Session)> {
-    let (loaded, session) = load(context, scope, network, locking, features, false)?;
+    let (loaded, session) = load(context, scope, network, locking, features, machines, false)?;
     Ok((loaded.graphs, session))
 }
 
@@ -146,6 +162,7 @@ fn load(
     network: &NetworkOptions,
     locking: &Locking,
     features: Option<&FeatureOptions>,
+    machines: Option<&dyn Machines>,
     with_homes: bool,
 ) -> crate::Result<(Loaded, Session)> {
     if let Some(options) = features
@@ -171,7 +188,7 @@ fn load(
         .selected
         .iter()
         .zip(&chosen)
-        .map(|(&at, on)| (at, Need { features: on, everything }))
+        .map(|(&at, on)| (at, Need { features: on, everything, machines }))
         .collect();
     let project = scope.dir.clone();
     let session = open_session(context, Some(&project), network)?;
