@@ -42,7 +42,9 @@ const CENTOS_7: Guest = Guest {
 const GUESTS: [Guest; 2] = [CENTOS_6, CENTOS_7];
 /// Must match `MARKER` in xtask/guest-init.
 const MARKER: &str = "KERNEL-SMOKE:";
-const TIME_LIMIT: Duration = Duration::from_secs(600);
+/// Without KVM, as on the runners of the CI, the tests of the workspace take
+/// about ten minutes in the VM; the limit is there to end a VM that hangs.
+const TIME_LIMIT: Duration = Duration::from_secs(1200);
 
 pub fn run(args: &[String]) -> Result<()> {
     let guest = match args {
