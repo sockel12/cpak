@@ -612,6 +612,10 @@ fn line(tree: &Tree<'_>, index: usize, note: &str, prefix: &str, branch: &str, o
     ];
     let mut children: Vec<(Child, String)> = Vec::new();
     for (kind, indices) in kinds {
+        // The dev-dependencies of a dependency are no part of the graph.
+        if kind == DependencyKind::Dev && index != 0 {
+            continue;
+        }
         let conditional = manifest.conditional_dependencies(kind, platform);
         let mark = match kind {
             DependencyKind::Normal => "",
