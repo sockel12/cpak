@@ -31,6 +31,15 @@ A package that several others depend on is printed with its dependencies where i
 
 `--features`, `--all-features` and `--no-default-features` choose the features of the package as for `fracht build`. An optional dependency that no feature switches on is not shown.
 
+A dependency that only [target tables]({{< relref "reference/manifest.md#conditional-dependencies" >}}) declare is marked with its condition, several conditions joined with ` or `; the marks combine with the others, such as `mock 1.0.0 (default) [dev] [cfg(unix)]`. One whose condition does not hold for the target is still listed, with its locked version, marked `not for this target` and not expanded. An optional conditional dependency whose condition does not hold is shown only if an active feature switches it on. Without `--target`, the tree is that of a build on this machine; a condition on `compiler` uses the compiler usual for the system, Clang on macOS and FreeBSD and GCC elsewhere.
+
+```text
+app 0.1.0
+├── epoll 1.0.0 (default) [cfg(os = "linux")]
+├── fmt 10.2.1 (default)
+└── winsock 2.0.0 [cfg(windows), not for this target]
+```
+
 The command may write `Fracht.lock`.
 
 In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht tree` shows a tree for each member selected: at the top every member, in a member's directory that member, or those `-p` names.
@@ -43,6 +52,7 @@ In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht tree` shows 
 | `--features <FEATURES>` | Switch on these [features]({{< relref "reference/manifest.md#features" >}}) of the package, separated by commas or spaces. May be given more than once. |
 | `--all-features` | Switch on every feature of the package. |
 | `--no-default-features` | Leave the package's `default` feature off. |
+| `--target <TRIPLE>` | Show the dependencies of a build for this target triple. |
 | `--offline` | Use only what is already on this machine; never touch the network. |
 | `-v, --verbose` | Show the commands that are run. |
 | `-p, --package <NAME>` | In a [workspace]({{< relref "reference/workspaces.md" >}}), act on this member; may be given more than once. |
@@ -64,6 +74,12 @@ $ fracht tree --offline
 ```
 
 Prints it from cached data only.
+
+```console
+$ fracht tree --target x86_64-pc-linux-gnu
+```
+
+Prints the tree of a build for that target; conditional dependencies show which hold.
 
 ## See also
 

@@ -115,7 +115,13 @@ Keys are in kebab-case. A key whose value is unknown or not set is left out; no 
 | `workspace.compile-commands` | The path of the one `build/compile_commands.json`. |
 | `workspace.members` | The members, sorted by directory: `name` and `directory` of each. |
 | `dependencies[].library` | `kind` and `reason`, as for `package.library`, for a dependency that may compile code, without `path`. Left out when the sources of the dependencies are not on this machine, and for header-only packages. |
+| `dependencies[].targets` | The conditions, as written, such as `cfg(windows)`, in file order, of a package that the root package declares only in target tables, in `[target.'cfg(…)'.dependencies]`, `[target.'cfg(…)'.dev-dependencies]` or `[target.'cfg(…)'.build-dependencies]`. Left out for a package that is declared unconditionally anywhere, and for packages that only another package's conditional dependency reaches. |
+| `dependencies[].on-target` | Present with `targets`: `true` if one of the conditions holds for the target that `fracht metadata` is asked for, `--target` or this machine. A `compiler` condition uses the compiler usual for that system. |
 | `dependencies[].source` | `source` as `Fracht.lock` spells it: `builtin`, the name of a registry, `url+<url>` or `git+<url>`. Left out for a path dependency. |
+
+```json
+{ "name": "winsock", "version": "2.0.0", "source": "default", "targets": ["cfg(windows)"], "on-target": false }
+```
 
 `sources` are the files compiled on every system: `exclude` under `[build]` applies, `exclude` under a [`[target.'cfg(…)']`]({{< relref "reference/manifest.md#target" >}}) table does not, since whether it applies depends on the compiler's target. A program whose files such a table leaves out entirely is still listed.
 

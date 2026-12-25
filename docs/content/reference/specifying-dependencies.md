@@ -35,6 +35,15 @@ Rules:
 - A published package may depend only on registry packages.
 - No package may depend on itself, directly or through others. fracht names the cycle, such as `cy1 → cy2 → cy1`. Unlike Cargo, this includes a development dependency that depends on your package: the libraries of a test program are linked in one order, so such a library would come before the one it needs.
 
+## Platform-specific dependencies
+
+`[target.'cfg(…)'.dependencies]`, `[target.'cfg(…)'.dev-dependencies]` and `[target.'cfg(…)'.build-dependencies]` take the forms above and apply where their condition holds. The dependencies are locked on every system and built where the condition holds. A name that several tables declare must agree on source, version requirement and `optional`; its features add up. See [Conditional dependencies]({{< relref "reference/manifest.md#conditional-dependencies" >}}).
+
+```toml
+[target.'cfg(os = "linux")'.dependencies]
+epoll = "1"
+```
+
 ## Submodules
 
 A git dependency brings its submodules, and theirs, as `git clone --recursive` would: each one is fetched into its directory of the dependency's tree, at the commit that the dependency's commit records for it. So `Fracht.lock` needs no entry for a submodule, and `fracht update` takes a submodule to another commit only when the dependency's new commit points it there. `fracht vendor` copies the submodules' files with the rest; `--offline` uses the repositories already in `~/.fracht` and names the submodule it lacks. [Mirrors]({{< relref "reference/configuration.md#mirrors" >}}) apply to the URLs of submodules as to that of the dependency.
