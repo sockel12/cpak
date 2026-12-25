@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::feature::{self, FeatureEntry, FeatureName, FeatureSet, listed};
 use crate::name::PackageName;
 use crate::resolve::{Candidate, Requirement};
+use crate::target::Platform;
 use crate::version::Version;
 
 /// What a build of the root reaches.
@@ -74,13 +75,15 @@ pub struct Root<'a> {
 }
 
 /// The packages that `root` reaches with the features in `selected` on, and
-/// with `dev_dependencies` if they are given. `lookup` gives the chosen
-/// version of every other package.
+/// with `dev_dependencies` if they are given, on `platform`: a conditional
+/// dependency counts where its condition holds, and with `None` everywhere.
+/// `lookup` gives the chosen version of every other package.
 pub fn activate<'a>(
     root: &'a PackageName,
     candidate: &'a Candidate,
     selected: &FeatureSet,
     dev_dependencies: Option<&'a [Requirement]>,
+    platform: Option<&Platform>,
     lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
 ) -> Result<Activation, ActivationError> {
     let root = Root {
@@ -90,7 +93,7 @@ pub fn activate<'a>(
         dev_dependencies: dev_dependencies.unwrap_or_default(),
     };
     let tested = dev_dependencies.map(|_| root.name);
-    activate_all(std::slice::from_ref(&root), tested, lookup)
+    activate_all(std::slice::from_ref(&root), tested, platform, lookup)
 }
 
 /// What the build of `roots[member]`, or with `tests` its tests, reaches in
@@ -102,10 +105,11 @@ pub fn unified<'a>(
     roots: &[Root<'a>],
     member: usize,
     tests: bool,
+    platform: Option<&Platform>,
     lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
 ) -> Result<Activation, ActivationError> {
     let Some(root) = roots.get(member) else { return Ok(Activation::default()) };
-    let all = activate_all(roots, tests.then_some(root.name), lookup)?;
+    let all = activate_all(roots, tests.then_some(root.name), platform, lookup)?;
     Ok(all.reached_from(root.name, tests))
 }
 
@@ -114,6 +118,7 @@ pub fn unified<'a>(
 fn activate_all<'a>(
     roots: &[Root<'a>],
     tested: Option<&PackageName>,
+    platform: Option<&Platform>,
     lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
 ) -> Result<Activation, ActivationError> {
     let find = |name: &PackageName| -> Result<&'a Candidate, ActivationError> {
@@ -126,7 +131,10 @@ fn activate_all<'a>(
     let mut expanded = BTreeSet::new();
     let mut steps: Vec<Step> = Vec::new();
     let required = |dependent: &PackageName, candidate: &'a Candidate| {
-        let required = candidate.dependencies.iter().filter(|requirement| !requirement.optional);
+        let required = candidate
+            .dependencies
+            .iter()
+            .filter(move |requirement| !requirement.optional && requirement.holds_on(platform));
         let dependent = dependent.clone();
         required.map(move |requirement| Step::Use {
             dependent: dependent.clone(),
@@ -139,6 +147,7 @@ fn activate_all<'a>(
         activation.packages.insert(name.clone(), Active::default());
         expanded.insert(name.clone());
         let uses = root.dev_dependencies.iter().filter(|_| tested == Some(name));
+        let uses = uses.filter(|requirement| requirement.holds_on(platform));
         steps.extend(uses.map(|requirement| Step::Use {
             dependent: name.clone(),
             requirement,
@@ -232,7 +241,8 @@ fn activate_all<'a>(
                             (dependency, Some(wanted))
                         }
                     };
-                    for requirement in owner.dependencies.iter().filter(|r| r.name == *dependency) {
+                    let named = owner.dependencies.iter().filter(|r| r.name == *dependency);
+                    for requirement in named.filter(|r| r.holds_on(platform)) {
                         if let Some(wanted) = wanted {
                             steps.push(Step::Feature {
                                 package: dependency.clone(),
@@ -287,17 +297,16 @@ mod tests {
 
     /// A version 1.0.0 with the `[features]` and `[dependencies]` given.
     fn candidate(features: &str, dependencies: &str) -> Candidate {
-        let manifest =
-            parse_with(&format!("[features]\n{features}\n[dependencies]\n{dependencies}\n"))
-                .unwrap();
+        tables(&format!("[features]\n{features}\n[dependencies]\n{dependencies}\n"))
+    }
+
+    /// A version 1.0.0 with the tables given.
+    fn tables(tables: &str) -> Candidate {
+        let manifest = parse_with(tables).unwrap();
         Candidate {
             version: "1.0.0".parse().unwrap(),
             cxx_std: None,
-            dependencies: manifest
-                .dependencies
-                .iter()
-                .map(|(name, dependency)| Requirement::of(name, dependency))
-                .collect(),
+            dependencies: manifest.requirements(crate::manifest::DependencyKind::Normal),
             build_dependencies: Vec::new(),
             features: manifest.features,
             yanked: false,
@@ -326,17 +335,35 @@ mod tests {
         }
 
         fn activate(&self, selected: &[&str], dev: bool) -> Result<Activation, ActivationError> {
+            self.activate_on(selected, dev, None)
+        }
+
+        fn activate_on(
+            &self,
+            selected: &[&str],
+            dev: bool,
+            platform: Option<&Platform>,
+        ) -> Result<Activation, ActivationError> {
             let root = name("app");
             let selected: FeatureSet =
                 selected.iter().map(|feature| feature.parse().unwrap()).collect();
             let dev = dev.then_some(self.dev.as_slice());
-            activate(&root, &self.root, &selected, dev, |name| self.packages.get(name))
+            activate(&root, &self.root, &selected, dev, platform, |name| self.packages.get(name))
         }
 
         /// `package: feature, feature` for every package but the root, with
         /// `(off)` for those not reached.
         fn features(&self, selected: &[&str], dev: bool) -> Vec<String> {
-            let activation = self.activate(selected, dev).unwrap();
+            self.features_on(selected, dev, None)
+        }
+
+        fn features_on(
+            &self,
+            selected: &[&str],
+            dev: bool,
+            platform: Option<&Platform>,
+        ) -> Vec<String> {
+            let activation = self.activate_on(selected, dev, platform).unwrap();
             self.packages
                 .keys()
                 .map(|package| match activation.packages.get(package) {
@@ -393,6 +420,32 @@ mod tests {
         ));
         assert_eq!(world.features(&[], false), ["http (off)", "net: ", "ssl (off)", "zlib (off)"]);
         assert_eq!(world.features(&["full"], false)[1..3], ["net: tls", "ssl: "]);
+    }
+
+    #[test]
+    fn a_conditional_dependency_counts_only_where_its_condition_holds() {
+        let platform = |triple: &str| Platform {
+            target: crate::target::Target::from_triple(triple),
+            compiler: crate::target::CompilerKind::Gcc,
+        };
+        let (linux, mingw) = (platform("x86_64-pc-linux-gnu"), platform("x86_64-w64-mingw32"));
+        let world = world(tables(
+            "[dependencies]\nnet = { version = \"1\", default-features = false }\n\
+             [target.'cfg(unix)'.dependencies]\nnet = { version = \"1\", features = [\"tls\"], default-features = false }\n\
+             [target.'cfg(windows)'.dependencies]\nnet = { version = \"1\", features = [\"zip\"] }\nhttp = \"1\"\n",
+        ));
+        assert_eq!(
+            world.features_on(&[], false, Some(&linux)),
+            ["http (off)", "net: tls", "ssl: ", "zlib (off)"]
+        );
+        assert_eq!(
+            world.features_on(&[], false, Some(&mingw)),
+            ["http: ", "net: default, fast, zip", "ssl (off)", "zlib: simd"]
+        );
+        assert_eq!(
+            world.features(&[], false),
+            ["http: ", "net: default, fast, tls, zip", "ssl: ", "zlib: simd"]
+        );
     }
 
     #[test]
@@ -481,7 +534,7 @@ mod tests {
         fn unified_in(&self, order: &[usize], member: &str, tests: bool) -> Activation {
             let roots = self.roots(order);
             let at = roots.iter().position(|root| *root.name == name(member)).unwrap();
-            unified(&roots, at, tests, |name| self.world.packages.get(name)).unwrap()
+            unified(&roots, at, tests, None, |name| self.world.packages.get(name)).unwrap()
         }
 
         fn unified(&self, member: &str, tests: bool) -> Activation {
@@ -644,7 +697,7 @@ mod tests {
                 features: selected.clone(),
                 dev_dependencies: &world.dev,
             }];
-            let alone = unified(&roots, 0, tests, |name| world.packages.get(name)).unwrap();
+            let alone = unified(&roots, 0, tests, None, |name| world.packages.get(name)).unwrap();
             assert_eq!(alone, world.activate(&["web"], tests).unwrap(), "tests: {tests}");
         }
     }

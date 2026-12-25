@@ -50,17 +50,7 @@ impl Registry {
         self.packages.entry(name.parse().unwrap()).or_default().push(Candidate {
             version: version.parse().unwrap(),
             cxx_std: None,
-            dependencies: manifest
-                .dependencies
-                .iter()
-                .map(|(name, dependency)| Requirement {
-                    name: name.clone(),
-                    req: dependency.requirement(),
-                    optional: dependency.optional,
-                    features: dependency.features.clone(),
-                    default_features: dependency.default_features,
-                })
-                .collect(),
+            dependencies: manifest.requirements(crate::manifest::DependencyKind::Normal),
             build_dependencies: Vec::new(),
             features: manifest.features,
             yanked: false,
@@ -633,6 +623,7 @@ fn any_dependencies(
             optional,
             features,
             default_features,
+            condition: None,
         });
     prop::collection::vec(dependency, count)
 }
@@ -1219,4 +1210,44 @@ fn the_lockfile_is_kept_while_every_held_package_keeps_its_version() {
 
     let not_fmt = |name: &PackageName| name.as_str() != "fmt";
     assert!(keeps_locked(&resolution(&[("fmt", "11.0.0"), ("zlib", "1.3.1")]), &locked, not_fmt));
+}
+
+#[test]
+fn every_condition_is_resolved_so_the_lockfile_is_the_same_everywhere() {
+    let registry = Registry::default()
+        .with_features(
+            "net",
+            "1.0.0",
+            "",
+            "zlib = \"1\"\n[target.'cfg(windows)'.dependencies]\nwinsock = \"2\"",
+        )
+        .with("zlib", "1.0.0", &[])
+        .with("winsock", "2.0.0", &[])
+        .with("epoll", "1.0.0", &[]);
+    let manifest = crate::manifest::testing::parse_with(
+        "[dependencies]\nnet = \"1\"\n[target.'cfg(os = \"linux\")'.dependencies]\nepoll = \"1\"\n",
+    )
+    .unwrap();
+    let project = Project {
+        dependencies: manifest.requirements(crate::manifest::DependencyKind::Normal),
+        ..project(&[])
+    };
+    assert_eq!(
+        project.outcome(&registry).unwrap(),
+        "epoll 1.0.0, net 1.0.0, winsock 2.0.0, zlib 1.0.0"
+    );
+}
+
+#[test]
+fn explains_a_conflict_that_a_conditional_dependency_brings_in() {
+    let registry = Registry::default()
+        .with_features("net", "1.0.0", "", "[target.'cfg(windows)'.dependencies]\nssl = \"1\"")
+        .with("ssl", "1.0.0", &[])
+        .with("ssl", "3.0.0", &[]);
+    let project = project(&[("net", "^1"), ("ssl", "^3")]);
+    let explanation = project.explanation(&registry);
+    assert!(
+        explanation.contains("net 1.0.0 depends on ssl ^1 (for cfg(windows))"),
+        "{explanation}"
+    );
 }

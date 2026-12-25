@@ -1,6 +1,6 @@
 //! The `[target.'cfg(…)']` tables and the manifest as it reads on a target.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::Deserialize;
@@ -8,17 +8,18 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visi
 
 use super::keyed::{Key, Unknown, conditional_table, keyed_table};
 use super::tables::{DEFINES, FLAGS, LINK_FLAGS};
-use super::{Lists, Manifest, Table};
+use super::{Dependency, DependencyKind, Lists, Manifest, Table};
 use crate::bundle::{BundleTable, CopyEntry};
 use crate::cmake::OptionName;
 use crate::conan::TargetConan;
 use crate::generate::GenerateTable;
-use crate::name::{LibName, SystemLib};
+use crate::name::{LibName, PackageName, SystemLib};
 use crate::path::RelativePath;
 use crate::pkg_config::{ModuleName, SystemDependency};
 use crate::placeholder::Expandable;
+use crate::resolve::Requirement;
 use crate::run_env::{BundleValue, RunValue, VariableName};
-use crate::target::{Cfg, CfgFacts};
+use crate::target::{Cfg, CfgFacts, DependencyCfg, Platform};
 
 /// The `[target.'cfg(…)']` tables, in the order in which their conditions
 /// first appear in the file.
@@ -45,6 +46,29 @@ pub struct TargetTable {
     pub generate: Vec<GenerateTable>,
     /// The profiles that replace those of `[conan]`.
     pub conan: TargetConan,
+    /// `dependencies`, `dev-dependencies` and `build-dependencies`, if any is written.
+    pub dependencies: Option<TargetDependencies>,
+}
+
+/// The dependency tables of a `[target.'cfg(…)']` table. Every one of them
+/// is resolved and locked on every system; it is built only where the
+/// condition holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetDependencies {
+    pub condition: DependencyCfg,
+    pub dependencies: BTreeMap<PackageName, Dependency>,
+    pub dev_dependencies: BTreeMap<PackageName, Dependency>,
+    pub build_dependencies: BTreeMap<PackageName, Dependency>,
+}
+
+impl TargetDependencies {
+    pub fn of(&self, kind: DependencyKind) -> &BTreeMap<PackageName, Dependency> {
+        match kind {
+            DependencyKind::Normal => &self.dependencies,
+            DependencyKind::Dev => &self.dev_dependencies,
+            DependencyKind::Build => &self.build_dependencies,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,6 +93,7 @@ impl TargetTable {
             && self.run == TargetRun::default()
             && self.bundle == TargetBundle::default()
             && self.generate.is_empty()
+            && self.dependencies.is_none()
     }
 }
 
@@ -110,14 +135,14 @@ struct TargetSettings {
     bundle: TargetBundle,
     generate: Vec<GenerateTable>,
     conan: TargetConan,
+    dependencies: BTreeMap<PackageName, Dependency>,
+    dev_dependencies: BTreeMap<PackageName, Dependency>,
+    build_dependencies: BTreeMap<PackageName, Dependency>,
 }
 
 conditional_table!(
     TargetSettings, "",
-    unconditional: [
-        "package", "dependencies", "dev-dependencies", "build-dependencies", "profile", "tools",
-        "source", "target", "features"
-    ],
+    unconditional: ["package", "profile", "tools", "source", "target", "features"],
     {
         "build" => build,
         "exports" => exports,
@@ -126,6 +151,9 @@ conditional_table!(
         "bundle" => bundle,
         "generate" => generate,
         "conan" => conan,
+        "dependencies" => dependencies,
+        "dev-dependencies" => dev_dependencies,
+        "build-dependencies" => build_dependencies,
     }
 );
 conditional_table!(
@@ -190,6 +218,25 @@ impl<'de> DeserializeSeed<'de> for Condition {
     }
 }
 
+/// Reads the tables of one condition, so that a condition which its
+/// dependency tables cannot take is refused at that table.
+struct Settings<'a>(&'a Cfg);
+
+impl<'de> DeserializeSeed<'de> for Settings<'_> {
+    type Value = (TargetSettings, Option<DependencyCfg>);
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let settings = TargetSettings::deserialize(deserializer)?;
+        let tables =
+            [&settings.dependencies, &settings.dev_dependencies, &settings.build_dependencies];
+        let condition = match tables.iter().any(|table| !table.is_empty()) {
+            true => Some(DependencyCfg::try_from(self.0).map_err(de::Error::custom)?),
+            false => None,
+        };
+        Ok((settings, condition))
+    }
+}
+
 impl<'de> Deserialize<'de> for Targets {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Tables;
@@ -204,6 +251,7 @@ impl<'de> Deserialize<'de> for Targets {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Targets, A::Error> {
                 let mut tables = Vec::new();
                 while let Some(cfg) = map.next_key_seed(Condition)? {
+                    let (settings, condition) = map.next_value_seed(Settings(&cfg))?;
                     let TargetSettings {
                         build,
                         exports,
@@ -212,7 +260,16 @@ impl<'de> Deserialize<'de> for Targets {
                         bundle,
                         generate,
                         conan,
-                    } = map.next_value()?;
+                        dependencies,
+                        dev_dependencies,
+                        build_dependencies,
+                    } = settings;
+                    let dependencies = condition.map(|condition| TargetDependencies {
+                        condition,
+                        dependencies,
+                        dev_dependencies,
+                        build_dependencies,
+                    });
                     tables.push(TargetTable {
                         cfg,
                         build,
@@ -222,6 +279,7 @@ impl<'de> Deserialize<'de> for Targets {
                         bundle,
                         generate,
                         conan,
+                        dependencies,
                     });
                 }
                 Ok(Targets(tables))
@@ -231,7 +289,114 @@ impl<'de> Deserialize<'de> for Targets {
     }
 }
 
+/// One entry of a dependency table, with the condition of its target table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DependencyEntry<'a> {
+    pub name: &'a PackageName,
+    pub dependency: &'a Dependency,
+    pub condition: Option<&'a DependencyCfg>,
+}
+
+impl DependencyEntry<'_> {
+    /// The table as it is written, such as `[target.'cfg(unix)'.dependencies]`.
+    pub fn table(&self, kind: DependencyKind) -> String {
+        match self.condition {
+            Some(condition) => format!("[target.'{condition}'.{}]", kind.table()),
+            None => format!("[{}]", kind.table()),
+        }
+    }
+
+    pub fn requirement(&self) -> Requirement {
+        Requirement {
+            condition: self.condition.cloned(),
+            ..Requirement::of(self.name, self.dependency)
+        }
+    }
+}
+
+/// A dependency that only target tables declare, as `fracht tree` and
+/// `fracht metadata` show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConditionalDependency<'a> {
+    pub name: &'a PackageName,
+    /// Of every entry, in file order.
+    pub conditions: Vec<&'a DependencyCfg>,
+    /// Whether one of them holds on the platform asked about.
+    pub holds: bool,
+}
+
 impl Manifest {
+    /// Every entry of the tables of `kind`: those of the unconditional
+    /// table first, then those of the target tables in file order.
+    pub fn dependency_entries(
+        &self,
+        kind: DependencyKind,
+    ) -> impl Iterator<Item = DependencyEntry<'_>> {
+        let unconditional = match kind {
+            DependencyKind::Normal => &self.dependencies,
+            DependencyKind::Dev => &self.dev_dependencies,
+            DependencyKind::Build => &self.build_dependencies,
+        };
+        let own = unconditional.iter().map(|(name, dependency)| DependencyEntry {
+            name,
+            dependency,
+            condition: None,
+        });
+        let conditional = self.target.iter().filter_map(|table| table.dependencies.as_ref());
+        let conditional = conditional.flat_map(move |tables| {
+            tables.of(kind).iter().map(|(name, dependency)| DependencyEntry {
+                name,
+                dependency,
+                condition: Some(&tables.condition),
+            })
+        });
+        own.chain(conditional)
+    }
+
+    /// The requirements of the entries of `kind`, each with its condition.
+    pub fn requirements(&self, kind: DependencyKind) -> Vec<Requirement> {
+        self.dependency_entries(kind).map(|entry| entry.requirement()).collect()
+    }
+
+    /// The first entry for `name` among the tables of `kind`.
+    pub fn dependency_named(
+        &self,
+        kind: DependencyKind,
+        name: &PackageName,
+    ) -> Option<&Dependency> {
+        self.dependency_entries(kind).find(|entry| entry.name == name).map(|entry| entry.dependency)
+    }
+
+    /// The names of `kind`, each once, sorted.
+    pub fn dependency_names(&self, kind: DependencyKind) -> BTreeSet<&PackageName> {
+        self.dependency_entries(kind).map(|entry| entry.name).collect()
+    }
+
+    /// The dependencies of `kind` that only target tables declare, sorted by
+    /// name, with whether they count on `platform`.
+    pub fn conditional_dependencies(
+        &self,
+        kind: DependencyKind,
+        platform: &Platform,
+    ) -> Vec<ConditionalDependency<'_>> {
+        let mut found: BTreeMap<&PackageName, Option<Vec<&DependencyCfg>>> = BTreeMap::new();
+        for entry in self.dependency_entries(kind) {
+            let conditions = found.entry(entry.name).or_insert_with(|| Some(Vec::new()));
+            match (entry.condition, conditions.as_mut()) {
+                (Some(condition), Some(conditions)) => conditions.push(condition),
+                _ => *conditions = None,
+            }
+        }
+        found
+            .into_iter()
+            .filter_map(|(name, conditions)| {
+                let conditions = conditions?;
+                let holds = conditions.iter().any(|condition| condition.holds(platform));
+                Some(ConditionalDependency { name, conditions, holds })
+            })
+            .collect()
+    }
+
     /// Every `exclude` list, the unconditional one first, each with its table.
     pub fn excludes(&self) -> Vec<(Table, &[RelativePath])> {
         let conditional = self
@@ -497,21 +662,9 @@ defines = [\"WIN\"]
     fn what_cannot_be_conditional_is_named_at_its_line() {
         for (toml, line, message) in [
             (
-                "[target.'cfg(unix)'.dependencies]\nfmt = \"10\"\n",
-                5,
-                "`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate` and `conan`\n  \
-                 dependencies are the same on every system; declare them under [dependencies]",
-            ),
-            ("[target.'cfg(unix)'.dev-dependencies]\n", 5, "declare them under [dev-dependencies]"),
-            (
-                "[target.'cfg(unix)'.build-dependencies]\n",
-                5,
-                "declare them under [build-dependencies]",
-            ),
-            (
                 "[target.'cfg(unix)'.profile.release]\nopt-level = 3\n",
                 5,
-                "`profile` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate` and `conan`",
+                "`profile` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate`, `conan`, `dependencies`, `dev-dependencies` and `build-dependencies`",
             ),
             (
                 "[target.'cfg(unix)'.build]\nsystem = \"cmake\"\n",
@@ -548,7 +701,7 @@ defines = [\"WIN\"]
             (
                 "[target.'cfg(unix)'.export]\n",
                 5,
-                "unknown key `export` under [target.'cfg(…)']; it takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate` and `conan`",
+                "unknown key `export` under [target.'cfg(…)']; it takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate`, `conan`, `dependencies`, `dev-dependencies` and `build-dependencies`",
             ),
             (
                 "[target.'cfg(os = \"mac\")'.build]\n",
@@ -556,6 +709,12 @@ defines = [\"WIN\"]
                 "unknown value \"mac\" for `os`; the values are \"linux\", \"macos\", \"windows\" and \"freebsd\"",
             ),
             ("[target.x86_64-pc-linux-gnu.build]\n", 5, "`x86_64-pc-linux-gnu` is not a condition"),
+            (
+                "[target.'cfg(unix)'.dependencies]\nfmt = \"1\"\n\
+                 [target.'cfg(feature = \"x\")'.dependencies]\nfmt = \"1\"\n",
+                7,
+                "names the feature `x`, but a dependency cannot depend on a feature",
+            ),
             (
                 "[target.'cfg(unix)'.exports]\nsystem-libs = [\"-ldl\"]\n",
                 6,

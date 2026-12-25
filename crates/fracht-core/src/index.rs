@@ -10,10 +10,9 @@ use crate::cxx_std::CxxStd;
 use crate::feature::{FeatureSet, Features};
 use crate::language;
 use crate::layout::{self, Sources};
-use std::collections::BTreeMap;
-
-use crate::manifest::{Dependency, DependencySource, Manifest};
+use crate::manifest::{DependencyKind, DependencySource, Manifest};
 use crate::name::{PackageName, RegistryName};
+use crate::target::DependencyCfg;
 use crate::version::{Version, VersionReq};
 
 /// `config.json` at the index root.
@@ -64,11 +63,14 @@ pub struct IndexEntry {
 
 /// The newest format of an index line that this fracht understands. A line
 /// that needs a reader to know features says `"v": 2`, one with
-/// build-dependencies `"v": 3`; lines of a newer format are left out, as if
-/// the version were not published, before anything else of them is read.
-pub const FORMAT: u32 = 3;
+/// build-dependencies `"v": 3`, one with conditional dependencies `"v": 4`;
+/// lines of a newer format are left out, as if the version were not
+/// published, before anything else of them is read.
+pub const FORMAT: u32 = 4;
 /// The format of a line whose reader must know features.
 const FEATURES_FORMAT: u32 = 2;
+/// The format of a line whose reader must know build-dependencies.
+const BUILD_FORMAT: u32 = 3;
 
 /// What is read of every line before its format is known.
 #[derive(Deserialize)]
@@ -130,6 +132,10 @@ pub struct IndexDependency {
     pub features: FeatureSet,
     #[serde(rename = "default-features", default = "yes", skip_serializing_if = "is_yes")]
     pub default_features: bool,
+    /// The condition of its `[target.'cfg(…)']` table; a line without
+    /// it is a dependency on every system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<DependencyCfg>,
 }
 
 fn yes() -> bool {
@@ -164,33 +170,39 @@ impl IndexEntry {
         files: &[String],
         archive: Sha256,
     ) -> Result<Self, IndexError> {
-        let listed = |table: &BTreeMap<PackageName, Dependency>| {
-            table
-                .iter()
-                .map(|(name, dependency)| match &dependency.source {
+        let listed = |kind| {
+            manifest
+                .dependency_entries(kind)
+                .map(|entry| match &entry.dependency.source {
                     DependencySource::Registry { req, registry } => Ok(IndexDependency {
-                        name: name.clone(),
+                        name: entry.name.clone(),
                         req: req.clone(),
                         registry: registry.clone(),
-                        optional: dependency.optional,
-                        features: dependency.features.clone(),
-                        default_features: dependency.default_features,
+                        optional: entry.dependency.optional,
+                        features: entry.dependency.features.clone(),
+                        default_features: entry.dependency.default_features,
+                        target: entry.condition.cloned(),
                     }),
-                    _ => Err(IndexError::UnpublishableDependency(name.clone())),
+                    _ => Err(IndexError::UnpublishableDependency(entry.name.clone())),
                 })
                 .collect::<Result<Vec<_>, _>>()
         };
-        let deps = listed(&manifest.dependencies)?;
-        let build_deps = listed(&manifest.build_dependencies)?;
+        let deps = listed(DependencyKind::Normal)?;
+        let build_deps = listed(DependencyKind::Build)?;
         let features = manifest.features.clone();
-        let needs_features = !features.is_empty()
-            || deps.iter().chain(&build_deps).any(IndexDependency::needs_features);
+        let all = || deps.iter().chain(&build_deps);
+        let needs_features = !features.is_empty() || all().any(IndexDependency::needs_features);
         // A reader that does not know build-dependencies would build the
-        // package without the tools its steps run.
-        let v = match (build_deps.is_empty(), needs_features) {
-            (false, _) => FORMAT,
-            (true, true) => FEATURES_FORMAT,
-            (true, false) => 1,
+        // package without the tools its steps run, and one that does not
+        // know conditions would build the dependencies of every system.
+        let v = if all().any(|dependency| dependency.target.is_some()) {
+            FORMAT
+        } else if !build_deps.is_empty() {
+            BUILD_FORMAT
+        } else if needs_features {
+            FEATURES_FORMAT
+        } else {
+            1
         };
         Ok(Self {
             name: manifest.package.name.clone(),
@@ -683,6 +695,45 @@ mod tests {
     }
 
     #[test]
+    fn a_conditional_dependency_carries_its_condition_and_marks_a_newer_format() {
+        let manifest = Manifest::parse(
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\ncxx-std = \"14\"\n\
+             [dependencies]\nfmt = \"10\"\n\
+             [target.'cfg(unix)'.dependencies]\nfmt = { version = \"10\", features = [\"posix\"] }\n\
+             [target.'cfg(os = \"windows\")'.build-dependencies]\nrc = \"1\"\n\
+             [target.'cfg(windows)'.dev-dependencies]\nmock = \"1\"\n",
+        )
+        .unwrap();
+        let entry = IndexEntry::from_manifest(&manifest, &[], Sha256::of(b"x")).unwrap();
+        let line = entry.to_line();
+        for expected in [
+            r#"{"name":"fmt","req":"^10"}"#,
+            r#"{"name":"fmt","req":"^10","features":["posix"],"target":"cfg(unix)"}"#,
+            r#""build-deps":[{"name":"rc","req":"^1","target":"cfg(os = \"windows\")"}]"#,
+            r#""v":4"#,
+        ] {
+            assert!(line.contains(expected), "{expected} in {line}");
+        }
+        assert!(!line.contains("mock"), "{line}");
+        let parsed = parse_index(&line).unwrap();
+        assert_eq!(parsed, std::slice::from_ref(&entry));
+        let conditions: Vec<Option<String>> =
+            parsed[0].deps.iter().map(|dep| dep.target.as_ref().map(ToString::to_string)).collect();
+        assert_eq!(conditions, [None, Some("cfg(unix)".to_owned())]);
+
+        // fracht 0.6 knows formats up to 2 and 0.7 before this one up to 3.
+        let format: Format = serde_json::from_str(&line).unwrap();
+        assert!(format.v > u64::from(BUILD_FORMAT), "an older reader leaves the line out");
+
+        let old = r#"{"name":"app","vers":"1.0.0","deps":[{"name":"fmt","req":"^10"}],"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","v":3}"#;
+        assert_eq!(parse_index(old).unwrap()[0].deps[0].target, None);
+        let refused =
+            old.replace(r#""req":"^10""#, r#""req":"^10","target":"cfg(feature = \"x\")""#);
+        let refused = refused.replace(r#""v":3"#, r#""v":4"#);
+        assert!(parse_index(&refused).is_err(), "{refused}");
+    }
+
+    #[test]
     fn line_for_another_registry_names_where_each_dependency_comes_from() {
         let manifest = Manifest::parse(
             "[package]\nname = \"app\"\nversion = \"1.0.0\"\ncxx-std = \"14\"\n[dependencies]\n\
@@ -757,7 +808,7 @@ mod tests {
     /// A line as a format after this one might write it: `deps` changed shape.
     fn newer_line(version: &str) -> String {
         format!(
-            r#"{{"name":"demo","vers":"{version}","deps":{{"zlib":"^1"}},"sha256":"{}","v":4}}"#,
+            r#"{{"name":"demo","vers":"{version}","deps":{{"zlib":"^1"}},"sha256":"{}","v":5}}"#,
             "c".repeat(64)
         )
     }
@@ -768,7 +819,7 @@ mod tests {
         let text = format!("{}\n{}\n", newer_line("1.0.0"), old.to_line());
         assert_eq!(parse_index(&text).unwrap(), std::slice::from_ref(&old));
         assert_eq!(IndexFile::parse(&text).unwrap().entries(), [old]);
-        let unreadable = format!("{}\n", newer_line("1.0.0").replace("\"v\":4", "\"v\":\"4\""));
+        let unreadable = format!("{}\n", newer_line("1.0.0").replace("\"v\":5", "\"v\":\"5\""));
         assert!(parse_index(&unreadable).is_err());
     }
 

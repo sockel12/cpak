@@ -17,13 +17,15 @@ use fracht_core::language;
 use fracht_core::lockfile::{
     self, GitSource, LockedPackage, LockedSource, Lockfile, LockfileError,
 };
-use fracht_core::manifest::{Dependency, DependencySource, GitReference, Replacements};
+use fracht_core::manifest::{
+    Dependency, DependencyEntry, DependencyKind, DependencySource, GitReference, Replacements,
+};
 use fracht_core::name::{PackageName, RegistryName, package_id};
 use fracht_core::plan::Unit;
 use fracht_core::resolve::{self, Candidate, PackageSource, Request, Requirement, ResolveError};
 use fracht_core::settings::DEFAULT_REGISTRY;
-use fracht_core::target::{CfgFacts, CompilerKind, Target};
-use fracht_core::tool_packages::{self, ToolBuild, ToolError};
+use fracht_core::target::{CfgFacts, CompilerKind, Platform, Target};
+use fracht_core::tool_packages::{self, Machines as Platforms, ToolBuild, ToolError};
 use fracht_core::version::{self, Version};
 
 use crate::builtin::{self, Builtin, BuiltinError};
@@ -94,6 +96,9 @@ pub struct Need<'a> {
     pub features: &'a FeatureSet,
     /// Every package in the lockfile, rather than those the build and test sets reach.
     pub everything: bool,
+    /// Where the build runs; `None` takes every conditional dependency in,
+    /// as for a command that works for every system at once.
+    pub machines: Option<&'a dyn Machines>,
 }
 
 /// The units of a build and its tests: the build's first, with the root at
@@ -249,6 +254,34 @@ pub enum GraphError {
     Builtin(#[from] BuiltinError),
     #[error(transparent)]
     Io(#[from] IoError),
+    /// The machine a build is for could not be found out.
+    #[error(transparent)]
+    Machine(Box<dyn std::error::Error>),
+}
+
+/// The machines that decide which conditional dependencies a build takes
+/// in: the one it is for and the one that builds, which runs the tools.
+/// They are asked only once a package of the graph has such a dependency.
+pub trait Machines: std::fmt::Debug {
+    fn target(&self) -> Result<Platform, GraphError>;
+    fn host(&self) -> Result<Platform, GraphError>;
+}
+
+/// Machines known without asking a compiler.
+#[derive(Clone, Copy, Debug)]
+pub struct Known {
+    pub target: Platform,
+    pub host: Platform,
+}
+
+impl Machines for Known {
+    fn target(&self) -> Result<Platform, GraphError> {
+        Ok(self.target)
+    }
+
+    fn host(&self) -> Result<Platform, GraphError> {
+        Ok(self.host)
+    }
 }
 
 /// One request for a package from a registry.
@@ -470,8 +503,9 @@ fn load_all(
     let request = match (is_workspace, members.first()) {
         (false, Some(root)) => {
             let manifest = &root.manifest;
-            let own = manifest.dependencies.iter().chain(&manifest.dev_dependencies);
-            let direct = requirements(own.chain(&manifest.build_dependencies));
+            let direct =
+                DependencyKind::ALL.into_iter().flat_map(|kind| manifest.requirements(kind));
+            let direct = direct.collect();
             (
                 &manifest.package.name,
                 &manifest.package.version,
@@ -497,7 +531,7 @@ fn load_all(
                 })
                 .collect();
             for member in &members {
-                direct.extend(requirements(member.manifest.dev_dependencies.iter()));
+                direct.extend(member.manifest.requirements(DependencyKind::Dev));
             }
             // Versions are chosen for the oldest standard of the members,
             // which are compiled with their own.
@@ -565,19 +599,31 @@ fn load_all(
     // A member is its own candidate, as the root of a package's build is.
     let lookup =
         |name: &PackageName| resolution.candidates.get(name).or_else(|| root_candidates.get(name));
+    // A cycle is refused on every system, as the lockfile is the same on all.
     let activate_member = |member: &Package, features: &FeatureSet, dev: bool| {
         let manifest = &member.manifest;
         let candidate = candidate_of(member);
-        let dev_dependencies = requirements(manifest.dev_dependencies.iter());
+        let dev_dependencies = manifest.requirements(DependencyKind::Dev);
         let lookup = |name: &PackageName| resolution.candidates.get(name);
         let dev = dev.then_some(dev_dependencies.as_slice());
-        activate::activate(&manifest.package.name, &candidate, features, dev, lookup)
+        activate::activate(&manifest.package.name, &candidate, features, dev, None, lookup)
     };
     let names: Vec<&PackageName> = members.iter().map(|m| &m.manifest.package.name).collect();
     let candidates: Vec<&Candidate> =
         names.iter().filter_map(|name| root_candidates.get(*name)).collect();
     let dev_dependencies: Vec<Vec<Requirement>> =
-        members.iter().map(|m| requirements(m.manifest.dev_dependencies.iter())).collect();
+        members.iter().map(|m| m.manifest.requirements(DependencyKind::Dev)).collect();
+    let conditional = candidates
+        .iter()
+        .copied()
+        .chain(resolution.candidates.values())
+        .flat_map(|candidate| candidate.dependencies.iter().chain(&candidate.build_dependencies))
+        .chain(dev_dependencies.iter().flatten())
+        .any(|requirement| requirement.condition.is_some());
+    let machines = needs.iter().find_map(|(_, need)| need.machines).filter(|_| conditional);
+    let target = machines.map(|machines| machines.target()).transpose()?;
+    let target = target.as_ref();
+    let mut host = None;
     // Without the command line's features: as each member is built on its own.
     let plain: Vec<FeatureSet> = members.iter().map(|m| m.manifest.features.defaults()).collect();
     let mut chosen = plain.clone();
@@ -599,7 +645,7 @@ fn load_all(
     };
     let (command_roots, plain_roots) = (roots(&chosen), roots(&plain));
     let unified = |roots: &[activate::Root<'_>], index: usize, tests: bool| {
-        activate::unified(roots, index, tests, |name| lookup(name))
+        activate::unified(roots, index, tests, target, |name| lookup(name))
     };
     let mut activations = Vec::new();
     for (index, need) in needs {
@@ -609,7 +655,13 @@ fn load_all(
         refuse_cycles(&full)?;
         let build = unified(&command_roots, *index, false)?;
         let test = unified(&command_roots, *index, true)?;
-        let tools = tool_packages::tool_builds(test.packages.keys(), lookup)?;
+        // Only tools are built for the machine that builds: a cross build
+        // without any needs no compiler for it.
+        if host.is_none() && tool_packages::runs_tools(test.packages.keys(), target, lookup) {
+            host = machines.map(|machines| machines.host()).transpose()?;
+        }
+        let platforms = Platforms { target, host: host.as_ref() };
+        let tools = tool_packages::tool_builds(test.packages.keys(), platforms, lookup)?;
         activations.push((*index, need.everything, build, test, tools));
     }
     let selected = activations.len();
@@ -685,12 +737,12 @@ fn load_all(
             node.dependencies = member.dependencies;
             node.dev_dependencies = member.dev_dependencies;
         }
-        link_build_dependencies(&mut nodes, lookup);
-        let for_build = tool_packages::needed_by(build.packages.keys(), tools, lookup);
+        link_build_dependencies(&mut nodes, target, lookup);
+        let for_build = tool_packages::needed_by(build.packages.keys(), tools, target, lookup);
         let tool_graphs = tools
             .iter()
             .filter_map(|tool| {
-                let graph = tool_graph(tool, &fetched, lookup)?;
+                let graph = tool_graph(tool, &fetched, host.as_ref(), lookup)?;
                 Some(ToolGraph { graph, for_build: for_build.contains(&tool.tool) })
             })
             .collect();
@@ -713,9 +765,10 @@ fn in_tools(tools: &[ToolBuild], name: &PackageName) -> bool {
     tools.iter().any(|tool| tool.activation.packages.contains_key(name))
 }
 
-/// Gives every node the edges to its build-dependencies.
+/// Gives every node the edges to its build-dependencies that count on `platform`.
 fn link_build_dependencies<'a>(
     nodes: &mut [Node],
+    platform: Option<&Platform>,
     lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
 ) {
     let names: Vec<PackageName> =
@@ -725,6 +778,7 @@ fn link_build_dependencies<'a>(
         node.build_dependencies = candidate
             .build_dependencies
             .iter()
+            .filter(|requirement| requirement.holds_on(platform))
             .filter_map(|requirement| names.iter().position(|name| *name == requirement.name))
             .collect();
     }
@@ -735,6 +789,7 @@ fn link_build_dependencies<'a>(
 fn tool_graph<'a>(
     tool: &ToolBuild,
     fetched: &BTreeMap<PackageName, Placed>,
+    host: Option<&Platform>,
     lookup: impl Fn(&PackageName) -> Option<&'a Candidate>,
 ) -> Option<Graph> {
     let root = fetched.get(&tool.tool)?;
@@ -747,7 +802,7 @@ fn tool_graph<'a>(
     for (node, member) in nodes.iter_mut().zip(&set.members) {
         node.dependencies = member.clone().unwrap_or_default().dependencies;
     }
-    link_build_dependencies(&mut nodes, lookup);
+    link_build_dependencies(&mut nodes, host, lookup);
     Some(Graph { nodes, build: set.clone(), test: set, tools: Vec::new() })
 }
 
@@ -1020,10 +1075,10 @@ pub fn read_lockfile(path: &Path) -> Result<Option<Lockfile>, GraphError> {
     Ok(Some(lockfile))
 }
 
-fn requirements<'a>(
-    dependencies: impl Iterator<Item = (&'a PackageName, &'a Dependency)>,
-) -> Vec<Requirement> {
-    dependencies.map(|(name, dependency)| Requirement::of(name, dependency)).collect()
+/// The dependency tables that count for a package: the dev-dependencies
+/// only for a root.
+fn kinds_of(is_root: bool) -> impl Iterator<Item = DependencyKind> {
+    DependencyKind::ALL.into_iter().filter(move |kind| is_root || *kind != DependencyKind::Dev)
 }
 
 fn candidate_of(package: &Package) -> Candidate {
@@ -1031,8 +1086,8 @@ fn candidate_of(package: &Package) -> Candidate {
     Candidate {
         version: manifest.package.version.clone(),
         cxx_std: language::offered_cxx_std(manifest, &package.sources).map(|std| std.level),
-        dependencies: requirements(manifest.dependencies.iter()),
-        build_dependencies: requirements(manifest.build_dependencies.iter()),
+        dependencies: manifest.requirements(DependencyKind::Normal),
+        build_dependencies: manifest.requirements(DependencyKind::Build),
         features: manifest.features.clone(),
         yanked: false,
     }
@@ -1189,9 +1244,11 @@ impl<'a> Loader<'a> {
 
     fn collect_placed(&mut self, dependent: &Package, is_root: bool) -> Result<(), GraphError> {
         let manifest = &dependent.manifest;
-        let dev = is_root.then_some(&manifest.dev_dependencies);
-        let own = manifest.dependencies.iter().chain(dev.into_iter().flatten());
-        for (name, dependency) in own.chain(&manifest.build_dependencies) {
+        let entries: Vec<(PackageName, Dependency)> = kinds_of(is_root)
+            .flat_map(|kind| manifest.dependency_entries(kind))
+            .map(|entry| (entry.name.clone(), entry.dependency.clone()))
+            .collect();
+        for (name, dependency) in &entries {
             if self.patched.contains(name) {
                 continue;
             }
@@ -1357,22 +1414,21 @@ impl<'a> Loader<'a> {
         resolution: &resolve::Resolution,
     ) -> Result<Vec<(PackageName, Want)>, GraphError> {
         let mut wants: BTreeMap<PackageName, Vec<Want>> = BTreeMap::new();
-        let mut note = |dependencies: &BTreeMap<PackageName, Dependency>, dependent, is_root| {
-            for (name, dependency) in dependencies {
+        let mut note = |dependent: &Package, is_root: bool| {
+            let entries =
+                kinds_of(is_root).flat_map(|kind| dependent.manifest.dependency_entries(kind));
+            for DependencyEntry { name, dependency, .. } in entries {
                 if let Some(want) = Want::of(dependency, dependent, is_root) {
                     wants.entry(name.clone()).or_default().push(want);
                 }
             }
         };
         for root in roots {
-            note(&root.manifest.dependencies, root, true);
-            note(&root.manifest.dev_dependencies, root, true);
-            note(&root.manifest.build_dependencies, root, true);
+            note(root, true);
         }
         let others = self.placed.iter().filter(|(name, _)| !self.members.contains(*name));
         for (_, placed) in others {
-            note(&placed.package.manifest.dependencies, &placed.package, false);
-            note(&placed.package.manifest.build_dependencies, &placed.package, false);
+            note(&placed.package, false);
         }
         let listings = self.listings.borrow();
         for (name, version) in &resolution.packages {
@@ -1477,6 +1533,7 @@ impl<'a> Loader<'a> {
                         optional: dependency.optional,
                         features: dependency.features.clone(),
                         default_features: dependency.default_features,
+                        condition: dependency.target.clone(),
                     };
                     candidates.push(Candidate {
                         version: entry.vers.clone(),

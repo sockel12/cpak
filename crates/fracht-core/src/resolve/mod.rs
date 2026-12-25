@@ -35,6 +35,7 @@ use crate::cxx_std::CxxStd;
 use crate::feature::{self, FeatureEntry, FeatureName, FeatureSet, Features};
 use crate::manifest::Dependency;
 use crate::name::PackageName;
+use crate::target::{DependencyCfg, Platform};
 use crate::version::{Version, VersionReq};
 
 /// What the resolver may ask about the world. Callers implement it over
@@ -68,12 +69,32 @@ pub struct Requirement {
     pub optional: bool,
     pub features: FeatureSet,
     pub default_features: bool,
+    /// The condition of its `[target.'cfg(…)']` table. Resolution takes
+    /// the dependency in whatever it says, so that the lockfile is the
+    /// same on every system; a build takes it in only where it holds.
+    pub condition: Option<DependencyCfg>,
 }
 
 impl Requirement {
     /// A required dependency with its default features.
     pub fn new(name: PackageName, req: VersionReq) -> Self {
-        Self { name, req, optional: false, features: FeatureSet::new(), default_features: true }
+        Self {
+            name,
+            req,
+            optional: false,
+            features: FeatureSet::new(),
+            default_features: true,
+            condition: None,
+        }
+    }
+
+    /// Whether a build on `platform` takes the dependency in; with `None`,
+    /// on every platform at once, as resolution and `fracht fetch` do.
+    pub fn holds_on(&self, platform: Option<&Platform>) -> bool {
+        match (&self.condition, platform) {
+            (Some(condition), Some(platform)) => condition.holds(platform),
+            _ => true,
+        }
     }
 
     /// The dependency `name` as a manifest declares it.
@@ -84,6 +105,7 @@ impl Requirement {
             optional: dependency.optional,
             features: dependency.features.clone(),
             default_features: dependency.default_features,
+            condition: None,
         }
     }
 }

@@ -325,7 +325,7 @@ pub struct InheritFailure {
     pub path: PathBuf,
     pub line: Option<usize>,
     /// The table and the key that take from the workspace.
-    pub at: [String; 2],
+    pub at: Vec<String>,
     pub source: InheritError,
 }
 
@@ -335,10 +335,10 @@ pub fn inherited_text(dir: &Path, text: &str) -> Result<String, PackageError> {
     let places = core::inherited(text);
     let Some(first) = places.first() else { return Ok(text.to_owned()) };
     let path = dir.join(brand::MANIFEST_FILE);
-    let failure = |source: InheritError, at: &[String; 2]| {
+    let failure = |source: InheritError, at: &[String]| {
         let line =
             core::offset_of(text, at).map(|offset| message::position(text, offset).0 as usize);
-        let at = at.clone();
+        let at = at.to_vec();
         PackageError::Inherit(Box::new(InheritFailure { path: path.clone(), line, at, source }))
     };
     let enclosing = enclosing(dir).map_err(|error| match error {

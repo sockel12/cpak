@@ -13,7 +13,7 @@ fracht add [OPTIONS] <PACKAGE>
 
 ## Description
 
-`fracht add` adds a dependency to `[dependencies]`, to `[dev-dependencies]` with `--dev`, or to [`[build-dependencies]`]({{< relref "reference/manifest.md#build-dependencies" >}}) with `--build`, resolves the dependencies and writes `Fracht.lock`. If resolution fails, the manifest is restored.
+`fracht add` adds a dependency to `[dependencies]`, to `[dev-dependencies]` with `--dev`, or to [`[build-dependencies]`]({{< relref "reference/manifest.md#build-dependencies" >}}) with `--build`, resolves the dependencies and writes `Fracht.lock`. With `--target <CFG>`, it adds to `[target.'<CFG>'.dependencies]`, `.dev-dependencies` with `--dev` or `.build-dependencies` with `--build`, and writes the key as a TOML literal string. If resolution fails, the manifest is restored.
 
 If the dependency is already there, fracht says `Updated` and changes only the keys the command line names: `features`, `registry`, `optional` and `default-features` that it does not name stay, in the inline form and in a `[dependencies.<name>]` table. The file's comments, layout and line endings (LF or CRLF) are kept. A new `--path`, `--git`, `--url` or `--registry` replaces the old source.
 
@@ -33,6 +33,7 @@ In a [workspace]({{< relref "reference/workspaces.md" >}}), `fracht add` edits t
 | `-C, --directory <DIR>` | Run as if started in this directory. |
 | `--dev` | Add to [dev-dependencies]: needed for the tests only. |
 | `--build` | Add to [build-dependencies]: a package whose programs [[generate]] steps run. Not with `--dev` or `--build`. |
+| `--target <CFG>` | Add to the [target table]({{< relref "reference/manifest.md#conditional-dependencies" >}}) `[target.'<CFG>'.…]`, such as `'cfg(os = "linux")'`, so that the dependency is built only where the condition holds. |
 | `--registry <NAME>` | Take the package from this registry instead of the default one. |
 | `-v, --verbose` | Show the commands that are run. |
 | `--path <DIR>` | Take the package from a directory. |
@@ -90,6 +91,18 @@ $ fracht add curl --features http2 --no-default-features
 ```
 
 Adds `curl = { version = "…", features = ["http2"], default-features = false }`.
+
+```console
+$ fracht add epoll --target 'cfg(os = "linux")'
+       Added epoll to [target.'cfg(os = "linux")'.dependencies]
+```
+
+Adds `epoll = "1.0.0"` under that table:
+
+```toml
+[target.'cfg(os = "linux")'.dependencies]
+epoll = "1.0.0"
+```
 
 ## See also
 

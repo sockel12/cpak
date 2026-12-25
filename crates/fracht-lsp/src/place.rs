@@ -164,6 +164,13 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
             vec![Place::new(keys(&["build-dependencies", name.as_str()]), Spot::Key)]
         }
         ManifestError::UnreachableOptional { name } => optional_key("dependencies", name),
+        ManifestError::DifferingEntries { name, kind, condition, .. } => {
+            let mut path = vec![kind.table(), name.as_str()];
+            if let Some(condition) = condition {
+                path.splice(0..0, ["target", condition.as_str()]);
+            }
+            vec![Place::new(keys(&path), Spot::Key)]
+        }
         ManifestError::RequiredDependencyEntry { feature, name } => {
             vec![Place::new(keys(&["features", feature]), Spot::Entry(format!("dep:{name}")))]
         }
@@ -232,8 +239,8 @@ pub fn of_package_error(error: &PackageError) -> Vec<Place> {
         | PackageError::Workspace(_)
         | PackageError::Io(_) => Vec::new(),
         PackageError::Inherit(failure) => {
-            let [table, key] = &failure.at;
-            vec![Place::new(keys(&[table, key]), Spot::Key)]
+            let path: Vec<&str> = failure.at.iter().map(String::as_str).collect();
+            vec![Place::new(keys(&path), Spot::Key)]
         }
         PackageError::MissingDirectory { .. } => package_header(),
         PackageError::UnmatchedExclude { table, pattern, .. } => {
@@ -293,11 +300,13 @@ pub fn of_member_table(table: &str) -> Vec<Place> {
 }
 
 /// The `path` of a dependency, with the dependency's name if it has none.
-pub fn of_path_dependency(section: &str, name: &str) -> Vec<Place> {
-    vec![
-        Place::new(keys(&[section, name, "path"]), Spot::Value),
-        Place::new(keys(&[section, name]), Spot::Key),
-    ]
+/// `condition` is that of the target table the entry is in, if any.
+pub fn of_path_dependency(condition: Option<&str>, section: &str, name: &str) -> Vec<Place> {
+    let mut entry: Vec<&str> = condition.map(|cfg| vec!["target", cfg]).unwrap_or_default();
+    entry.extend([section, name]);
+    let mut path = entry.clone();
+    path.push("path");
+    vec![Place::new(keys(&path), Spot::Value), Place::new(keys(&entry), Spot::Key)]
 }
 
 pub fn of_standard_error(error: &StandardError) -> Vec<Place> {

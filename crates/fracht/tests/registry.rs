@@ -924,7 +924,7 @@ fn a_version_in_a_newer_index_format_is_passed_over_and_kept_by_a_yank() {
     let registry = registry().package("zlib", "1.3.1").package("zlib", "1.3.0").publish(&p);
     let path = registry.dir().join(index_file("zlib"));
     let newer = format!(
-        r#"{{"name":"zlib","vers":"2.0.0","deps":{{"simd":"^1"}},"sha256":"{}","v":4}}"#,
+        r#"{{"name":"zlib","vers":"2.0.0","deps":{{"simd":"^1"}},"sha256":"{}","v":5}}"#,
         "c".repeat(64)
     );
     let index = fs::read_to_string(&path).unwrap();

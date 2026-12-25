@@ -1,7 +1,7 @@
 //! The builds most commands share: place the units of each graph, plan,
 //! write the compilation database, build.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::time::Instant;
 use fracht_core::build_libraries::{self, Libraries};
 use fracht_core::combine::{self, Combined, Part};
 use fracht_core::conan::ConanTable;
+use fracht_core::cxx_std::CxxStd;
 use fracht_core::environment::ToolEnvironment;
 use fracht_core::manifest::{LinkMode, Profile, ProfileKind};
 use fracht_core::name::{PackageName, package_id};
@@ -21,14 +22,14 @@ use fracht_core::pkg_config::{
 use fracht_core::placement::{self, Key, Placeable};
 use fracht_core::plan::{self, Action, BuildPlan, PlanInput, Step, Unit};
 use fracht_core::run_env::{BundleValue, MergeError, Merged, VariableName};
-use fracht_core::target::{CfgFacts, CompilerKind, Target, TargetName};
+use fracht_core::target::{CfgFacts, CompilerKind, Platform, Target, TargetName};
 use fracht_core::toolchain::Toolchain;
 use fracht_core::{cmake, compdb, generate, language, layout};
 use fracht_ops::conan::{self, ConanError, Environments};
 use fracht_ops::detect::Env;
 use fracht_ops::execute::{self, BuildLock, Options, Progress, Salt};
 use fracht_ops::generate::{self as generators, ToolSearch};
-use fracht_ops::graph::{self, Graph, Loaded, Locking, Origin};
+use fracht_ops::graph::{self, Graph, GraphError, Loaded, Locking, Machines, Origin};
 use fracht_ops::package::Package;
 use fracht_ops::run_env;
 use fracht_ops::{fsx, pkg_config};
@@ -130,21 +131,34 @@ impl Builds {
         let scope = Scope::find(context, &options.selection)?;
         let locking = if options.locked { Locking::Frozen } else { Locking::Keep };
         let features = Some(&options.features);
+        let env = Env::from_process().with_target(options.target.clone());
+        // Tools run on the machine that builds: its compiler, which CXX, CC
+        // and AR do not name in a cross build, since there they name the target's.
+        let host_env = match &options.target {
+            Some(_) => Env { cxx: None, cc: None, ar: None, target: None, path: env.path.clone() },
+            None => env.clone(),
+        };
+        let mut toolchains = Toolchains::new(&env);
+        let mut host_toolchains = Toolchains::new(&host_env);
+        let level = scope.selected().next().and_then(|package| package.manifest.package.cxx_std);
         let (loaded, session) = graphs::load_checking_vendor(
             context,
             &scope,
             &options.network,
             &locking,
             features,
+            Some(&Detected {
+                target: RefCell::new(&mut toolchains),
+                host: options.target.is_some().then(|| RefCell::new(&mut host_toolchains)),
+                level: level.map(|std| std.level),
+            }),
             true,
         )?;
         let Loaded { graphs, homes, .. } = loaded;
         check_build_dir(&scope.dir.join(layout::BUILD_DIR))?;
-        let env = Env::from_process().with_target(options.target.clone());
         note_unused_conan(context, &graphs, &scope);
         note_links_leading_out(context, &graphs);
         crate::libraries::warn(context, &graphs, &scope);
-        let mut toolchains = Toolchains::new(&env);
         let conan_table = conan_table(&scope, &graphs, &mut toolchains)?;
         let generated = install_conan(
             context,
@@ -168,13 +182,6 @@ impl Builds {
         let homes = home_keys(&homes, &placing, &mut toolchains);
         let placing = Placing { homes: &homes, ..placing };
         let conan = Rc::new(ConanEnvironments::new(&scope, options.target.as_ref()));
-        // Tools run on the machine that builds: its compiler, which CXX, CC
-        // and AR do not name in a cross build, since there they name the target's.
-        let host_env = match &options.target {
-            Some(_) => Env { cxx: None, cc: None, ar: None, target: None, path: env.path.clone() },
-            None => env.clone(),
-        };
-        let mut host_toolchains = Toolchains::new(&host_env);
         let host = options.target.is_some().then_some(&mut host_toolchains);
         let mut compilers = Compilers { target: &mut toolchains, host };
         let sessions = graphs
@@ -410,6 +417,40 @@ fn execute(context: &Context, parts: &[(&BuildSession, &BuildPlan)]) -> crate::R
     }
     executed?;
     Ok(())
+}
+
+/// The machines of a build as its compilers report them, asked only once
+/// the graph has a conditional dependency.
+struct Detected<'t, 'e> {
+    target: RefCell<&'t mut Toolchains<'e>>,
+    /// In a cross build; otherwise the target is the machine that builds.
+    host: Option<RefCell<&'t mut Toolchains<'e>>>,
+    level: Option<CxxStd>,
+}
+
+impl std::fmt::Debug for Detected<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Detected").field("level", &self.level).finish_non_exhaustive()
+    }
+}
+
+impl Detected<'_, '_> {
+    fn platform(&self, toolchains: &RefCell<&mut Toolchains<'_>>) -> Result<Platform, GraphError> {
+        let mut toolchains = toolchains.borrow_mut();
+        let (toolchain, _) = toolchains.for_level(self.level).map_err(GraphError::Machine)?;
+        let target = toolchain.target.target();
+        Ok(Platform { target, compiler: CompilerKind::from(toolchain.id.vendor) })
+    }
+}
+
+impl Machines for Detected<'_, '_> {
+    fn target(&self) -> Result<Platform, GraphError> {
+        self.platform(&self.target)
+    }
+
+    fn host(&self) -> Result<Platform, GraphError> {
+        self.platform(self.host.as_ref().unwrap_or(&self.target))
+    }
 }
 
 /// What places the units of a graph besides the graph and the toolchain.

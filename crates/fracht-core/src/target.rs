@@ -376,6 +376,86 @@ impl fmt::Display for Cfg {
     }
 }
 
+/// The system and compiler that packages are built for, which the
+/// conditions of their dependencies are evaluated against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Platform {
+    pub target: Target,
+    pub compiler: CompilerKind,
+}
+
+/// The condition of a dependency: a [`Cfg`] that names no feature, since
+/// which features are on is known only once the dependencies are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyCfg(Cfg);
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DependencyCfgError {
+    #[error(transparent)]
+    Cfg(#[from] CfgError),
+    #[error(
+        "`{cfg}` names the feature `{feature}`, but a dependency cannot depend on a feature\n  \
+         write the dependency with `optional = true` under [dependencies] and list \
+         `dep:<name>` in the feature `{feature}` under [features]"
+    )]
+    Feature { cfg: String, feature: String },
+}
+
+impl DependencyCfg {
+    /// The one rule for whether a conditional dependency counts on `platform`.
+    pub fn holds(&self, platform: &Platform) -> bool {
+        let none = FeatureSet::new();
+        let facts =
+            CfgFacts { target: &platform.target, compiler: platform.compiler, features: &none };
+        self.0.matches(&facts)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<&Cfg> for DependencyCfg {
+    type Error = DependencyCfgError;
+
+    fn try_from(cfg: &Cfg) -> Result<Self, DependencyCfgError> {
+        match cfg.features().first() {
+            Some(feature) => Err(DependencyCfgError::Feature {
+                cfg: cfg.to_string(),
+                feature: (*feature).to_owned(),
+            }),
+            None => Ok(Self(cfg.clone())),
+        }
+    }
+}
+
+impl FromStr for DependencyCfg {
+    type Err = DependencyCfgError;
+
+    fn from_str(text: &str) -> Result<Self, DependencyCfgError> {
+        Self::try_from(&text.parse::<Cfg>()?)
+    }
+}
+
+impl fmt::Display for DependencyCfg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl serde::Serialize for DependencyCfg {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DependencyCfg {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 const KEYS: &str = "`os`, `arch`, `compiler` and `feature`";
 const WORDS: &str = "`unix` and `windows`";
 
@@ -850,6 +930,36 @@ mod tests {
             cfg("cfg(any(feature = \"b\", not(feature = \"a\"), all(unix, feature = \"b\")))");
         assert_eq!(condition.features(), ["b", "a"]);
         assert!(cfg("cfg(unix)").features().is_empty());
+    }
+
+    #[test]
+    fn a_dependency_condition_holds_by_system_and_compiler_and_names_no_feature() {
+        let platform =
+            |triple: &str, compiler| Platform { target: Target::from_triple(triple), compiler };
+        let linux = platform("x86_64-pc-linux-gnu", CompilerKind::Gcc);
+        let mac = platform("arm64-apple-darwin25.1.0", CompilerKind::Clang);
+        for (text, on_linux, on_mac) in [
+            ("cfg(os = \"linux\")", true, false),
+            ("cfg(all(unix, not(os = \"linux\")))", false, true),
+            ("cfg(any(compiler = \"clang\", arch = \"x86_64\"))", true, true),
+            ("cfg(windows)", false, false),
+        ] {
+            let condition: DependencyCfg = text.parse().unwrap();
+            assert_eq!(
+                (condition.holds(&linux), condition.holds(&mac)),
+                (on_linux, on_mac),
+                "{text}"
+            );
+            assert_eq!(condition.to_string(), text);
+        }
+        let error = "cfg(any(unix, feature = \"tls\"))".parse::<DependencyCfg>().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "`cfg(any(unix, feature = \"tls\"))` names the feature `tls`, but a dependency cannot \
+             depend on a feature\n  write the dependency with `optional = true` under \
+             [dependencies] and list `dep:<name>` in the feature `tls` under [features]"
+        );
+        assert!(matches!("cfg(os)".parse::<DependencyCfg>(), Err(DependencyCfgError::Cfg(_))));
     }
 
     #[test]

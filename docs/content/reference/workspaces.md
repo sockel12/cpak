@@ -126,6 +126,8 @@ fmt = { version = "10", features = ["os"] }
 geometry = { path = "libs/geometry" }
 ```
 
+`name = { workspace = true }` works in the dependency tables of [target tables]({{< relref "reference/manifest.md#conditional-dependencies" >}}) as well, such as `[target.'cfg(unix)'.dependencies]`. A virtual top has no dependencies of its own: `[target.'…'.dependencies]` there is an error, as `[dependencies]` is, and its target tables may hold only `conan`.
+
 A member may add `features`, which are added to those of the top, and `optional = true`. Any other key beside `workspace = true` is an error, and so is `optional` under `[workspace.dependencies]`, since whether a dependency is optional is each member's choice. A `path` is relative to the top; fracht rewrites it for the member.
 
 A dependency taken from the workspace is the same as if the member had written it out: `fracht package` and `fracht publish` write it out in the packaged `Fracht.toml`, with the values of `[workspace.package]`, and leave `[workspace]` out.

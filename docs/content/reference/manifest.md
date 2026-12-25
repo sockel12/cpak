@@ -56,7 +56,7 @@ fmt = "10.2"
 mylib = { path = "../mylib" }
 ```
 
-The forms of a dependency, the rules for combining keys and the choice of versions are in [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}}). In a member of a workspace, `fmt = { workspace = true }` takes the dependency from `[workspace.dependencies]`; see [Workspaces]({{< relref "reference/workspaces.md#the-workspacedependencies-table" >}}).
+The forms of a dependency, the rules for combining keys and the choice of versions are in [Specifying dependencies]({{< relref "reference/specifying-dependencies.md" >}}). In a member of a workspace, `fmt = { workspace = true }` takes the dependency from `[workspace.dependencies]`; see [Workspaces]({{< relref "reference/workspaces.md#the-workspacedependencies-table" >}}). For some systems only, write the dependency under `[target.'cfg(…)'.dependencies]` or `[target.'cfg(…)'.dev-dependencies]`; see [Conditional dependencies](#conditional-dependencies).
 
 ## [build-dependencies]
 
@@ -82,7 +82,7 @@ An entry has the forms of `[dependencies]`: a version, `path`, `git`, `url`, `re
 - `Fracht.lock` holds the build-dependencies of every package of the build, those of dependencies included, with the other packages: one version of each package for the whole build. `fracht fetch`, `fracht vendor`, `fracht update` and `--offline` treat them as any other package.
 - The package itself cannot be a build-dependency: its steps run before it is compiled. A program of a package under `[dependencies]` only is no tool either; add the package under `[build-dependencies]` too.
 - A build-dependency is listed when the package is published; see [Registry protocol]({{< relref "reference/registry-protocol.md" >}}).
-- `[target.'cfg(…)'.build-dependencies]` is an error, as for `[dependencies]`.
+- `[target.'cfg(…)'.build-dependencies]` makes a build-dependency conditional; see [Conditional dependencies](#conditional-dependencies). Its condition is evaluated for the system the dependent package is built for, like that of a `[[target.'cfg(…)'.generate]]` step. The tool itself, and its own dependencies, are built for the machine that builds, and the conditions of the tool's own dependencies are evaluated for that machine. Cargo evaluates the condition of a build-dependency for the host instead.
 
 The tools run with the environment of every tool of a step; `[run.env]` of the build-dependency does not apply. Where a tool is linked with shared libraries, it finds them through the run paths it is linked with.
 
@@ -1336,8 +1336,11 @@ One compiler builds the package and all its dependencies, so the target tables o
 | `[[target.'cfg(…)'.bundle.copy]]` | The entries of [`[[bundle.copy]]`](#bundlecopy). |
 | `[[target.'cfg(…)'.generate]]` | The steps of [`[[generate]]`](#generate). |
 | `[target.'cfg(…)'.conan]` | `profile` and `build-profile` of [`[conan]`](#conan). |
+| `[target.'cfg(…)'.dependencies]` | The entries of [`[dependencies]`](#dependencies-and-dev-dependencies); see [Conditional dependencies](#conditional-dependencies). |
+| `[target.'cfg(…)'.dev-dependencies]` | The entries of [`[dev-dependencies]`](#dependencies-and-dev-dependencies). |
+| `[target.'cfg(…)'.build-dependencies]` | The entries of [`[build-dependencies]`](#build-dependencies). |
 
-The keys mean what they mean in the table of the same name, and are checked the same way. [Placeholders](#placeholders) are replaced after the tables that hold have been added. One example for each of the last five:
+The keys mean what they mean in the table of the same name, and are checked the same way. [Placeholders](#placeholders) are replaced after the tables that hold have been added. One example for each of the five before the dependency tables:
 
 ```toml
 [run.env]
@@ -1372,11 +1375,10 @@ profile = "profiles/aarch64"
 build-profile = "profiles/x86_64"
 ```
 
-Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]`, the dependencies and, under `conan`, `conanfile`:
+Every other key or table is an error that says it cannot be made conditional, among them `system`, `include-dirs`, `minimum`, `source-dir`, `[profile]` and, under `conan`, `conanfile`:
 
 ```text
-`dependencies` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate` and `conan`
-  dependencies are the same on every system; declare them under [dependencies]
+`profile` cannot be made conditional; [target.'cfg(…)'] takes `build`, `exports`, `system-dependencies`, `run`, `bundle`, `generate`, `conan`, `dependencies`, `dev-dependencies` and `build-dependencies`
 ```
 
 How the tables combine:
@@ -1389,6 +1391,7 @@ How the tables combine:
 - A step under `[[target.'cfg(…)'.generate]]` exists only where its condition holds, after the unconditional steps. The names of the steps are unique across the package, the conditional ones included, also when their conditions exclude each other: the same name under two conditions is an error that names both tables. A step with a `feature` condition follows the features that are on for its package. The tools that the steps run, `${bin:…}` of [`[build-dependencies]`](#build-dependencies), are resolved and locked on every system, but a tool is built only where a step that runs it exists, directly or through another tool: a tool that only a step of a table that does not hold needs is not built. Every step is checked when the manifest is read, on every system, and each input pattern of a step is matched against the files of the package whether or not its table holds.
 - `profile` and `build-profile` under `[target.'cfg(…)'.conan]` replace the key of the same name of `[conan]`; where several tables that hold set one, the later wins. `conanfile` cannot be conditional, and `[conan]` with its `conanfile` has to be there unconditionally, otherwise the table is an error. As for `[conan]`, only the root manifest's tables count. The profiles that hold are the ones that the [install](#the-install), the record of [When Conan runs again](#when-conan-runs-again) and the status line `Installing … with profile … and build profile …` use, so `--target` and a build for the machine itself each install with their own. In a manifest that has no `[package]`, the top of a workspace, a `[target.'cfg(…)'.conan]` table is the only target table, and its condition cannot name a `feature`.
 - `exclude` patterns apply only where their table holds, but every pattern of the manifest, in every target table, must match a file that would be compiled on some system. A typo in the Windows table shows on Linux too. The [include rule]({{< relref "guide/package-layout.md#include-rule" >}}) also covers the files that only a target table leaves out.
+- The dependency tables are described under [Conditional dependencies](#conditional-dependencies).
 - A program or test program is not built on a system where a target table leaves out all of its sources. That is how a package has a tool for one system only:
 
   ```toml
@@ -1400,7 +1403,48 @@ How the tables combine:
 
 A condition under `[target.'cfg(…)'.conan]` is read before the build, so fracht asks the compiler for its target first, and only if such a table exists. `fracht metadata` asks for none: it reads `run-environment`, `generate` and the Conan install for the target of `--target`, or for this machine without it, and a condition on `compiler` for the compiler usual for that system, Clang on macOS and FreeBSD and GCC elsewhere.
 
-Commands that need no compiler, such as `fracht package`, `fracht publish` and `fracht tree`, read target tables as data. The `exclude` and `sources` of every table count for them, whatever features are on. They and every other command check each condition when the manifest is read. A changed table that holds rebuilds what its lists reach, because the lists are part of the command lines; a changed table that does not hold rebuilds nothing.
+Commands that need no compiler, such as `fracht package` and `fracht publish`, read target tables as data. The `exclude` and `sources` of every table count for them, whatever features are on. They and every other command check each condition when the manifest is read. A changed table that holds rebuilds what its lists reach, because the lists are part of the command lines; a changed table that does not hold rebuilds nothing.
+
+### Conditional dependencies
+
+`[target.'cfg(…)'.dependencies]`, `[target.'cfg(…)'.dev-dependencies]` and `[target.'cfg(…)'.build-dependencies]` declare dependencies for some systems only. An entry has the forms of the table of the same name without `target`.
+
+```toml
+[dependencies]
+fmt = "10"
+
+[target.'cfg(os = "linux")'.dependencies]
+epoll = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+winmock = "2"
+
+[target.'cfg(unix)'.build-dependencies]
+schemac = "1.4"
+```
+
+- A conditional dependency is locked everywhere and built where its condition holds. Resolution takes every target table on every system, so `Fracht.lock` is the same on every machine and for every `--target`; its format does not change.
+- Fetching for a build, compiling, linking, include directories, features and `[[generate]]` tools happen only where the condition holds for the target of the build: the compiler's target, or the triple of `--target`. A package that is reached only through dependencies whose conditions do not hold is neither downloaded, compiled nor linked, but stays in `Fracht.lock`.
+- The condition of a `build-dependencies` entry is evaluated for the system its dependent is built for, as for [`[[generate]]`](#generate) steps. The tool itself and its own dependencies are built for the machine that builds, and the conditions of the tool's own dependencies are evaluated for that machine. Cargo evaluates these tables for the host. A build with `--target` asks for the compiler of this machine only if a build-dependency holds for the target.
+- The conditions are those of [Conditions](#conditions), except `feature`: a dependency cannot depend on a feature. `compiler` works; a build asks the compiler first, if a conditional dependency exists.
+- A dependency may be named in `[dependencies]` and in target tables, or in several target tables, of one kind, if every entry names the same source and the same version requirement and agrees on `optional`. Only `features` and `default-features` may differ. Where several entries hold, their features are united, and `default-features = false` takes effect only if every entry that holds says so. Anything else is an error that names both tables.
+- `{ workspace = true }` works in target tables. [`[patch]`](#patch) and [`[override]`](#override) apply to conditional dependencies as to others.
+- In a manifest without `[package]`, the top of a workspace, a dependency table under `[target]` is an error, as `[dependencies]` is there.
+- A package that is published carries the condition of each dependency in its line of the index; see [Registry protocol]({{< relref "reference/registry-protocol.md" >}}).
+
+```text
+error: /home/you/app/Fracht.toml: `net` is under [dependencies] and under [target.'cfg(windows)'.dependencies] with another version requirement
+  every entry of one dependency names the same source and version requirement and agrees on `optional`; only `features` and `default-features` may differ, and where several entries apply their features add up
+```
+
+`cfg(feature = "…")` is refused for dependency tables:
+
+```text
+`cfg(feature = "tls")` names the feature `tls`, but a dependency cannot depend on a feature
+  write the dependency with `optional = true` under [dependencies] and list `dep:<name>` in the feature `tls` under [features]
+```
+
+[`fracht tree`]({{< relref "commands/fracht-tree.md" >}}) and [`fracht metadata`]({{< relref "commands/fracht-metadata.md" >}}) show which dependencies are conditional.
 
 ## [source]
 

@@ -784,14 +784,43 @@ impl<E: std::error::Error + 'static> Wording<'_, E> {
                 } else {
                     ""
                 };
+                let only = self.conditions(&package.name, &declaration.versions, dependency);
                 let wanted = if specific.is_empty() {
-                    format!("any version of {dependency}{}{overridden}", suffix(node))
+                    format!("any version of {dependency}{}{overridden}{only}", suffix(node))
                 } else {
-                    format!("{dependency} {}{}{overridden}", specific.join(", "), suffix(node))
+                    let specific = specific.join(", ");
+                    format!("{dependency} {specific}{}{overridden}{only}", suffix(node))
                 };
                 Clause { text: format!("{} {verb}", dependent.text), object: Some(wanted) }
             })
             .collect()
+    }
+
+    /// ` (for cfg(windows))` if `versions` of `package` require `dependency`
+    /// only under conditions: resolution takes such a requirement in on every
+    /// system, so a conflict may come from a system other than this one.
+    fn conditions(
+        &self,
+        package: &PackageName,
+        versions: &[Version],
+        dependency: &PackageName,
+    ) -> String {
+        let Some(listing) = self.catalog.fetched(package) else { return String::new() };
+        let mut conditions: Vec<String> = Vec::new();
+        for candidate in versions.iter().filter_map(|version| listing.candidate(version)) {
+            let all = candidate.dependencies.iter().chain(&candidate.build_dependencies);
+            for requirement in all.filter(|requirement| requirement.name == *dependency) {
+                let Some(condition) = &requirement.condition else { return String::new() };
+                let condition = condition.to_string();
+                if !conditions.contains(&condition) {
+                    conditions.push(condition);
+                }
+            }
+        }
+        if conditions.is_empty() {
+            return String::new();
+        }
+        format!(" (for {})", conditions.join(" or "))
     }
 
     /// Facts in the order given, except that requirements of one dependent

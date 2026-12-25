@@ -42,6 +42,26 @@ zlib = ">=1.2, <2"
 
 A version number alone is a caret requirement: `"1.2"` means `^1.2`, which is at least 1.2.0 and below 2.0.0. The operators `~`, `^`, `=`, `>=`, `<` and `*` work as in Cargo. A pre-release such as `2.0.0-rc.1` matches only a requirement that names a pre-release. The [reference]({{< relref "reference/specifying-dependencies.md" >}}) has all forms.
 
+## Platform-specific dependencies
+
+A dependency that only some systems need goes into a target table, as in Cargo:
+
+```toml
+[dependencies]
+fmt = "10"
+
+[target.'cfg(os = "linux")'.dependencies]
+epoll = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+winmock = "2"
+
+[target.'cfg(unix)'.build-dependencies]
+schemac = "1.4"
+```
+
+`Fracht.lock` holds the dependencies of every system, so it is the same on every machine and for every `--target`. A build downloads, compiles and links a conditional dependency only where its condition holds for the target of the build. `fracht add epoll --target 'cfg(os = "linux")'` writes the entry. A dependency cannot depend on a feature; use `optional = true` for that. The rules are in [Conditional dependencies]({{< relref "reference/manifest.md#conditional-dependencies" >}}).
+
 ## One version per package
 
 The whole dependency graph uses exactly one version of each package, because a C++ program cannot link two versions of a library. If two dependencies need versions that cannot both be used, fracht reports the conflict:
@@ -116,7 +136,7 @@ app 0.1.0
 └── googletest 1.18.0 (builtin) [dev]
 ```
 
-The text in parentheses is the source: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies, `[build]` build-dependencies, which are listed with the dependencies of their own build.
+The text in parentheses is the source: a registry name, a directory, a URL, `url#commit` for git, or `vendor`. `[dev]` marks development dependencies, `[build]` build-dependencies, which are listed with the dependencies of their own build. A dependency that only [target tables](#platform-specific-dependencies) declare is marked with its condition; `--target <TRIPLE>` shows the tree of a build for that target.
 
 ## Using a library that is already installed
 

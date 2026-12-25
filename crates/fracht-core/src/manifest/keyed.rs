@@ -37,16 +37,11 @@ impl<'de> DeserializeSeed<'de> for Key {
             Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
             _ => keys.concat(),
         };
-        let mut message = if unconditional.contains(&key.as_str()) {
+        let message = if unconditional.contains(&key.as_str()) {
             format!("`{key}` cannot be made conditional; {table} takes {keys}")
         } else {
             format!("unknown key `{key}` under {table}; it takes {keys}")
         };
-        if key.ends_with("dependencies") {
-            message.push_str(&format!(
-                "\n  dependencies are the same on every system; declare them under [{key}]"
-            ));
-        }
         Err(de::Error::custom(message))
     }
 }
