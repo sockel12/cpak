@@ -1411,5 +1411,6 @@ Makes the package a recipe for code someone else maintains. See [Recipes]({{< re
 | `url` | string | Where to download the code: a `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst` or `.zip` file, recognized by its content. |
 | `sha256` | string | SHA-256 of the file, 64 hexadecimal digits. Required. |
 | `strip-prefix` | string | The leading directory in the archive to drop, such as `fmt-10.2.1`. Without it, a single wrapping directory is dropped automatically. |
+| `patches` | array of strings | Patch files in the form `git diff` and `diff -u` write, relative to the recipe's directory and inside it, applied in this order to the code below `strip-prefix`. See [Patches]({{< relref "reference/recipes.md#patches" >}}). |
 
 A recipe with neither `build.sources` nor `system = "cmake"` provides headers only.

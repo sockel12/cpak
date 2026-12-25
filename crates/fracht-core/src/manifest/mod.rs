@@ -119,6 +119,17 @@ pub enum ManifestError {
     )]
     EmptyEntry { list: &'static str, table: Table },
     #[error(
+        "`patches` under [source] lists `{path}` twice\n  \
+         a patch applies once; remove the second entry"
+    )]
+    DuplicatePatch { path: String },
+    #[error(
+        "`patches` under [source] lists {count} patches, more than the {max} fracht applies\n  \
+         combine some of them",
+        max = crate::patch_file::MAX_PATCHES
+    )]
+    TooManyPatches { count: usize },
+    #[error(
         "`exclude` under [build] chooses among the files fracht compiles, but CMake builds this package\n  \
          leave the files out in its CMakeLists.txt or switch them off through `options` under [build.cmake]"
     )]
@@ -298,6 +309,7 @@ impl Manifest {
         manifest.check_empty_entries()?;
         manifest.check_generate()?;
         manifest.check_replacements()?;
+        manifest.check_patches()?;
         Ok(manifest)
     }
 
@@ -312,6 +324,19 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+
+    fn check_patches(&self) -> Result<(), ManifestError> {
+        let Some(source) = &self.source else { return Ok(()) };
+        let count = source.patches.len();
+        if count > crate::patch_file::MAX_PATCHES {
+            return Err(ManifestError::TooManyPatches { count });
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        match source.patches.iter().find(|path| !seen.insert(path.as_str())) {
+            Some(path) => Err(ManifestError::DuplicatePatch { path: path.as_str().to_owned() }),
+            None => Ok(()),
+        }
     }
 
     fn check_generate(&self) -> Result<(), ManifestError> {
@@ -565,6 +590,9 @@ pub struct Source {
     pub sha256: Sha256,
     /// Leading directory inside the archive to drop, e.g. `fmt-10.2.1`.
     pub strip_prefix: Option<String>,
+    /// Patch files relative to the recipe, applied in this order.
+    #[serde(default)]
+    pub patches: Vec<RelativePath>,
 }
 
 #[cfg(test)]
@@ -584,6 +612,42 @@ mod tests {
     use super::testing::parse_with;
     use super::*;
     use crate::cxx_std::CxxStd;
+
+    #[test]
+    fn patches_of_a_recipe_are_paths_inside_it_listed_once() {
+        let source = |patches: &str| {
+            let digest = "0".repeat(64);
+            parse_with(&format!(
+                "[source]\nurl = \"https://example.com/x.tar.gz\"\nsha256 = \"{digest}\"\npatches = {patches}\n"
+            ))
+        };
+        let manifest = source("[\"patches/b.patch\", \"a.patch\"]").unwrap();
+        let patches = &manifest.source.unwrap().patches;
+        assert_eq!(
+            patches.iter().map(RelativePath::as_str).collect::<Vec<_>>(),
+            ["patches/b.patch", "a.patch"]
+        );
+        assert!(source("[]").unwrap().source.unwrap().patches.is_empty());
+        assert!(
+            source("[\"../x.patch\"]")
+                .unwrap_err()
+                .to_string()
+                .contains("`../x.patch` leaves the package")
+        );
+        assert!(
+            source("[\"/x.patch\"]").unwrap_err().to_string().contains("is not a relative path")
+        );
+        assert_eq!(
+            source("[\"a.patch\", \"a.patch\"]").unwrap_err().to_string(),
+            "`patches` under [source] lists `a.patch` twice\n  a patch applies once; remove the second entry"
+        );
+        let many: Vec<String> = (0..1001).map(|at| format!("\"{at}.patch\"")).collect();
+        let error = source(&format!("[{}]", many.join(", "))).unwrap_err().to_string();
+        assert!(
+            error.starts_with("`patches` under [source] lists 1001 patches, more than the 1000"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn minimal_manifest_is_a_native_package_with_default_profiles() {

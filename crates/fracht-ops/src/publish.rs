@@ -44,6 +44,16 @@ pub enum PackError {
     #[error(transparent)]
     Package(#[from] crate::package::PackageError),
     #[error(transparent)]
+    PatchFile(#[from] crate::session::PatchFileError),
+    #[error(transparent)]
+    Patch(#[from] fracht_core::patch_file::PatchError),
+    #[error(
+        "patch `{0}`, which `patches` under [source] lists, is not among the files of the package, \
+         because git ignores it\n  \
+         add it to git, or change .gitignore"
+    )]
+    PatchIgnored(String),
+    #[error(transparent)]
     Io(#[from] IoError),
 }
 
@@ -52,6 +62,14 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
     let keeps_build =
         package.manifest.source.is_none() && package.cmake_project_in_build_dir().is_some();
     let all = collect(&package.root, ignored_by_git.as_ref(), keeps_build)?;
+    let patches: Vec<String> = match &package.manifest.source {
+        Some(source) => {
+            let read = crate::session::read_patches(&package.root, &source.patches)?;
+            crate::session::parse_patches(&read)?;
+            source.patches.iter().map(|path| normal(path.as_str())).collect()
+        }
+        None => Vec::new(),
+    };
     let is_document = |name: &str| DOCUMENT_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
     let in_dir = |file: &str, dirs: &[&str]| {
         file.split_once('/').is_some_and(|(top, _)| dirs.contains(&top))
@@ -64,11 +82,16 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
                 || package.sources.elsewhere.iter().any(|elsewhere| elsewhere == file)
                 || package.manifest.all_generate().any(|(_, step)| step.reads(file))
         } else {
-            // A recipe travels alone; its code is fetched from where `[source]` points.
-            package.manifest.source.is_none()
+            // A recipe travels with its patches; its code is fetched from where `[source]` points.
+            package.manifest.source.is_none() || patches.iter().any(|patch| patch == file)
         }
     };
     let found: Vec<Found> = all.into_iter().filter(|found| wanted(&found.path)).collect();
+    if let Some(patch) =
+        patches.iter().find(|patch| !found.iter().any(|found| found.path == **patch))
+    {
+        return Err(PackError::PatchIgnored(patch.clone()));
+    }
 
     let entries = found
         .iter()
@@ -90,6 +113,13 @@ pub fn pack(package: &Package) -> Result<Packed, PackError> {
     let files: Vec<String> = found.into_iter().map(|found| found.path).collect();
     let entry = IndexEntry::from_manifest(&package.manifest, &files, Sha256::of(&archive))?;
     Ok(Packed { archive, entry, files, notes })
+}
+
+/// A path inside the package as the file listing writes it.
+fn normal(path: &str) -> String {
+    let parts: Vec<&str> =
+        path.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+    parts.join("/")
 }
 
 /// The manifest as written, with what it takes from its workspace written

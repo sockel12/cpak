@@ -14,6 +14,7 @@ The `[source]` table names the upstream archive. The `[build]` table says how to
 url = "https://example.com/tiny-1.0.tar.gz"
 sha256 = "<64 hex digits>"
 strip-prefix = "tiny-1.0"
+patches = ["patches/0001-fix-include.patch"]
 ```
 
 - The download is a tar archive, uncompressed (`.tar`) or compressed with gzip (`.tar.gz`), xz (`.tar.xz`), bzip2 (`.tar.bz2`) or zstd (`.tar.zst`), or a zip archive (`.zip`). fracht reads the format from the first bytes of the file, not from the ending of `url`, so a `.tgz` that holds xz data unpacks as xz. A format that fracht recognizes but does not unpack, such as `.7z`, `.rar`, `.tar.lz`, `.tar.Z` and `.tar.lz4`, is named in the error; use another download of the same code, or repack it and point `url` to it with `file://`.
@@ -22,11 +23,85 @@ strip-prefix = "tiny-1.0"
 - The code may unpack to at most 4 GiB (1 GiB with the 32-bit binary) and 1000000 entries. The limit counts the decompressed bytes, and fracht stops decompressing as soon as it is passed, so a small download that expands without end is refused after the limit, not after it has filled memory. Package archives from a registry have a limit of 512 MiB; an upstream archive is pinned by the `sha256` you wrote down, and projects such as Boost are larger. fracht unpacks the archive in memory before it writes the files, so it needs about as much free memory as the download and the unpacked code together.
 - `strip-prefix` names the leading directory to remove. Without it, a single wrapping directory is removed. With it, every file must lie below that directory.
 - Links to files inside the archive become copies. Other links and special files are left out.
-- The code is unpacked once into `~/.fracht/src/upstream/` and never changed. A command that downloads it first prints `Downloading <name> <version>`, once for each archive, so that a slow download is not silent; it prints nothing for code that is already unpacked, for a `file://` URL or for an `upstream/` directory. The line goes to standard error like `Compiling`, so `--message-format json` leaves standard output as it is.
+- The code is unpacked once into `~/.fracht/src/upstream/` and never changed. With `patches`, the patched code has a directory of its own, named after the archive's `sha256` and the checksums of the patches in their order; the unpatched code and each other set of patches keep theirs. A command that downloads it first prints `Downloading <name> <version>`, once for each archive, so that a slow download is not silent; it prints nothing for code that is already unpacked, for a `file://` URL or for an `upstream/` directory. The line goes to standard error like `Compiling`, so `--message-format json` leaves standard output as it is.
 - A [mirror]({{< relref "reference/configuration.md" >}}) may rewrite the URL. `file://` URLs and paths work, but not in a recipe that comes from a registry on the network: its code comes from the network too. Such a recipe stops with an error that names the URL and the registry.
-- If a directory `upstream/` sits next to the recipe's `Fracht.toml`, fracht uses it instead of downloading. Keep the `[source]` table. Use this while writing a recipe. `upstream/` is never part of a published archive.
+- If a directory `upstream/` sits next to the recipe's `Fracht.toml`, fracht uses it instead of downloading. Keep the `[source]` table. Use this while writing a recipe. `upstream/` is never part of a published archive. fracht does not apply `patches` to it: it is taken as the code to build, as [`fracht vendor`]({{< relref "commands/fracht-vendor.md" >}}) writes it with the patches applied.
 
-The published archive of a recipe holds only its `Fracht.toml` and the top-level `LICENSE*`, `COPYING*`, `NOTICE*` and `README*` files. Recipes cannot patch the upstream code.
+The published archive of a recipe holds only its `Fracht.toml`, the files that `patches` lists, and the top-level `LICENSE*`, `COPYING*`, `NOTICE*` and `README*` files.
+
+## Patches
+
+`patches` lists patch files that fracht applies to the upstream code before it builds it:
+
+```toml
+[source]
+url = "https://example.com/zlib-1.3.1.tar.gz"
+sha256 = "<64 hex digits>"
+patches = ["patches/0001-fix-cmake-install.patch", "patches/0002-no-tests.patch"]
+```
+
+- Each path is relative to the directory of the recipe's `Fracht.toml` and must stay inside it: an absolute path, `..`, and a symbolic link that leads out of the directory are errors. Each file may be listed once.
+- The patches apply in the order of the list, each to the code as the ones before it left it.
+- Paths inside a patch are relative to the code below `strip-prefix`, or below the single wrapping directory that fracht removes. fracht removes one leading directory from each name, as `patch -p1` does, so `a/src/zlib.c` and `b/src/zlib.c` both mean `src/zlib.c`.
+- fracht applies the patches itself; neither `patch` nor `git` needs to be installed.
+- A listed file that is missing is an error when the recipe is built and when it is packaged. `fracht package` and `fracht publish` put the patches into the archive, and `fracht vendor` copies them with the recipe.
+- A changed patch, a patch added or removed, and a changed order give the code a new directory, so the recipe is built again and what uses it is linked again. Unchanged patches rebuild nothing.
+
+### What a patch may hold
+
+A patch is a unified diff as `git diff`, `git format-patch` and `diff -u` write it:
+
+```diff
+diff --git a/src/tiny.c b/src/tiny.c
+index 3b18e51..a5c1966 100644
+--- a/src/tiny.c
++++ b/src/tiny.c
+@@ -1,2 +1,2 @@
+ #include "tiny.h"
+-int tiny(void) { return 1; }
++int tiny(void) { return 2; }
+```
+
+- A patch may change several files. It may change a file, create one (`--- /dev/null`, or `new file mode`), and delete one (`+++ /dev/null`, or `deleted file mode`). A file that a patch deletes must lose all its lines.
+- `new file mode 100755` and `new mode 100755` make a file executable, `new mode 100644` makes it not executable. `index` lines are ignored.
+- `\ No newline at end of file` is honored on either side. Lines are compared and written byte for byte, so a file with CRLF line ends keeps them; the patch must have them too.
+- Text before the first file, such as the mail header and the summary that `git format-patch` writes, is skipped, and so is the signature after the last hunk.
+- Names in double quotes, as git writes names with spaces or other than ASCII characters, are read.
+- Renames and copies (`rename from`, `copy from`, `similarity index`), binary changes (`GIT binary patch`, `Binary files … differ`), symbolic links (mode `120000`) and submodules (mode `160000`) are errors. `git diff --no-renames` writes a rename as a deletion and a creation.
+- A name that, without its first directory, is empty, absolute, or holds `.`, `..`, an empty part, a backslash or a NUL is an error. A patch cannot create a file where the code has a directory of that name, a file below a file, or a name that differs from an existing one only in case.
+- A patch may be 16 MiB, hold 100000 hunks, and a recipe may list 1000 patches. The patched code is held to the same limit as the unpacked archive.
+
+### Strictness
+
+A hunk applies only at the line its `@@ -l,c +l,c @@` header names, counted in the file before the patch, and only if every context line and every removed line is there as the patch has it. fracht does not search for the lines elsewhere and allows no fuzz. A hunk that does not apply stops the build and names the patch, the file, the hunk and the first line that differs:
+
+```text
+error: the source of `tiny`: patch `patches/0001-return-2.patch` does not apply to `src/tiny.c`: hunk 1, `@@ -1,2 +1,2 @@`, differs at line 2
+  expected: "int tiny(void) { return 1; }\n"
+  found:    "int tiny(void) { return 3; }\n"
+  fracht applies a hunk only at the line it names, with every context line and every removed line as the patch has them; make the patch against the code that [source] names, with the patches before it applied
+```
+
+### Making a patch
+
+Make the patch against exactly the code that `[source]` names, with the patches before it applied. With git:
+
+```console
+$ mkdir work && tar -xzf tiny-1.0.tar.gz -C work --strip-components=1
+$ cd work && git init -q && git add -A && git commit -qm upstream
+$ $EDITOR src/tiny.c
+$ git diff --no-renames > ../tiny/patches/0001-return-2.patch
+```
+
+For a second patch, commit the first change and run `git diff` again after the next one; `git format-patch --no-renames upstream..` writes one file per commit. Without git, `diff -u` works on two copies whose directories stand in for `a/` and `b/`:
+
+```console
+$ cp -R work work.orig
+$ $EDITOR work/src/tiny.c
+$ diff -u work.orig/src/tiny.c work/src/tiny.c > ../tiny/patches/0001-return-2.patch
+```
+
+Keep the recipe next to a small program as a `path` dependency while you write the patches, and run `fracht build` after each one.
 
 ## Native recipes
 
@@ -355,7 +430,7 @@ CMake steps run one at a time. `-j N` sets `CMAKE_BUILD_PARALLEL_LEVEL`, which C
 ## Limits
 
 - A CMake build runs the upstream project's own code with your permissions; see [What a dependency can run]({{< relref "guide/dependencies.md#what-a-dependency-can-run" >}}).
-- No patches. Archives are tar or zip, in the formats under [`[source]`](#source).
+- Patches apply strictly, without fuzz, and cannot rename files or change binary files; see [Patches](#patches). Archives are tar or zip, in the formats under [`[source]`](#source).
 - Only static libraries are used, unless [`[libraries]`]({{< relref "reference/manifest.md#libraries" >}}) of the root package makes the package shared; then only shared ones.
 - Without `pkg-config`, the names in `exports.libs` must match the installed libraries. fracht does not discover them; a project that installs no `.pc` files has them listed by hand.
 - fracht does not control a CMake project's tests and options beyond the table above. Switch them off with `options`.

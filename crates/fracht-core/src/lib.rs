@@ -35,6 +35,7 @@ pub mod manifest_edit;
 pub mod message;
 pub mod metadata;
 pub mod name;
+pub mod patch_file;
 pub mod path;
 pub mod pattern;
 pub mod pkg_config;

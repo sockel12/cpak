@@ -122,6 +122,12 @@ pub fn of_manifest_error(error: &ManifestError) -> Vec<Place> {
         ManifestError::EmptyEntry { list, table } => {
             vec![Place::below(table_path(table), list, Spot::Entry(String::new()))]
         }
+        ManifestError::DuplicatePatch { path } => {
+            vec![Place::new(keys(&["source", "patches"]), Spot::Entry(path.clone()))]
+        }
+        ManifestError::TooManyPatches { .. } => {
+            vec![Place::new(keys(&["source", "patches"]), Spot::Key)]
+        }
         ManifestError::ExcludeWithCMake => vec![
             Place::below(keys(&["build"]), "exclude", Spot::Key),
             Place::below(build_any(), "exclude", Spot::Key),
