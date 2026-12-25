@@ -370,15 +370,30 @@ pub fn remove(
             }
         }
         Some(condition) => {
-            let mut tables = document
-                .get_mut(TARGET)
-                .and_then(Item::as_table_like_mut)
-                .and_then(|targets| targets.get_mut(condition.as_str()))
-                .and_then(Item::as_table_like_mut);
-            for table in TABLES {
-                if let Some(item) = tables.as_deref_mut().and_then(|tables| tables.get_mut(table)) {
-                    removed |= table_like(item, table)?.remove(name.as_str()).is_some();
+            let key = condition.as_str();
+            let mut emptied = false;
+            if let Some(targets) = document.get_mut(TARGET).and_then(Item::as_table_like_mut) {
+                if let Some(tables) = targets.get_mut(key).and_then(Item::as_table_like_mut) {
+                    for table in TABLES {
+                        let Some(item) = tables.get_mut(table) else { continue };
+                        let entries = table_like(item, table)?;
+                        if entries.remove(name.as_str()).is_some() {
+                            removed = true;
+                            // Unlike [dependencies], which `new` writes empty,
+                            // a table of a condition is there for its entries.
+                            if entries.is_empty() {
+                                tables.remove(table);
+                            }
+                        }
+                    }
+                    if removed && tables.is_empty() {
+                        targets.remove(key);
+                    }
                 }
+                emptied = removed && targets.is_empty();
+            }
+            if emptied {
+                document.remove(TARGET);
             }
         }
     }
@@ -695,6 +710,11 @@ mod tests {
             ),
             "{}",
             removed.text
+        );
+        let emptied = remove(&removed.text, Some(&unix), &name("ssl")).unwrap().text;
+        assert!(
+            emptied.ends_with("optional = true }\n") && !emptied.contains("target"),
+            "{emptied}"
         );
         let kept = remove(manifest, Some(&unix), &name("ssl")).unwrap();
         assert!(kept.features.is_empty(), "still under [dependencies]");
