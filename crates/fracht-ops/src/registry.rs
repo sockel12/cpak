@@ -72,6 +72,17 @@ fn moved_to_https(index: &str, answered: &str) -> bool {
         && host(index) == host(answered)
 }
 
+/// Where [`RegistryClient::entries`] took a package's index lines from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexCopy {
+    /// The registry, just now.
+    Read,
+    /// The copy kept from an earlier lookup, which the caller accepted.
+    Kept,
+    /// The kept copy, since `--offline` forbids asking the registry.
+    Offline,
+}
+
 pub struct RegistryClient<'a> {
     name: RegistryName,
     /// Ends with `/`.
@@ -366,7 +377,7 @@ impl<'a> RegistryClient<'a> {
         &self,
         package: &PackageName,
         cache_suffices: impl Fn(&[IndexEntry]) -> bool,
-    ) -> Result<Vec<IndexEntry>, RegistryError> {
+    ) -> Result<(Vec<IndexEntry>, IndexCopy), RegistryError> {
         let relative = index::index_path(package);
         let cache_file = self.cache()?.join("index").join(&relative);
         let parse = |text: &str| {
@@ -377,10 +388,13 @@ impl<'a> RegistryClient<'a> {
             })
         };
         let cached = fsx::read_to_string(&cache_file).ok().and_then(|text| parse(&text).ok());
-        if let Some(cached) =
-            cached.filter(|entries| self.session.http.offline() || cache_suffices(entries))
-        {
-            return Ok(cached);
+        if let Some(cached) = cached {
+            if self.session.http.offline() {
+                return Ok((cached, IndexCopy::Offline));
+            }
+            if cache_suffices(&cached) {
+                return Ok((cached, IndexCopy::Kept));
+            }
         }
 
         let url = format!("{}{relative}", self.index);
@@ -389,12 +403,12 @@ impl<'a> RegistryClient<'a> {
             // would otherwise read as "no such package".
             self.config()?;
             fsx::replace(&cache_file, b"")?;
-            return Ok(Vec::new());
+            return Ok((Vec::new(), IndexCopy::Read));
         };
         let text = String::from_utf8_lossy(&body);
         let entries = parse(&text)?;
         fsx::replace(&cache_file, text.as_bytes())?;
-        Ok(entries)
+        Ok((entries, IndexCopy::Read))
     }
 
     fn config(&self) -> Result<&RegistryConfig, RegistryError> {
@@ -528,7 +542,7 @@ impl<'a> RegistryClient<'a> {
             return Ok(written);
         }
         let archive_url = self.archive_url(entry)?;
-        let published = self.entries(name, |_| false)?;
+        let (published, _) = self.entries(name, |_| false)?;
         if let Some(known) =
             published.iter().find(|known| index::is_same_release(&known.vers, version))
         {

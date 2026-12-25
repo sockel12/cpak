@@ -1197,3 +1197,26 @@ fn a_patch_offers_only_the_versions_it_brings() {
     let older = project(&[("spdlog", "^1")]).patching("fmt", "^9").locked("fmt", "10.2.1");
     assert_eq!(older.outcome(&fmt_and_spdlog()).unwrap(), "fmt 9.1.0, spdlog 1.12.0");
 }
+
+fn chosen(packages: &[(&str, &str)]) -> BTreeMap<PackageName, Version> {
+    packages
+        .iter()
+        .map(|(name, version)| (name.parse().unwrap(), version.parse().unwrap()))
+        .collect()
+}
+
+#[test]
+fn the_lockfile_is_kept_while_every_held_package_keeps_its_version() {
+    let locked = chosen(&[("fmt", "10.2.1"), ("zlib", "1.3.1")]);
+    let resolution =
+        |packages| Resolution { packages: chosen(packages), candidates: BTreeMap::new() };
+    let all = |_: &PackageName| true;
+
+    assert!(keeps_locked(&resolution(&[("fmt", "10.2.1"), ("zlib", "1.3.1")]), &locked, all));
+    assert!(keeps_locked(&resolution(&[("fmt", "10.2.1")]), &locked, all));
+    assert!(!keeps_locked(&resolution(&[("fmt", "11.0.0")]), &locked, all));
+    assert!(!keeps_locked(&resolution(&[("fmt", "10.2.1"), ("spdlog", "1.0.0")]), &locked, all));
+
+    let not_fmt = |name: &PackageName| name.as_str() != "fmt";
+    assert!(keeps_locked(&resolution(&[("fmt", "11.0.0"), ("zlib", "1.3.1")]), &locked, not_fmt));
+}
