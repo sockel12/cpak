@@ -88,7 +88,7 @@ fn target_flips_which_conditions_hold() {
     let arm = p.install(fakecc::gcc("13.2.0").cross(ARM_LINUX));
     p.fracht("build").toolchain(&clang).assert().success().stderr_lacks("epoll");
     p.fracht(&format!("build --target {ARM_LINUX}"))
-        .on_path(&[&arm])
+        .on_path_only(&[&arm])
         .assert()
         .success()
         .stderr_has("Compiling epoll src/epoll.cpp")
@@ -231,7 +231,7 @@ fn fetch_downloads_every_system_so_any_target_builds_offline() {
     let arm = p.install(fakecc::gcc("13.2.0").cross(ARM_LINUX));
     p.fracht("build --offline").toolchain(&clang).assert().success();
     p.fracht(&format!("build --offline --target {ARM_LINUX}"))
-        .on_path(&[&arm])
+        .on_path_only(&[&arm])
         .assert()
         .success()
         .stderr_has("Compiling epoll src/epoll.cpp");

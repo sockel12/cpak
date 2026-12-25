@@ -622,7 +622,13 @@ fn load_all(
         .any(|requirement| requirement.condition.is_some());
     let machines = needs.iter().find_map(|(_, need)| need.machines).filter(|_| conditional);
     let target = machines.map(|machines| machines.target()).transpose()?;
-    let host = machines.map(|machines| machines.host()).transpose()?;
+    // Only tools are built for the machine that builds.
+    let tools = candidates
+        .iter()
+        .copied()
+        .chain(resolution.candidates.values())
+        .any(|candidate| !candidate.build_dependencies.is_empty());
+    let host = machines.filter(|_| tools).map(|machines| machines.host()).transpose()?;
     let platforms = Platforms { target: target.as_ref(), host: host.as_ref() };
     // Without the command line's features: as each member is built on its own.
     let plain: Vec<FeatureSet> = members.iter().map(|m| m.manifest.features.defaults()).collect();
