@@ -218,6 +218,25 @@ impl<'de> DeserializeSeed<'de> for Condition {
     }
 }
 
+/// Reads the tables of one condition, so that a condition which its
+/// dependency tables cannot take is refused at that table.
+struct Settings<'a>(&'a Cfg);
+
+impl<'de> DeserializeSeed<'de> for Settings<'_> {
+    type Value = (TargetSettings, Option<DependencyCfg>);
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let settings = TargetSettings::deserialize(deserializer)?;
+        let tables =
+            [&settings.dependencies, &settings.dev_dependencies, &settings.build_dependencies];
+        let condition = match tables.iter().any(|table| !table.is_empty()) {
+            true => Some(DependencyCfg::try_from(self.0).map_err(de::Error::custom)?),
+            false => None,
+        };
+        Ok((settings, condition))
+    }
+}
+
 impl<'de> Deserialize<'de> for Targets {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Tables;
@@ -232,6 +251,7 @@ impl<'de> Deserialize<'de> for Targets {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Targets, A::Error> {
                 let mut tables = Vec::new();
                 while let Some(cfg) = map.next_key_seed(Condition)? {
+                    let (settings, condition) = map.next_value_seed(Settings(&cfg))?;
                     let TargetSettings {
                         build,
                         exports,
@@ -243,19 +263,13 @@ impl<'de> Deserialize<'de> for Targets {
                         dependencies,
                         dev_dependencies,
                         build_dependencies,
-                    } = map.next_value()?;
-                    let any = [&dependencies, &dev_dependencies, &build_dependencies]
-                        .iter()
-                        .any(|table| !table.is_empty());
-                    let dependencies = match any {
-                        false => None,
-                        true => Some(TargetDependencies {
-                            condition: DependencyCfg::try_from(&cfg).map_err(de::Error::custom)?,
-                            dependencies,
-                            dev_dependencies,
-                            build_dependencies,
-                        }),
-                    };
+                    } = settings;
+                    let dependencies = condition.map(|condition| TargetDependencies {
+                        condition,
+                        dependencies,
+                        dev_dependencies,
+                        build_dependencies,
+                    });
                     tables.push(TargetTable {
                         cfg,
                         build,
@@ -695,6 +709,12 @@ defines = [\"WIN\"]
                 "unknown value \"mac\" for `os`; the values are \"linux\", \"macos\", \"windows\" and \"freebsd\"",
             ),
             ("[target.x86_64-pc-linux-gnu.build]\n", 5, "`x86_64-pc-linux-gnu` is not a condition"),
+            (
+                "[target.'cfg(unix)'.dependencies]\nfmt = \"1\"\n\
+                 [target.'cfg(feature = \"x\")'.dependencies]\nfmt = \"1\"\n",
+                7,
+                "names the feature `x`, but a dependency cannot depend on a feature",
+            ),
             (
                 "[target.'cfg(unix)'.exports]\nsystem-libs = [\"-ldl\"]\n",
                 6,

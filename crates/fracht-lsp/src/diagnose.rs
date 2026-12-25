@@ -218,7 +218,10 @@ mod tests {
         ("[target.'cfg(unix)'.build]\ndefine = [\"X\"]\n", "define"),
         ("[target.'cfg(os = \"mac\")'.build]\n", "'cfg(os = \"mac\")'"),
         ("[dependencies]\nz = \"1\"\n[target.'cfg(unix)'.dependencies]\nz = \"2\"\n", "z"),
-        ("[features]\nx = []\n[target.'cfg(feature = \"x\")'.dependencies]\nz = \"1\"\n", "target"),
+        (
+            "[features]\nx = []\n[target.'cfg(feature = \"x\")'.dependencies]\nz = \"1\"\n",
+            "'cfg(feature = \"x\")'",
+        ),
         ("[[bin]]\nname = \"tool\"\n", "[[bin]]"),
         ("[[bin]]\nname = \"Tool\"\nsources = [\"a\"]\n", "\"Tool\""),
         ("[exports]\nsystem-libs = [\"m\", \"-ldl\"]\n", "[\"m\", \"-ldl\"]"),
