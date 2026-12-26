@@ -4,4 +4,4 @@
 #   pip-compile --generate-hashes requirements.in
 # in this directory, with Python 3.12, the Python of ubuntu-24.04. The `conan` job
 # of ci.yml installs it with `pip install --require-hashes`.
-conan==2.35.0
+conan==2.36.0
